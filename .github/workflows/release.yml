@@ -161,11 +161,11 @@ jobs:
       matrix:
         include:
           - id: mac-arm64
-            os: macos-14
+            os: macos-15
             target_os: mac
             arch: arm64
           - id: mac-x64
-            os: macos-14
+            os: macos-15
             target_os: mac
             arch: x64
           - id: win-x64
@@ -413,6 +413,7 @@ jobs:
 
           cp scripts/install-desktop.sh staging/install-desktop.sh
           chmod 755 staging/install-desktop.sh
+          cp scripts/install-desktop.ps1 staging/install-desktop.ps1
 
           # Verify expected cross-platform coverage
           for pattern in \
@@ -430,7 +431,8 @@ jobs:
             'RayuCode-*-linux-arm64.AppImage' \
             'RayuCode-*-linux-arm64.deb' \
             'RayuCode-*-linux-aarch64.rpm' \
-            'install-desktop.sh'
+            'install-desktop.sh' \
+            'install-desktop.ps1'
           do
             if ! compgen -G "staging/${pattern}" >/dev/null; then
               echo "::error::Missing expected release asset matching staging/${pattern}"

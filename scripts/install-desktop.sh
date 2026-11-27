@@ -1,175 +1,681 @@
 #!/usr/bin/env bash
-# RayuCode Desktop macOS installer script
-# Installs RayuCode.app directly from GitHub Releases with SHA-256 verification
-# and without browser-download quarantine attributes.
+# RayuCode Desktop universal installer for macOS and Linux.
+#
+#   curl -fsSL https://rayucode.com/desktop | bash
+#   curl -fsSL https://rayucode.com/install-desktop.sh | bash
+#
+# Downloads the matching verified desktop release from Choeng-Rayu/rayucode-app
+# on GitHub Releases, verifies SHA256SUMS before touching any existing install,
+# and installs without requiring Python or browser quarantine.
 
 set -euo pipefail
 
 REPO="${RAYU_DESKTOP_REPO:-Choeng-Rayu/rayucode-app}"
-VERSION=""
+VERSION="${RAYU_DESKTOP_VERSION:-}"
 CHANNEL="stable"
-INSTALL_DIR=""
+INSTALL_DIR="${RAYU_DESKTOP_INSTALL_DIR:-}"
+BIN_DIR="${RAYU_DESKTOP_BIN_DIR:-${HOME}/.local/bin}"
+LINUX_FORMAT="appimage"
+CREATE_DESKTOP_ENTRY=1
+DO_UNINSTALL=0
+TMP_DIR=""
+
+cleanup() {
+  if [ -n "${TMP_DIR:-}" ] && [ -d "${TMP_DIR:-}" ]; then
+    rm -rf "$TMP_DIR"
+  fi
+}
+trap cleanup EXIT
+
+info() { printf '\033[1;34m%s\033[0m\n' "$*"; }
+ok()   { printf '\033[1;32m%s\033[0m\n' "$*"; }
+warn() { printf '\033[1;33mwarning: %s\033[0m\n' "$*" >&2; }
+err()  { printf '\033[1;31merror: %s\033[0m\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<'EOF'
-Usage: install-desktop.sh [OPTIONS]
+RayuCode Desktop installer (macOS & Linux)
 
-Install RayuCode Desktop on macOS from verified GitHub Releases.
+  curl -fsSL https://rayucode.com/desktop | bash
 
 Options:
-  --version <tag>   Install a specific release tag (e.g. v0.1.0 or v0.1.0-preview.1)
-  --preview         Install the latest prerelease / preview build
-  --dir <path>      Target directory for RayuCode.app (default: /Applications, or ~/Applications)
-  -h, --help        Show this help message
+  --version <tag>          Install a specific release tag (e.g. v0.1.0 or v0.1.0-preview.4)
+  --preview                Prefer the newest prerelease / preview build
+  --dir <path>             Target install directory:
+                             macOS default: /Applications (or ~/Applications)
+                             Linux AppImage default: ~/.local/share/rayucode
+  --bin-dir <path>         Linux launcher directory (default: ~/.local/bin)
+  --format <type>          Linux package format: appimage (default), deb, or rpm
+  --no-desktop-entry       Linux AppImage: skip creating the applications menu entry
+  --uninstall              Remove installed RayuCode Desktop files (keeps ~/.rayu)
+  -h, --help               Show this help message
+
+Environment:
+  RAYU_DESKTOP_REPO, RAYU_DESKTOP_VERSION, RAYU_DESKTOP_INSTALL_DIR,
+  RAYU_DESKTOP_BIN_DIR
 EOF
 }
 
-while [ $# -gt 0 ]; do
+while [ "$#" -gt 0 ]; do
   case "$1" in
     --version)
-      VERSION="${2:-}"
+      [ "$#" -ge 2 ] || err "--version requires a value"
+      VERSION="$2"
       shift 2
+      ;;
+    --version=*)
+      VERSION="${1#--version=}"
+      shift
       ;;
     --preview)
       CHANNEL="preview"
       shift
       ;;
     --dir)
-      INSTALL_DIR="${2:-}"
+      [ "$#" -ge 2 ] || err "--dir requires a value"
+      INSTALL_DIR="$2"
       shift 2
+      ;;
+    --dir=*)
+      INSTALL_DIR="${1#--dir=}"
+      shift
+      ;;
+    --bin-dir)
+      [ "$#" -ge 2 ] || err "--bin-dir requires a value"
+      BIN_DIR="$2"
+      shift 2
+      ;;
+    --bin-dir=*)
+      BIN_DIR="${1#--bin-dir=}"
+      shift
+      ;;
+    --format)
+      [ "$#" -ge 2 ] || err "--format requires a value"
+      LINUX_FORMAT="$2"
+      shift 2
+      ;;
+    --format=*)
+      LINUX_FORMAT="${1#--format=}"
+      shift
+      ;;
+    --no-desktop-entry)
+      CREATE_DESKTOP_ENTRY=0
+      shift
+      ;;
+    --uninstall|--remove)
+      DO_UNINSTALL=1
+      shift
       ;;
     -h|--help)
       usage
       exit 0
       ;;
     *)
-      echo "Unknown option: $1" >&2
-      usage >&2
-      exit 1
+      err "Unknown option: $1 (try --help)"
       ;;
   esac
 done
 
-if [ "$(uname -s)" != "Darwin" ]; then
-  echo "Error: install-desktop.sh is intended for macOS (Darwin)." >&2
-  exit 1
-fi
-
-ARCH_RAW="$(uname -m)"
-case "$ARCH_RAW" in
-  arm64|aarch64)
-    TARGET_ARCH="arm64"
-    ;;
-  x86_64)
-    TARGET_ARCH="x64"
-    ;;
-  *)
-    echo "Unsupported macOS architecture: $ARCH_RAW" >&2
-    exit 1
-    ;;
+case "$LINUX_FORMAT" in
+  appimage|deb|rpm) ;;
+  *) err "Unsupported --format '$LINUX_FORMAT' (expected: appimage, deb, or rpm)" ;;
 esac
 
-if [ -z "$INSTALL_DIR" ]; then
-  if [ -w "/Applications" ]; then
-    INSTALL_DIR="/Applications"
-  else
-    INSTALL_DIR="${HOME}/Applications"
+OS_RAW="$(uname -s)"
+case "$OS_RAW" in
+  Darwin) TARGET_OS="mac" ;;
+  Linux)  TARGET_OS="linux" ;;
+  *)      err "Unsupported operating system: ${OS_RAW}. On Windows, run: irm https://rayucode.com/install-desktop.ps1 | iex" ;;
+esac
+
+ARCH_RAW="$(uname -m)"
+if [ "$TARGET_OS" = "mac" ]; then
+  case "$ARCH_RAW" in
+    arm64|aarch64) TARGET_ARCH="arm64" ;;
+    x86_64|amd64)  TARGET_ARCH="x64" ;;
+    *) err "Unsupported macOS architecture: ${ARCH_RAW}" ;;
+  esac
+  if [ -z "$INSTALL_DIR" ]; then
+    if [ -w "/Applications" ]; then
+      INSTALL_DIR="/Applications"
+    else
+      INSTALL_DIR="${HOME}/Applications"
+    fi
+  fi
+else
+  case "$ARCH_RAW" in
+    x86_64|amd64)
+      APPIMAGE_ARCH="x86_64"
+      DEB_ARCH="amd64"
+      RPM_ARCH="x86_64"
+      ;;
+    arm64|aarch64)
+      APPIMAGE_ARCH="arm64"
+      DEB_ARCH="arm64"
+      RPM_ARCH="aarch64"
+      ;;
+    *)
+      err "Unsupported Linux architecture: ${ARCH_RAW}"
+      ;;
+  esac
+  if [ -z "$INSTALL_DIR" ]; then
+    INSTALL_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}/rayucode"
   fi
 fi
+
+DESKTOP_ENTRY_FILE="${XDG_DATA_HOME:-${HOME}/.local/share}/applications/rayucode.desktop"
+
+if [ "$DO_UNINSTALL" -eq 1 ]; then
+  if [ "$TARGET_OS" = "mac" ]; then
+    TARGET_APP="${INSTALL_DIR}/RayuCode.app"
+    if [ -d "$TARGET_APP" ]; then
+      rm -rf "$TARGET_APP"
+      ok "Removed ${TARGET_APP}"
+    else
+      info "No RayuCode.app found at ${TARGET_APP}"
+    fi
+  else
+    removed=0
+    for target in \
+      "${INSTALL_DIR}/RayuCode.AppImage" \
+      "${BIN_DIR}/rayucode-desktop" \
+      "${DESKTOP_ENTRY_FILE}"
+    do
+      if [ -e "$target" ] || [ -L "$target" ]; then
+        rm -f "$target"
+        ok "Removed ${target}"
+        removed=1
+      fi
+    done
+    if [ -d "$INSTALL_DIR" ] && [ -z "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
+      rmdir "$INSTALL_DIR" 2>/dev/null || true
+    fi
+    if [ "$removed" -eq 0 ]; then
+      info "No user-level AppImage installation found under ${INSTALL_DIR} or ${BIN_DIR}."
+      info "If installed via .deb or .rpm, run: sudo apt remove rayucode (or sudo dnf remove rayucode)."
+    fi
+  fi
+  info "User configuration and sessions in ~/.rayu were preserved."
+  exit 0
+fi
+
+command -v curl >/dev/null 2>&1 || err "curl is required to download RayuCode Desktop."
+command -v awk >/dev/null 2>&1 || err "awk is required by this installer."
+
+github_get() {
+  curl -fsSL --retry 3 --retry-delay 2 \
+    -H "Accept: application/vnd.github+json" \
+    -H "User-Agent: rayucode-desktop-installer" \
+    "$1"
+}
+
+# Portable POSIX awk JSON parsers (no Python / jq dependency; works in bwk/mawk/gawk).
+json_extract_tag() {
+  awk '
+  function handle_pair(depth, k, v, is_str) {
+    if (depth == 1 && k == "tag_name" && is_str) {
+      print v
+      exit 0
+    }
+  }
+  BEGIN {
+    obj_depth = 0; in_str = 0; esc = 0; str_buf = ""
+    expect_val = 0; cur_key = ""; lit_buf = ""
+    pending_key = ""
+  }
+  {
+    line = $0
+    n = length(line)
+    for (i = 1; i <= n; i++) {
+      c = substr(line, i, 1)
+      if (in_str) {
+        if (esc) {
+          str_buf = str_buf c
+          esc = 0
+        } else if (c == "\\") {
+          esc = 1
+        } else if (c == "\"") {
+          in_str = 0
+          if (expect_val) {
+            handle_pair(obj_depth, cur_key, str_buf, 1)
+            expect_val = 0
+            cur_key = ""
+          } else {
+            pending_key = str_buf
+          }
+          str_buf = ""
+        } else {
+          str_buf = str_buf c
+        }
+        continue
+      }
+
+      if (c == "\"") {
+        if (expect_val && lit_buf != "") { lit_buf = "" }
+        in_str = 1
+        esc = 0
+        str_buf = ""
+        continue
+      }
+
+      if (expect_val && c ~ /[A-Za-z0-9_.+-]/) {
+        lit_buf = lit_buf c
+        continue
+      }
+
+      if (expect_val && lit_buf != "") {
+        handle_pair(obj_depth, cur_key, lit_buf, 0)
+        lit_buf = ""
+        expect_val = 0
+        cur_key = ""
+      }
+
+      if (c == "{") {
+        expect_val = 0; cur_key = ""; pending_key = ""
+        obj_depth++
+      } else if (c == "}") {
+        expect_val = 0; cur_key = ""; pending_key = ""
+        if (obj_depth > 0) obj_depth--
+      } else if (c == ":") {
+        if (pending_key != "") {
+          cur_key = pending_key
+          pending_key = ""
+          expect_val = 1
+          lit_buf = ""
+        }
+      } else if (c == "," || c == "]") {
+        expect_val = 0; cur_key = ""; pending_key = ""
+      }
+    }
+    if (expect_val && lit_buf != "") {
+      handle_pair(obj_depth, cur_key, lit_buf, 0)
+      lit_buf = ""
+      expect_val = 0
+      cur_key = ""
+    }
+  }'
+}
+
+json_extract_first_non_draft_tag() {
+  awk '
+  function handle_pair(depth, k, v, is_str) {
+    if (depth == 1) {
+      if (k == "tag_name" && is_str) rel_tag = v
+      else if (k == "draft" && !is_str) rel_draft = v
+    }
+  }
+  function flush_release() {
+    if (rel_tag != "" && rel_draft != "true") {
+      print rel_tag
+      exit 0
+    }
+    rel_tag = ""; rel_draft = ""
+  }
+  BEGIN {
+    obj_depth = 0; in_str = 0; esc = 0; str_buf = ""
+    expect_val = 0; cur_key = ""; lit_buf = ""; pending_key = ""
+    rel_tag = ""; rel_draft = ""
+  }
+  {
+    line = $0
+    n = length(line)
+    for (i = 1; i <= n; i++) {
+      c = substr(line, i, 1)
+      if (in_str) {
+        if (esc) {
+          str_buf = str_buf c
+          esc = 0
+        } else if (c == "\\") {
+          esc = 1
+        } else if (c == "\"") {
+          in_str = 0
+          if (expect_val) {
+            handle_pair(obj_depth, cur_key, str_buf, 1)
+            expect_val = 0
+            cur_key = ""
+          } else {
+            pending_key = str_buf
+          }
+          str_buf = ""
+        } else {
+          str_buf = str_buf c
+        }
+        continue
+      }
+
+      if (c == "\"") {
+        if (expect_val && lit_buf != "") { lit_buf = "" }
+        in_str = 1
+        esc = 0
+        str_buf = ""
+        continue
+      }
+
+      if (expect_val && c ~ /[A-Za-z0-9_.+-]/) {
+        lit_buf = lit_buf c
+        continue
+      }
+
+      if (expect_val && lit_buf != "") {
+        handle_pair(obj_depth, cur_key, lit_buf, 0)
+        lit_buf = ""
+        expect_val = 0
+        cur_key = ""
+      }
+
+      if (c == "{") {
+        if (obj_depth == 0) {
+          rel_tag = ""; rel_draft = ""
+        }
+        expect_val = 0; cur_key = ""; pending_key = ""
+        obj_depth++
+      } else if (c == "}") {
+        expect_val = 0; cur_key = ""; pending_key = ""
+        if (obj_depth == 1) {
+          flush_release()
+        }
+        if (obj_depth > 0) obj_depth--
+      } else if (c == ":") {
+        if (pending_key != "") {
+          cur_key = pending_key
+          pending_key = ""
+          expect_val = 1
+          lit_buf = ""
+        }
+      } else if (c == "," || c == "]") {
+        expect_val = 0; cur_key = ""; pending_key = ""
+      }
+    }
+    if (expect_val && lit_buf != "") {
+      handle_pair(obj_depth, cur_key, lit_buf, 0)
+      lit_buf = ""
+      expect_val = 0
+      cur_key = ""
+    }
+  }'
+}
+
+json_extract_asset_url() {
+  ASSET_PATTERN="$1" awk '
+  BEGIN {
+    pat = ENVIRON["ASSET_PATTERN"]
+    obj_depth = 0; arr_depth = 0; in_str = 0; esc = 0; str_buf = ""
+    expect_val = 0; cur_key = ""; lit_buf = ""; pending_key = ""
+    in_assets = 0; assets_arr_depth = 0
+    asset_name = ""; asset_url = ""
+  }
+  {
+    line = $0
+    n = length(line)
+    for (i = 1; i <= n; i++) {
+      c = substr(line, i, 1)
+      if (in_str) {
+        if (esc) {
+          str_buf = str_buf c
+          esc = 0
+        } else if (c == "\\") {
+          esc = 1
+        } else if (c == "\"") {
+          in_str = 0
+          if (expect_val) {
+            if (in_assets && obj_depth == 2) {
+              if (cur_key == "name") asset_name = str_buf
+              else if (cur_key == "browser_download_url") asset_url = str_buf
+            }
+            expect_val = 0
+            cur_key = ""
+          } else {
+            pending_key = str_buf
+          }
+          str_buf = ""
+        } else {
+          str_buf = str_buf c
+        }
+        continue
+      }
+
+      if (c == "\"") {
+        if (expect_val && lit_buf != "") { lit_buf = "" }
+        in_str = 1
+        esc = 0
+        str_buf = ""
+        continue
+      }
+
+      if (expect_val && c ~ /[A-Za-z0-9_.+-]/) {
+        lit_buf = lit_buf c
+        continue
+      }
+
+      if (expect_val && lit_buf != "") {
+        lit_buf = ""
+        expect_val = 0
+        cur_key = ""
+      }
+
+      if (c == "[") {
+        arr_depth++
+        if (expect_val && obj_depth == 1 && cur_key == "assets") {
+          in_assets = 1
+          assets_arr_depth = arr_depth
+        }
+        expect_val = 0; cur_key = ""; pending_key = ""
+      } else if (c == "]") {
+        if (in_assets && arr_depth == assets_arr_depth) {
+          in_assets = 0
+          assets_arr_depth = 0
+        }
+        if (arr_depth > 0) arr_depth--
+        expect_val = 0; cur_key = ""; pending_key = ""
+      } else if (c == "{") {
+        if (in_assets && obj_depth == 1) {
+          asset_name = ""; asset_url = ""
+        }
+        expect_val = 0; cur_key = ""; pending_key = ""
+        obj_depth++
+      } else if (c == "}") {
+        if (in_assets && obj_depth == 2) {
+          if (asset_name != "" && asset_url != "" && asset_name ~ pat) {
+            printf "%s\t%s\n", asset_name, asset_url
+            exit 0
+          }
+          asset_name = ""; asset_url = ""
+        }
+        expect_val = 0; cur_key = ""; pending_key = ""
+        if (obj_depth > 0) obj_depth--
+      } else if (c == ":") {
+        if (pending_key != "") {
+          cur_key = pending_key
+          pending_key = ""
+          expect_val = 1
+          lit_buf = ""
+        }
+      } else if (c == ",") {
+        expect_val = 0; cur_key = ""; pending_key = ""
+      }
+    }
+    if (expect_val && lit_buf != "") {
+      lit_buf = ""
+      expect_val = 0
+      cur_key = ""
+    }
+  }'
+}
+
+compute_sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{print tolower($1)}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" | awk '{print tolower($1)}'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$1" | awk '{print tolower($NF)}'
+  else
+    err "No SHA-256 tool found (expected sha256sum, shasum, or openssl)."
+  fi
+}
 
 API_BASE="https://api.github.com/repos/${REPO}/releases"
 if [ -z "$VERSION" ]; then
   if [ "$CHANNEL" = "preview" ]; then
-    VERSION=$(curl -fsSL "${API_BASE}?per_page=20" | python3 -c '
-import json, sys
-releases = json.load(sys.stdin)
-for rel in releases:
-    if not rel.get("draft") and rel.get("tag_name"):
-        print(rel["tag_name"])
-        break
-')
+    VERSION=$(github_get "${API_BASE}?per_page=20" | json_extract_first_non_draft_tag || true)
   else
-    VERSION=$(curl -fsSL "${API_BASE}/latest" | python3 -c '
-import json, sys
-rel = json.load(sys.stdin)
-print(rel.get("tag_name", ""))
-')
+    LATEST_JSON=$(github_get "${API_BASE}/latest" 2>/dev/null || true)
+    if [ -n "$LATEST_JSON" ]; then
+      VERSION=$(printf '%s' "$LATEST_JSON" | json_extract_tag || true)
+    fi
+    if [ -z "$VERSION" ]; then
+      VERSION=$(github_get "${API_BASE}?per_page=20" | json_extract_first_non_draft_tag || true)
+      if [ -n "$VERSION" ]; then
+        info "No stable release found yet; installing latest preview build ${VERSION}..."
+      fi
+    fi
   fi
 fi
 
 if [ -z "$VERSION" ]; then
-  echo "Error: Could not resolve a release version from https://github.com/${REPO}/releases." >&2
-  exit 1
+  err "Could not resolve a published RayuCode Desktop release from https://github.com/${REPO}/releases."
 fi
 
-RELEASE_JSON=$(curl -fsSL "${API_BASE}/tags/${VERSION}")
-ASSET_INFO=$(printf '%s' "$RELEASE_JSON" | ARCH="$TARGET_ARCH" python3 -c '
-import json, os, re, sys
-arch = os.environ["ARCH"]
-data = json.load(sys.stdin)
-assets = {a["name"]: a["browser_download_url"] for a in data.get("assets", [])}
-pat = re.compile(rf"^RayuCode-.*-mac-{re.escape(arch)}\.zip$")
-matches = [name for name in assets if pat.match(name)]
-if not matches:
-    sys.exit(f"No mac-{arch}.zip asset found in release {data.get(\"tag_name\")}")
-zip_name = matches[0]
-sums_name = "SHA256SUMS" if "SHA256SUMS" in assets else ""
-print(zip_name)
-print(assets[zip_name])
-print(assets.get(sums_name, ""))
-')
+RELEASE_JSON=$(github_get "${API_BASE}/tags/${VERSION}") || err "Release tag '${VERSION}' not found in ${REPO}."
 
-ZIP_NAME=$(printf '%s\n' "$ASSET_INFO" | sed -n '1p')
-ZIP_URL=$(printf '%s\n' "$ASSET_INFO" | sed -n '2p')
-SUMS_URL=$(printf '%s\n' "$ASSET_INFO" | sed -n '3p')
+if [ "$TARGET_OS" = "mac" ]; then
+  ASSET_REGEX="^RayuCode-.*-mac-${TARGET_ARCH}\\.zip$"
+else
+  case "$LINUX_FORMAT" in
+    appimage) ASSET_REGEX="^RayuCode-.*-linux-${APPIMAGE_ARCH}\\.AppImage$" ;;
+    deb)      ASSET_REGEX="^RayuCode-.*-linux-${DEB_ARCH}\\.deb$" ;;
+    rpm)      ASSET_REGEX="^RayuCode-.*-linux-${RPM_ARCH}\\.rpm$" ;;
+  esac
+fi
 
-if [ -z "$ZIP_URL" ] || [ -z "$SUMS_URL" ]; then
-  echo "Error: Release ${VERSION} is missing ${ZIP_NAME} or SHA256SUMS." >&2
-  exit 1
+ASSET_LINE=$(printf '%s' "$RELEASE_JSON" | json_extract_asset_url "$ASSET_REGEX" || true)
+SUMS_LINE=$(printf '%s' "$RELEASE_JSON" | json_extract_asset_url '^SHA256SUMS$' || true)
+
+ASSET_NAME="${ASSET_LINE%%$'\t'*}"
+ASSET_URL="${ASSET_LINE#*$'\t'}"
+SUMS_URL="${SUMS_LINE#*$'\t'}"
+
+if [ -z "$ASSET_NAME" ] || [ "$ASSET_URL" = "$ASSET_LINE" ] || [ -z "$ASSET_URL" ]; then
+  err "Release ${VERSION} does not contain an asset matching ${ASSET_REGEX}."
+fi
+if [ -z "$SUMS_URL" ] || [ "$SUMS_URL" = "$SUMS_LINE" ]; then
+  err "Release ${VERSION} is missing SHA256SUMS."
 fi
 
 TMP_DIR=$(mktemp -d)
-trap 'rm -rf "$TMP_DIR"' EXIT
-
-echo "Downloading ${ZIP_NAME} (${VERSION})..."
-curl -fL --retry 3 --retry-delay 2 "$ZIP_URL" -o "${TMP_DIR}/${ZIP_NAME}"
+info "Downloading ${ASSET_NAME} (${VERSION})..."
+curl -fL --retry 3 --retry-delay 2 "$ASSET_URL" -o "${TMP_DIR}/${ASSET_NAME}"
 curl -fsSL --retry 3 --retry-delay 2 "$SUMS_URL" -o "${TMP_DIR}/SHA256SUMS"
 
-EXPECTED_SHA=$(awk -v target="$ZIP_NAME" '{
+EXPECTED_SHA=$(awk -v target="$ASSET_NAME" '{
   name = $2
   sub(/^\*/, "", name)
+  sub(/\r$/, "", name)
   if (name == target) { print tolower($1); exit }
 }' "${TMP_DIR}/SHA256SUMS")
 
 if [ -z "$EXPECTED_SHA" ]; then
-  echo "Error: SHA256SUMS does not contain checksum for ${ZIP_NAME}." >&2
-  exit 1
+  err "SHA256SUMS does not contain a checksum entry for ${ASSET_NAME}."
 fi
 
-ACTUAL_SHA=$(shasum -a 256 "${TMP_DIR}/${ZIP_NAME}" | awk '{print tolower($1)}')
+ACTUAL_SHA=$(compute_sha256 "${TMP_DIR}/${ASSET_NAME}")
 if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
-  echo "Error: SHA-256 verification failed for ${ZIP_NAME}." >&2
-  echo "  Expected: ${EXPECTED_SHA}" >&2
-  echo "  Actual:   ${ACTUAL_SHA}" >&2
-  exit 1
+  err "SHA-256 verification failed for ${ASSET_NAME} (expected ${EXPECTED_SHA}, got ${ACTUAL_SHA})."
 fi
-echo "SHA-256 verified (${ACTUAL_SHA})."
+ok "SHA-256 verified (${ACTUAL_SHA})."
 
-EXTRACT_DIR="${TMP_DIR}/extract"
-mkdir -p "$EXTRACT_DIR" "$INSTALL_DIR"
-ditto -xk "${TMP_DIR}/${ZIP_NAME}" "$EXTRACT_DIR"
+if [ "$TARGET_OS" = "mac" ]; then
+  command -v ditto >/dev/null 2>&1 || err "ditto is required on macOS to extract ${ASSET_NAME}."
+  EXTRACT_DIR="${TMP_DIR}/extract"
+  mkdir -p "$EXTRACT_DIR" "$INSTALL_DIR"
+  ditto -xk "${TMP_DIR}/${ASSET_NAME}" "$EXTRACT_DIR"
 
-SOURCE_APP=$(find "$EXTRACT_DIR" -maxdepth 2 -name "RayuCode.app" -type d | head -n 1)
-if [ -z "$SOURCE_APP" ]; then
-  echo "Error: Extracted archive did not contain RayuCode.app." >&2
-  exit 1
+  SOURCE_APP=$(find "$EXTRACT_DIR" -maxdepth 2 -name "RayuCode.app" -type d | head -n 1)
+  [ -n "$SOURCE_APP" ] || err "Extracted archive did not contain RayuCode.app."
+
+  TARGET_APP="${INSTALL_DIR}/RayuCode.app"
+  rm -rf "$TARGET_APP"
+  ditto "$SOURCE_APP" "$TARGET_APP"
+  xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
+
+  echo ""
+  ok "Installed RayuCode ${VERSION} (${TARGET_ARCH}) -> ${TARGET_APP}"
+  echo "Launch with: open -a '${TARGET_APP}'"
+  exit 0
 fi
 
-TARGET_APP="${INSTALL_DIR}/RayuCode.app"
-rm -rf "$TARGET_APP"
-ditto "$SOURCE_APP" "$TARGET_APP"
-xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
+case "$LINUX_FORMAT" in
+  appimage)
+    mkdir -p "$INSTALL_DIR" "$BIN_DIR"
+    TARGET_APPIMAGE="${INSTALL_DIR}/RayuCode.AppImage"
+    STAGED_APPIMAGE="${TMP_DIR}/${ASSET_NAME}"
+    chmod 755 "$STAGED_APPIMAGE"
+    mv -f "$STAGED_APPIMAGE" "$TARGET_APPIMAGE"
+    chmod 755 "$TARGET_APPIMAGE"
 
-echo ""
-echo "Installed RayuCode ${VERSION} (${TARGET_ARCH}) -> ${TARGET_APP}"
-echo "Launch with: open -a '${TARGET_APP}'"
+    LAUNCHER_PATH="${BIN_DIR}/rayucode-desktop"
+    cat > "${LAUNCHER_PATH}.tmp" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+APPIMAGE="${TARGET_APPIMAGE}"
+if [ "\${APPIMAGE_EXTRACT_AND_RUN:-0}" = "1" ] || [ ! -e /dev/fuse ] || [ ! -r /dev/fuse ] || { command -v ldconfig >/dev/null 2>&1 && ! ldconfig -p 2>/dev/null | grep -q 'libfuse\\.so\\.2'; }; then
+  exec "\$APPIMAGE" --appimage-extract-and-run "\$@"
+fi
+exec "\$APPIMAGE" "\$@"
+EOF
+    chmod 755 "${LAUNCHER_PATH}.tmp"
+    mv -f "${LAUNCHER_PATH}.tmp" "$LAUNCHER_PATH"
+
+    if [ "$CREATE_DESKTOP_ENTRY" -eq 1 ]; then
+      mkdir -p "$(dirname "$DESKTOP_ENTRY_FILE")"
+      cat > "${DESKTOP_ENTRY_FILE}.tmp" <<EOF
+[Desktop Entry]
+Name=RayuCode
+Comment=RayuCode Desktop — cross-platform AI coding workspace
+Exec=${LAUNCHER_PATH} %U
+Terminal=false
+Type=Application
+Categories=Development;IDE;
+StartupWMClass=RayuCode
+EOF
+      mv -f "${DESKTOP_ENTRY_FILE}.tmp" "$DESKTOP_ENTRY_FILE"
+    fi
+
+    echo ""
+    ok "Installed RayuCode ${VERSION} (${APPIMAGE_ARCH}) -> ${TARGET_APPIMAGE}"
+    echo "Launcher: ${LAUNCHER_PATH}"
+    case ":${PATH}:" in
+      *":${BIN_DIR}:"*)
+        echo "Launch with: rayucode-desktop"
+        ;;
+      *)
+        warn "${BIN_DIR} is not on your PATH. Add it with: export PATH=\"${BIN_DIR}:\$PATH\""
+        echo "Launch with: ${LAUNCHER_PATH}"
+        ;;
+    esac
+    ;;
+  deb)
+    info "Installing ${ASSET_NAME} via apt/dpkg (requires sudo)..."
+    if command -v apt-get >/dev/null 2>&1; then
+      sudo apt-get install -y "${TMP_DIR}/${ASSET_NAME}"
+    else
+      sudo dpkg -i "${TMP_DIR}/${ASSET_NAME}"
+    fi
+    echo ""
+    ok "Installed RayuCode ${VERSION} (${DEB_ARCH} .deb)"
+    echo "Launch with: rayucode"
+    ;;
+  rpm)
+    info "Installing ${ASSET_NAME} via dnf/rpm (requires sudo)..."
+    if command -v dnf >/dev/null 2>&1; then
+      sudo dnf install -y "${TMP_DIR}/${ASSET_NAME}"
+    elif command -v zypper >/dev/null 2>&1; then
+      sudo zypper --non-interactive install --allow-unsigned-rpm "${TMP_DIR}/${ASSET_NAME}"
+    else
+      sudo rpm -Uvh "${TMP_DIR}/${ASSET_NAME}"
+    fi
+    echo ""
+    ok "Installed RayuCode ${VERSION} (${RPM_ARCH} .rpm)"
+    echo "Launch with: rayucode"
+    ;;
+esac
