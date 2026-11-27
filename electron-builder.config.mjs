@@ -48,13 +48,22 @@ const config = {
     "!**/node_modules/.bin",
   ],
 
-  // Bundle the compiled Rust `rayu` CLI sidecar outside app.asar
+  // Bundle the compiled Rust `rayu` CLI sidecar and icons outside app.asar
   // Staged per platform+arch by `node scripts/stage-rayu-binary.mjs`
   extraResources: [
     {
       from: "resources/bin/${os}-${arch}",
       to: "bin",
       filter: ["**/*"],
+    },
+    {
+      from: "build/icon.png",
+      to: "icon.png",
+    },
+    {
+      from: "build/icons",
+      to: "icons",
+      filter: ["*.png"],
     },
   ],
 
@@ -105,6 +114,9 @@ const config = {
 
   nsis: {
     artifactName: "RayuCode-${version}-win-${arch}-setup.${ext}",
+    installerIcon: "build/icon.ico",
+    uninstallerIcon: "build/icon.ico",
+    installerHeaderIcon: "build/icon.ico",
     oneClick: false,
     perMachine: false,
     allowToChangeInstallationDirectory: true,
@@ -130,7 +142,7 @@ const config = {
   linux: {
     executableName: "rayucode",
     syncDesktopName: true,
-    icon: "build/icon.png",
+    icon: "build/icons",
     category: "Development",
     maintainer: "Rayu <hello@rayu.dev>",
     vendor: "Rayu",

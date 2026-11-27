@@ -149,6 +149,10 @@ import {
   writeWindowBounds,
 } from "./storage-bridge.js"
 import { RayuAgentsManager } from "./agents-bridge.js"
+import {
+  ensureLinuxDesktopIconIntegration,
+  resolveAppIconPath as resolveBundledAppIconPath,
+} from "./app-icon.js"
 import { runTerminalCommand, TerminalPtyManager } from "./terminal-bridge.js"
 import { RayuTelegramManager } from "./telegram-bridge.js"
 import { RayuDesktopUpdater, type DesktopUpdateState } from "./update-bridge.js"
@@ -174,15 +178,17 @@ const desktopUpdater = new RayuDesktopUpdater({
 })
 
 function resolveAppIconPath(): string {
-  const candidates = [
-    path.join(__dirname, "..", "build", "icon.png"),
-    path.join(__dirname, "..", "public", "app-icon.png"),
-    path.join(__dirname, "..", "public", "rayu-fox.png"),
-  ]
-  return candidates.find((p) => fs.existsSync(p)) ?? candidates[0]
+  return resolveBundledAppIconPath({
+    electronDir: __dirname,
+    resourcesPath: (process as NodeJS.Process & { resourcesPath?: string })
+      .resourcesPath,
+  })
 }
 
 app.setName("RayuCode")
+if (process.platform === "win32") {
+  app.setAppUserModelId("dev.rayu.rayucode")
+}
 
 let activeWorkspaceDir =
   process.env.RAYU_WORKSPACE_DIR ?? path.resolve(__dirname, "..", "..")
@@ -1383,6 +1389,12 @@ async function createMainWindow(): Promise<void> {
 
 app.whenReady().then(async () => {
   const iconPath = resolveAppIconPath()
+  ensureLinuxDesktopIconIntegration({
+    isPackaged: app.isPackaged,
+    resourcesPath: (process as NodeJS.Process & { resourcesPath?: string })
+      .resourcesPath,
+    fallbackIconPath: iconPath,
+  })
   if (process.platform === "darwin" && app.dock) {
     const dockIcon = nativeImage.createFromPath(iconPath)
     if (!dockIcon.isEmpty()) {

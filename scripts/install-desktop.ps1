@@ -275,6 +275,7 @@ try {
                 $Shortcut = $Wsh.CreateShortcut($ShortcutPath)
                 $Shortcut.TargetPath = $InstalledExe
                 $Shortcut.WorkingDirectory = $InstallDir
+                $Shortcut.IconLocation = "$InstalledExe,0"
                 $Shortcut.Description = 'RayuCode Desktop'
                 $Shortcut.Save()
             }

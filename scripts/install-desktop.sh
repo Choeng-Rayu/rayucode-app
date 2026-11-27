@@ -166,7 +166,116 @@ else
   fi
 fi
 
-DESKTOP_ENTRY_FILE="${XDG_DATA_HOME:-${HOME}/.local/share}/applications/rayucode.desktop"
+XDG_DATA_DIR="${XDG_DATA_HOME:-${HOME}/.local/share}"
+DESKTOP_ENTRY_FILE="${XDG_DATA_DIR}/applications/rayucode.desktop"
+HICOLOR_DIR="${XDG_DATA_DIR}/icons/hicolor"
+DESKTOP_ICON_FILE="${HICOLOR_DIR}/512x512/apps/rayucode.png"
+
+refresh_linux_desktop_caches() {
+  if [ -d "$HICOLOR_DIR" ] && command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$HICOLOR_DIR" >/dev/null 2>&1 || true
+  fi
+  if [ -d "$(dirname "$DESKTOP_ENTRY_FILE")" ] && command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$(dirname "$DESKTOP_ENTRY_FILE")" >/dev/null 2>&1 || true
+  fi
+}
+
+install_linux_icons_from_dir() {
+  local icons_dir="${1:-}"
+  local fallback_png="${2:-}"
+  if [ -n "$icons_dir" ] && [ -d "$icons_dir" ]; then
+    for src_icon in "$icons_dir"/*.png; do
+      [ -f "$src_icon" ] || continue
+      local base size_dir
+      base=$(basename "$src_icon")
+      size_dir="${base%.png}"
+      case "$size_dir" in
+        *x*)
+          mkdir -p "${HICOLOR_DIR}/${size_dir}/apps"
+          cp -f "$src_icon" "${HICOLOR_DIR}/${size_dir}/apps/rayucode.png"
+          chmod 644 "${HICOLOR_DIR}/${size_dir}/apps/rayucode.png"
+          ;;
+      esac
+    done
+  fi
+  if [ -n "$fallback_png" ] && [ -f "$fallback_png" ]; then
+    if [ ! -f "$DESKTOP_ICON_FILE" ]; then
+      mkdir -p "$(dirname "$DESKTOP_ICON_FILE")"
+      cp -f "$fallback_png" "$DESKTOP_ICON_FILE"
+      chmod 644 "$DESKTOP_ICON_FILE"
+    fi
+    if [ -d "$INSTALL_DIR" ] && [ "$fallback_png" != "${INSTALL_DIR}/rayucode.png" ]; then
+      cp -f "$fallback_png" "${INSTALL_DIR}/rayucode.png"
+      chmod 644 "${INSTALL_DIR}/rayucode.png"
+    fi
+  elif [ -f "$DESKTOP_ICON_FILE" ] && [ -d "$INSTALL_DIR" ]; then
+    cp -f "$DESKTOP_ICON_FILE" "${INSTALL_DIR}/rayucode.png"
+    chmod 644 "${INSTALL_DIR}/rayucode.png"
+  fi
+}
+
+install_linux_icons_from_appimage() {
+  local appimage_path="$1"
+  local extract_dir="${TMP_DIR}/appimage-icons"
+  rm -rf "$extract_dir"
+  mkdir -p "$extract_dir"
+  (
+    cd "$extract_dir"
+    "$appimage_path" --appimage-extract 'usr/share/icons/hicolor/*/apps/rayucode.png' >/dev/null 2>&1 || true
+    "$appimage_path" --appimage-extract 'rayucode.png' >/dev/null 2>&1 || true
+    "$appimage_path" --appimage-extract 'resources/icons/*.png' >/dev/null 2>&1 || true
+    "$appimage_path" --appimage-extract 'resources/icon.png' >/dev/null 2>&1 || true
+  )
+  local root="${extract_dir}/squashfs-root"
+  if [ -d "${root}/usr/share/icons/hicolor" ]; then
+    for src_icon in "${root}"/usr/share/icons/hicolor/*/apps/rayucode.png; do
+      [ -f "$src_icon" ] || continue
+      local size_dir
+      size_dir=$(basename "$(dirname "$(dirname "$src_icon")")")
+      mkdir -p "${HICOLOR_DIR}/${size_dir}/apps"
+      cp -f "$src_icon" "${HICOLOR_DIR}/${size_dir}/apps/rayucode.png"
+      chmod 644 "${HICOLOR_DIR}/${size_dir}/apps/rayucode.png"
+    done
+  fi
+  local fallback_png=""
+  for candidate in \
+    "${HICOLOR_DIR}/512x512/apps/rayucode.png" \
+    "${root}/resources/icon.png" \
+    "${root}/rayucode.png"
+  do
+    if [ -f "$candidate" ]; then
+      fallback_png="$candidate"
+      break
+    fi
+  done
+  install_linux_icons_from_dir "${root}/resources/icons" "$fallback_png"
+}
+
+write_linux_desktop_entry() {
+  local launcher_path="$1"
+  local icon_value="rayucode"
+  if [ -f "$DESKTOP_ICON_FILE" ]; then
+    icon_value="$DESKTOP_ICON_FILE"
+  elif [ -f "${INSTALL_DIR}/rayucode.png" ]; then
+    icon_value="${INSTALL_DIR}/rayucode.png"
+  fi
+  mkdir -p "$(dirname "$DESKTOP_ENTRY_FILE")"
+  cat > "${DESKTOP_ENTRY_FILE}.tmp" <<EOF
+[Desktop Entry]
+Version=1.0
+Name=RayuCode
+Comment=RayuCode Desktop — cross-platform AI coding workspace
+Exec=${launcher_path} %U
+Icon=${icon_value}
+Terminal=false
+Type=Application
+Categories=Development;IDE;
+StartupNotify=true
+StartupWMClass=rayucode
+EOF
+  mv -f "${DESKTOP_ENTRY_FILE}.tmp" "$DESKTOP_ENTRY_FILE"
+  refresh_linux_desktop_caches
+}
 
 if [ "$DO_UNINSTALL" -eq 1 ]; then
   if [ "$TARGET_OS" = "mac" ]; then
@@ -186,6 +295,7 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
     fi
     for target in \
       "${INSTALL_DIR}/RayuCode.AppImage" \
+      "${INSTALL_DIR}/rayucode.png" \
       "${BIN_DIR}/rayucode-desktop" \
       "${DESKTOP_ENTRY_FILE}"
     do
@@ -195,9 +305,17 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
         removed=1
       fi
     done
+    for icon_file in "${HICOLOR_DIR}"/*/apps/rayucode.png; do
+      if [ -e "$icon_file" ] || [ -L "$icon_file" ]; then
+        rm -f "$icon_file"
+        ok "Removed ${icon_file}"
+        removed=1
+      fi
+    done
     if [ -d "$INSTALL_DIR" ] && [ -z "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
       rmdir "$INSTALL_DIR" 2>/dev/null || true
     fi
+    refresh_linux_desktop_caches
     if [ "$removed" -eq 0 ]; then
       info "No user-level AppImage or tar.gz installation found under ${INSTALL_DIR} or ${BIN_DIR}."
       info "If installed via .deb or .rpm, run: sudo apt remove rayucode (or sudo dnf remove rayucode)."
@@ -636,18 +754,8 @@ EOF
     mv -f "${LAUNCHER_PATH}.tmp" "$LAUNCHER_PATH"
 
     if [ "$CREATE_DESKTOP_ENTRY" -eq 1 ]; then
-      mkdir -p "$(dirname "$DESKTOP_ENTRY_FILE")"
-      cat > "${DESKTOP_ENTRY_FILE}.tmp" <<EOF
-[Desktop Entry]
-Name=RayuCode
-Comment=RayuCode Desktop — cross-platform AI coding workspace
-Exec=${LAUNCHER_PATH} %U
-Terminal=false
-Type=Application
-Categories=Development;IDE;
-StartupWMClass=RayuCode
-EOF
-      mv -f "${DESKTOP_ENTRY_FILE}.tmp" "$DESKTOP_ENTRY_FILE"
+      install_linux_icons_from_appimage "$TARGET_APPIMAGE"
+      write_linux_desktop_entry "$LAUNCHER_PATH"
     fi
 
     echo ""
@@ -691,18 +799,8 @@ EOF
     mv -f "${LAUNCHER_PATH}.tmp" "$LAUNCHER_PATH"
 
     if [ "$CREATE_DESKTOP_ENTRY" -eq 1 ]; then
-      mkdir -p "$(dirname "$DESKTOP_ENTRY_FILE")"
-      cat > "${DESKTOP_ENTRY_FILE}.tmp" <<EOF
-[Desktop Entry]
-Name=RayuCode
-Comment=RayuCode Desktop — cross-platform AI coding workspace
-Exec=${LAUNCHER_PATH} %U
-Terminal=false
-Type=Application
-Categories=Development;IDE;
-StartupWMClass=RayuCode
-EOF
-      mv -f "${DESKTOP_ENTRY_FILE}.tmp" "$DESKTOP_ENTRY_FILE"
+      install_linux_icons_from_dir "${TARGET_APP_DIR}/resources/icons" "${TARGET_APP_DIR}/resources/icon.png"
+      write_linux_desktop_entry "$LAUNCHER_PATH"
     fi
 
     echo ""
