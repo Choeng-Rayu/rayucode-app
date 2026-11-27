@@ -1,6 +1,7 @@
 {
   "name": "@rayu-dev/rayucode-desktop",
   "productName": "RayuCode",
+  "desktopName": "rayucode.desktop",
   "version": "0.1.0",
   "description": "RayuCode Desktop — cross-platform AI coding workspace powered by the shared Rust rayu engine",
   "homepage": "https://rayucode.com",

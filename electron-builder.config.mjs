@@ -126,6 +126,8 @@ const config = {
   },
 
   linux: {
+    executableName: "rayucode",
+    syncDesktopName: true,
     icon: "build/icon.png",
     category: "Development",
     maintainer: "Rayu <hello@rayu.dev>",
@@ -137,6 +139,14 @@ const config = {
       { target: "deb", arch: ["x64", "arm64"] },
       { target: "rpm", arch: ["x64", "arm64"] },
     ],
+  },
+
+  deb: {
+    packageName: "rayucode",
+  },
+
+  rpm: {
+    packageName: "rayucode",
   },
 }
 
