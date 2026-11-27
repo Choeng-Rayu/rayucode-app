@@ -1,0 +1,9 @@
+{
+  "repo": "Choeng-Rayu/rayucode-v2",
+  "version": "v3.0.10",
+  "packages": [
+    "sdk/typescript",
+    "packages/session-core",
+    "packages/ui"
+  ]
+}

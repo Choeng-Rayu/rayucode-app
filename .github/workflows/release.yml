@@ -1,0 +1,491 @@
+name: Release RayuCode Desktop
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release tag (e.g. v0.1.0-preview.1 or v0.1.0); leave blank to build a preview from package.json"
+        required: false
+        type: string
+      prerelease:
+        description: "Publish as GitHub Prerelease (preview channel)"
+        required: false
+        default: auto
+        type: choice
+        options:
+          - auto
+          - "true"
+          - "false"
+      engine_version:
+        description: "Override pinned Choeng-Rayu/rayucode-v2 release tag (defaults to engine.json)"
+        required: false
+        type: string
+      publish_release:
+        description: "Upload assets and create/update GitHub Release"
+        required: false
+        default: true
+        type: boolean
+  push:
+    tags:
+      - "v*"
+      - "desktop-v*"
+
+concurrency:
+  group: desktop-release-${{ github.event_name == 'push' && github.ref_name || (inputs.version || github.run_id) }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  prepare:
+    name: Validate version, engine & desktop checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      semver: ${{ steps.meta.outputs.semver }}
+      build_number: ${{ steps.meta.outputs.build_number }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+      engine_repo: ${{ steps.meta.outputs.engine_repo }}
+      engine_version: ${{ steps.meta.outputs.engine_version }}
+      publish_release: ${{ steps.meta.outputs.publish_release }}
+
+    steps:
+      - name: Checkout rayucode-app
+        uses: actions/checkout@v4
+
+      - name: Resolve release metadata & verify engine release availability
+        id: meta
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease || 'auto' }}
+          INPUT_ENGINE_VERSION: ${{ inputs.engine_version }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          node - << 'EOF' >> "$GITHUB_OUTPUT"
+          const fs = require("node:fs")
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"))
+          const engineCfg = JSON.parse(fs.readFileSync("engine.json", "utf8"))
+
+          const eventName = process.env.EVENT_NAME
+          const rawInputTag = (process.env.INPUT_VERSION || "").trim()
+          const refName = (process.env.REF_NAME || "").trim()
+          const runNum = Number.parseInt(process.env.RUN_NUMBER || "1", 10) || 1
+          const buildNumber = String(((runNum - 1) % 65000) + 1)
+
+          let tag
+          if (eventName === "push") {
+            tag = refName
+          } else if (rawInputTag) {
+            tag = rawInputTag.startsWith("v") || rawInputTag.startsWith("desktop-v")
+              ? rawInputTag
+              : `v${rawInputTag}`
+          } else {
+            const base = String(pkg.version || "0.1.0").split("-")[0]
+            tag = `v${base}-preview.${runNum}`
+          }
+
+          const semver = tag.replace(/^(desktop-)?v/, "")
+          if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(semver)) {
+            throw new Error(`Invalid SemVer derived from tag '${tag}': '${semver}'`)
+          }
+
+          const preInput = process.env.INPUT_PRERELEASE || "auto"
+          const isPrerelease =
+            preInput === "true" ||
+            (preInput === "auto" && /-(alpha|beta|rc|preview)/i.test(semver))
+
+          const engineRepo = engineCfg.repo || "Choeng-Rayu/rayucode-v2"
+          const engineVersion = (process.env.INPUT_ENGINE_VERSION || engineCfg.version || "").trim()
+          if (!engineVersion) {
+            throw new Error("Missing engine version in engine.json")
+          }
+
+          const publishRelease =
+            eventName === "push"
+              ? "true"
+              : process.env.INPUT_PUBLISH === "false"
+                ? "false"
+                : "true"
+
+          console.log(`tag=${tag}`)
+          console.log(`semver=${semver}`)
+          console.log(`build_number=${buildNumber}`)
+          console.log(`is_prerelease=${isPrerelease ? "true" : "false"}`)
+          console.log(`engine_repo=${engineRepo}`)
+          console.log(`engine_version=${engineVersion}`)
+          console.log(`publish_release=${publishRelease}`)
+          EOF
+
+      - name: Verify pinned engine binaries & SHA256SUMS are reachable
+        shell: bash
+        run: |
+          set -euo pipefail
+          sums_url="https://github.com/${{ steps.meta.outputs.engine_repo }}/releases/download/${{ steps.meta.outputs.engine_version }}/SHA256SUMS"
+          echo "Checking ${sums_url}..."
+          curl -fsSL --retry 3 --retry-delay 2 "$sums_url" | head -n 20
+
+      - name: Sync shared engine TypeScript packages
+        run: node scripts/sync-engine.mjs --remote --version "${{ steps.meta.outputs.engine_version }}"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build engine packages & run full desktop verification gate
+        run: |
+          pnpm build:engine
+          pnpm verify
+
+  package:
+    name: Build (${{ matrix.id }})
+    needs: [prepare]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: mac-arm64
+            os: macos-14
+            target_os: mac
+            arch: arm64
+          - id: mac-x64
+            os: macos-14
+            target_os: mac
+            arch: x64
+          - id: win-x64
+            os: windows-latest
+            target_os: win
+            arch: x64
+          - id: win-arm64
+            os: windows-latest
+            target_os: win
+            arch: arm64
+          - id: linux-x64
+            os: ubuntu-latest
+            target_os: linux
+            arch: x64
+          - id: linux-arm64
+            os: ubuntu-24.04-arm
+            target_os: linux
+            arch: arm64
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout rayucode-app
+        uses: actions/checkout@v4
+
+      - name: Configure optional code signing & notarization credentials (non-fatal if absent)
+        id: signing
+        shell: bash
+        env:
+          TARGET_ID: ${{ matrix.id }}
+          TARGET_OS: ${{ matrix.target_os }}
+          APPLE_CSC_LINK: ${{ secrets.APPLE_CSC_LINK }}
+          APPLE_CSC_KEY_PASSWORD: ${{ secrets.APPLE_CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          mode="unsigned"
+
+          if [ "$TARGET_OS" = "mac" ]; then
+            if [ -n "${APPLE_CSC_LINK:-}" ] && [ -n "${APPLE_CSC_KEY_PASSWORD:-}" ]; then
+              echo "CSC_LINK=${APPLE_CSC_LINK}" >> "$GITHUB_ENV"
+              {
+                echo "CSC_KEY_PASSWORD<<__RAYU_KEY_EOF__"
+                printf '%s\n' "${APPLE_CSC_KEY_PASSWORD}"
+                echo "__RAYU_KEY_EOF__"
+              } >> "$GITHUB_ENV"
+
+              if [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_KEY_ID:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
+                if printf '%s' "${APPLE_API_KEY}" | grep -q "BEGIN PRIVATE KEY"; then
+                  key_path="${RUNNER_TEMP}/AuthKey_${APPLE_API_KEY_ID}.p8"
+                  printf '%s\n' "${APPLE_API_KEY}" > "$key_path"
+                  chmod 600 "$key_path"
+                  echo "APPLE_API_KEY=${key_path}" >> "$GITHUB_ENV"
+                else
+                  echo "APPLE_API_KEY=${APPLE_API_KEY}" >> "$GITHUB_ENV"
+                fi
+                echo "APPLE_API_KEY_ID=${APPLE_API_KEY_ID}" >> "$GITHUB_ENV"
+                echo "APPLE_API_ISSUER=${APPLE_API_ISSUER}" >> "$GITHUB_ENV"
+                mode="signed-notarized"
+              elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+                echo "APPLE_ID=${APPLE_ID}" >> "$GITHUB_ENV"
+                {
+                  echo "APPLE_APP_SPECIFIC_PASSWORD<<__RAYU_APP_PW_EOF__"
+                  printf '%s\n' "${APPLE_APP_SPECIFIC_PASSWORD}"
+                  echo "__RAYU_APP_PW_EOF__"
+                } >> "$GITHUB_ENV"
+                echo "APPLE_TEAM_ID=${APPLE_TEAM_ID}" >> "$GITHUB_ENV"
+                mode="signed-notarized"
+              else
+                mode="signed"
+              fi
+            else
+              echo "Apple signing credentials not configured; building ad-hoc signed macOS bundle."
+              echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
+              mode="unsigned-adhoc"
+            fi
+          elif [ "$TARGET_OS" = "win" ]; then
+            if [ -n "${WIN_CSC_LINK:-}" ] && [ -n "${WIN_CSC_KEY_PASSWORD:-}" ]; then
+              echo "WIN_CSC_LINK=${WIN_CSC_LINK}" >> "$GITHUB_ENV"
+              {
+                echo "WIN_CSC_KEY_PASSWORD<<__RAYU_WIN_PW_EOF__"
+                printf '%s\n' "${WIN_CSC_KEY_PASSWORD}"
+                echo "__RAYU_WIN_PW_EOF__"
+              } >> "$GITHUB_ENV"
+              mode="signed"
+            else
+              echo "Windows Authenticode certificate not configured; building unsigned NSIS (.exe) and Store-ready (.appx)."
+              echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
+              mode="unsigned"
+            fi
+          else
+            mode="linux-standard"
+          fi
+
+          node -e '
+            const fs = require("node:fs")
+            fs.writeFileSync(
+              process.argv[1],
+              JSON.stringify({ target: process.argv[2], os: process.argv[3], mode: process.argv[4] }, null, 2) + "\n"
+            )
+          ' "release/signing-status-${TARGET_ID}.json" "$TARGET_ID" "$TARGET_OS" "$mode"
+          cat "release/signing-status-${TARGET_ID}.json"
+
+      - name: Install Linux RPM & packaging prerequisites
+        if: matrix.target_os == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y rpm libopenjp2-tools
+
+      - name: Sync shared engine TypeScript packages
+        shell: bash
+        run: node scripts/sync-engine.mjs --remote --version "${{ needs.prepare.outputs.engine_version }}"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        shell: bash
+        run: pnpm install --frozen-lockfile
+
+      - name: Stamp release version into package.json
+        shell: bash
+        env:
+          RELEASE_SEMVER: ${{ needs.prepare.outputs.semver }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs")
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"))
+            pkg.version = process.env.RELEASE_SEMVER
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n")
+          '
+
+      - name: Build engine packages, stage verified rayu binary & build app
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm build:engine
+          node scripts/stage-rayu-binary.mjs \
+            --target-os "${{ matrix.target_os }}" \
+            --target-arch "${{ matrix.arch }}" \
+            --engine-version "${{ needs.prepare.outputs.engine_version }}"
+          pnpm build
+
+      - name: Package macOS installers (.dmg & .zip)
+        if: matrix.target_os == 'mac'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm exec electron-builder --config electron-builder.config.mjs \
+            --mac dmg zip "--${{ matrix.arch }}" --publish=never
+
+      - name: Package Windows installers (NSIS .exe & Microsoft Store .appx)
+        if: matrix.target_os == 'win'
+        shell: bash
+        env:
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+          MS_STORE_APPLICATION_ID: ${{ vars.MS_STORE_APPLICATION_ID || 'RayuCode' }}
+          MS_STORE_IDENTITY_NAME: ${{ vars.MS_STORE_IDENTITY_NAME || 'Rayu.RayuCode' }}
+          MS_STORE_PUBLISHER: ${{ vars.MS_STORE_PUBLISHER || 'CN=Rayu' }}
+          MS_STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MS_STORE_PUBLISHER_DISPLAY_NAME || 'Rayu' }}
+        run: |
+          set -euo pipefail
+          pnpm exec electron-builder --config electron-builder.config.mjs \
+            --win nsis appx "--${{ matrix.arch }}" --publish=never
+
+      - name: Package Linux installers (.AppImage, .deb, .rpm for Fedora)
+        if: matrix.target_os == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm exec electron-builder --config electron-builder.config.mjs \
+            --linux AppImage deb rpm "--${{ matrix.arch }}" --publish=never
+
+      - name: List generated release outputs
+        shell: bash
+        run: ls -lh release/
+
+      - name: Upload target installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.id }}
+          path: |
+            release/*.dmg
+            release/*.zip
+            release/*.exe
+            release/*.appx
+            release/*.AppImage
+            release/*.deb
+            release/*.rpm
+            release/signing-status-*.json
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release & SHA256SUMS
+    needs: [prepare, package]
+    if: needs.prepare.outputs.publish_release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout rayucode-app
+        uses: actions/checkout@v4
+
+      - name: Download all 6-target installer artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: downloaded-artifacts
+
+      - name: Stage assets, verify completeness & generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p staging
+
+          find downloaded-artifacts -type f \( \
+            -name '*.dmg' -o \
+            -name '*.zip' -o \
+            -name '*.exe' -o \
+            -name '*.appx' -o \
+            -name '*.AppImage' -o \
+            -name '*.deb' -o \
+            -name '*.rpm' -o \
+            -name 'signing-status-*.json' \
+          \) -exec cp {} staging/ \;
+
+          cp scripts/install-desktop.sh staging/install-desktop.sh
+          chmod 755 staging/install-desktop.sh
+
+          # Verify expected cross-platform coverage
+          for pattern in \
+            'RayuCode-*-mac-arm64.dmg' \
+            'RayuCode-*-mac-arm64.zip' \
+            'RayuCode-*-mac-x64.dmg' \
+            'RayuCode-*-mac-x64.zip' \
+            'RayuCode-*-win-x64-setup.exe' \
+            'RayuCode-*-win-x64.appx' \
+            'RayuCode-*-win-arm64-setup.exe' \
+            'RayuCode-*-win-arm64.appx' \
+            'RayuCode-*-linux-x86_64.AppImage' \
+            'RayuCode-*-linux-amd64.deb' \
+            'RayuCode-*-linux-x86_64.rpm' \
+            'RayuCode-*-linux-arm64.AppImage' \
+            'RayuCode-*-linux-arm64.deb' \
+            'RayuCode-*-linux-aarch64.rpm' \
+            'install-desktop.sh'
+          do
+            if ! compgen -G "staging/${pattern}" >/dev/null; then
+              echo "::error::Missing expected release asset matching staging/${pattern}"
+              exit 1
+            fi
+          done
+
+          (
+            cd staging
+            LC_ALL=C ls -1 | grep -v '^signing-status-' | sort | xargs sha256sum > SHA256SUMS
+          )
+          node scripts/generate-release-notes.mjs \
+            --tag "${{ needs.prepare.outputs.tag }}" \
+            --semver "${{ needs.prepare.outputs.semver }}" \
+            --engine-repo "${{ needs.prepare.outputs.engine_repo }}" \
+            --engine-version "${{ needs.prepare.outputs.engine_version }}" \
+            --prerelease "${{ needs.prepare.outputs.is_prerelease }}" \
+            --staging-dir staging \
+            --out release-notes.md
+
+          rm -f staging/signing-status-*.json
+          echo "--- Release Notes Preview ---"
+          cat release-notes.md
+          echo "--- SHA256SUMS ---"
+          cat staging/SHA256SUMS
+
+      - name: Create or update GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
+        run: |
+          set -euo pipefail
+          TITLE="RayuCode Desktop ${TAG}"
+          CHANNEL_ARGS=()
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            CHANNEL_ARGS+=(--prerelease)
+          else
+            CHANNEL_ARGS+=(--latest)
+          fi
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" \
+              --notes-file release-notes.md \
+              --draft=false \
+              "${CHANNEL_ARGS[@]}"
+          else
+            gh release create "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$TITLE" \
+              --notes-file release-notes.md \
+              "${CHANNEL_ARGS[@]}"
+          fi
+
+          gh release upload "$TAG" staging/* --repo "$GITHUB_REPOSITORY" --clobber

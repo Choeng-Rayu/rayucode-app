@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-electron/
+release/
+downloaded-artifacts/
+staging/
+resources/bin/
+.engine/
+.run/
+.swarm-logs/
+*.log
+.DS_Store

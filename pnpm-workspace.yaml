@@ -1,0 +1,10 @@
+packages:
+  - "."
+  - ".engine/sdk/typescript"
+  - ".engine/packages/session-core"
+  - ".engine/packages/ui"
+
+linkWorkspacePackages: true
+onlyBuiltDependencies:
+  - "electron"
+  - "esbuild"
