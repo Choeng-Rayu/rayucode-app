@@ -23,16 +23,17 @@ This document explains how [`Choeng-Rayu/rayucode-app`](https://github.com/Choen
 
 | Platform | Target Matrix | Outputs |
 |---|---|---|
-| **macOS Apple Silicon** | `mac-arm64` (`macos-14`) | `RayuCode-<ver>-mac-arm64.dmg`, `RayuCode-<ver>-mac-arm64.zip` |
-| **macOS Intel** | `mac-x64` (`macos-14`) | `RayuCode-<ver>-mac-x64.dmg`, `RayuCode-<ver>-mac-x64.zip` |
-| **Windows x64** | `win-x64` (`windows-latest`) | `RayuCode-<ver>-win-x64-setup.exe` (NSIS), `RayuCode-<ver>-win-x64.appx` (Microsoft Store) |
-| **Windows ARM64** | `win-arm64` (`windows-latest`) | `RayuCode-<ver>-win-arm64-setup.exe` (NSIS), `RayuCode-<ver>-win-arm64.appx` (Microsoft Store) |
-| **Linux x64** | `linux-x64` (`ubuntu-latest`) | `RayuCode-<ver>-linux-x86_64.AppImage`, `RayuCode-<ver>-linux-amd64.deb`, `RayuCode-<ver>-linux-x86_64.rpm` |
-| **Linux ARM64** | `linux-arm64` (`ubuntu-24.04-arm`) | `RayuCode-<ver>-linux-arm64.AppImage`, `RayuCode-<ver>-linux-arm64.deb`, `RayuCode-<ver>-linux-aarch64.rpm` |
+| **macOS Apple Silicon** | `mac-arm64` (`macos-15`) | `RayuCode-<ver>-mac-arm64.dmg`, `RayuCode-<ver>-mac-arm64.zip` |
+| **macOS Intel** | `mac-x64` (`macos-15`) | `RayuCode-<ver>-mac-x64.dmg`, `RayuCode-<ver>-mac-x64.zip` |
+| **Windows x64** | `win-x64` (`windows-latest`) | `RayuCode-<ver>-win-x64-setup.exe` (NSIS), `RayuCode-<ver>-win-x64.zip` (Portable), `RayuCode-<ver>-win-x64.appx` (Microsoft Store) |
+| **Windows ARM64** | `win-arm64` (`windows-latest`) | `RayuCode-<ver>-win-arm64-setup.exe` (NSIS), `RayuCode-<ver>-win-arm64.zip` (Portable), `RayuCode-<ver>-win-arm64.appx` (Microsoft Store) |
+| **Linux x64** | `linux-x64` (`ubuntu-latest`) | `RayuCode-<ver>-linux-x86_64.AppImage`, `RayuCode-<ver>-linux-x64.tar.gz`, `RayuCode-<ver>-linux-amd64.deb`, `RayuCode-<ver>-linux-x86_64.rpm` |
+| **Linux ARM64** | `linux-arm64` (`ubuntu-24.04-arm`) | `RayuCode-<ver>-linux-arm64.AppImage`, `RayuCode-<ver>-linux-arm64.tar.gz`, `RayuCode-<ver>-linux-arm64.deb`, `RayuCode-<ver>-linux-aarch64.rpm` |
 
 Each release also attaches:
 - `SHA256SUMS` covering every installer asset
-- `install-desktop.sh` for SHA-256 verified macOS terminal installation
+- `install-desktop.sh` for SHA-256 verified macOS & Linux terminal installation (`https://rayucode.com/desktop`)
+- `install-desktop.ps1` for SHA-256 verified Windows PowerShell installation (`https://rayucode.com/install-desktop.ps1`)
 
 ---
 

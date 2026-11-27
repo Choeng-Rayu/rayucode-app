@@ -94,10 +94,12 @@ const config = {
 
   win: {
     icon: "build/icon.ico",
+    artifactName: "RayuCode-${version}-win-${arch}.${ext}",
     signExecutable: hasWinCert,
     target: [
       { target: "nsis", arch: ["x64", "arm64"] },
       { target: "appx", arch: ["x64", "arm64"] },
+      { target: "zip", arch: ["x64", "arm64"] },
     ],
   },
 
@@ -138,6 +140,7 @@ const config = {
       { target: "AppImage", arch: ["x64", "arm64"] },
       { target: "deb", arch: ["x64", "arm64"] },
       { target: "rpm", arch: ["x64", "arm64"] },
+      { target: "tar.gz", arch: ["x64", "arm64"] },
     ],
   },
 

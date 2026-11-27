@@ -30,8 +30,8 @@
     "build": "pnpm build:renderer && pnpm build:electron",
     "stage:binary": "node scripts/stage-rayu-binary.mjs",
     "package:mac": "pnpm stage:binary && pnpm build && pnpm exec electron-builder --config electron-builder.config.mjs --mac --publish=never",
-    "package:win": "pnpm stage:binary && pnpm build && pnpm exec electron-builder --config electron-builder.config.mjs --win nsis appx --publish=never",
-    "package:linux": "pnpm stage:binary && pnpm build && pnpm exec electron-builder --config electron-builder.config.mjs --linux AppImage deb rpm --publish=never",
+    "package:win": "pnpm stage:binary && pnpm build && pnpm exec electron-builder --config electron-builder.config.mjs --win nsis appx zip --publish=never",
+    "package:linux": "pnpm stage:binary && pnpm build && pnpm exec electron-builder --config electron-builder.config.mjs --linux AppImage deb rpm tar.gz --publish=never",
     "verify": "pnpm typecheck && pnpm lint && pnpm lint:design && pnpm test && pnpm build"
   },
   "dependencies": {

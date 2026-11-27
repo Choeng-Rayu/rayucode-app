@@ -45,8 +45,8 @@ Options:
                              macOS default: /Applications (or ~/Applications)
                              Linux AppImage default: ~/.local/share/rayucode
   --bin-dir <path>         Linux launcher directory (default: ~/.local/bin)
-  --format <type>          Linux package format: appimage (default), deb, or rpm
-  --no-desktop-entry       Linux AppImage: skip creating the applications menu entry
+  --format <type>          Linux package format: appimage (default), tar.gz, deb, or rpm
+  --no-desktop-entry       Linux AppImage/tar.gz: skip creating applications menu entry
   --uninstall              Remove installed RayuCode Desktop files (keeps ~/.rayu)
   -h, --help               Show this help message
 
@@ -117,8 +117,9 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$LINUX_FORMAT" in
-  appimage|deb|rpm) ;;
-  *) err "Unsupported --format '$LINUX_FORMAT' (expected: appimage, deb, or rpm)" ;;
+  targz) LINUX_FORMAT="tar.gz" ;;
+  appimage|tar.gz|deb|rpm) ;;
+  *) err "Unsupported --format '$LINUX_FORMAT' (expected: appimage, tar.gz, deb, or rpm)" ;;
 esac
 
 OS_RAW="$(uname -s)"
@@ -146,11 +147,13 @@ else
   case "$ARCH_RAW" in
     x86_64|amd64)
       APPIMAGE_ARCH="x86_64"
+      TAR_ARCH="x64"
       DEB_ARCH="amd64"
       RPM_ARCH="x86_64"
       ;;
     arm64|aarch64)
       APPIMAGE_ARCH="arm64"
+      TAR_ARCH="arm64"
       DEB_ARCH="arm64"
       RPM_ARCH="aarch64"
       ;;
@@ -176,6 +179,11 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
     fi
   else
     removed=0
+    if [ -d "${INSTALL_DIR}/app" ]; then
+      rm -rf "${INSTALL_DIR}/app"
+      ok "Removed ${INSTALL_DIR}/app"
+      removed=1
+    fi
     for target in \
       "${INSTALL_DIR}/RayuCode.AppImage" \
       "${BIN_DIR}/rayucode-desktop" \
@@ -191,7 +199,7 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
       rmdir "$INSTALL_DIR" 2>/dev/null || true
     fi
     if [ "$removed" -eq 0 ]; then
-      info "No user-level AppImage installation found under ${INSTALL_DIR} or ${BIN_DIR}."
+      info "No user-level AppImage or tar.gz installation found under ${INSTALL_DIR} or ${BIN_DIR}."
       info "If installed via .deb or .rpm, run: sudo apt remove rayucode (or sudo dnf remove rayucode)."
     fi
   fi
@@ -543,6 +551,7 @@ if [ "$TARGET_OS" = "mac" ]; then
 else
   case "$LINUX_FORMAT" in
     appimage) ASSET_REGEX="^RayuCode-.*-linux-${APPIMAGE_ARCH}\\.AppImage$" ;;
+    tar.gz)   ASSET_REGEX="^RayuCode-.*-linux-${TAR_ARCH}\\.tar\\.gz$" ;;
     deb)      ASSET_REGEX="^RayuCode-.*-linux-${DEB_ARCH}\\.deb$" ;;
     rpm)      ASSET_REGEX="^RayuCode-.*-linux-${RPM_ARCH}\\.rpm$" ;;
   esac
@@ -643,6 +652,61 @@ EOF
 
     echo ""
     ok "Installed RayuCode ${VERSION} (${APPIMAGE_ARCH}) -> ${TARGET_APPIMAGE}"
+    echo "Launcher: ${LAUNCHER_PATH}"
+    case ":${PATH}:" in
+      *":${BIN_DIR}:"*)
+        echo "Launch with: rayucode-desktop"
+        ;;
+      *)
+        warn "${BIN_DIR} is not on your PATH. Add it with: export PATH=\"${BIN_DIR}:\$PATH\""
+        echo "Launch with: ${LAUNCHER_PATH}"
+        ;;
+    esac
+    ;;
+  tar.gz)
+    command -v tar >/dev/null 2>&1 || err "tar is required to extract ${ASSET_NAME}."
+    EXTRACT_DIR="${TMP_DIR}/extract"
+    mkdir -p "$EXTRACT_DIR" "$INSTALL_DIR" "$BIN_DIR"
+    tar -xzf "${TMP_DIR}/${ASSET_NAME}" -C "$EXTRACT_DIR"
+
+    FOUND_BIN=$(find "$EXTRACT_DIR" -maxdepth 3 -name "rayucode" -type f | head -n 1)
+    [ -n "$FOUND_BIN" ] || err "Extracted archive did not contain the compiled rayucode executable."
+    SOURCE_APP_DIR=$(dirname "$FOUND_BIN")
+
+    TARGET_APP_DIR="${INSTALL_DIR}/app"
+    STAGED_APP_DIR="${INSTALL_DIR}/app.new"
+    rm -rf "$STAGED_APP_DIR"
+    mv "$SOURCE_APP_DIR" "$STAGED_APP_DIR"
+    rm -rf "$TARGET_APP_DIR"
+    mv "$STAGED_APP_DIR" "$TARGET_APP_DIR"
+    chmod 755 "${TARGET_APP_DIR}/rayucode"
+
+    LAUNCHER_PATH="${BIN_DIR}/rayucode-desktop"
+    cat > "${LAUNCHER_PATH}.tmp" <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+exec "${TARGET_APP_DIR}/rayucode" "\$@"
+EOF
+    chmod 755 "${LAUNCHER_PATH}.tmp"
+    mv -f "${LAUNCHER_PATH}.tmp" "$LAUNCHER_PATH"
+
+    if [ "$CREATE_DESKTOP_ENTRY" -eq 1 ]; then
+      mkdir -p "$(dirname "$DESKTOP_ENTRY_FILE")"
+      cat > "${DESKTOP_ENTRY_FILE}.tmp" <<EOF
+[Desktop Entry]
+Name=RayuCode
+Comment=RayuCode Desktop — cross-platform AI coding workspace
+Exec=${LAUNCHER_PATH} %U
+Terminal=false
+Type=Application
+Categories=Development;IDE;
+StartupWMClass=RayuCode
+EOF
+      mv -f "${DESKTOP_ENTRY_FILE}.tmp" "$DESKTOP_ENTRY_FILE"
+    fi
+
+    echo ""
+    ok "Installed RayuCode ${VERSION} (${TAR_ARCH} tar.gz) -> ${TARGET_APP_DIR}"
     echo "Launcher: ${LAUNCHER_PATH}"
     case ":${PATH}:" in
       *":${BIN_DIR}:"*)

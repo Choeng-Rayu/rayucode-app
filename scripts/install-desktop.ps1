@@ -12,13 +12,18 @@
     Run with options:
       & ([scriptblock]::Create((irm https://rayucode.com/install-desktop.ps1))) -Preview
 .PARAMETER Version
-    Install a specific release tag (for example v0.1.0 or v0.1.0-preview.4).
+    Install a specific release tag (for example v0.1.0 or v0.1.0-preview.5).
 .PARAMETER Preview
     Prefer the newest prerelease / preview build.
+.PARAMETER Portable
+    Download the compiled portable .zip archive instead of the setup .exe,
+    extract it to -InstallDir (default: %LOCALAPPDATA%\RayuCode), and add a Start Menu shortcut.
+.PARAMETER InstallDir
+    Target extraction directory when using -Portable (default: %LOCALAPPDATA%\RayuCode).
 .PARAMETER Silent
     Run the NSIS installer unattended (/S).
 .PARAMETER DownloadOnly
-    Download and verify the installer without running it.
+    Download and verify the installer (.exe or -Portable .zip) without running/extracting it.
 .PARAMETER DownloadDir
     Target directory used with -DownloadOnly (default: Downloads folder).
 .PARAMETER Help
@@ -27,6 +32,8 @@
 param(
     [string]$Version,
     [switch]$Preview,
+    [switch]$Portable,
+    [string]$InstallDir,
     [switch]$Silent,
     [switch]$DownloadOnly,
     [string]$DownloadDir,
@@ -44,10 +51,12 @@ RayuCode Desktop installer (Windows)
   irm https://rayucode.com/install-desktop.ps1 | iex
 
 Options (when run via scriptblock/file):
-  -Version <tag>     Install a specific release tag (e.g. v0.1.0 or v0.1.0-preview.4)
+  -Version <tag>     Install a specific release tag (e.g. v0.1.0 or v0.1.0-preview.5)
   -Preview           Prefer the newest prerelease / preview build
+  -Portable          Install compiled portable .zip to %LOCALAPPDATA%\RayuCode
+  -InstallDir <dir>  Target folder for -Portable (default: %LOCALAPPDATA%\RayuCode)
   -Silent            Pass /S to the NSIS setup installer
-  -DownloadOnly      Verify and keep the setup .exe without executing it
+  -DownloadOnly      Verify and keep the setup .exe (or -Portable .zip) without running
   -DownloadDir <dir> Target directory for -DownloadOnly
 "@
     }
@@ -159,7 +168,11 @@ if (-not $Version) {
 }
 
 $Release = Invoke-GitHubJson -Uri "$ApiBase/tags/$Version"
-$AssetPattern = "^RayuCode-.*-win-$TargetArch-setup\.exe$"
+$AssetPattern = if ($Portable) {
+    "^RayuCode-.*-win-$TargetArch\.zip$"
+} else {
+    "^RayuCode-.*-win-$TargetArch-setup\.exe$"
+}
 $InstallerAsset = $Release.assets | Where-Object { $_.name -match $AssetPattern } | Select-Object -First 1
 $SumsAsset = $Release.assets | Where-Object { $_.name -eq 'SHA256SUMS' } | Select-Object -First 1
 
@@ -218,7 +231,57 @@ try {
     Unblock-File -Path $InstallerPath -ErrorAction SilentlyContinue
 
     if ($DownloadOnly) {
-        Write-Host "Saved verified installer to $InstallerPath" -ForegroundColor Green
+        Write-Host "Saved verified package to $InstallerPath" -ForegroundColor Green
+        return
+    }
+
+    if ($Portable) {
+        if (-not $InstallDir) {
+            $localAppData = if ($env:LOCALAPPDATA) {
+                $env:LOCALAPPDATA
+            } else {
+                [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)
+            }
+            if (-not $localAppData -and $env:USERPROFILE) {
+                $localAppData = Join-Path $env:USERPROFILE 'AppData\Local'
+            }
+            $InstallDir = Join-Path $localAppData 'RayuCode'
+        }
+
+        $ExtractDir = Join-Path $TempDir 'extract'
+        New-Item -ItemType Directory -Path $ExtractDir -Force | Out-Null
+        Write-Host "Extracting portable binary archive to $InstallDir..." -ForegroundColor Cyan
+        Expand-Archive -Path $InstallerPath -DestinationPath $ExtractDir -Force
+
+        $FoundExe = Get-ChildItem -Path $ExtractDir -Filter 'RayuCode.exe' -File -Recurse | Select-Object -First 1
+        if (-not $FoundExe) {
+            throw "Extracted archive $InstallerName did not contain RayuCode.exe."
+        }
+        $SourceDir = $FoundExe.Directory.FullName
+
+        if (Test-Path $InstallDir) {
+            Remove-Item -Path $InstallDir -Recurse -Force
+        }
+        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
+        Copy-Item -Path (Join-Path $SourceDir '*') -Destination $InstallDir -Recurse -Force
+        Get-ChildItem -Path $InstallDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+
+        $InstalledExe = Join-Path $InstallDir 'RayuCode.exe'
+        try {
+            $ProgramsDir = [Environment]::GetFolderPath('Programs')
+            if ($ProgramsDir) {
+                $ShortcutPath = Join-Path $ProgramsDir 'RayuCode.lnk'
+                $Wsh = New-Object -ComObject WScript.Shell
+                $Shortcut = $Wsh.CreateShortcut($ShortcutPath)
+                $Shortcut.TargetPath = $InstalledExe
+                $Shortcut.WorkingDirectory = $InstallDir
+                $Shortcut.Description = 'RayuCode Desktop'
+                $Shortcut.Save()
+            }
+        } catch {
+        }
+
+        Write-Host "Installed RayuCode Desktop portable ($Version, $TargetArch) -> $InstalledExe" -ForegroundColor Green
         return
     }
 

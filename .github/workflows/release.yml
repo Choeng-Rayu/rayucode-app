@@ -337,7 +337,7 @@ jobs:
           pnpm exec electron-builder --config electron-builder.config.mjs \
             --mac dmg zip "--${{ matrix.arch }}" --publish=never
 
-      - name: Package Windows installers (NSIS .exe & Microsoft Store .appx)
+      - name: Package Windows installers (NSIS .exe, Portable .zip & Microsoft Store .appx)
         if: matrix.target_os == 'win'
         shell: bash
         env:
@@ -349,15 +349,15 @@ jobs:
         run: |
           set -euo pipefail
           pnpm exec electron-builder --config electron-builder.config.mjs \
-            --win nsis appx "--${{ matrix.arch }}" --publish=never
+            --win nsis appx zip "--${{ matrix.arch }}" --publish=never
 
-      - name: Package Linux installers (.AppImage, .deb, .rpm for Fedora)
+      - name: Package Linux installers (.AppImage, .tar.gz, .deb, .rpm for Fedora)
         if: matrix.target_os == 'linux'
         shell: bash
         run: |
           set -euo pipefail
           pnpm exec electron-builder --config electron-builder.config.mjs \
-            --linux AppImage deb rpm "--${{ matrix.arch }}" --publish=never
+            --linux AppImage deb rpm tar.gz "--${{ matrix.arch }}" --publish=never
 
       - name: List generated release outputs
         shell: bash
@@ -375,6 +375,7 @@ jobs:
             release/*.AppImage
             release/*.deb
             release/*.rpm
+            release/*.tar.gz
             release/signing-status-*.json
           if-no-files-found: error
 
@@ -408,6 +409,7 @@ jobs:
             -name '*.AppImage' -o \
             -name '*.deb' -o \
             -name '*.rpm' -o \
+            -name '*.tar.gz' -o \
             -name 'signing-status-*.json' \
           \) -exec cp {} staging/ \;
 
@@ -423,14 +425,18 @@ jobs:
             'RayuCode-*-mac-x64.zip' \
             'RayuCode-*-win-x64-setup.exe' \
             'RayuCode-*-win-x64.appx' \
+            'RayuCode-*-win-x64.zip' \
             'RayuCode-*-win-arm64-setup.exe' \
             'RayuCode-*-win-arm64.appx' \
+            'RayuCode-*-win-arm64.zip' \
             'RayuCode-*-linux-x86_64.AppImage' \
             'RayuCode-*-linux-amd64.deb' \
             'RayuCode-*-linux-x86_64.rpm' \
+            'RayuCode-*-linux-x64.tar.gz' \
             'RayuCode-*-linux-arm64.AppImage' \
             'RayuCode-*-linux-arm64.deb' \
             'RayuCode-*-linux-aarch64.rpm' \
+            'RayuCode-*-linux-arm64.tar.gz' \
             'install-desktop.sh' \
             'install-desktop.ps1'
           do

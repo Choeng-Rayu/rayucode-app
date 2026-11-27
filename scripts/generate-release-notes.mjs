@@ -91,9 +91,9 @@ function main() {
     "| Platform | Formats Included | Architectures | Signature / OS Trust Status |",
     "|---|---|---|---|",
     `| **macOS** | \`.dmg\`, \`.zip\` | Apple Silicon (\`arm64\`), Intel (\`x64\`) | ${macStatusBadge} |`,
-    `| **Windows (Installer)** | NSIS \`.exe\` | \`x64\`, \`arm64\` | ${winExeStatusBadge} |`,
+    `| **Windows (Installer & Portable)** | NSIS \`.exe\`, Portable \`.zip\` | \`x64\`, \`arm64\` | ${winExeStatusBadge} |`,
     `| **Windows (Store Package)** | Store \`.appx\` (MSIX-compatible) | \`x64\`, \`arm64\` | Unsigned in GitHub Release; **officially signed by Microsoft ($0)** when distributed through Microsoft Store Partner Center (no SmartScreen warning from the Store) |`,
-    `| **Linux** | \`.AppImage\`, \`.deb\` (Debian/Ubuntu), \`.rpm\` (Fedora/RHEL) | \`x64\`, \`arm64\` | Standard Linux packages (no Gatekeeper/SmartScreen prompt); verify via \`SHA256SUMS\` |`,
+    `| **Linux** | \`.AppImage\`, \`.tar.gz\`, \`.deb\` (Debian/Ubuntu), \`.rpm\` (Fedora/RHEL) | \`x64\`, \`arm64\` | Standard Linux packages (no Gatekeeper/SmartScreen prompt); verify via \`SHA256SUMS\` |`,
     "",
     "## Installation Notes",
     "",
@@ -123,14 +123,15 @@ function main() {
     "",
     "### Windows",
     winSigned
-      ? "- Run `RayuCode-...-setup.exe` for your architecture (`x64` or `arm64`), or install via `irm https://rayucode.com/install-desktop.ps1 | iex`."
+      ? "- Run `RayuCode-...-setup.exe` or extract the portable `RayuCode-...-win-<arch>.zip` (`RayuCode.exe`), or install via `irm https://rayucode.com/install-desktop.ps1 | iex` (pass `-Portable` for `.zip`)."
       : [
           "- **Microsoft Store (`.appx`):** When installed via the Microsoft Store, Microsoft signs the package for free so Windows trusts it with **no SmartScreen popup** and automatic updates. *(Direct `.appx` downloads from GitHub are unsigned and meant for Store ingestion or local developer self-signed testing, not general end-user sideloading.)*",
-          "- **GitHub `.exe` Installer (Unsigned Preview/Release):** Downloading and running `RayuCode-...-win-<arch>-setup.exe` directly from GitHub (or via `irm https://rayucode.com/install-desktop.ps1 | iex`) will trigger **Windows SmartScreen** (*\"Windows protected your PC\"*) until an Authenticode certificate is configured in CI Secrets. Click **More info → Run anyway** only after verifying the SHA-256 checksum below (automatically verified by `install-desktop.ps1`).",
+          "- **GitHub `.exe` Installer / Portable `.zip` (Unsigned Preview/Release):** Downloading and running `RayuCode-...-win-<arch>-setup.exe` or extracting `RayuCode-...-win-<arch>.zip` (`RayuCode.exe`) directly from GitHub — or via `irm https://rayucode.com/install-desktop.ps1 | iex` (`-Portable` for `.zip`) — will trigger **Windows SmartScreen** (*\"Windows protected your PC\"*) until an Authenticode certificate is configured in CI Secrets. Click **More info → Run anyway** only after verifying the SHA-256 checksum below (automatically verified by `install-desktop.ps1`).",
         ].join("\n"),
     "",
-    "### Linux (Ubuntu / Debian / Fedora / AppImage)",
+    "### Linux (Ubuntu / Debian / Fedora / AppImage / Portable Tarball)",
     "- **One-line AppImage install (no `sudo` required):** `curl -fsSL https://rayucode.com/desktop | bash`",
+    "- **Portable `.tar.gz` binary archive:** `curl -fsSL https://rayucode.com/desktop | bash -s -- --format tar.gz` (or extract manually with `tar -xzf RayuCode-*.tar.gz`)",
     "- **Fedora / RHEL:** `curl -fsSL https://rayucode.com/desktop | bash -s -- --format rpm` (or `sudo dnf install ./RayuCode-*.rpm`)",
     "- **Debian / Ubuntu:** `curl -fsSL https://rayucode.com/desktop | bash -s -- --format deb` (or `sudo apt install ./RayuCode-*.deb`)",
     "- **Manual AppImage:** `chmod +x RayuCode-*.AppImage && ./RayuCode-*.AppImage`",
