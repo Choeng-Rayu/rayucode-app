@@ -67,6 +67,51 @@ export interface FeatureFlagDescriptor {
   requires_restart?: boolean
 }
 
+export type DesktopUpdateChannel = "stable" | "preview"
+
+export type DesktopInstallMode =
+  | "mac-app"
+  | "linux-appimage"
+  | "linux-targz"
+  | "linux-deb"
+  | "linux-rpm"
+  | "win-nsis"
+  | "win-portable"
+  | "win-store"
+  | "dev"
+
+export type DesktopUpdateStatus =
+  | "idle"
+  | "checking"
+  | "up-to-date"
+  | "available"
+  | "downloading"
+  | "verifying"
+  | "ready"
+  | "installing"
+  | "error"
+
+export interface DesktopUpdateState {
+  status: DesktopUpdateStatus
+  currentVersion: string
+  latestVersion?: string
+  releaseUrl?: string
+  releaseNotesSummary?: string
+  assetName?: string
+  downloadedPath?: string
+  downloadedBytes?: number
+  totalBytes?: number
+  progressPct?: number
+  channel: DesktopUpdateChannel
+  autoUpdateEnabled: boolean
+  installMode: DesktopInstallMode
+  canSelfInstall: boolean
+  manualCommand?: string
+  lastCheckedAt?: number
+  dismissedVersion?: string
+  error?: string
+}
+
 export interface CapabilitiesPayload {
   commands: CommandDescriptor[]
   permission_modes: PermissionModeDescriptor[]
@@ -3560,6 +3605,21 @@ export interface RayuBridgeApi {
   }
   desktop?: {
     onArtifact?: (cb: (artifact: DesktopArtifactEvent) => void) => () => void
+  }
+  updater?: {
+    getState?: () => Promise<DesktopUpdateState>
+    checkNow?: (opts?: {
+      channel?: DesktopUpdateChannel
+      force?: boolean
+    }) => Promise<DesktopUpdateState>
+    downloadUpdate?: () => Promise<DesktopUpdateState>
+    installUpdate?: (opts?: { relaunch?: boolean }) => Promise<DesktopUpdateState>
+    dismissUpdate?: (version?: string) => Promise<DesktopUpdateState>
+    setPreferences?: (patch: {
+      autoUpdateEnabled?: boolean
+      updateChannel?: DesktopUpdateChannel
+    }) => Promise<DesktopUpdateState>
+    onStateChange?: (cb: (state: DesktopUpdateState) => void) => () => void
   }
   browser?: {
     navigate?: (url: string) => Promise<{ ok: boolean; url: string; title: string; error?: string }>
@@ -7075,6 +7135,110 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.desktop?.onArtifact) {
         return bridge.desktop.onArtifact(listener)
+      }
+      return () => {}
+    },
+  },
+
+  updater: {
+    async getState(): Promise<DesktopUpdateState> {
+      const bridge = getBridge()
+      if (bridge?.updater?.getState && !IS_TEST_ENV) {
+        return bridge.updater.getState()
+      }
+      return {
+        status: "idle",
+        currentVersion: "0.1.0",
+        channel: "preview",
+        autoUpdateEnabled: true,
+        installMode: "dev",
+        canSelfInstall: false,
+      }
+    },
+    async checkNow(opts?: {
+      channel?: DesktopUpdateChannel
+      force?: boolean
+    }): Promise<DesktopUpdateState> {
+      const bridge = getBridge()
+      if (bridge?.updater?.checkNow && !IS_TEST_ENV) {
+        return bridge.updater.checkNow(opts)
+      }
+      return {
+        status: "up-to-date",
+        currentVersion: "0.1.0",
+        channel: opts?.channel ?? "preview",
+        autoUpdateEnabled: true,
+        installMode: "dev",
+        canSelfInstall: false,
+        lastCheckedAt: Date.now(),
+      }
+    },
+    async downloadUpdate(): Promise<DesktopUpdateState> {
+      const bridge = getBridge()
+      if (bridge?.updater?.downloadUpdate && !IS_TEST_ENV) {
+        return bridge.updater.downloadUpdate()
+      }
+      return {
+        status: "idle",
+        currentVersion: "0.1.0",
+        channel: "preview",
+        autoUpdateEnabled: true,
+        installMode: "dev",
+        canSelfInstall: false,
+      }
+    },
+    async installUpdate(opts?: {
+      relaunch?: boolean
+    }): Promise<DesktopUpdateState> {
+      const bridge = getBridge()
+      if (bridge?.updater?.installUpdate && !IS_TEST_ENV) {
+        return bridge.updater.installUpdate(opts)
+      }
+      return {
+        status: "idle",
+        currentVersion: "0.1.0",
+        channel: "preview",
+        autoUpdateEnabled: true,
+        installMode: "dev",
+        canSelfInstall: false,
+      }
+    },
+    async dismissUpdate(version?: string): Promise<DesktopUpdateState> {
+      const bridge = getBridge()
+      if (bridge?.updater?.dismissUpdate && !IS_TEST_ENV) {
+        return bridge.updater.dismissUpdate(version)
+      }
+      return {
+        status: "idle",
+        currentVersion: "0.1.0",
+        channel: "preview",
+        autoUpdateEnabled: true,
+        installMode: "dev",
+        canSelfInstall: false,
+        dismissedVersion: version,
+      }
+    },
+    async setPreferences(patch: {
+      autoUpdateEnabled?: boolean
+      updateChannel?: DesktopUpdateChannel
+    }): Promise<DesktopUpdateState> {
+      const bridge = getBridge()
+      if (bridge?.updater?.setPreferences && !IS_TEST_ENV) {
+        return bridge.updater.setPreferences(patch)
+      }
+      return {
+        status: "idle",
+        currentVersion: "0.1.0",
+        channel: patch.updateChannel ?? "preview",
+        autoUpdateEnabled: patch.autoUpdateEnabled ?? true,
+        installMode: "dev",
+        canSelfInstall: false,
+      }
+    },
+    onStateChange(listener: (state: DesktopUpdateState) => void): () => void {
+      const bridge = getBridge()
+      if (bridge?.updater?.onStateChange && !IS_TEST_ENV) {
+        return bridge.updater.onStateChange(listener)
       }
       return () => {}
     },

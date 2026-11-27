@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query"
 
 import { DaemonBanner } from "@/components/shell/DaemonBanner"
 import { LeftSidebar } from "@/components/shell/LeftSidebar"
+import { UpdateBanner } from "@/components/shell/UpdateBanner"
 import {
   RightInspectorHost,
   type RightInspectorHostProps,
@@ -177,6 +178,7 @@ export function AppShell({
       {isFullPageSettings ? (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <DaemonBanner />
+          <UpdateBanner />
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {children}
           </div>
@@ -199,6 +201,7 @@ export function AppShell({
                   )}
                 >
                   <DaemonBanner />
+                  <UpdateBanner />
                   <TopBar />
                   <div
                     className={cn(

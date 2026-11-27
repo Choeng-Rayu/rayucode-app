@@ -349,6 +349,28 @@ const rayuApi = {
     deleteProfile: (input) =>
       ipcRenderer.invoke("rayu:agents:delete-profile", input),
   },
+  updater: {
+    getState: () => ipcRenderer.invoke("rayu:updater:state"),
+    checkNow: (opts) => ipcRenderer.invoke("rayu:updater:check", opts),
+    downloadUpdate: () => ipcRenderer.invoke("rayu:updater:download"),
+    installUpdate: (opts) => ipcRenderer.invoke("rayu:updater:install", opts),
+    dismissUpdate: (version) =>
+      ipcRenderer.invoke(
+        "rayu:updater:dismiss",
+        version ? { version } : undefined
+      ),
+    setPreferences: (patch) =>
+      ipcRenderer.invoke("rayu:updater:set-preferences", patch),
+    onStateChange: (callback) => {
+      const listener = (_event, state) => {
+        callback(state)
+      }
+      ipcRenderer.on("rayu:updater:state-changed", listener)
+      return () => {
+        ipcRenderer.removeListener("rayu:updater:state-changed", listener)
+      }
+    },
+  },
 }
 
 contextBridge.exposeInMainWorld("rayu", rayuApi)

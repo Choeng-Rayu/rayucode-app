@@ -316,6 +316,8 @@ export const StoragePreferencesPatchSchema = z.object({
   useAllCredits: z.boolean().optional(),
   defaultModel: z.string().min(1).max(128).optional(),
   kvCacheTtl: z.string().min(1).max(64).optional(),
+  autoUpdateEnabled: z.boolean().optional(),
+  updateChannel: z.enum(["stable", "preview"]).optional(),
 })
 
 export const StorageSessionStoreSchema = z.object({
@@ -548,6 +550,30 @@ export const AgentsDeleteProfileSchema = z.object({
   name: z.string().trim().min(1).max(32),
   scope: z.enum(["global", "session"]),
   sessionId: z.string().trim().max(128).optional(),
+})
+
+export const UpdaterCheckPayloadSchema = z
+  .object({
+    channel: z.enum(["stable", "preview"]).optional(),
+    force: z.boolean().optional(),
+  })
+  .optional()
+
+export const UpdaterInstallPayloadSchema = z
+  .object({
+    relaunch: z.boolean().optional(),
+  })
+  .optional()
+
+export const UpdaterDismissPayloadSchema = z
+  .object({
+    version: z.string().trim().min(1).max(128).optional(),
+  })
+  .optional()
+
+export const UpdaterPreferencesPayloadSchema = z.object({
+  autoUpdateEnabled: z.boolean().optional(),
+  updateChannel: z.enum(["stable", "preview"]).optional(),
 })
 
 export type DaemonInvokePayload = z.infer<typeof DaemonInvokePayloadSchema>

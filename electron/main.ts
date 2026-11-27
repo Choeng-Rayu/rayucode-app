@@ -84,6 +84,10 @@ import {
   StorageSaveTemplateSchema,
   StorageSessionStoreSchema,
   StorageSidebarStateSchema,
+  UpdaterCheckPayloadSchema,
+  UpdaterDismissPayloadSchema,
+  UpdaterInstallPayloadSchema,
+  UpdaterPreferencesPayloadSchema,
   TelegramConnectBotTokenSchema,
   TelegramDisconnectSchema,
   TelegramResolveApprovalSchema,
@@ -147,6 +151,7 @@ import {
 import { RayuAgentsManager } from "./agents-bridge.js"
 import { runTerminalCommand, TerminalPtyManager } from "./terminal-bridge.js"
 import { RayuTelegramManager } from "./telegram-bridge.js"
+import { RayuDesktopUpdater, type DesktopUpdateState } from "./update-bridge.js"
 import {
   getWorkspaceInfo,
   pickWorkspaceFiles,
@@ -159,6 +164,14 @@ const daemonClient = new RayuDaemonClient()
 const authManager = new RayuAuthManager()
 const terminalPty = new TerminalPtyManager()
 const browserCdp = new BrowserCdpController()
+const desktopUpdater = new RayuDesktopUpdater({
+  appVersion: app.getVersion(),
+  isPackaged: app.isPackaged,
+  windowsStore: Boolean((process as NodeJS.Process & { windowsStore?: boolean }).windowsStore),
+  onQuitForUpdate: () => {
+    app.quit()
+  },
+})
 
 function resolveAppIconPath(): string {
   const candidates = [
@@ -1158,6 +1171,58 @@ function registerIpcHandlers(): void {
     }
   )
 
+  // Desktop Auto-Updater (CLI-style SHA-256 verified GitHub Releases)
+  ipcMain.handle("rayu:updater:state", async () => {
+    return desktopUpdater.getState()
+  })
+
+  ipcMain.handle(
+    "rayu:updater:check",
+    async (_event, rawPayload: unknown) => {
+      const parsed = UpdaterCheckPayloadSchema.parse(rawPayload ?? undefined)
+      return desktopUpdater.checkForUpdates({
+        force: parsed?.force ?? true,
+        channel: parsed?.channel,
+      })
+    }
+  )
+
+  ipcMain.handle("rayu:updater:download", async () => {
+    return desktopUpdater.downloadUpdate()
+  })
+
+  ipcMain.handle(
+    "rayu:updater:install",
+    async (_event, rawPayload: unknown) => {
+      const parsed = UpdaterInstallPayloadSchema.parse(rawPayload ?? undefined)
+      return desktopUpdater.installUpdate({
+        relaunch: parsed?.relaunch ?? true,
+      })
+    }
+  )
+
+  ipcMain.handle(
+    "rayu:updater:dismiss",
+    async (_event, rawPayload: unknown) => {
+      const parsed = UpdaterDismissPayloadSchema.parse(rawPayload ?? undefined)
+      return desktopUpdater.dismissUpdate(parsed?.version)
+    }
+  )
+
+  ipcMain.handle(
+    "rayu:updater:set-preferences",
+    async (_event, rawPayload: unknown) => {
+      const parsed = UpdaterPreferencesPayloadSchema.parse(rawPayload)
+      return desktopUpdater.setPreferences(parsed)
+    }
+  )
+
+  desktopUpdater.on("state-changed", (updateState: DesktopUpdateState) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("rayu:updater:state-changed", updateState)
+    }
+  })
+
   // Push events -> Renderer
   daemonClient.on("status", (status) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1336,6 +1401,16 @@ app.whenReady().then(async () => {
         label: "RayuCode",
         submenu: [
           { role: "about", label: "About RayuCode" },
+          {
+            label: "Check for Updates...",
+            click: () => {
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.show()
+                mainWindow.focus()
+              }
+              void desktopUpdater.checkForUpdates({ force: true })
+            },
+          },
           { type: "separator" },
           { role: "services" },
           { type: "separator" },
@@ -1355,9 +1430,10 @@ app.whenReady().then(async () => {
 
   registerIpcHandlers()
   await createMainWindow()
-  // Probe local rayu api-bridge and refresh existing Rayu Cloud session in background
+  // Probe local rayu api-bridge, refresh Rayu Cloud session, and check desktop updates in background
   void daemonClient.checkConnection(activeWorkspaceDir)
   void authManager.refreshAccountDetails()
+  desktopUpdater.start()
 
   app.on("activate", async () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -1367,6 +1443,8 @@ app.whenReady().then(async () => {
 })
 
 app.on("before-quit", () => {
+  desktopUpdater.applyReadyUpdateOnQuitIfEligible()
+  desktopUpdater.dispose()
   terminalPty.killAll()
   authManager.dispose()
   daemonClient.dispose()

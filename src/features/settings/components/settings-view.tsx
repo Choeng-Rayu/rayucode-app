@@ -3,6 +3,7 @@ import {
   Activity,
   AlertCircle,
   AlertTriangle,
+  ArrowDownToLine,
   ArrowLeft,
   ArrowUpRight,
   ChevronDown,
@@ -46,7 +47,12 @@ import {
 import { useModelCatalog } from "@/features/sessions"
 import { formatDaemonVersionLabel } from "@rayu-dev/rayucode-session-core/client"
 import { useAppStore } from "@/lib/app-store"
-import { ipcClient, type ConfigFieldSchema } from "@/lib/ipc-client"
+import {
+  ipcClient,
+  type ConfigFieldSchema,
+  type DesktopUpdateChannel,
+  type DesktopUpdateState,
+} from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
 import {
@@ -206,6 +212,23 @@ export function SettingsView({
   const [draftConfigValues, setDraftConfigValues] = React.useState<
     Record<string, string>
   >({})
+  const [updaterState, setUpdaterState] =
+    React.useState<DesktopUpdateState | null>(null)
+  const [isCheckingUpdate, setIsCheckingUpdate] = React.useState(false)
+
+  React.useEffect(() => {
+    let active = true
+    void ipcClient.updater.getState().then((next) => {
+      if (active) setUpdaterState(next)
+    })
+    const unsubscribe = ipcClient.updater.onStateChange((next) => {
+      if (active) setUpdaterState(next)
+    })
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [])
 
   const normalizedQuery = searchQuery.trim().toLowerCase()
   const filteredSections = React.useMemo(() => {
@@ -299,6 +322,29 @@ export function SettingsView({
         )
       },
     })
+  }
+
+  const handleCheckDesktopUpdates = async () => {
+    setIsCheckingUpdate(true)
+    try {
+      const next = await ipcClient.updater.checkNow({ force: true })
+      setUpdaterState(next)
+      if (next.status === "error") {
+        toast.error(next.error ?? "Failed to check for updates")
+      } else if (next.status === "up-to-date") {
+        toast.success(`RayuCode ${next.currentVersion} is up to date`)
+      } else if (
+        next.status === "available" ||
+        next.status === "downloading" ||
+        next.status === "ready"
+      ) {
+        toast.success(
+          `Update ${next.latestVersion ?? ""} ${next.status === "ready" ? "ready to install" : "found"}`
+        )
+      }
+    } finally {
+      setIsCheckingUpdate(false)
+    }
   }
 
   return (
@@ -1981,6 +2027,228 @@ export function SettingsView({
                       {daemonStatus.lastError}
                     </div>
                   ) : null}
+                </div>
+
+                {/* RayuCode Desktop Auto-Updates */}
+                <h2 className="mb-3 text-[13px] font-medium text-ink">
+                  RayuCode Desktop updates
+                </h2>
+                <div
+                  data-testid="desktop-updates-card"
+                  className="mb-7 rounded-xl border border-hairline bg-pane p-4"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5">
+                      <ArrowDownToLine className="size-4 text-brand-text" />
+                      <span className="text-[13px] font-medium text-ink">
+                        Version {updaterState?.currentVersion ?? "—"}
+                      </span>
+                      <span className="rounded-full border border-hairline bg-raised px-2 py-0.5 font-mono text-[11px] text-muted-ink">
+                        {updaterState?.installMode ?? "dev"}
+                      </span>
+                      {updaterState ? (
+                        <span
+                          className={cn(
+                            "rounded-full border px-2 py-0.5 text-[11px] font-medium",
+                            updaterState.status === "error"
+                              ? "border-danger/30 bg-danger-soft text-danger"
+                              : updaterState.status === "ready" ||
+                                  updaterState.status === "up-to-date"
+                                ? "border-brand/30 bg-brand-soft text-brand-text"
+                                : "border-hairline bg-raised text-muted-ink"
+                          )}
+                        >
+                          {updaterState.status === "downloading"
+                            ? `Downloading ${updaterState.progressPct ?? 0}%`
+                            : updaterState.status === "verifying"
+                              ? "Verifying SHA-256"
+                              : updaterState.status === "ready"
+                                ? `Ready (${updaterState.latestVersion ?? "update"})`
+                                : updaterState.status === "available"
+                                  ? `Available (${updaterState.latestVersion ?? ""})`
+                                  : updaterState.status === "checking"
+                                    ? "Checking..."
+                                    : updaterState.status === "up-to-date"
+                                      ? "Up to date"
+                                      : updaterState.status === "installing"
+                                        ? "Installing..."
+                                        : updaterState.status === "error"
+                                          ? "Error"
+                                          : "Automatic"}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {updaterState?.status === "available" ? (
+                        <Button
+                          type="button"
+                          variant="default"
+                          size="sm"
+                          onClick={() => {
+                            void ipcClient.updater.downloadUpdate()
+                          }}
+                        >
+                          Download update
+                        </Button>
+                      ) : null}
+                      {updaterState?.status === "ready" &&
+                      updaterState.canSelfInstall ? (
+                        <Button
+                          type="button"
+                          variant="default"
+                          size="sm"
+                          data-testid="settings-install-update-btn"
+                          onClick={() => {
+                            void ipcClient.updater.installUpdate({
+                              relaunch: true,
+                            })
+                          }}
+                        >
+                          <RotateCw className="size-3.5" />
+                          Restart &amp; update
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="check-desktop-updates-btn"
+                        disabled={
+                          isCheckingUpdate ||
+                          updaterState?.status === "checking" ||
+                          updaterState?.status === "downloading"
+                        }
+                        onClick={() => {
+                          void handleCheckDesktopUpdates()
+                        }}
+                      >
+                        <RefreshCw
+                          className={cn(
+                            "size-3.5",
+                            (isCheckingUpdate ||
+                              updaterState?.status === "checking") &&
+                              "animate-spin"
+                          )}
+                        />
+                        {isCheckingUpdate || updaterState?.status === "checking"
+                          ? "Checking..."
+                          : "Check for updates"}
+                      </Button>
+                    </div>
+                  </div>
+
+                  {updaterState?.status === "downloading" ||
+                  updaterState?.status === "verifying" ? (
+                    <div className="mt-3.5 space-y-1.5">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-inset">
+                        <div
+                          className="h-full rounded-full bg-brand transition-[width]"
+                          style={{
+                            width: `${Math.max(0, Math.min(100, updaterState.progressPct ?? 0))}%`,
+                          }}
+                        />
+                      </div>
+                      <div className="flex justify-between font-mono text-[11px] text-muted-ink tabular-nums">
+                        <span>{updaterState.assetName ?? "Downloading archive"}</span>
+                        <span>{updaterState.progressPct ?? 0}%</span>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {updaterState?.status === "ready" &&
+                  !updaterState.canSelfInstall &&
+                  updaterState.manualCommand ? (
+                    <div className="mt-3 flex items-center justify-between gap-2 rounded-lg border border-hairline-soft bg-inset px-3 py-2 text-xs">
+                      <code className="truncate font-mono text-[11px] text-ink">
+                        {updaterState.manualCommand}
+                      </code>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => {
+                          if (updaterState.downloadedPath) {
+                            void ipcClient.native.revealInFinder(
+                              updaterState.downloadedPath
+                            )
+                          }
+                        }}
+                      >
+                        Reveal
+                      </Button>
+                    </div>
+                  ) : null}
+
+                  {updaterState?.status === "error" && updaterState.error ? (
+                    <div className="mt-3 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 font-mono text-[11px] text-danger">
+                      {updaterState.error}
+                    </div>
+                  ) : null}
+
+                  <div className="mt-4 divide-y divide-hairline-soft border-t border-hairline-soft pt-2">
+                    <div className="flex items-center justify-between gap-6 py-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-medium text-ink">
+                          Auto-update on launch
+                        </div>
+                        <div className="mt-0.5 text-xs text-muted-ink">
+                          Check GitHub Releases, verify SHA-256, and stage updates in the background
+                        </div>
+                      </div>
+                      <Switch
+                        aria-label="Auto-update on launch"
+                        checked={updaterState?.autoUpdateEnabled ?? true}
+                        onCheckedChange={(checked) => {
+                          void ipcClient.updater
+                            .setPreferences({ autoUpdateEnabled: checked })
+                            .then((next) => {
+                              setUpdaterState(next)
+                              toast(
+                                checked
+                                  ? "Desktop auto-update enabled"
+                                  : "Desktop auto-update disabled"
+                              )
+                            })
+                        }}
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-6 pt-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-medium text-ink">
+                          Update channel
+                        </div>
+                        <div className="mt-0.5 text-xs text-muted-ink">
+                          Stable releases or latest preview builds
+                        </div>
+                      </div>
+                      <Select
+                        value={updaterState?.channel ?? "preview"}
+                        onValueChange={(value) => {
+                          const channel = value as DesktopUpdateChannel
+                          void ipcClient.updater
+                            .setPreferences({ updateChannel: channel })
+                            .then((next) => {
+                              setUpdaterState(next)
+                              toast(`Update channel set to ${channel}`)
+                            })
+                        }}
+                      >
+                        <SelectTrigger
+                          data-testid="update-channel-select"
+                          aria-label="Update channel"
+                          className="w-[150px]"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent align="end">
+                          <SelectItem value="stable">Stable</SelectItem>
+                          <SelectItem value="preview">Preview</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
                 </div>
 
                 {/* Connected OAuth Services & MCP */}

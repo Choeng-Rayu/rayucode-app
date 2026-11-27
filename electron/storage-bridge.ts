@@ -26,6 +26,8 @@ export interface PersistedDesktopPreferences {
   kvCacheTtl?: string
   disabledSkills?: string[]
   engineConfigMigratedV1?: boolean
+  autoUpdateEnabled?: boolean
+  updateChannel?: "stable" | "preview"
 }
 
 export interface PersistedSessionStore {
@@ -151,6 +153,7 @@ const DEFAULT_PREFERENCES: PersistedDesktopPreferences = {
   showMiniPet: false,
   defaultPermissionMode: "default",
   useAllCredits: false,
+  autoUpdateEnabled: true,
 }
 
 const IGNORED_DIRS = new Set([
