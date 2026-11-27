@@ -37,7 +37,8 @@ function copyFilteredDir(src, dest) {
     if (
       entry.name === "node_modules" ||
       entry.name === ".git" ||
-      entry.name === ".turbo"
+      entry.name === ".turbo" ||
+      entry.name === "dist"
     ) {
       continue
     }

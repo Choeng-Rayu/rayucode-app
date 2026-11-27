@@ -13,10 +13,10 @@ importers:
         version: link:.engine/sdk/typescript
       '@rayu-dev/rayucode-session-core':
         specifier: workspace:*
-        version: file:.engine/packages/session-core
+        version: link:.engine/packages/session-core
       '@rayu-dev/rayucode-ui':
         specifier: workspace:*
-        version: file:.engine/packages/ui(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: link:.engine/packages/ui
       '@tanstack/react-query':
         specifier: ^5.108.2
         version: 5.108.4(@types/react@19.3.3)(react@19.3.1)
@@ -86,13 +86,6 @@ importers:
       zustand:
         specifier: ^5.1.0
         version: 5.1.0(@types/react@19.3.3)(react@19.3.1)
-    dependenciesMeta:
-      '@rayu-dev/rayucode-sdk':
-        injected: true
-      '@rayu-dev/rayucode-session-core':
-        injected: true
-      '@rayu-dev/rayucode-ui':
-        injected: true
     devDependencies:
       '@eslint/js':
         specifier: ^10.0.1
@@ -1352,15 +1345,6 @@ packages:
 
   '@radix-ui/rect@1.1.3':
     resolution: {integrity: sha512-JtyZR+mqgBibTo8xea3B6ZRmzZiM/YeVBtUkas6zMuXjAlfIFIW2FgqeM9eLyvEaYX66vr6DJMK+4U6LV0KhNw==}
-
-  '@rayu-dev/rayucode-session-core@file:.engine/packages/session-core':
-    resolution: {directory: .engine/packages/session-core, type: directory}
-
-  '@rayu-dev/rayucode-ui@file:.engine/packages/ui':
-    resolution: {directory: .engine/packages/ui, type: directory}
-    peerDependencies:
-      react: ^18.2.0 || ^19.0.0
-      react-dom: ^18.2.0 || ^19.0.0
 
   '@rolldown/binding-android-arm-eabi@1.3.4':
     resolution: {integrity: sha512-xCW8CkL/ualx/SbYqeG9iK87lJCZGDQ0soE+kaORJ0Bd+pHALyE4qK7BStmEAyYWLEzZ3/biSIpA6/7GDFvzIg==}
@@ -5830,22 +5814,6 @@ snapshots:
       '@types/react-dom': 19.3.0(@types/react@19.3.3)
 
   '@radix-ui/rect@1.1.3': {}
-
-  '@rayu-dev/rayucode-session-core@file:.engine/packages/session-core':
-    dependencies:
-      '@rayu-dev/rayucode-sdk': link:.engine/sdk/typescript
-      zod: 4.6.7
-
-  '@rayu-dev/rayucode-ui@file:.engine/packages/ui(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
-    dependencies:
-      '@rayu-dev/rayucode-sdk': link:.engine/sdk/typescript
-      '@rayu-dev/rayucode-session-core': link:.engine/packages/session-core
-      diff: 7.0.0
-      highlight.js: 11.12.0
-      marked: 15.0.12
-      react: 19.3.1
-      react-dom: 19.3.1(react@19.3.1)
-      xss: 1.0.17
 
   '@rolldown/binding-android-arm-eabi@1.3.4':
     optional: true

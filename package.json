@@ -82,16 +82,5 @@
     "typescript-eslint": "^8.73.0",
     "vite": "^8.3.8",
     "vitest": "^5.1.1"
-  },
-  "dependenciesMeta": {
-    "@rayu-dev/rayucode-sdk": {
-      "injected": true
-    },
-    "@rayu-dev/rayucode-session-core": {
-      "injected": true
-    },
-    "@rayu-dev/rayucode-ui": {
-      "injected": true
-    }
   }
 }
