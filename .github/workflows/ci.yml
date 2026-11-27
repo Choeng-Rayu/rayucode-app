@@ -54,3 +54,42 @@ jobs:
           set -euo pipefail
           bash -n scripts/install-desktop.sh
           node -e 'import("./electron-builder.config.mjs").then((m) => { if (!m.default?.appId) process.exit(1); console.log("electron-builder.config.mjs OK:", m.default.appId); })'
+
+  verify-win-installer:
+    name: Smoke Test Windows Installer (PS 5.1, PS 7 & CMD)
+    runs-on: windows-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout rayucode-app
+        uses: actions/checkout@v4
+
+      - name: Parse-check and -Help check in Windows PowerShell 5.1 and PowerShell 7
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $parseCmd = '$errs=$null; [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path ''scripts\install-desktop.ps1''), [ref]$null, [ref]$errs); if($errs -and $errs.Count -gt 0){ $errs | ForEach-Object { Write-Error $_.ToString() }; exit 1 }'
+          $scriptBlockHelpCmd = '& ([scriptblock]::Create((Get-Content -Raw ''scripts\install-desktop.ps1''))) -Help'
+          foreach ($exe in @('powershell.exe', 'pwsh')) {
+            Write-Host "Checking syntax and -Help with $exe..."
+            & $exe -NoProfile -ExecutionPolicy Bypass -Command $parseCmd
+            if ($LASTEXITCODE -ne 0) { throw "Syntax parse failed under $exe" }
+
+            & $exe -NoProfile -ExecutionPolicy Bypass -File 'scripts\install-desktop.ps1' -Help
+            if ($LASTEXITCODE -ne 0) { throw "-Help failed under $exe" }
+
+            & $exe -NoProfile -ExecutionPolicy Bypass -Command $scriptBlockHelpCmd
+            if ($LASTEXITCODE -ne 0) { throw "ScriptBlock -Help failed under $exe" }
+          }
+
+      - name: Live -DownloadOnly smoke test via CMD -> Windows PowerShell 5.1
+        shell: cmd
+        env:
+          SMOKE_DIR: ${{ runner.temp }}\rayu-win-smoke
+        run: |
+          if exist "%SMOKE_DIR%" rmdir /s /q "%SMOKE_DIR%"
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-desktop.ps1 -DownloadOnly -DownloadDir "%SMOKE_DIR%"
+          if errorlevel 1 exit /b %errorlevel%
+          powershell -NoProfile -Command "$f = Get-ChildItem -Path $env:SMOKE_DIR -Filter 'RayuCode-*-win-*.exe' | Select-Object -First 1; if (-not $f -or $f.Length -lt 10485760) { throw 'Expected verified setup .exe in smoke dir' }; Write-Host ('Verified downloaded asset: ' + $f.Name + ' (' + $f.Length + ' bytes)')"
+          if errorlevel 1 exit /b %errorlevel%
+          rmdir /s /q "%SMOKE_DIR%"

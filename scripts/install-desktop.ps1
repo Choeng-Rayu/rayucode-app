@@ -6,13 +6,16 @@
     Releases, verifies its SHA-256 checksum against SHA256SUMS, unblocks the
     downloaded executable, and launches the installer.
 
-    One-liner install:
+    PowerShell one-liner:
       irm https://rayucode.com/install-desktop.ps1 | iex
 
-    Run with options:
+    Command Prompt (cmd.exe) one-liner:
+      powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://rayucode.com/install-desktop.ps1 | iex"
+
+    Run with options in PowerShell:
       & ([scriptblock]::Create((irm https://rayucode.com/install-desktop.ps1))) -Preview
 .PARAMETER Version
-    Install a specific release tag (for example v0.1.0 or v0.1.0-preview.5).
+    Install a specific release tag (for example v0.1.0 or v0.1.0-preview.6).
 .PARAMETER Preview
     Prefer the newest prerelease / preview build.
 .PARAMETER Portable
@@ -43,15 +46,23 @@ param(
 $ErrorActionPreference = 'Stop'
 
 if ($Help) {
-    Get-Help $MyInvocation.MyCommand.Path -Full 2>$null
-    if (-not $?) {
+    $helpPrinted = $false
+    if ($MyInvocation.MyCommand.Path) {
+        Get-Help $MyInvocation.MyCommand.Path -Full 2>$null
+        $helpPrinted = $?
+    }
+    if (-not $helpPrinted) {
         Write-Host @"
 RayuCode Desktop installer (Windows)
 
-  irm https://rayucode.com/install-desktop.ps1 | iex
+  PowerShell:
+    irm https://rayucode.com/install-desktop.ps1 | iex
+
+  Command Prompt (cmd.exe):
+    powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://rayucode.com/install-desktop.ps1 | iex"
 
 Options (when run via scriptblock/file):
-  -Version <tag>     Install a specific release tag (e.g. v0.1.0 or v0.1.0-preview.5)
+  -Version <tag>     Install a specific release tag (e.g. v0.1.0 or v0.1.0-preview.6)
   -Preview           Prefer the newest prerelease / preview build
   -Portable          Install compiled portable .zip to %LOCALAPPDATA%\RayuCode
   -InstallDir <dir>  Target folder for -Portable (default: %LOCALAPPDATA%\RayuCode)
@@ -64,13 +75,50 @@ Options (when run via scriptblock/file):
 }
 
 if ($PSVersionTable.PSVersion.Major -lt 5) {
-    Write-Host "error: PowerShell 5.1 or later is required." -ForegroundColor Red
-    exit 1
+    throw "PowerShell 5.1 or later is required."
 }
 
 try {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $protocols = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    if ([Enum]::IsDefined([Net.SecurityProtocolType], 12288)) {
+        $protocols = $protocols -bor ([Net.SecurityProtocolType]12288)
+    }
+    [Net.ServicePointManager]::SecurityProtocol = $protocols
 } catch {
+}
+
+function ConvertFrom-WebContent {
+    param($Content)
+    if ($null -eq $Content) { return "" }
+    if ($Content -is [byte[]]) {
+        return [System.Text.Encoding]::UTF8.GetString($Content)
+    }
+    return [string]$Content
+}
+
+function ConvertTo-FlatArray {
+    param($Value)
+    $result = New-Object System.Collections.Generic.List[object]
+    $stack = New-Object System.Collections.Generic.Stack[object]
+    $stack.Push($Value)
+    while ($stack.Count -gt 0) {
+        $current = $stack.Pop()
+        if ($null -eq $current) {
+            continue
+        }
+        if (($current -is [string]) -or ($current -is [System.Collections.IDictionary]) -or -not ($current -is [System.Collections.IEnumerable])) {
+            $result.Add($current)
+            continue
+        }
+        $items = New-Object System.Collections.Generic.List[object]
+        foreach ($item in $current) {
+            $items.Add($item)
+        }
+        for ($i = $items.Count - 1; $i -ge 0; $i--) {
+            $stack.Push($items[$i])
+        }
+    }
+    return , $result.ToArray()
 }
 
 function Get-TargetArch {
@@ -93,18 +141,96 @@ function Get-TargetArch {
     }
 }
 
+function Invoke-TextGet {
+    param(
+        [string]$Uri,
+        [hashtable]$Headers = @{}
+    )
+    $mergedHeaders = @{ 'User-Agent' = 'rayucode-desktop-installer' }
+    foreach ($key in $Headers.Keys) {
+        $mergedHeaders[$key] = $Headers[$key]
+    }
+    $prevProgress = $ProgressPreference
+    try {
+        $ProgressPreference = 'SilentlyContinue'
+        $resp = Invoke-WebRequest -Uri $Uri -Headers $mergedHeaders -UseBasicParsing
+        return (ConvertFrom-WebContent -Content $resp.Content)
+    } finally {
+        $ProgressPreference = $prevProgress
+    }
+}
+
 function Invoke-GitHubJson {
     param([string]$Uri)
-    $headers = @{
-        'Accept'     = 'application/vnd.github+json'
-        'User-Agent' = 'rayucode-desktop-installer'
+    $jsonText = Invoke-TextGet -Uri $Uri -Headers @{ 'Accept' = 'application/vnd.github+json' }
+    return ($jsonText | ConvertFrom-Json)
+}
+
+function Resolve-LatestStableTag {
+    param(
+        [string]$RepoName,
+        [string]$ApiBaseUrl
+    )
+    # Zero GitHub API quota path: follow https://github.com/<repo>/releases/latest redirect.
+    $prevProgress = $ProgressPreference
+    try {
+        $ProgressPreference = 'SilentlyContinue'
+        $resp = Invoke-WebRequest -Uri "https://github.com/$RepoName/releases/latest" -Method Head -UseBasicParsing
+        $baseResponse = $resp.BaseResponse
+        $resolvedUri = $null
+        if ($baseResponse) {
+            if ($baseResponse.PSObject.Properties['ResponseUri'] -and $baseResponse.ResponseUri) {
+                $resolvedUri = [string]$baseResponse.ResponseUri
+            } elseif ($baseResponse.PSObject.Properties['RequestMessage'] -and $baseResponse.RequestMessage) {
+                $resolvedUri = [string]$baseResponse.RequestMessage.RequestUri
+            }
+        }
+        if ($resolvedUri -and ($resolvedUri -match '/releases/tag/([^/?#]+)')) {
+            return [Uri]::UnescapeDataString($Matches[1])
+        }
+    } catch {
+    } finally {
+        $ProgressPreference = $prevProgress
     }
-    $irmParams = @{
-        Uri             = $Uri
-        Headers         = $headers
-        UseBasicParsing = $true
+
+    try {
+        $latest = Invoke-GitHubJson -Uri "$ApiBaseUrl/latest"
+        if ($latest -and $latest.PSObject.Properties['tag_name'] -and $latest.tag_name) {
+            return [string]$latest.tag_name
+        }
+    } catch {
     }
-    return Invoke-RestMethod @irmParams
+    return $null
+}
+
+function Resolve-NewestReleaseTag {
+    param(
+        [string]$RepoName,
+        [string]$ApiBaseUrl
+    )
+    # Primary (zero API quota): Atom feed avoids api.github.com 60 req/hr limit and
+    # PowerShell 5.1 Invoke-RestMethod JSON array wrapping bugs.
+    try {
+        $atomText = Invoke-TextGet -Uri "https://github.com/$RepoName/releases.atom"
+        if ($atomText -match '<entry>[\s\S]*?href=["\x27][^"\x27]*/releases/tag/([^"\x27/?#]+)["\x27]') {
+            return [Uri]::UnescapeDataString($Matches[1])
+        }
+    } catch {
+    }
+
+    # Secondary fallback via api.github.com, explicitly flattened for PS 5.1 compatibility.
+    try {
+        $rawReleases = Invoke-GitHubJson -Uri "$ApiBaseUrl`?per_page=20"
+        foreach ($rel in (ConvertTo-FlatArray -Value $rawReleases)) {
+            if ($null -eq $rel) { continue }
+            $isDraft = ($rel.PSObject.Properties['draft'] -and $rel.draft -eq $true)
+            if (-not $isDraft -and $rel.PSObject.Properties['tag_name'] -and $rel.tag_name) {
+                return [string]$rel.tag_name
+            }
+        }
+    } catch {
+    }
+    return $null
 }
 
 function Save-WithRetry {
@@ -115,7 +241,9 @@ function Save-WithRetry {
     )
     $headers = @{ 'User-Agent' = 'rayucode-desktop-installer' }
     for ($i = 1; $i -le $Attempts; $i++) {
+        $prevProgress = $ProgressPreference
         try {
+            $ProgressPreference = 'SilentlyContinue'
             Invoke-WebRequest -Uri $Uri -OutFile $OutFile -Headers $headers -UseBasicParsing
             return
         } catch {
@@ -124,6 +252,8 @@ function Save-WithRetry {
             }
             Write-Host "Download attempt $i/$Attempts failed, retrying..." -ForegroundColor Yellow
             Start-Sleep -Seconds ($i * 2)
+        } finally {
+            $ProgressPreference = $prevProgress
         }
     }
 }
@@ -138,25 +268,12 @@ $ApiBase = "https://api.github.com/repos/$Repo/releases"
 
 if (-not $Version) {
     if ($Preview) {
-        $releases = @(Invoke-GitHubJson -Uri "$ApiBase`?per_page=20")
-        $picked = $releases | Where-Object { -not $_.draft -and $_.tag_name } | Select-Object -First 1
-        if ($picked) {
-            $Version = [string]$picked.tag_name
-        }
+        $Version = Resolve-NewestReleaseTag -RepoName $Repo -ApiBaseUrl $ApiBase
     } else {
-        try {
-            $latest = Invoke-GitHubJson -Uri "$ApiBase/latest"
-            if ($latest -and $latest.tag_name) {
-                $Version = [string]$latest.tag_name
-            }
-        } catch {
-            $Version = $null
-        }
+        $Version = Resolve-LatestStableTag -RepoName $Repo -ApiBaseUrl $ApiBase
         if (-not $Version) {
-            $releases = @(Invoke-GitHubJson -Uri "$ApiBase`?per_page=20")
-            $picked = $releases | Where-Object { -not $_.draft -and $_.tag_name } | Select-Object -First 1
-            if ($picked) {
-                $Version = [string]$picked.tag_name
+            $Version = Resolve-NewestReleaseTag -RepoName $Repo -ApiBaseUrl $ApiBase
+            if ($Version) {
                 Write-Host "No stable release found yet; installing latest preview build $Version..." -ForegroundColor Cyan
             }
         }
@@ -167,20 +284,10 @@ if (-not $Version) {
     throw "Could not resolve a published RayuCode Desktop release from https://github.com/$Repo/releases."
 }
 
-$Release = Invoke-GitHubJson -Uri "$ApiBase/tags/$Version"
 $AssetPattern = if ($Portable) {
     "^RayuCode-.*-win-$TargetArch\.zip$"
 } else {
     "^RayuCode-.*-win-$TargetArch-setup\.exe$"
-}
-$InstallerAsset = $Release.assets | Where-Object { $_.name -match $AssetPattern } | Select-Object -First 1
-$SumsAsset = $Release.assets | Where-Object { $_.name -eq 'SHA256SUMS' } | Select-Object -First 1
-
-if (-not $InstallerAsset) {
-    throw "Release $Version does not contain an asset matching $AssetPattern."
-}
-if (-not $SumsAsset) {
-    throw "Release $Version is missing SHA256SUMS."
 }
 
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("rayucode-desktop-" + [System.Guid]::NewGuid().ToString('N'))
@@ -197,29 +304,90 @@ try {
         $DestDir = $DownloadDir
     }
 
-    $InstallerName = [string]$InstallerAsset.name
-    $InstallerPath = Join-Path $DestDir $InstallerName
     $SumsPath = Join-Path $TempDir 'SHA256SUMS'
+    $DownloadBase = "https://github.com/$Repo/releases/download/$Version"
+    $SumsLoaded = $false
+    try {
+        Save-WithRetry -Uri "$DownloadBase/SHA256SUMS" -OutFile $SumsPath -Attempts 2
+        $SumsLoaded = $true
+    } catch {
+        $SumsLoaded = $false
+    }
 
-    Write-Host "Downloading $InstallerName ($Version)..." -ForegroundColor Cyan
-    Save-WithRetry -Uri ([string]$InstallerAsset.browser_download_url) -OutFile $InstallerPath
-    Save-WithRetry -Uri ([string]$SumsAsset.browser_download_url) -OutFile $SumsPath
-
+    $InstallerName = $null
+    $InstallerUrl = $null
     $ExpectedSha = $null
-    foreach ($line in (Get-Content -Path $SumsPath -Encoding UTF8)) {
-        if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
-            $entryName = [System.IO.Path]::GetFileName($Matches[2].Trim())
-            if ($entryName -eq $InstallerName) {
-                $ExpectedSha = $Matches[1].ToLowerInvariant()
-                break
+    $SumsMap = @{}
+
+    if ($SumsLoaded -and (Test-Path $SumsPath)) {
+        foreach ($line in (Get-Content -Path $SumsPath -Encoding UTF8)) {
+            if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+                $sha = $Matches[1].ToLowerInvariant()
+                $entryName = [System.IO.Path]::GetFileName($Matches[2].Trim())
+                $SumsMap[$entryName] = $sha
+                if (-not $InstallerName -and ($entryName -match $AssetPattern)) {
+                    $InstallerName = $entryName
+                    $ExpectedSha = $sha
+                    $InstallerUrl = "$DownloadBase/$([Uri]::EscapeDataString($entryName))"
+                }
             }
         }
     }
 
+    if (-not $InstallerUrl -or -not $ExpectedSha) {
+        $Release = Invoke-GitHubJson -Uri "$ApiBase/tags/$Version"
+        $Assets = ConvertTo-FlatArray -Value $Release.assets
+
+        if (-not $InstallerName) {
+            foreach ($asset in $Assets) {
+                if ($null -eq $asset) { continue }
+                if ($asset.PSObject.Properties['name'] -and ([string]$asset.name -match $AssetPattern)) {
+                    $InstallerName = [string]$asset.name
+                    $InstallerUrl = [string]$asset.browser_download_url
+                    break
+                }
+            }
+        }
+
+        if (-not $InstallerUrl) {
+            throw "Release $Version does not contain an asset matching $AssetPattern."
+        }
+
+        if (-not $SumsLoaded) {
+            $SumsAsset = $null
+            foreach ($asset in $Assets) {
+                if ($null -eq $asset) { continue }
+                if ($asset.PSObject.Properties['name'] -and ([string]$asset.name -eq 'SHA256SUMS')) {
+                    $SumsAsset = $asset
+                    break
+                }
+            }
+            if (-not $SumsAsset) {
+                throw "Release $Version is missing SHA256SUMS."
+            }
+            Save-WithRetry -Uri ([string]$SumsAsset.browser_download_url) -OutFile $SumsPath
+            $SumsLoaded = $true
+            foreach ($line in (Get-Content -Path $SumsPath -Encoding UTF8)) {
+                if ($line -match '^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$') {
+                    $sha = $Matches[1].ToLowerInvariant()
+                    $entryName = [System.IO.Path]::GetFileName($Matches[2].Trim())
+                    $SumsMap[$entryName] = $sha
+                }
+            }
+        }
+
+        if ($SumsMap.ContainsKey($InstallerName)) {
+            $ExpectedSha = $SumsMap[$InstallerName]
+        }
+    }
+
     if (-not $ExpectedSha) {
-        Remove-Item -Path $InstallerPath -Force -ErrorAction SilentlyContinue
         throw "SHA256SUMS does not contain a checksum entry for $InstallerName."
     }
+
+    $InstallerPath = Join-Path $DestDir $InstallerName
+    Write-Host "Downloading $InstallerName ($Version)..." -ForegroundColor Cyan
+    Save-WithRetry -Uri $InstallerUrl -OutFile $InstallerPath
 
     $ActualSha = (Get-FileHash -Path $InstallerPath -Algorithm SHA256).Hash.ToLowerInvariant()
     if ($ActualSha -ne $ExpectedSha) {
