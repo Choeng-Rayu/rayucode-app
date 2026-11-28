@@ -8,6 +8,7 @@ import { changesQueryKeys } from "@/features/changes"
 import {
   useAppStore,
   type MidTurnSendMode,
+  type PendingQuestionItem,
   type PendingStreamPrompt,
 } from "@/lib/app-store"
 import {
@@ -818,6 +819,7 @@ function getOrCreateBatcher(
         queryKey: traceKeys.turns(sessionId),
       })
       useAppStore.getState().clearPendingPermission(sessionId)
+      useAppStore.getState().clearPendingQuestion(sessionId)
       clearSessionLiveTurn(sessionId)
       settleSessionTurnQueue(
         sessionId,
@@ -866,6 +868,68 @@ export function processHarnessFrame(
     useAppStore
       .getState()
       .clearPendingPermission(targetSessionId, reqId || undefined)
+    return
+  }
+
+  if (evName === "question_request") {
+    const reqId =
+      typeof frame.request_id === "string" ? frame.request_id.trim() : ""
+    const rawQuestions = Array.isArray(frame.questions) ? frame.questions : []
+    const questions: PendingQuestionItem[] = rawQuestions
+      .map((rawItem) => {
+        if (!rawItem || typeof rawItem !== "object") return null
+        const q = rawItem as Record<string, unknown>
+        const question = typeof q.question === "string" ? q.question.trim() : ""
+        if (!question) return null
+        const header =
+          typeof q.header === "string" && q.header.trim()
+            ? q.header.trim()
+            : "Question"
+        const options = Array.isArray(q.options)
+          ? q.options
+              .map((opt) => {
+                if (!opt || typeof opt !== "object") return null
+                const o = opt as Record<string, unknown>
+                const label = typeof o.label === "string" ? o.label : ""
+                const description =
+                  typeof o.description === "string" ? o.description : ""
+                if (!label) return null
+                return {
+                  label,
+                  description,
+                  ...(typeof o.preview === "string"
+                    ? { preview: o.preview }
+                    : {}),
+                }
+              })
+              .filter((o): o is NonNullable<typeof o> => o !== null)
+          : []
+        return {
+          question,
+          header,
+          options,
+          ...(q.multiSelect === true || q.multi_select === true
+            ? { multiSelect: true }
+            : {}),
+        }
+      })
+      .filter((item): item is PendingQuestionItem => item !== null)
+    if (reqId && questions.length > 0) {
+      useAppStore.getState().setPendingQuestion({
+        sessionId: targetSessionId,
+        requestId: reqId,
+        questions,
+      })
+    }
+    return
+  }
+
+  if (evName === "question_closed") {
+    const reqId =
+      typeof frame.request_id === "string" ? frame.request_id.trim() : ""
+    useAppStore
+      .getState()
+      .clearPendingQuestion(targetSessionId, reqId || undefined)
     return
   }
 
@@ -1114,6 +1178,7 @@ export function processHarnessFrame(
     }))
     patchCachedSessionStatus(queryClient, targetSessionId, "idle")
     useAppStore.getState().clearPendingPermission(targetSessionId)
+    useAppStore.getState().clearPendingQuestion(targetSessionId)
     settleSessionTurnQueue(
       targetSessionId,
       evName === "turn_stopped" || evName === "error",
@@ -1278,11 +1343,26 @@ export function dispatchPendingStreamPrompt(
           },
         }))
         patchCachedSessionStatus(queryClient, sessionId, "idle")
-        const msg =
+        const storeState = useAppStore.getState()
+        if (!storeState.composerDraftBySession[sessionId]?.trim()) {
+          storeState.setComposerDraft(sessionId, promptToSend.prompt)
+        }
+        const rawCode =
+          error && typeof error === "object" && "code" in error
+            ? String((error as { code?: unknown }).code ?? "")
+            : ""
+        const rawMsg =
           error instanceof Error
             ? error.message
             : "Failed to stream response from Rayu Cloud"
-        toast.error(msg)
+        const isAuthError =
+          rawCode === "auth_required" ||
+          /auth_required|sign in|authenticate|not signed in/i.test(rawMsg)
+        toast.error(
+          isAuthError
+            ? "Sign in required before running a turn. Your draft has been kept."
+            : rawMsg
+        )
       })
     return
   }
@@ -1306,6 +1386,10 @@ export function dispatchPendingStreamPrompt(
       )
     })
     .catch((error: unknown) => {
+      const storeState = useAppStore.getState()
+      if (!storeState.composerDraftBySession[sessionId]?.trim()) {
+        storeState.setComposerDraft(sessionId, promptToSend.prompt)
+      }
       toast.error(
         error instanceof Error ? error.message : "Failed to send prompt"
       )

@@ -107,6 +107,7 @@ export interface HarnessModelRouteLike {
 }
 
 export interface HarnessHistoryMessageLike {
+  id?: string
   role: string
   content: string
   origin?: MessageOrigin
@@ -830,6 +831,18 @@ export function mapHistoryMessagesToTurns(
   let attemptIndexById = new Map<string, number>()
   let hasExplicitAttemptMeta = false
   let hiddenInternalMessages: HiddenInternalMessage[] = []
+  let currentTurnEndMessageIndex: number | undefined
+  let currentTurnEndMessageId: string | undefined
+
+  const recordTurnMessageBoundary = (
+    msgIdx: number,
+    msg: HarnessHistoryMessageLike
+  ) => {
+    currentTurnEndMessageIndex = msgIdx
+    if (typeof msg.id === "string" && msg.id.trim().length > 0) {
+      currentTurnEndMessageId = msg.id
+    }
+  }
 
   const appendTimelineReasoning = (text: string) => {
     const clean = text.trim()
@@ -947,6 +960,12 @@ export function mapHistoryMessagesToTurns(
       ...(hiddenInternalMessages.length > 0
         ? { hiddenInternalMessages }
         : {}),
+      ...(currentTurnEndMessageIndex !== undefined
+        ? { sourceEndMessageIndex: currentTurnEndMessageIndex }
+        : {}),
+      ...(currentTurnEndMessageId
+        ? { sourceEndMessageId: currentTurnEndMessageId }
+        : {}),
     })
     currentUserPrompt = null
     assistantChunks = []
@@ -958,11 +977,14 @@ export function mapHistoryMessagesToTurns(
     attemptIndexById = new Map()
     hasExplicitAttemptMeta = false
     hiddenInternalMessages = []
+    currentTurnEndMessageIndex = undefined
+    currentTurnEndMessageId = undefined
   }
 
   const visibleMessages = new Set(filterVisibleHistory(messages))
 
-  for (const msg of messages) {
+  for (let msgIdx = 0; msgIdx < messages.length; msgIdx += 1) {
+    const msg = messages[msgIdx]
     if (!visibleMessages.has(msg)) {
       if (msg.role === "user") {
         hiddenInternalMessages.push({
@@ -970,6 +992,9 @@ export function mapHistoryMessagesToTurns(
           visibility: msg.visibility ?? "hidden",
           content: msg.content,
         })
+      }
+      if (currentUserPrompt !== null) {
+        recordTurnMessageBoundary(msgIdx, msg)
       }
       continue
     }
@@ -980,6 +1005,9 @@ export function mapHistoryMessagesToTurns(
           visibility: "hidden",
           content: msg.content,
         })
+        if (currentUserPrompt !== null) {
+          recordTurnMessageBoundary(msgIdx, msg)
+        }
         continue
       }
       const synthetic = classifySyntheticUserMessage(msg.content)
@@ -996,8 +1024,13 @@ export function mapHistoryMessagesToTurns(
         }
         if (currentUserPrompt !== null) {
           appendTimelineToolStep(step, synthetic.groupTitle)
+          recordTurnMessageBoundary(msgIdx, msg)
         } else if (turns.length > 0) {
           const prevTurn = turns[turns.length - 1]
+          prevTurn.sourceEndMessageIndex = msgIdx
+          if (typeof msg.id === "string" && msg.id.trim().length > 0) {
+            prevTurn.sourceEndMessageId = msg.id
+          }
           if (prevTurn.groups.length > 0) {
             prevTurn.groups[0].steps.push(step)
           } else {
@@ -1032,13 +1065,18 @@ export function mapHistoryMessagesToTurns(
           }
         } else {
           currentUserPrompt = synthetic.groupTitle
+          recordTurnMessageBoundary(msgIdx, msg)
           appendTimelineToolStep(step, synthetic.groupTitle)
         }
         continue
       }
       flushTurn()
       currentUserPrompt = msg.content
+      recordTurnMessageBoundary(msgIdx, msg)
     } else if (msg.role === "tool") {
+      if (currentUserPrompt !== null) {
+        recordTurnMessageBoundary(msgIdx, msg)
+      }
       if (assistantChunks.length > 0 && !hasExplicitAttemptMeta) {
         for (const chunk of assistantChunks) {
           const clean = chunk.trim()
@@ -1061,6 +1099,9 @@ export function mapHistoryMessagesToTurns(
       }
       appendTimelineToolStep(step)
     } else if (msg.role === "assistant") {
+      if (currentUserPrompt !== null) {
+        recordTurnMessageBoundary(msgIdx, msg)
+      }
       const { reasoningNotes, answerText } = splitReasoningFromAssistantContent(
         msg.content
       )
