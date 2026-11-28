@@ -5,11 +5,6 @@ import { ContextSkeleton } from "@/components/ui/page-skeletons"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { TechFileBadge } from "@/components/ui/tech-file-badge"
 import { useAppStore } from "@/lib/app-store"
-import { tokenizeCodeLine } from "@/lib/file-icon-theme"
-import {
-  highlightCodeLines,
-  type HighlightedToken,
-} from "@/lib/shiki-highlighter"
 import { cn } from "@/lib/utils"
 
 import {
@@ -17,14 +12,8 @@ import {
   useInspectorState,
   usePrefetchCodeFile,
 } from "../hooks/use-context-stats"
+import { useHighlightedCodeLines } from "../hooks/use-highlighted-code"
 import { SourceCodeEditor } from "./source-code-editor"
-
-function tokenizeLineFallback(line: string): HighlightedToken[] {
-  return tokenizeCodeLine(line).map((tok) => ({
-    content: tok.text,
-    tokenClass: tok.className,
-  }))
-}
 
 export interface CodeViewerProps {
   className?: string
@@ -47,10 +36,6 @@ export function CodeViewer({ className }: CodeViewerProps) {
   } = useCodeFile(activeCodeFile)
   const prefetchCodeFile = usePrefetchCodeFile()
 
-  const [shikiResult, setShikiResult] = React.useState<{
-    key: string
-    tokens: HighlightedToken[][]
-  } | null>(null)
   const highlightedLineRef = React.useRef<HTMLDivElement | null>(null)
 
   const codeSpec =
@@ -62,33 +47,13 @@ export function CodeViewer({ className }: CodeViewerProps) {
     [inspector]
   )
 
-  const fallbackTokens = React.useMemo<HighlightedToken[][]>(
-    () => (codeSpec ? codeSpec.lines.map(tokenizeLineFallback) : []),
-    [codeSpec]
+  const emptyLines = React.useMemo<string[]>(() => [], [])
+  const renderedLines = useHighlightedCodeLines(
+    codeSpec?.lines ?? emptyLines,
+    codeSpec?.language ?? "typescript",
+    theme,
+    { disabled: !codeSpec || Boolean(codeSpec.isBinary) }
   )
-
-  const highlightKey = codeSpec
-    ? `${codeSpec.pill}::${codeSpec.language}::${theme}::${codeSpec.revision ?? ""}::${codeSpec.lines.length}::${codeSpec.lines[0] ?? ""}`
-    : ""
-
-  React.useEffect(() => {
-    if (!codeSpec || !highlightKey) return
-    let cancelled = false
-
-    void highlightCodeLines(codeSpec.lines, codeSpec.language, theme)
-      .then((tokens) => {
-        if (!cancelled) {
-          setShikiResult({ key: highlightKey, tokens })
-        }
-      })
-      .catch(() => {
-        // Keep synchronous fallback tokenizer on unsupported languages/tests
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [codeSpec, highlightKey, theme])
 
   React.useEffect(() => {
     if (!activeCodeLine || !highlightedLineRef.current) return
@@ -126,13 +91,6 @@ export function CodeViewer({ className }: CodeViewerProps) {
   if (!codeSpec) {
     return <ContextSkeleton />
   }
-
-  const renderedLines =
-    shikiResult &&
-    shikiResult.key === highlightKey &&
-    shikiResult.tokens.length === codeSpec.lines.length
-      ? shikiResult.tokens
-      : fallbackTokens
 
   return (
     <div

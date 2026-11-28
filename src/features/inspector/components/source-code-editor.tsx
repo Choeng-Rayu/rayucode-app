@@ -22,10 +22,12 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { useAppStore } from "@/lib/app-store"
 import { cn } from "@/lib/utils"
 
 import { openFileInVSCode } from "../api/inspector-api"
 import { useSaveCodeFile } from "../hooks/use-context-stats"
+import { useHighlightedCodeLines } from "../hooks/use-highlighted-code"
 import type { InspectorCodeFile } from "../types"
 
 function computeCursorPosition(
@@ -126,6 +128,7 @@ function SourceCodeEditorInner({
   renderReadOnlyView,
 }: SourceCodeEditorProps) {
   const saveMutation = useSaveCodeFile()
+  const theme = useAppStore((s) => s.theme)
   const savedText = React.useMemo(() => file.lines.join("\n"), [file.lines])
   const canEdit = Boolean(file.path) && !file.isBinary && !file.truncated
   const readOnlyReason = file.isBinary
@@ -149,6 +152,7 @@ function SourceCodeEditorInner({
 
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null)
   const gutterRef = React.useRef<HTMLDivElement | null>(null)
+  const highlightRef = React.useRef<HTMLPreElement | null>(null)
 
   const draft = draftState ?? savedText
   const isDirty = isEditing && draft !== savedText
@@ -286,6 +290,34 @@ function SourceCodeEditorInner({
       setIsEditing(false)
       return
     }
+    if (event.key === "Enter" && !event.metaKey && !event.ctrlKey) {
+      const el = event.currentTarget
+      const start = el.selectionStart
+      const end = el.selectionEnd
+      const lineStart = draft.lastIndexOf("\n", Math.max(0, start - 1)) + 1
+      const currentLineBeforeCursor = draft.slice(lineStart, start)
+      const indentMatch = /^([ \t]*)/.exec(currentLineBeforeCursor)
+      const baseIndent = indentMatch ? indentMatch[1] : ""
+      const trimmedBefore = currentLineBeforeCursor.trimEnd()
+      const opensBlock =
+        trimmedBefore.endsWith("{") ||
+        trimmedBefore.endsWith("[") ||
+        trimmedBefore.endsWith("(")
+      const extraIndent = opensBlock ? "  " : ""
+      if (baseIndent.length > 0 || extraIndent.length > 0) {
+        event.preventDefault()
+        const insertion = `\n${baseIndent}${extraIndent}`
+        const nextValue = `${draft.slice(0, start)}${insertion}${draft.slice(end)}`
+        const nextPos = start + insertion.length
+        setDraftState(nextValue)
+        requestAnimationFrame(() => {
+          if (!textareaRef.current) return
+          textareaRef.current.setSelectionRange(nextPos, nextPos)
+          setCursor(computeCursorPosition(nextValue, nextPos))
+        })
+        return
+      }
+    }
     if (event.key === "Tab") {
       event.preventDefault()
       const el = event.currentTarget
@@ -308,13 +340,50 @@ function SourceCodeEditorInner({
     setCursor(computeCursorPosition(el.value, el.selectionStart))
   }
 
-  const handleEditorScroll = (event: React.UIEvent<HTMLTextAreaElement>) => {
+  const syncScrollPositions = React.useCallback((el: HTMLTextAreaElement) => {
     if (gutterRef.current) {
-      gutterRef.current.scrollTop = event.currentTarget.scrollTop
+      gutterRef.current.scrollTop = el.scrollTop
     }
+    if (highlightRef.current) {
+      highlightRef.current.scrollTop = el.scrollTop
+      highlightRef.current.scrollLeft = el.scrollLeft
+    }
+  }, [])
+
+  const handleEditorScroll = (event: React.UIEvent<HTMLTextAreaElement>) => {
+    syncScrollPositions(event.currentTarget)
+  }
+
+  const jumpToLine = (targetLine: number) => {
+    const el = textareaRef.current
+    if (!el) return
+    const lines = draft.split("\n")
+    const clampedIdx = Math.max(
+      0,
+      Math.min(targetLine - file.startLine, lines.length - 1)
+    )
+    let offset = 0
+    for (let i = 0; i < clampedIdx; i += 1) {
+      offset += (lines[i]?.length ?? 0) + 1
+    }
+    el.focus()
+    el.setSelectionRange(offset, offset)
+    setCursor(computeCursorPosition(draft, offset))
   }
 
   const editorLines = React.useMemo(() => draft.split("\n"), [draft])
+  const highlightedEditorLines = useHighlightedCodeLines(
+    editorLines,
+    file.language,
+    theme,
+    { debounceMs: 40, disabled: !isEditing || Boolean(file.isBinary) }
+  )
+
+  React.useLayoutEffect(() => {
+    if (isEditing && textareaRef.current) {
+      syncScrollPositions(textareaRef.current)
+    }
+  }, [draft, isEditing, syncScrollPositions, wordWrap])
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-canvas">
@@ -552,11 +621,11 @@ function SourceCodeEditorInner({
       {isEditing ? (
         <div className="flex min-h-0 flex-1 flex-col bg-canvas">
           <div className="flex min-h-0 flex-1 overflow-hidden">
-            {/* Scroll-synced Line Number Gutter */}
+            {/* Scroll-synced Line Number Gutter (click any line to jump cursor) */}
             <div
               ref={gutterRef}
               aria-hidden="true"
-              className="w-[46px] shrink-0 overflow-hidden border-r border-hairline-soft bg-canvas py-2.5 pr-2.5 pl-1 text-right font-mono text-[11.5px] leading-[1.68] text-faint select-none tabular-nums"
+              className="w-[46px] shrink-0 overflow-hidden border-r border-hairline-soft bg-canvas py-2.5 pr-2.5 pl-1 text-right font-mono text-[12.5px] leading-[1.68] text-faint select-none tabular-nums"
             >
               {editorLines.map((_, idx) => {
                 const lineNum = file.startLine + idx
@@ -564,8 +633,12 @@ function SourceCodeEditorInner({
                 return (
                   <div
                     key={lineNum}
+                    onClick={() => jumpToLine(lineNum)}
                     className={cn(
-                      isActiveLine && "font-semibold text-brand-text"
+                      "cursor-pointer text-[11.5px] leading-[21px]",
+                      isActiveLine
+                        ? "font-semibold text-brand-text"
+                        : "hover:text-body"
                     )}
                   >
                     {lineNum}
@@ -574,30 +647,86 @@ function SourceCodeEditorInner({
               })}
             </div>
 
-            {/* Direct Source Code Editor Textarea */}
-            <textarea
-              ref={textareaRef}
-              data-testid="source-code-editor-textarea"
-              aria-label={`Edit ${file.pill}`}
-              value={draft}
-              onChange={(e) => {
-                setDraftState(e.target.value)
-                syncCursorFromElement(e.currentTarget)
-                if (saveError) setSaveError(null)
-              }}
-              onKeyDown={handleTextareaKeyDown}
-              onKeyUp={(e) => syncCursorFromElement(e.currentTarget)}
-              onClick={(e) => syncCursorFromElement(e.currentTarget)}
-              onScroll={handleEditorScroll}
-              spellCheck={false}
-              autoCapitalize="off"
-              autoCorrect="off"
-              wrap={wordWrap ? "soft" : "off"}
-              className={cn(
-                "min-h-0 flex-1 resize-none overflow-auto bg-canvas px-3 py-2.5 font-mono text-[12.5px] leading-[1.68] text-ink outline-none selection:bg-brand-soft",
-                wordWrap ? "whitespace-pre-wrap break-words" : "whitespace-pre"
-              )}
-            />
+            {/* Live Syntax-Highlighted Code Editor (Shiki backdrop + transparent caret overlay) */}
+            <div className="relative min-h-0 flex-1 overflow-hidden bg-canvas">
+              <pre
+                ref={highlightRef}
+                data-testid="source-code-editor-highlight"
+                aria-hidden="true"
+                style={{ tabSize: 2 }}
+                className={cn(
+                  "pointer-events-none absolute inset-0 m-0 overflow-hidden px-3 py-2.5 font-mono text-[12.5px] leading-[1.68] text-[var(--code-plain)] select-none",
+                  wordWrap
+                    ? "whitespace-pre-wrap break-words"
+                    : "whitespace-pre"
+                )}
+              >
+                {editorLines.map((rawLine, idx) => {
+                  const lineNum = file.startLine + idx
+                  const isActiveLine = lineNum === cursor.line
+                  const tokens = highlightedEditorLines[idx] ?? []
+                  const hasVisibleText = rawLine.length > 0
+                  return (
+                    <div
+                      key={idx}
+                      data-editor-line={lineNum}
+                      className={cn(
+                        "-mx-3 px-3",
+                        isActiveLine && "bg-brand-softer"
+                      )}
+                    >
+                      {hasVisibleText ? (
+                        tokens.map((tok, tIdx) => (
+                          <span
+                            key={tIdx}
+                            className={tok.tokenClass}
+                            style={
+                              tok.color ? { color: tok.color } : undefined
+                            }
+                          >
+                            {tok.content}
+                          </span>
+                        ))
+                      ) : (
+                        <span>{"\u200B"}</span>
+                      )}
+                    </div>
+                  )
+                })}
+              </pre>
+
+              <textarea
+                ref={textareaRef}
+                data-testid="source-code-editor-textarea"
+                aria-label={`Edit ${file.pill}`}
+                value={draft}
+                onChange={(e) => {
+                  setDraftState(e.target.value)
+                  syncCursorFromElement(e.currentTarget)
+                  if (saveError) setSaveError(null)
+                }}
+                onKeyDown={handleTextareaKeyDown}
+                onKeyUp={(e) => syncCursorFromElement(e.currentTarget)}
+                onClick={(e) => syncCursorFromElement(e.currentTarget)}
+                onSelect={(e) => syncCursorFromElement(e.currentTarget)}
+                onScroll={handleEditorScroll}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                wrap={wordWrap ? "soft" : "off"}
+                style={{
+                  tabSize: 2,
+                  caretColor: "var(--text-1)",
+                  WebkitTextFillColor: "transparent",
+                }}
+                className={cn(
+                  "relative z-10 h-full w-full resize-none overflow-auto bg-transparent px-3 py-2.5 font-mono text-[12.5px] leading-[1.68] text-transparent outline-none selection:bg-brand-soft",
+                  wordWrap
+                    ? "whitespace-pre-wrap break-words"
+                    : "whitespace-pre"
+                )}
+              />
+            </div>
           </div>
 
           {/* IDE Status Strip */}

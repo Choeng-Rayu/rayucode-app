@@ -35,7 +35,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
-import { tokenizeCodeLine } from "@/lib/file-icon-theme"
 import { cn } from "@/lib/utils"
 
 import { fetchWorkspaceFiles, inspectorKeys } from "../api/inspector-api"
@@ -44,6 +43,7 @@ import {
   useInspectorChanges,
   useInspectorState,
 } from "../hooks/use-context-stats"
+import { useHighlightedCodeLines } from "../hooks/use-highlighted-code"
 import { SourceCodeEditor } from "./source-code-editor"
 
 interface TreeNode {
@@ -142,6 +142,7 @@ function InlineFilePreview({
   onDirtyChange?: (dirty: boolean) => void
 }) {
   const { data: fileData, isLoading, isError, refetch } = useCodeFile(filePath)
+  const theme = useAppStore((s) => s.theme)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
   const setPendingStreamPrompt = useAppStore((s) => s.setPendingStreamPrompt)
   const [commentLine, setCommentLine] = React.useState<{
@@ -149,6 +150,14 @@ function InlineFilePreview({
     lineText: string
   } | null>(null)
   const [commentDraft, setCommentDraft] = React.useState("")
+
+  const emptyLines = React.useMemo<string[]>(() => [], [])
+  const highlightedLines = useHighlightedCodeLines(
+    fileData?.lines ?? emptyLines,
+    fileData?.language ?? "typescript",
+    theme,
+    { disabled: !fileData || Boolean(fileData.isBinary) }
+  )
 
   if (isLoading) {
     return <ContextSkeleton />
@@ -196,7 +205,7 @@ function InlineFilePreview({
           <div className="py-2 pb-8 font-mono text-[12.5px] leading-[1.68]">
             {fileData.lines.map((line, index) => {
               const lineNum = fileData.startLine + index
-              const tokens = tokenizeCodeLine(line)
+              const tokens = highlightedLines[index] ?? []
               const isCommentOpen = commentLine?.lineNum === lineNum
               return (
                 <React.Fragment key={`${fileData.path}-${lineNum}`}>
@@ -223,15 +232,19 @@ function InlineFilePreview({
                     </div>
                     <div
                       className={cn(
-                        "pr-4 pl-2",
+                        "pr-4 pl-2 text-[var(--code-plain)]",
                         wordWrap
                           ? "break-all whitespace-pre-wrap"
                           : "whitespace-pre"
                       )}
                     >
                       {tokens.map((tok, tIdx) => (
-                        <span key={tIdx} className={tok.className}>
-                          {tok.text}
+                        <span
+                          key={tIdx}
+                          className={tok.tokenClass}
+                          style={tok.color ? { color: tok.color } : undefined}
+                        >
+                          {tok.content}
                         </span>
                       ))}
                     </div>
@@ -317,6 +330,8 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
   const openFilesActiveFile = useAppStore((s) => s.openFilesActiveFile)
   const setOpenFilesActiveFile = useAppStore((s) => s.setOpenFilesActiveFile)
   const openDocPreview = useAppStore((s) => s.openDocPreview)
+  const openExcelFile = useAppStore((s) => s.openExcelFile)
+  const openWordFile = useAppStore((s) => s.openWordFile)
   const fullView = useAppStore((s) => s.fullView)
   const setFullView = useAppStore((s) => s.setFullView)
   const toggleRightSidebar = useAppStore((s) => s.toggleRightSidebar)
@@ -384,8 +399,13 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
 
   const handleSelectFile = (filePath: string) => {
     const lower = filePath.toLowerCase()
-    if (lower.endsWith(".xlsx")) {
-      openDocPreview("excel", filePath.split("/").pop() ?? filePath)
+    const baseName = filePath.split(/[\\/]/).pop() ?? filePath
+    if (lower.endsWith(".xlsx") || lower.endsWith(".xlsm")) {
+      openExcelFile(filePath, baseName)
+      return
+    }
+    if (lower.endsWith(".docx") || lower.endsWith(".doc")) {
+      openWordFile(filePath, baseName)
       return
     }
     if (lower.endsWith(".pptx")) {
