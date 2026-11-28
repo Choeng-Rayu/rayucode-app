@@ -1,5 +1,5 @@
 import path from "node:path";
-import { defineConfig } from "vite";
+import { defineConfig, type PluginOption } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 
@@ -7,7 +7,9 @@ const rootDir = import.meta.dirname;
 
 export default defineConfig({
   base: "./",
-  plugins: [react(), tailwindcss()],
+  // @tailwindcss/vite resolves peer `vite` types from the monorepo root (Vite 8) under pnpm 10
+  // while vscode/ pins Vite 6; cast to this workspace's PluginOption to keep typecheck portable.
+  plugins: [react(), tailwindcss() as unknown as PluginOption],
   resolve: {
     alias: {
       "@": path.resolve(rootDir, "./webview/src"),
