@@ -486,8 +486,10 @@ export function WorkTrace({
         )}
         <span className="tabular-nums">
           {isLive
-            ? `Working · ${workedDuration}`
-            : `Worked for ${workedDuration}`}
+            ? `Working · ${workedDuration || "1s"}`
+            : workedDuration
+              ? `Worked for ${workedDuration}`
+              : "Work trace"}
         </span>
         <ChevronRight
           className={cn(

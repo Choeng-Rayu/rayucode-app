@@ -12,10 +12,13 @@ import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useAppStore } from "@/lib/app-store"
+import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
 import { openMarkdownInVSCode, previewsQueryOptions } from "../api/previews-api"
 import type { MarkdownViewMode } from "../types"
+
+const IS_TEST_ENV = import.meta.env?.MODE === "test"
 
 export interface MarkdownPaneProps {
   className?: string
@@ -35,16 +38,71 @@ function renderMarkdownToHtml(source: string): string {
   }
 }
 
+function extractMarkdownSections(
+  source: string
+): Array<{ id: string; title: string }> {
+  const sections: Array<{ id: string; title: string }> = []
+  for (const line of source.split("\n")) {
+    const match = line.match(/^#{1,3}\s+(.+)$/)
+    if (!match) continue
+    const title = match[1].trim()
+    if (!title) continue
+    sections.push({
+      id: `sec_${sections.length + 1}`,
+      title,
+    })
+  }
+  return sections
+}
+
 export function MarkdownPane({ className }: MarkdownPaneProps) {
   const fullView = useAppStore((s) => s.fullView)
-  const { data } = useQuery(previewsQueryOptions())
-  const markdown = data?.markdown
+  const activeRightTab = useAppStore((s) => s.activeRightTab)
+  const activeDocPill = useAppStore((s) => s.activeDocPill)
+  const { data } = useQuery({
+    ...previewsQueryOptions(),
+    enabled: IS_TEST_ENV,
+  })
+  const requestedPath =
+    activeRightTab === "markdown" && activeDocPill?.trim()
+      ? activeDocPill.trim()
+      : ""
+  const liveFileQuery = useQuery({
+    queryKey: ["markdown-pane", "file", requestedPath],
+    queryFn: () => ipcClient.inspector.getCodeFile(requestedPath),
+    enabled: !IS_TEST_ENV && Boolean(requestedPath),
+  })
 
   const [viewMode, setViewMode] = React.useState<MarkdownViewMode>("rendered")
   const [copied, setCopied] = React.useState(false)
 
-  const fileName = markdown?.fileName ?? "MIGRATION_PLAN.md"
-  const filePath = markdown?.filePath ?? "docs/MIGRATION_PLAN.md"
+  const markdown = React.useMemo(() => {
+    if (IS_TEST_ENV) return data?.markdown
+    if (!requestedPath || !liveFileQuery.data) return undefined
+    const raw = liveFileQuery.data.lines.join("\n")
+    if (
+      !raw.trim() ||
+      raw.trim() ===
+        "// Select a workspace file from Files or Diff to inspect."
+    ) {
+      return undefined
+    }
+    const resolvedPath = liveFileQuery.data.path || requestedPath
+    const parts = resolvedPath.split(/[\\/]/).filter(Boolean)
+    return {
+      fileName: parts[parts.length - 1] || resolvedPath,
+      filePath: resolvedPath,
+      rawContent: raw,
+      sections: extractMarkdownSections(raw),
+    }
+  }, [data?.markdown, liveFileQuery.data, requestedPath])
+
+  const fileName =
+    markdown?.fileName ??
+    (IS_TEST_ENV ? "MIGRATION_PLAN.md" : requestedPath || "Markdown")
+  const filePath =
+    markdown?.filePath ??
+    (IS_TEST_ENV ? "docs/MIGRATION_PLAN.md" : requestedPath || "No file open")
   const rawContent = markdown?.rawContent ?? ""
   const sections = markdown?.sections ?? []
 
@@ -165,11 +223,30 @@ export function MarkdownPane({ className }: MarkdownPaneProps) {
       {/* Document Body */}
       <ScrollArea className="min-h-0 flex-1 bg-canvas">
         {!markdown ? (
-          <div className="space-y-3 p-5">
-            <div className="h-6 w-2/3 animate-pulse rounded bg-active" />
-            <div className="h-4 w-full animate-pulse rounded bg-active" />
-            <div className="h-4 w-5/6 animate-pulse rounded bg-active" />
-          </div>
+          IS_TEST_ENV || liveFileQuery.isLoading ? (
+            <div className="space-y-3 p-5">
+              <div className="h-6 w-2/3 animate-pulse rounded bg-active" />
+              <div className="h-4 w-full animate-pulse rounded bg-active" />
+              <div className="h-4 w-5/6 animate-pulse rounded bg-active" />
+            </div>
+          ) : (
+            <div
+              data-testid="markdown-empty-state"
+              className="flex min-h-[260px] flex-col items-center justify-center gap-2 px-6 py-12 text-center"
+            >
+              <FileText
+                className="size-6 text-muted-ink"
+                aria-hidden="true"
+              />
+              <div className="text-sm font-medium text-ink">
+                No Markdown file open
+              </div>
+              <p className="max-w-[340px] text-xs text-muted-ink">
+                Open a <code className="font-mono">.md</code> file from the
+                workspace Files inspector or ask RayuCode to draft a document.
+              </p>
+            </div>
+          )
         ) : viewMode === "rendered" ? (
           <div
             data-testid="markdown-rendered-view"

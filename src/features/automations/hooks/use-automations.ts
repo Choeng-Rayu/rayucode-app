@@ -1,28 +1,32 @@
-import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import {
   automationsQueryKeys,
   automationsQueryOptions,
+  cancelOvernightMission,
+  createAutomationSchedule,
+  deleteAutomationSchedule,
+  inspectOvernightReview,
   launchOvernightMission,
+  resolveAmbientApproval,
+  runAutomationScheduleNow,
   toggleAutomationSchedule,
 } from "../api/automations-api"
 import type {
   AutomationsState,
+  CreateScheduleInput,
   LaunchOvernightInput,
-  OvernightRun,
 } from "../types"
 
-function formatManifestTimestamp(): string {
-  const now = new Date()
-  const hh = String(now.getHours()).padStart(2, "0")
-  const mm = String(now.getMinutes()).padStart(2, "0")
-  const ss = String(now.getSeconds()).padStart(2, "0")
-  return `${hh}:${mm}:${ss}`
-}
-
 export function useAutomationsState() {
-  return useQuery(automationsQueryOptions())
+  return useQuery({
+    ...automationsQueryOptions(),
+    refetchInterval: (q) => {
+      if (import.meta.env.MODE === "test") return false
+      if (q.state.data?.available === false) return false
+      return 10_000
+    },
+  })
 }
 
 export function useLaunchOvernightMission() {
@@ -30,6 +34,21 @@ export function useLaunchOvernightMission() {
 
   return useMutation({
     mutationFn: (input: LaunchOvernightInput) => launchOvernightMission(input),
+    onSuccess: (result) => {
+      if (!result.ok) return
+      queryClient.setQueryData<AutomationsState>(
+        automationsQueryKeys.state(),
+        result.data
+      )
+    },
+  })
+}
+
+export function useCreateSchedule() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (input: CreateScheduleInput) => createAutomationSchedule(input),
     onSuccess: (result) => {
       if (!result.ok) return
       queryClient.setQueryData<AutomationsState>(
@@ -55,86 +74,74 @@ export function useToggleSchedule() {
   })
 }
 
+export function useRunScheduleNow() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (scheduleId: string) => runAutomationScheduleNow(scheduleId),
+    onSuccess: (result) => {
+      if (!result.ok) return
+      queryClient.setQueryData<AutomationsState>(
+        automationsQueryKeys.state(),
+        result.data
+      )
+    },
+  })
+}
+
+export function useDeleteSchedule() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (scheduleId: string) => deleteAutomationSchedule(scheduleId),
+    onSuccess: (result) => {
+      if (!result.ok) return
+      queryClient.setQueryData<AutomationsState>(
+        automationsQueryKeys.state(),
+        result.data
+      )
+    },
+  })
+}
+
+export function useDecideAmbientApproval() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({ requestId, allow }: { requestId: string; allow: boolean }) =>
+      resolveAmbientApproval(requestId, allow),
+    onSuccess: (result) => {
+      if (!result.ok) return
+      queryClient.setQueryData<AutomationsState>(
+        automationsQueryKeys.state(),
+        result.data
+      )
+    },
+  })
+}
+
 export function useOvernightRunActions() {
   const queryClient = useQueryClient()
 
-  const updateRun = React.useCallback(
-    (runId: string, updater: (run: OvernightRun) => OvernightRun) => {
+  const cancelMutation = useMutation({
+    mutationFn: (runId: string) => cancelOvernightMission(runId),
+    onSuccess: (result) => {
+      if (!result.ok) return
       queryClient.setQueryData<AutomationsState>(
         automationsQueryKeys.state(),
-        (prev) => {
-          if (!prev) return prev
-          return {
-            ...prev,
-            running: prev.running.map((run) =>
-              run.id === runId ? updater(run) : run
-            ),
-          }
-        }
+        result.data
       )
     },
-    [queryClient]
-  )
+  })
 
-  const togglePauseRun = React.useCallback(
-    (runId: string) => {
-      const ts = formatManifestTimestamp()
-      updateRun(runId, (run) => {
-        if (run.status === "Cancelled" || run.status === "Completed") {
-          return run
-        }
-        const nextStatus = run.status === "Paused" ? "Running" : "Paused"
-        const actionVerb = nextStatus === "Paused" ? "paused" : "resumed"
-        return {
-          ...run,
-          status: nextStatus,
-          eventLog: [
-            ...run.eventLog,
-            `[${ts}] coordinator ${actionVerb} mission (${run.id})`,
-          ],
-        }
-      })
-    },
-    [updateRun]
-  )
-
-  const triggerRunNow = React.useCallback(
-    (runId: string) => {
-      const ts = formatManifestTimestamp()
-      updateRun(runId, (run) => {
-        if (run.status === "Cancelled") return run
-        return {
-          ...run,
-          status: "Running",
-          validationsGreen: run.validationsGreen + 1,
-          eventLog: [
-            ...run.eventLog,
-            `[${ts}] verifier-1 passed immediate validation check (${run.validationsGreen + 1} green)`,
-          ],
-        }
-      })
-    },
-    [updateRun]
-  )
-
-  const cancelRun = React.useCallback(
-    (runId: string) => {
-      const ts = formatManifestTimestamp()
-      updateRun(runId, (run) => ({
-        ...run,
-        status: "Cancelled",
-        eventLog: [
-          ...run.eventLog,
-          `[${ts}] coordinator cancelled overnight run (${run.id})`,
-        ],
-      }))
-    },
-    [updateRun]
-  )
+  const reviewMutation = useMutation({
+    mutationFn: (runId: string) => inspectOvernightReview(runId),
+  })
 
   return {
-    togglePauseRun,
-    triggerRunNow,
-    cancelRun,
+    cancelRun: (runId: string) => cancelMutation.mutateAsync(runId),
+    isCancelling: cancelMutation.isPending,
+    reviewRun: (runId: string) => reviewMutation.mutateAsync(runId),
+    isReviewing: reviewMutation.isPending,
   }
 }

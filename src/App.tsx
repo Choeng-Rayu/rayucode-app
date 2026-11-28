@@ -36,6 +36,7 @@ import {
   useAppStore,
   type PendingQuestionItem,
 } from "@/lib/app-store"
+import { applyAppearancePreferences } from "@/lib/appearance-prefs"
 import { normalizeFileChangesSnapshot } from "@/lib/harness-adapter"
 import { ipcClient } from "@/lib/ipc-client"
 
@@ -288,15 +289,73 @@ function AuthQuerySync() {
   ])
 
   React.useEffect(() => {
-    return ipcClient.harness.onEvent((frame) => {
-      if (frame.ev !== "config_changed") return
-      void queryClient.invalidateQueries({ queryKey: ["settings"] })
-      void queryClient.invalidateQueries({ queryKey: ["models"] })
-      void queryClient.invalidateQueries({ queryKey: ["plugins"] })
-      void queryClient.invalidateQueries({ queryKey: ["agents"] })
-      void queryClient.invalidateQueries({ queryKey: ["telegram"] })
-      void queryClient.invalidateQueries({ queryKey: ["capabilities"] })
+    let creditsRefreshTimer: ReturnType<typeof setTimeout> | null = null
+    const meteredSessions = new Set<string>()
+    const unsub = ipcClient.harness.onEvent((frame) => {
+      if (frame.ev === "config_changed") {
+        void queryClient.invalidateQueries({ queryKey: ["settings"] })
+        void queryClient.invalidateQueries({ queryKey: ["models"] })
+        void queryClient.invalidateQueries({ queryKey: ["plugins"] })
+        void queryClient.invalidateQueries({ queryKey: ["agents"] })
+        void queryClient.invalidateQueries({ queryKey: ["telegram"] })
+        void queryClient.invalidateQueries({ queryKey: ["capabilities"] })
+        return
+      }
+      if (
+        frame.ev === "credential_updated" ||
+        frame.ev === "models" ||
+        frame.ev === "runtime_info"
+      ) {
+        void queryClient.invalidateQueries({ queryKey: ["models"] })
+        void queryClient.invalidateQueries({ queryKey: ["settings"] })
+        return
+      }
+      if (frame.ev === "session_renamed") {
+        const sid = typeof frame.session_id === "string" ? frame.session_id : ""
+        const title = typeof frame.title === "string" ? frame.title : ""
+        if (sid && title && useAppStore.getState().activeSessionId === sid) {
+          useAppStore.getState().setActiveSessionTitle(title)
+        }
+        void queryClient.invalidateQueries({ queryKey: ["sessions"] })
+        return
+      }
+      if (frame.ev === "rayu_credits") {
+        const sid =
+          typeof frame.session_id === "string" && frame.session_id.trim()
+            ? frame.session_id.trim()
+            : "__active__"
+        meteredSessions.add(sid)
+        return
+      }
+      if (frame.ev === "turn_done" || frame.ev === "turn_stopped") {
+        const sid =
+          typeof frame.session_id === "string" && frame.session_id.trim()
+            ? frame.session_id.trim()
+            : "__active__"
+        if (meteredSessions.delete(sid) || meteredSessions.delete("__active__")) {
+          if (creditsRefreshTimer !== null) {
+            clearTimeout(creditsRefreshTimer)
+          }
+          creditsRefreshTimer = setTimeout(() => {
+            creditsRefreshTimer = null
+            if (!useAppStore.getState().authState?.signedIn) return
+            void ipcClient.auth
+              .refresh()
+              .then((refreshed) => {
+                useAppStore.getState().setAuthState(refreshed)
+                void queryClient.invalidateQueries({ queryKey: ["settings"] })
+              })
+              .catch(() => {})
+          }, 1_500)
+        }
+      }
     })
+    return () => {
+      if (creditsRefreshTimer !== null) {
+        clearTimeout(creditsRefreshTimer)
+      }
+      unsub()
+    }
   }, [queryClient])
 
   React.useEffect(() => {
@@ -356,6 +415,14 @@ export function App() {
   React.useEffect(() => {
     if (window.location.search) {
       applyUrlQueryParamsToStore(window.location.search)
+    }
+    if (import.meta.env.MODE !== "test") {
+      void ipcClient.settings
+        .getState()
+        .then((settings) => {
+          applyAppearancePreferences(settings.preferences)
+        })
+        .catch(() => {})
     }
     const handlePopState = () => {
       applyUrlQueryParamsToStore(window.location.search)

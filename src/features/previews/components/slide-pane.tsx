@@ -121,10 +121,13 @@ export function SlidePane({ className }: SlidePaneProps) {
         : "Apply the change, then call create_powerpoint so the updated deck is saved and the Slide Studio refreshes.",
     ].join("\n")
 
+    const activeModel =
+      useAppStore.getState().sessionModelInfoBySession[activeSessionId]
+        ?.model ?? "Default"
     setPendingStreamPrompt({
       sessionId: activeSessionId,
       prompt,
-      modelLabel: "Claude Opus 5.5",
+      modelLabel: activeModel,
     })
 
     setEditPrompt("")

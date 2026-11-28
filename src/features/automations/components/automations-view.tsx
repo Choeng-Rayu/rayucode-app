@@ -1,40 +1,50 @@
 import * as React from "react"
 import {
+  CalendarClock,
+  Check,
   ChevronDown,
   Clock,
+  FileText,
   Network,
-  Pause,
-  Play,
   Plus,
-  RotateCw,
+  ShieldAlert,
+  Trash2,
   X,
 } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import { ErrorState } from "@/components/ui/error-state"
 import { AutomationsSkeleton } from "@/components/ui/page-skeletons"
 import { Switch } from "@/components/ui/switch"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
 import { cn } from "@/lib/utils"
 
 import {
   useAutomationsState,
+  useDecideAmbientApproval,
+  useDeleteSchedule,
   useOvernightRunActions,
+  useRunScheduleNow,
   useToggleSchedule,
 } from "../hooks/use-automations"
 import type {
+  AmbientApprovalItem,
   AutomationPermissionMode,
   AutomationSchedule,
   MorningHandoffReport,
+  OvernightReviewResult,
   OvernightRun,
   OvernightRunStatus,
 } from "../types"
+import { CreateScheduleDialog } from "./create-schedule-dialog"
 import { OvernightLauncher } from "./overnight-launcher"
 
 export interface AutomationsViewProps {
@@ -120,21 +130,22 @@ function PermissionModeBadge({ mode }: { mode: AutomationPermissionMode }) {
 interface OvernightRunRowProps {
   run: OvernightRun
   expanded: boolean
+  isCancelling: boolean
+  isReviewing: boolean
   onToggleExpand: () => void
-  onTogglePause: () => void
-  onRunNow: () => void
+  onReview: () => void
   onCancel: () => void
 }
 
 function OvernightRunRow({
   run,
   expanded,
+  isCancelling,
+  isReviewing,
   onToggleExpand,
-  onTogglePause,
-  onRunNow,
+  onReview,
   onCancel,
 }: OvernightRunRowProps) {
-  const isPaused = run.status === "Paused"
   const isTerminal = run.status === "Cancelled" || run.status === "Completed"
   const logId = `ovn-log-${run.id}`
 
@@ -201,45 +212,20 @@ function OvernightRunRow({
             type="button"
             variant="outline"
             size="sm"
-            disabled={isTerminal}
-            data-testid={`toggle-pause-${run.id}`}
-            onClick={onTogglePause}
+            disabled={isReviewing}
+            data-testid={`review-run-${run.id}`}
+            onClick={onReview}
           >
-            {isPaused ? (
-              <>
-                <Play className="size-3" aria-hidden="true" />
-                Resume
-              </>
-            ) : (
-              <>
-                <Pause className="size-3" aria-hidden="true" />
-                Pause
-              </>
-            )}
+            <FileText className="size-3" aria-hidden="true" />
+            Inspect review
           </Button>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={isTerminal}
-                data-testid={`run-now-${run.id}`}
-                onClick={onRunNow}
-              >
-                <RotateCw className="size-3" aria-hidden="true" />
-                Run now
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Trigger immediate validation pass</TooltipContent>
-          </Tooltip>
 
           {!isTerminal ? (
             <Button
               type="button"
               variant="destructive"
               size="sm"
+              disabled={isCancelling}
               data-testid={`cancel-run-${run.id}`}
               onClick={onCancel}
             >
@@ -268,17 +254,19 @@ function OvernightRunRow({
 interface ScheduleRowProps {
   schedule: AutomationSchedule
   triggeredRecently: boolean
-  isToggling: boolean
+  isBusy: boolean
   onRunNow: () => void
   onToggle: () => void
+  onDelete: () => void
 }
 
 function ScheduleRow({
   schedule,
   triggeredRecently,
-  isToggling,
+  isBusy,
   onRunNow,
   onToggle,
+  onDelete,
 }: ScheduleRowProps) {
   return (
     <div
@@ -305,11 +293,12 @@ function ScheduleRow({
         </div>
       </div>
 
-      <div className="flex items-center gap-2.5">
+      <div className="flex items-center gap-2">
         <Button
           type="button"
           variant="ghost"
           size="sm"
+          disabled={isBusy}
           data-testid={`trigger-schedule-${schedule.id}`}
           onClick={onRunNow}
         >
@@ -317,11 +306,77 @@ function ScheduleRow({
         </Button>
         <Switch
           checked={schedule.enabled}
-          disabled={isToggling}
+          disabled={isBusy}
           onCheckedChange={onToggle}
           aria-label={`Enable ${schedule.title}`}
           data-testid={`schedule-switch-${schedule.id}`}
         />
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          disabled={isBusy}
+          aria-label={`Delete ${schedule.title}`}
+          data-testid={`delete-schedule-${schedule.id}`}
+          onClick={onDelete}
+          className="text-muted-ink hover:text-danger"
+        >
+          <Trash2 className="size-3.5" aria-hidden="true" />
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+function AmbientApprovalRow({
+  item,
+  isBusy,
+  onDecide,
+}: {
+  item: AmbientApprovalItem
+  isBusy: boolean
+  onDecide: (allow: boolean) => void
+}) {
+  return (
+    <div
+      data-testid={`ambient-approval-${item.id}`}
+      className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5 text-[13px]"
+    >
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2 font-medium text-ink">
+          <span className="inline-flex items-center rounded-full bg-warn-soft px-2 py-0.5 text-[11px] font-medium text-warn">
+            {item.toolName}
+          </span>
+          <span className="truncate">{item.summary}</span>
+        </div>
+        {item.description ? (
+          <div className="mt-1 text-xs text-muted-ink">{item.description}</div>
+        ) : null}
+      </div>
+
+      <div className="flex items-center gap-2">
+        <Button
+          type="button"
+          variant="destructive"
+          size="sm"
+          disabled={isBusy}
+          data-testid={`ambient-deny-${item.id}`}
+          onClick={() => onDecide(false)}
+        >
+          <X className="size-3" aria-hidden="true" />
+          Deny
+        </Button>
+        <Button
+          type="button"
+          variant="primary"
+          size="sm"
+          disabled={isBusy}
+          data-testid={`ambient-approve-${item.id}`}
+          onClick={() => onDecide(true)}
+        >
+          <Check className="size-3" aria-hidden="true" />
+          Approve
+        </Button>
       </div>
     </div>
   )
@@ -329,10 +384,10 @@ function ScheduleRow({
 
 function MorningReportRow({
   report,
-  onNavigate,
+  onAction,
 }: {
   report: MorningHandoffReport
-  onNavigate: (route: MorningHandoffReport["targetRoute"]) => void
+  onAction: (report: MorningHandoffReport) => void
 }) {
   return (
     <div
@@ -347,8 +402,11 @@ function MorningReportRow({
           </span>
         </div>
         <div className="mt-1 text-xs text-muted-ink tabular-nums">
-          {report.timestamp} · {report.testsSummary} · {report.credits} ·{" "}
-          {report.kvWarmPct}% KV warm
+          {report.timestamp} · {report.testsSummary}
+          {report.credits && report.credits !== "local"
+            ? ` · ${report.credits}`
+            : ""}
+          {report.kvWarmPct > 0 ? ` · ${report.kvWarmPct}% KV warm` : ""}
         </div>
       </div>
 
@@ -358,7 +416,7 @@ function MorningReportRow({
           variant="default"
           size="sm"
           data-testid={`report-action-${report.id}`}
-          onClick={() => onNavigate(report.targetRoute)}
+          onClick={() => onAction(report)}
         >
           {report.actionLabel}
         </Button>
@@ -370,9 +428,16 @@ function MorningReportRow({
 export function AutomationsView({ className }: AutomationsViewProps) {
   const { data, isPending, isError, error, refetch } = useAutomationsState()
   const toggleScheduleMutation = useToggleSchedule()
-  const { togglePauseRun, triggerRunNow, cancelRun } = useOvernightRunActions()
+  const runScheduleNowMutation = useRunScheduleNow()
+  const deleteScheduleMutation = useDeleteSchedule()
+  const decideApprovalMutation = useDecideAmbientApproval()
+  const { cancelRun, isCancelling, reviewRun, isReviewing } =
+    useOvernightRunActions()
 
   const [launcherOpen, setLauncherOpen] = React.useState(false)
+  const [scheduleDialogOpen, setScheduleDialogOpen] = React.useState(false)
+  const [activeReview, setActiveReview] =
+    React.useState<OvernightReviewResult | null>(null)
   const [expandedLogs, setExpandedLogs] = React.useState<Record<string, boolean>>(
     {}
   )
@@ -389,20 +454,21 @@ export function AutomationsView({ className }: AutomationsViewProps) {
     }))
   }
 
-  const handleTogglePause = (run: OvernightRun) => {
-    const nextVerb = run.status === "Paused" ? "Resumed" : "Paused"
-    togglePauseRun(run.id)
-    toast.success(`${nextVerb} ${run.id}`)
+  const handleReviewRun = async (runId: string) => {
+    const result = await reviewRun(runId)
+    if (!result.ok) {
+      toast.error(result.error)
+      return
+    }
+    setActiveReview(result.data)
   }
 
-  const handleRunNow = (run: OvernightRun) => {
-    triggerRunNow(run.id)
-    setExpandedLogs((prev) => ({ ...prev, [run.id]: true }))
-    toast.success(`Validation pass triggered for ${run.id}`)
-  }
-
-  const handleCancelRun = (run: OvernightRun) => {
-    cancelRun(run.id)
+  const handleCancelRun = async (run: OvernightRun) => {
+    const result = await cancelRun(run.id)
+    if (!result.ok) {
+      toast.error(result.error)
+      return
+    }
     toast.info(`Cancelled overnight run ${run.id}`)
   }
 
@@ -418,9 +484,50 @@ export function AutomationsView({ className }: AutomationsViewProps) {
     )
   }
 
-  const handleTriggerScheduleNow = (schedule: AutomationSchedule) => {
+  const handleTriggerScheduleNow = async (schedule: AutomationSchedule) => {
+    const result = await runScheduleNowMutation.mutateAsync(schedule.id)
+    if (!result.ok) {
+      toast.error(result.error)
+      return
+    }
     setTriggeredSchedules((prev) => ({ ...prev, [schedule.id]: true }))
-    toast.success(`Triggered ${schedule.title}`)
+    toast.success(`Queued ${schedule.title} to run now`)
+  }
+
+  const handleDeleteSchedule = async (schedule: AutomationSchedule) => {
+    const result = await deleteScheduleMutation.mutateAsync(schedule.id)
+    if (!result.ok) {
+      toast.error(result.error)
+      return
+    }
+    toast.info(`Removed schedule "${schedule.title}"`)
+  }
+
+  const handleDecideApproval = async (
+    item: AmbientApprovalItem,
+    allow: boolean
+  ) => {
+    const result = await decideApprovalMutation.mutateAsync({
+      requestId: item.id,
+      allow,
+    })
+    if (!result.ok) {
+      toast.error(result.error)
+      return
+    }
+    toast.success(
+      allow
+        ? `Approved ambient request (${item.toolName})`
+        : `Denied ambient request (${item.toolName})`
+    )
+  }
+
+  const handleReportAction = (report: MorningHandoffReport) => {
+    if (report.actionLabel === "Inspect review") {
+      void handleReviewRun(report.id)
+      return
+    }
+    setActiveRoute(report.targetRoute)
   }
 
   if (isPending && !data) {
@@ -448,6 +555,11 @@ export function AutomationsView({ className }: AutomationsViewProps) {
   const running = data?.running ?? []
   const schedules = data?.schedules ?? []
   const reports = data?.reports ?? []
+  const ambientApprovals = data?.ambientApprovals ?? []
+  const scheduleBusy =
+    toggleScheduleMutation.isPending ||
+    runScheduleNowMutation.isPending ||
+    deleteScheduleMutation.isPending
 
   return (
     <div
@@ -466,11 +578,12 @@ export function AutomationsView({ className }: AutomationsViewProps) {
               <code className="rounded bg-inset px-1.5 py-0.5 font-mono text-[11.5px] text-body">
                 rayucode-overnight-core
               </code>
-              ) and recurring checks with structured morning handoff reports.
+              ) and recurring cron/interval schedules with structured handoff
+              reviews.
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
               variant="default"
@@ -480,6 +593,17 @@ export function AutomationsView({ className }: AutomationsViewProps) {
             >
               <Network className="size-3.5" aria-hidden="true" />
               Live Swarm
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              disabled={data?.available === false}
+              data-testid="new-schedule-btn"
+              onClick={() => setScheduleDialogOpen(true)}
+            >
+              <CalendarClock className="size-3.5" aria-hidden="true" />
+              New schedule
             </Button>
             <Button
               type="button"
@@ -526,6 +650,43 @@ export function AutomationsView({ className }: AutomationsViewProps) {
           onClose={() => setLauncherOpen(false)}
         />
 
+        {/* Ambient Pending Approvals (rendered whenever pending) */}
+        {ambientApprovals.length > 0 ? (
+          <section
+            id="ovn-ambient-approvals"
+            data-testid="ambient-approvals-section"
+            className="mt-7.5 border-t border-hairline pt-5.5"
+          >
+            <div className="mb-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <ShieldAlert
+                  className="size-4 text-warn"
+                  aria-hidden="true"
+                />
+                <h2 className="m-0 text-sm font-semibold tracking-[-0.015em] text-ink">
+                  Ambient Pending Approvals
+                </h2>
+              </div>
+              <span className="rounded-full bg-warn-soft px-2 py-0.5 font-mono text-[11px] font-medium text-warn tabular-nums">
+                {ambientApprovals.length} pending
+              </span>
+            </div>
+
+            <div className="rayu-card-bevel divide-y divide-hairline overflow-hidden rounded-[14px] border border-premium bg-pane">
+              {ambientApprovals.map((item) => (
+                <AmbientApprovalRow
+                  key={item.id}
+                  item={item}
+                  isBusy={decideApprovalMutation.isPending}
+                  onDecide={(allow) => {
+                    void handleDecideApproval(item, allow)
+                  }}
+                />
+              ))}
+            </div>
+          </section>
+        ) : null}
+
         {/* Section 1: Running Overnight Manifest */}
         <section id="ovn-running" className="mt-7.5 border-t border-hairline pt-5.5">
           <div className="mb-3.5 flex items-center justify-between gap-3">
@@ -551,25 +712,40 @@ export function AutomationsView({ className }: AutomationsViewProps) {
                   key={run.id}
                   run={run}
                   expanded={Boolean(expandedLogs[run.id])}
+                  isCancelling={isCancelling}
+                  isReviewing={isReviewing}
                   onToggleExpand={() => handleToggleLog(run.id)}
-                  onTogglePause={() => handleTogglePause(run)}
-                  onRunNow={() => handleRunNow(run)}
-                  onCancel={() => handleCancelRun(run)}
+                  onReview={() => {
+                    void handleReviewRun(run.id)
+                  }}
+                  onCancel={() => {
+                    void handleCancelRun(run)
+                  }}
                 />
               ))
             )}
           </div>
         </section>
 
-        {/* Section 2: Recurring Schedules */}
+        {/* Section 2: Recurring & Scheduled Tasks */}
         <section
           id="ovn-schedules"
           className="mt-7.5 border-t border-hairline pt-5.5"
         >
           <div className="mb-3.5 flex items-center justify-between gap-3">
             <h2 className="m-0 text-sm font-semibold tracking-[-0.015em] text-ink">
-              Recurring Schedules
+              Scheduled Tasks
             </h2>
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={data?.available === false}
+              onClick={() => setScheduleDialogOpen(true)}
+            >
+              <Plus className="size-3" aria-hidden="true" />
+              Add schedule
+            </Button>
           </div>
 
           <div
@@ -578,7 +754,8 @@ export function AutomationsView({ className }: AutomationsViewProps) {
           >
             {schedules.length === 0 ? (
               <div className="px-4 py-6 text-center text-xs text-muted-ink">
-                No recurring schedules configured yet.
+                No scheduled tasks configured yet. Click New schedule to create
+                a cron, interval, or one-shot task.
               </div>
             ) : (
               schedules.map((schedule) => (
@@ -586,10 +763,15 @@ export function AutomationsView({ className }: AutomationsViewProps) {
                   key={schedule.id}
                   schedule={schedule}
                   triggeredRecently={Boolean(triggeredSchedules[schedule.id])}
-                  isToggling={toggleScheduleMutation.isPending}
-                  onRunNow={() => handleTriggerScheduleNow(schedule)}
+                  isBusy={scheduleBusy}
+                  onRunNow={() => {
+                    void handleTriggerScheduleNow(schedule)
+                  }}
                   onToggle={() => {
                     void handleToggleSchedule(schedule)
+                  }}
+                  onDelete={() => {
+                    void handleDeleteSchedule(schedule)
                   }}
                 />
               ))
@@ -621,13 +803,44 @@ export function AutomationsView({ className }: AutomationsViewProps) {
                 <MorningReportRow
                   key={report.id}
                   report={report}
-                  onNavigate={setActiveRoute}
+                  onAction={handleReportAction}
                 />
               ))
             )}
           </div>
         </section>
       </div>
+
+      <CreateScheduleDialog
+        open={scheduleDialogOpen}
+        onOpenChange={setScheduleDialogOpen}
+      />
+
+      <Dialog
+        open={Boolean(activeReview)}
+        onOpenChange={(open) => {
+          if (!open) setActiveReview(null)
+        }}
+      >
+        <DialogContent
+          data-testid="overnight-review-dialog"
+          className="max-h-[80vh] max-w-[680px] overflow-y-auto border-premium bg-pane text-ink"
+        >
+          <DialogHeader>
+            <DialogTitle className="font-mono text-sm font-semibold text-ink">
+              Overnight Review · {activeReview?.runId}
+            </DialogTitle>
+            {activeReview?.path ? (
+              <DialogDescription className="font-mono text-[11px] text-muted-ink">
+                {activeReview.path}
+              </DialogDescription>
+            ) : null}
+          </DialogHeader>
+          <pre className="m-0 whitespace-pre-wrap rounded-[10px] border border-hairline bg-inset p-3.5 font-mono text-xs leading-relaxed text-body">
+            {activeReview?.markdown}
+          </pre>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

@@ -112,6 +112,16 @@ export interface DesktopUpdateState {
   error?: string
 }
 
+export interface AppVersionInfo {
+  appVersion: string
+  pinnedEngineVersion: string
+  electronVersion: string
+  nodeVersion: string
+  platform: string
+  arch: string
+  isPackaged: boolean
+}
+
 export interface CapabilitiesPayload {
   commands: CommandDescriptor[]
   permission_modes: PermissionModeDescriptor[]
@@ -388,7 +398,7 @@ export type MessageOrigin =
   | "tool_output"
   | "legacy_unknown"
 
-export type MessageVisibility = "shown" | "collapsed" | "hidden"
+export type MessageVisibility = "visible" | "hidden" | "shown" | "collapsed"
 
 export type TurnAttemptReason =
   | "initial"
@@ -432,6 +442,7 @@ export interface ExecutionTurn {
   groups: TraceGroup[]
   timeline?: TraceTimelineItem[]
   activeToolStatus?: string | null
+  connectionPhaseLabel?: string | null
   outputArtifact?: TurnOutputArtifact
   answerIntro: string
   answerSummaryTitle?: string
@@ -449,7 +460,9 @@ export interface ExecutionTurn {
   diffCard: InlineDiffCardData
   timestamp: string
   credits: string
+  creditsExact?: string
   kvCachePct: number
+  kvCacheMissReason?: string
   pinned?: boolean
   outcome?: TurnOutcome
   attempts?: TurnAttempt[]
@@ -687,6 +700,8 @@ export interface OvernightRun {
   title: string
   status: "Running" | "Completed" | "Cancelled"
   host: string
+  repo?: string
+  workingDir?: string
   maxAgents: string
   duration: string
   wakeTime: string
@@ -694,6 +709,7 @@ export interface OvernightRun {
   taskCardsCount: number
   validationsGreen: number
   eventLog: string[]
+  reviewAvailable?: boolean
 }
 
 export interface AutomationSchedule {
@@ -704,6 +720,43 @@ export interface AutomationSchedule {
   repo: string
   description: string
   enabled: boolean
+  prompt?: string
+  recurrenceKind?: "once" | "cron" | "interval"
+  cronExpr?: string
+  everyMinutes?: number
+  nextRunAt?: string | null
+  lastRunAt?: string | null
+  lastStatus?: string | null
+}
+
+export interface AmbientApprovalItem {
+  id: string
+  toolName: string
+  summary: string
+  description?: string
+  sessionId?: string | null
+  requestedAt?: string | null
+  riskLevel?: string | null
+}
+
+export interface CreateScheduleInput {
+  title: string
+  prompt: string
+  recurrenceKind: "once" | "cron" | "interval"
+  wakeInMinutes?: number
+  wakeAt?: string
+  cronExpr?: string
+  everyMinutes?: number
+  workingDir?: string
+  permissionMode?: "Plan" | "Auto-edit" | "Full Manage"
+  enabled?: boolean
+}
+
+export interface OvernightReviewResult {
+  runId: string
+  markdown: string
+  html?: string
+  path?: string
 }
 
 export interface MorningHandoffReport {
@@ -722,6 +775,8 @@ export interface AutomationsState {
   running: OvernightRun[]
   schedules: AutomationSchedule[]
   reports: MorningHandoffReport[]
+  ambientEnabled?: boolean
+  ambientApprovals?: AmbientApprovalItem[]
   available?: boolean
   unavailableReason?: string
 }
@@ -750,6 +805,10 @@ export interface PluginCatalogItem {
   timeout?: number
   revision?: string
   isCustomMcp?: boolean
+  liveConnected?: boolean
+  liveStatus?: "connected" | "disconnected" | "disabled"
+  liveToolCount?: number
+  liveError?: string | null
 }
 
 export interface SkillItem {
@@ -769,11 +828,25 @@ export interface MemoryFileItem {
   preview: string
 }
 
+export interface MemoryGraphItem {
+  id: string
+  scope: string
+  category: string
+  content: string
+  tags: string[]
+  confidence?: number
+  updatedAt: string
+  tokens: string
+}
+
 export interface PluginsState {
   featuredId: string
   plugins: PluginCatalogItem[]
   skills: SkillItem[]
   memories: MemoryFileItem[]
+  memoryGraph?: MemoryGraphItem[]
+  memoryEnabled?: boolean
+  memoryJevProvider?: boolean
   mcpConfigErrors?: Array<{
     filePath: string
     scope: "global" | "workspace"
@@ -913,6 +986,8 @@ export interface TelegramState {
   statusLabel?: string
   bridgeMode?: "hosted" | "botfather" | null
   daemonConnected?: boolean
+  bridgeRunning?: boolean
+  bridgeWarning?: string | null
   qrSize?: number | null
   qrPath?: string | null
   pendingUntil?: number | null
@@ -985,6 +1060,9 @@ export interface SettingsState {
     autoCompactContext: boolean
     showMiniPet: boolean
     defaultPermissionMode: PermissionModeId
+    codeFont?: "JetBrains Mono" | "SF Mono" | "Berkeley Mono"
+    fontScale?: "compact" | "default" | "large"
+    reduceMotion?: boolean
   }
 }
 
@@ -3700,6 +3778,9 @@ export interface RayuBridgeApi {
       sessionId?: string
     }) => Promise<AgentsState>
   }
+  app?: {
+    getVersionInfo?: () => Promise<AppVersionInfo>
+  }
   updater?: {
     getState?: () => Promise<DesktopUpdateState>
     checkNow?: (opts?: {
@@ -3907,6 +3988,709 @@ function resolveHarnessModelSpec(modelId: string): string {
   }
   return formatHarnessModelSpec(modelId)
 }
+let cachedAppVersionInfo: AppVersionInfo | null = null
+
+function getFallbackAppVersion(): string {
+  return cachedAppVersionInfo?.appVersion ?? "dev"
+}
+
+function formatDurationSecs(secs: number): string {
+  const safe = Math.max(0, Math.floor(secs))
+  if (safe < 60) return `${safe}s`
+  const mins = Math.floor(safe / 60)
+  const rem = safe % 60
+  if (mins < 60) return `${mins}m ${rem}s`
+  const hrs = Math.floor(mins / 60)
+  return `${hrs}h ${mins % 60}m`
+}
+
+function formatShortBasename(pathLike: string): string {
+  const cleaned = pathLike.replace(/[\\/]+$/, "")
+  const parts = cleaned.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] || cleaned || "workspace"
+}
+
+function mapRustMemberState(
+  rawStatus: string,
+  isCoordinator: boolean,
+  hasCompletionReport: boolean
+): SwarmAgent["state"] {
+  const normalized = rawStatus.trim().toLowerCase()
+  if (
+    isCoordinator &&
+    (normalized === "" ||
+      normalized === "ready" ||
+      normalized === "idle" ||
+      normalized === "running" ||
+      normalized === "active" ||
+      normalized === "coordinating")
+  ) {
+    return "coordinating"
+  }
+  if (
+    normalized === "running" ||
+    normalized === "working" ||
+    normalized === "busy" ||
+    normalized === "streaming" ||
+    normalized === "active" ||
+    normalized === "in_progress"
+  ) {
+    return "running"
+  }
+  if (
+    normalized === "completed" ||
+    normalized === "done" ||
+    normalized === "finished"
+  ) {
+    return "completed"
+  }
+  if (
+    normalized === "stopped" ||
+    normalized === "cancelled" ||
+    normalized === "canceled" ||
+    normalized === "failed" ||
+    normalized === "exited" ||
+    normalized === "error"
+  ) {
+    return "stopped"
+  }
+  if (
+    normalized === "paused" ||
+    normalized === "waiting" ||
+    normalized === "idle" ||
+    normalized === "ready"
+  ) {
+    return hasCompletionReport ? "completed" : "paused"
+  }
+  return "running"
+}
+
+export function mapRustSwarmSnapshotToSwarmState(
+  raw: unknown
+): SwarmState | null {
+  if (!raw || typeof raw !== "object") return null
+  const obj = raw as Record<string, unknown>
+
+  // Preserve direct/legacy SwarmState payloads (used in tests and direct mocks)
+  if ("agents" in obj && Array.isArray(obj.agents)) {
+    return {
+      ...runtimeSwarm,
+      ...(obj as Partial<SwarmState>),
+      available: true,
+    }
+  }
+
+  if (!("members" in obj) && !("swarms" in obj) && !("enabled" in obj)) {
+    return null
+  }
+
+  const rawMembers = Array.isArray(obj.members)
+    ? (obj.members as Array<Record<string, unknown>>)
+    : []
+  const rawSwarms = Array.isArray(obj.swarms)
+    ? (obj.swarms as Array<Record<string, unknown>>)
+    : []
+  const rawBoard = Array.isArray(obj.board)
+    ? (obj.board as Array<Record<string, unknown>>)
+    : []
+  const rawPlans = Array.isArray(obj.plans)
+    ? (obj.plans as Array<Record<string, unknown>>)
+    : []
+
+  const firstSwarmId =
+    typeof obj.swarm_id === "string" && obj.swarm_id.trim()
+      ? obj.swarm_id.trim()
+      : rawSwarms.find(
+            (s) => typeof s.swarm_id === "string" && s.swarm_id.trim()
+          )?.swarm_id
+        ? String(
+            rawSwarms.find(
+              (s) => typeof s.swarm_id === "string" && s.swarm_id.trim()
+            )?.swarm_id
+          )
+        : rawMembers.find(
+              (m) => typeof m.swarm_id === "string" && m.swarm_id.trim()
+            )?.swarm_id
+          ? String(
+              rawMembers.find(
+                (m) => typeof m.swarm_id === "string" && m.swarm_id.trim()
+              )?.swarm_id
+            )
+          : "idle"
+
+  const memberNameBySession = new Map<string, string>()
+  for (const m of rawMembers) {
+    const sid = String(m.session_id ?? m.id ?? "").trim()
+    const friendly =
+      typeof m.friendly_name === "string" && m.friendly_name.trim()
+        ? m.friendly_name.trim()
+        : sid.slice(0, 10) || "agent"
+    if (sid) memberNameBySession.set(sid, friendly)
+  }
+
+  const agents: SwarmAgent[] = rawMembers.map((m, idx) => {
+    const sessionId =
+      typeof m.session_id === "string" && m.session_id.trim()
+        ? m.session_id.trim()
+        : typeof m.id === "string" && m.id.trim()
+          ? m.id.trim()
+          : `agent-${idx + 1}`
+    const friendlyName =
+      typeof m.friendly_name === "string" && m.friendly_name.trim()
+        ? m.friendly_name.trim()
+        : sessionId.slice(0, 10)
+    const rawRole =
+      typeof m.role === "string" && m.role.trim() ? m.role.trim() : "worker"
+    const isCoordinator = rawRole.toLowerCase() === "coordinator"
+    const roleLabel = isCoordinator
+      ? "Coordinator"
+      : `${rawRole.charAt(0).toUpperCase()}${rawRole.slice(1)}`
+    const runtime =
+      m.runtime && typeof m.runtime === "object"
+        ? (m.runtime as Record<string, unknown>)
+        : {}
+    const completionReport =
+      typeof m.latest_completion_report === "string" &&
+      m.latest_completion_report.trim()
+        ? m.latest_completion_report.trim()
+        : undefined
+    const waitReason =
+      typeof m.wait_reason === "string" && m.wait_reason.trim()
+        ? m.wait_reason.trim()
+        : typeof runtime.wait_reason === "string" && runtime.wait_reason.trim()
+          ? runtime.wait_reason.trim()
+          : undefined
+    const detail =
+      typeof m.detail === "string" && m.detail.trim()
+        ? m.detail.trim()
+        : undefined
+    const rawStatus = String(
+      m.live_status ?? runtime.live_status ?? m.status ?? "ready"
+    )
+    const state = mapRustMemberState(
+      rawStatus,
+      isCoordinator,
+      Boolean(completionReport)
+    )
+    const model =
+      typeof m.model === "string" && m.model.trim()
+        ? m.model.trim()
+        : typeof runtime.model === "string" && runtime.model.trim()
+          ? runtime.model.trim()
+          : "Inherited"
+    const workingDir =
+      typeof m.working_dir === "string" && m.working_dir.trim()
+        ? m.working_dir.trim()
+        : "local checkout"
+    const rawTodos = Array.isArray(m.todo_items)
+      ? (m.todo_items as Array<Record<string, unknown>>)
+      : []
+    const todoLane: SwarmAgent["todoLane"] = rawTodos.map((item, tIdx) => {
+      const st = String(item.status ?? "pending").toLowerCase()
+      const mappedStatus: "done" | "now" | "pending" =
+        st === "completed" || st === "done"
+          ? "done"
+          : st === "in_progress" || st === "now" || st === "active"
+            ? "now"
+            : "pending"
+      const text =
+        String(item.content ?? item.text ?? item.title ?? "").trim() ||
+        `Task ${tIdx + 1}`
+      return {
+        id:
+          typeof item.id === "string" && item.id.trim()
+            ? item.id.trim()
+            : `${sessionId}_todo_${tIdx + 1}`,
+        text,
+        status: mappedStatus,
+      }
+    })
+    const doneTodos = todoLane.filter((t) => t.status === "done").length
+    const laneProgressLabel =
+      typeof m.todo_progress === "string" && m.todo_progress.trim()
+        ? m.todo_progress.trim()
+        : todoLane.length > 0
+          ? `${doneTodos} / ${todoLane.length} lane items`
+          : isCoordinator
+            ? `${Math.max(1, rawPlans.length)} scope`
+            : state
+    const elapsedSecs =
+      typeof m.elapsed_secs === "number"
+        ? m.elapsed_secs
+        : typeof runtime.elapsed_secs === "number"
+          ? runtime.elapsed_secs
+          : 0
+    const outputTail =
+      typeof m.output_tail === "string" && m.output_tail.trim()
+        ? m.output_tail.trim()
+        : null
+    const commands: SwarmAgent["commands"] = outputTail
+      ? [
+          {
+            id: `tail_${sessionId}`,
+            kind: "command",
+            command: `worker output (${friendlyName})`,
+            displayCommand: "Live output tail",
+            output: outputTail,
+            exitCode: state === "stopped" ? 1 : 0,
+            statusLabel:
+              typeof m.live_status === "string" && m.live_status.trim()
+                ? m.live_status.trim()
+                : state,
+            isMono: true,
+          },
+        ]
+      : []
+    const filesTouchedRaw = Array.isArray(m.files_touched)
+      ? m.files_touched
+      : Array.isArray(runtime.files_touched)
+        ? runtime.files_touched
+        : []
+    const readFiles = filesTouchedRaw
+      .filter((f): f is string => typeof f === "string" && f.trim().length > 0)
+      .slice(0, 20)
+    const note = completionReport ?? waitReason ?? detail
+    const taskLabel =
+      typeof m.task_label === "string" && m.task_label.trim()
+        ? m.task_label.trim()
+        : note ?? (isCoordinator ? "Coordinating swarm" : "Assigned worker")
+    const reportsToRaw =
+      typeof m.report_back_to_session_id === "string" &&
+      m.report_back_to_session_id.trim()
+        ? m.report_back_to_session_id.trim()
+        : undefined
+    const reportsTo = reportsToRaw
+      ? memberNameBySession.get(reportsToRaw) ?? reportsToRaw
+      : undefined
+
+    return {
+      id: sessionId,
+      name: friendlyName,
+      role: roleLabel,
+      worktree: workingDir,
+      state,
+      task: taskLabel,
+      model,
+      laneProgressLabel,
+      duration: formatDurationSecs(elapsedSecs),
+      ...(reportsTo ? { reportsTo } : {}),
+      todoLane,
+      commands,
+      ...(readFiles.length > 0 ? { readFiles } : {}),
+      ...(note ? { note } : {}),
+    }
+  })
+
+  const messages: SwarmBoardMessage[] = rawBoard
+    .slice(-80)
+    .reverse()
+    .map((ev, idx) => {
+      const id =
+        typeof ev.id === "string" || typeof ev.id === "number"
+          ? `ev_${String(ev.id)}`
+          : `ev_${idx + 1}`
+      const tsMs = typeof ev.timestamp_ms === "number" ? ev.timestamp_ms : null
+      const time =
+        typeof ev.time === "string" && ev.time.trim()
+          ? ev.time.trim()
+          : tsMs
+            ? new Date(tsMs).toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+                hour12: false,
+              })
+            : "Live"
+      const sessionId = typeof ev.session_id === "string" ? ev.session_id : ""
+      const from =
+        typeof ev.from === "string" && ev.from.trim()
+          ? ev.from.trim()
+          : typeof ev.session_name === "string" && ev.session_name.trim()
+            ? ev.session_name.trim()
+            : memberNameBySession.get(sessionId) ||
+              sessionId.slice(0, 8) ||
+              "swarm"
+      let to =
+        typeof ev.to === "string" && ev.to.trim() ? ev.to.trim() : "@all"
+      let text = typeof ev.text === "string" ? ev.text : ""
+      let tag = typeof ev.tag === "string" && ev.tag.trim() ? ev.tag.trim() : "event"
+      let isOk: boolean | undefined =
+        typeof ev.isOk === "boolean" ? ev.isOk : undefined
+
+      if (!text && ev.event && typeof ev.event === "object") {
+        const eventObj = ev.event as Record<string, unknown>
+        const variantKey = Object.keys(eventObj)[0]
+        const payload =
+          variantKey && typeof eventObj[variantKey] === "object"
+            ? (eventObj[variantKey] as Record<string, unknown>)
+            : eventObj
+        if (typeof eventObj.type === "string") {
+          tag = eventObj.type
+        } else if (variantKey) {
+          tag = variantKey.toLowerCase()
+        }
+        if (typeof payload.to_session === "string" && payload.to_session.trim()) {
+          to =
+            memberNameBySession.get(payload.to_session.trim()) ??
+            payload.to_session.trim()
+        } else if (typeof payload.to === "string" && payload.to.trim()) {
+          to = payload.to.trim()
+        }
+        text = String(
+          payload.message ??
+            payload.content ??
+            payload.summary ??
+            payload.detail ??
+            payload.reason ??
+            payload.status ??
+            JSON.stringify(ev.event)
+        )
+        if (tag.includes("complete") || tag.includes("spawn") || tag.includes("ok")) {
+          isOk = true
+        }
+      } else if (!text && typeof ev.event === "string") {
+        text = ev.event
+      }
+
+      return {
+        id,
+        time,
+        from,
+        to,
+        text: text || "Swarm update",
+        tag,
+        ...(isOk !== undefined ? { isOk } : {}),
+      }
+    })
+
+  const firstPlan = rawPlans[0]
+  const planVersion =
+    firstPlan && (typeof firstPlan.version === "number" || typeof firstPlan.version === "string")
+      ? `v${String(firstPlan.version).replace(/^v/i, "")}`
+      : "v1"
+  const rawPlanItems =
+    firstPlan && Array.isArray(firstPlan.items)
+      ? (firstPlan.items as Array<Record<string, unknown>>)
+      : []
+  const planScopes: SwarmPlanScope[] = rawPlanItems.map((item, idx) => {
+    const owner =
+      typeof item.assigned_to === "string" && item.assigned_to.trim()
+        ? memberNameBySession.get(item.assigned_to.trim()) ??
+          item.assigned_to.trim()
+        : typeof item.owner === "string" && item.owner.trim()
+          ? item.owner.trim()
+          : "unassigned"
+    const status = String(item.status ?? "pending")
+    return {
+      id:
+        typeof item.id === "string" && item.id.trim()
+          ? item.id.trim()
+          : `plan_item_${idx + 1}`,
+      scopeLabel: `Scope ${idx + 1}`,
+      ownerRoute: owner,
+      description:
+        String(item.content ?? item.description ?? item.title ?? "").trim() ||
+        "Shared plan item",
+      statusTag: status,
+      isOk: status === "completed" || status === "done" || status === "in_progress",
+    }
+  })
+
+  const seenDirs = new Set<string>()
+  const worktrees: SwarmWorktree[] = []
+  for (const agent of agents) {
+    if (
+      !agent.worktree ||
+      agent.worktree === "local checkout" ||
+      agent.worktree === "root" ||
+      seenDirs.has(agent.worktree)
+    ) {
+      continue
+    }
+    seenDirs.add(agent.worktree)
+    worktrees.push({
+      id: `wt_${worktrees.length + 1}`,
+      label: `wt-${worktrees.length + 1}`,
+      branch: formatShortBasename(agent.worktree),
+      owner: agent.name,
+      file: agent.worktree,
+      additions: 0,
+      deletions: 0,
+    })
+  }
+
+  const primaryWorker = agents.find((a) => a.state !== "coordinating") ?? agents[0]
+  const title =
+    agents.length === 0
+      ? "No active swarm"
+      : primaryWorker?.task && primaryWorker.task.length > 56
+        ? `${primaryWorker.task.slice(0, 53)}...`
+        : primaryWorker?.task || "Active swarm"
+
+  return {
+    swarmId: firstSwarmId,
+    title,
+    planVersion,
+    credits: "—",
+    kvCachePct: 0,
+    agents,
+    messages,
+    planScopes,
+    worktrees,
+    available: true,
+  }
+}
+
+function normalizeAutomationPermissionBadge(
+  raw?: string | null
+): AutomationSchedule["modeBadge"] {
+  const value = (raw ?? "").trim().toLowerCase()
+  if (value.includes("plan") || value.includes("read")) return "Plan"
+  if (
+    value.includes("full") ||
+    value.includes("manage") ||
+    value.includes("yolo") ||
+    value.includes("bypass")
+  ) {
+    return "Full Manage"
+  }
+  return "Auto-edit"
+}
+
+function formatOvernightDuration(minutes?: number | null): string {
+  if (!minutes || minutes <= 0) return "8h"
+  if (minutes < 60) return `${minutes}m`
+  const hrs = Math.round((minutes / 60) * 10) / 10
+  return `${hrs}h`
+}
+
+function formatIsoTimeShort(iso?: string | null): string {
+  if (!iso) return "—"
+  const parsed = Date.parse(iso)
+  if (!Number.isFinite(parsed)) return iso
+  return new Date(parsed).toLocaleTimeString([], {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  })
+}
+
+export function mapRustAutomationsState(input: {
+  overnightList?: unknown
+  schedulesList?: unknown
+  ambientStatus?: unknown
+  ambientApprovals?: unknown
+  logsByRunId?: Record<string, string[]>
+}): AutomationsState {
+  const logsByRunId = input.logsByRunId ?? {}
+  const running: OvernightRun[] = []
+  const reports: MorningHandoffReport[] = []
+
+  const overnightObj =
+    input.overnightList && typeof input.overnightList === "object"
+      ? (input.overnightList as Record<string, unknown>)
+      : {}
+  const rawRuns = Array.isArray(overnightObj.runs)
+    ? (overnightObj.runs as Array<Record<string, unknown>>)
+    : []
+
+  for (const manifest of rawRuns) {
+    const runId = String(manifest.run_id ?? manifest.id ?? "").trim()
+    if (!runId) continue
+    const rawStatus = String(manifest.status ?? "running").toLowerCase()
+    const mission =
+      typeof manifest.mission === "string" && manifest.mission.trim()
+        ? manifest.mission.trim()
+        : `Overnight run ${runId}`
+    const workingDir =
+      typeof manifest.working_dir === "string" && manifest.working_dir.trim()
+        ? manifest.working_dir.trim()
+        : undefined
+    const taskSummary =
+      manifest.task_summary && typeof manifest.task_summary === "object"
+        ? (manifest.task_summary as Record<string, unknown>)
+        : {}
+    const taskCardsCount =
+      typeof taskSummary.total === "number" ? taskSummary.total : 0
+    const validationsGreen =
+      typeof taskSummary.completed === "number"
+        ? taskSummary.completed
+        : typeof taskSummary.passed === "number"
+          ? taskSummary.passed
+          : 0
+
+    if (rawStatus === "completed") {
+      reports.push({
+        id: runId,
+        title: mission,
+        status: "Completed",
+        timestamp:
+          formatIsoTimeShort(
+            typeof manifest.completed_at === "string"
+              ? manifest.completed_at
+              : typeof manifest.updated_at === "string"
+                ? manifest.updated_at
+                : typeof manifest.started_at === "string"
+                  ? manifest.started_at
+                  : null
+          ) || "Completed",
+        testsSummary: `${validationsGreen} / ${taskCardsCount} task cards completed`,
+        credits: "local",
+        kvWarmPct: 0,
+        actionLabel: "Inspect review",
+        targetRoute: "workspace",
+      })
+      continue
+    }
+
+    const mappedStatus: OvernightRun["status"] =
+      rawStatus === "cancelled" ||
+      rawStatus === "canceled" ||
+      rawStatus === "failed"
+        ? "Cancelled"
+        : "Running"
+
+    const budgetMinutes =
+      typeof manifest.budget_minutes === "number"
+        ? manifest.budget_minutes
+        : undefined
+    const maxAgentsNum =
+      typeof manifest.max_agents_guidance === "number"
+        ? manifest.max_agents_guidance
+        : 4
+
+    running.push({
+      id: runId,
+      title: mission,
+      status: mappedStatus,
+      host: "local",
+      ...(workingDir ? { repo: formatShortBasename(workingDir), workingDir } : {}),
+      maxAgents: `max ${maxAgentsNum} agents`,
+      duration: formatOvernightDuration(budgetMinutes),
+      wakeTime: formatIsoTimeShort(
+        typeof manifest.target_wake_at === "string"
+          ? manifest.target_wake_at
+          : null
+      ),
+      handoffTime: formatIsoTimeShort(
+        typeof manifest.target_wake_at === "string"
+          ? manifest.target_wake_at
+          : null
+      ),
+      taskCardsCount,
+      validationsGreen,
+      eventLog: logsByRunId[runId] ?? ["Event log available on expand."],
+      reviewAvailable: true,
+    })
+  }
+
+  const schedulesObj =
+    input.schedulesList && typeof input.schedulesList === "object"
+      ? (input.schedulesList as Record<string, unknown>)
+      : {}
+  const rawSchedules = Array.isArray(schedulesObj.schedules)
+    ? (schedulesObj.schedules as Array<Record<string, unknown>>)
+    : []
+
+  const schedules: AutomationSchedule[] = rawSchedules
+    .filter((s) => typeof s.id === "string" && s.id.trim().length > 0)
+    .map((s) => {
+      const rec =
+        s.recurrence && typeof s.recurrence === "object"
+          ? (s.recurrence as Record<string, unknown>)
+          : null
+      const recurrenceKind: "once" | "cron" | "interval" =
+        rec?.kind === "cron"
+          ? "cron"
+          : rec?.kind === "interval"
+            ? "interval"
+            : "once"
+      const prompt = String(s.prompt ?? s.context ?? s.title ?? "").trim()
+      const title =
+        String(s.title ?? s.task_description ?? prompt).trim() ||
+        "Scheduled task"
+      const workingDir =
+        typeof s.working_dir === "string" && s.working_dir.trim()
+          ? s.working_dir.trim()
+          : ""
+      return {
+        id: String(s.id),
+        title,
+        modeBadge: normalizeAutomationPermissionBadge(
+          typeof s.permission_mode === "string" ? s.permission_mode : undefined
+        ),
+        cronSummary:
+          typeof s.cron_summary === "string" && s.cron_summary.trim()
+            ? s.cron_summary.trim()
+            : typeof s.next_run === "string" && s.next_run.trim()
+              ? s.next_run.trim()
+              : "Scheduled",
+        repo: workingDir ? formatShortBasename(workingDir) : "ambient",
+        description: prompt || title,
+        enabled: typeof s.enabled === "boolean" ? s.enabled : true,
+        prompt,
+        recurrenceKind,
+        ...(recurrenceKind === "cron" && typeof rec?.expr === "string"
+          ? { cronExpr: rec.expr }
+          : {}),
+        ...(recurrenceKind === "interval" &&
+        typeof rec?.every_minutes === "number"
+          ? { everyMinutes: rec.every_minutes }
+          : {}),
+        nextRunAt: typeof s.next_run === "string" ? s.next_run : null,
+        lastRunAt: typeof s.last_run_at === "string" ? s.last_run_at : null,
+        lastStatus: typeof s.last_status === "string" ? s.last_status : null,
+      }
+    })
+
+  const ambientStatusObj =
+    input.ambientStatus && typeof input.ambientStatus === "object"
+      ? (input.ambientStatus as Record<string, unknown>)
+      : {}
+  const ambientApprovalsObj =
+    input.ambientApprovals && typeof input.ambientApprovals === "object"
+      ? (input.ambientApprovals as Record<string, unknown>)
+      : {}
+  const rawApprovals = Array.isArray(ambientApprovalsObj.approvals)
+    ? (ambientApprovalsObj.approvals as Array<Record<string, unknown>>)
+    : Array.isArray(ambientStatusObj.pending_approvals)
+      ? (ambientStatusObj.pending_approvals as Array<Record<string, unknown>>)
+      : []
+
+  const ambientApprovals: AmbientApprovalItem[] = rawApprovals
+    .filter((a) => typeof a.id === "string" && a.id.trim().length > 0)
+    .map((a) => ({
+      id: String(a.id),
+      toolName: String(a.tool_name ?? a.tool ?? a.action ?? "Action"),
+      summary: String(
+        a.summary ?? a.command ?? a.description ?? a.reason ?? a.id
+      ),
+      ...(typeof a.description === "string"
+        ? { description: a.description }
+        : {}),
+      sessionId: typeof a.session_id === "string" ? a.session_id : null,
+      requestedAt:
+        typeof a.created_at === "string"
+          ? a.created_at
+          : typeof a.requested_at === "string"
+            ? a.requested_at
+            : null,
+      riskLevel: typeof a.risk_level === "string" ? a.risk_level : null,
+    }))
+
+  return {
+    running,
+    schedules,
+    reports,
+    ambientEnabled:
+      typeof ambientStatusObj.enabled === "boolean"
+        ? ambientStatusObj.enabled
+        : undefined,
+    ambientApprovals,
+    available: true,
+  }
+}
+
 let runtimeSessions: SessionSummary[] = []
 let runtimeTurns: ExecutionTurn[] = []
 let runtimeSessionsHydrated = false
@@ -4536,8 +5320,8 @@ export const ipcClient = {
         updatedAt: "Now",
         updatedAtMs: nowMs,
         connection: "cloud",
-        modelId: input.modelId ?? "claude-opus-5-5",
-        modelLabel: input.modelLabel ?? "Claude Opus 5.5",
+        modelId: input.modelId ?? "",
+        modelLabel: input.modelLabel ?? "Default",
         effort: input.effort ?? "Medium",
         permissionMode: input.permissionMode ?? "default",
         kvWarmPct: 0,
@@ -4603,6 +5387,30 @@ export const ipcClient = {
       persistRuntimeSessions()
     },
     async listPermissionModes(): Promise<PermissionModeOption[]> {
+      if (!IS_TEST_ENV) {
+        const caps = await ipcClient.harness.getCapabilities().catch(() => null)
+        const liveModes = caps?.permission_modes
+        if (Array.isArray(liveModes) && liveModes.length > 0) {
+          const allowedIds = new Set<PermissionModeId>(
+            liveModes
+              .map((m): PermissionModeId | null => {
+                const key = typeof m === "string" ? m : m.id
+                if (key === "accept_edits" || key === "acceptEdits") return "acceptEdits"
+                if (key === "full_manage" || key === "fullManage") return "fullManage"
+                if (key === "default" || key === "plan" || key === "orchestrator") {
+                  return key
+                }
+                return null
+              })
+              .filter((id): id is PermissionModeId => id !== null)
+          )
+          if (allowedIds.size > 0) {
+            return MOCK_PERMISSION_MODES.filter((mode) =>
+              allowedIds.has(mode.id)
+            )
+          }
+        }
+      }
       return [...MOCK_PERMISSION_MODES]
     },
   },
@@ -4681,6 +5489,9 @@ export const ipcClient = {
         lastListedModelOptions = cloudOptions
         return cloudOptions
       }
+      if (!IS_TEST_ENV) {
+        return lastListedModelOptions.length > 0 ? [...lastListedModelOptions] : []
+      }
       return [...MOCK_MODELS]
     },
     async refresh(sessionId?: string | null): Promise<ModelOption[]> {
@@ -4714,7 +5525,13 @@ export const ipcClient = {
           lastActiveHarnessSessionId = sessionId
           const history = await bridge.harness.getHistory(sessionId)
           lastKnownDaemonLive = true
-          const turns = mapHistoryMessagesToTurns(sessionId, history.messages)
+          const turns = mapHistoryMessagesToTurns(
+            sessionId,
+            history.messages,
+            Array.isArray(history.images)
+              ? (history.images as Parameters<typeof mapHistoryMessagesToTurns>[2])
+              : undefined
+          )
           if (turns.length > 0) {
             runtimeTurns = [
               ...runtimeTurns.filter((t) => t.sessionId !== sessionId),
@@ -4866,8 +5683,8 @@ export const ipcClient = {
             lines: [],
           },
           timestamp: "Just now",
-          credits: "0.00 cr",
-          kvCachePct: 94,
+          credits: "",
+          kvCachePct: 0,
           pinned: false,
         }
       }
@@ -4912,7 +5729,7 @@ export const ipcClient = {
             lines: [],
           },
           timestamp: "Just now",
-          credits: "0.00 cr",
+          credits: "",
           kvCachePct: 0,
           pinned: false,
         }
@@ -4974,18 +5791,23 @@ export const ipcClient = {
           turn.userPrompt.trim().length > 48
             ? `${turn.userPrompt.trim().slice(0, 48)}...`
             : turn.userPrompt.trim() || "New session"
+        const activeWsPath = useAppStore.getState().activeWorkspacePath
+        const activeProjectName = activeWsPath
+          ? activeWsPath.replace(/\/+$/, "").split(/[\\/]/).pop() || "Workspace"
+          : "Workspace"
         runtimeSessions = [
           {
             id: turn.sessionId,
             title: promptTitle,
-            project: "rayucode-v2",
+            project: activeProjectName,
+            ...(activeWsPath ? { workingDir: activeWsPath } : {}),
             checkout: "Local Checkout",
-            branch: "main",
+            branch: "",
             updatedAt: "Now",
             updatedAtMs: nowMs,
             connection: "local",
-            modelId: "claude-opus-5-5",
-            modelLabel: "Claude Opus 5.5",
+            modelId: "",
+            modelLabel: "Default",
             effort: "Medium",
             permissionMode: "default",
             kvWarmPct: turn.kvCachePct ?? 0,
@@ -5038,6 +5860,11 @@ export const ipcClient = {
           Object.keys(forkOpts).length > 0 ? forkOpts : undefined
         )
         return mapSessionInfoToSummary(forked)
+      }
+      if (!IS_TEST_ENV) {
+        throw new Error(
+          "Forking a turn requires an active Rayu daemon connection."
+        )
       }
       const source = mockTurns.find((t) => t.id === turnId) ?? mockTurns[0]
       return ipcClient.sessions.createSession({
@@ -5223,6 +6050,193 @@ export const ipcClient = {
           }
         } catch {
           // ignore
+        }
+      }
+      if (!IS_TEST_ENV) {
+        const appState = useAppStore.getState()
+        const activeSessionId = appState.activeSessionId
+
+        // Populate live outputs from active previews/artifacts in workspace
+        const liveOutputs: InspectorState["outputs"] = []
+        if (appState.activeRightTab === "browser" && appState.activeDocPill) {
+          liveOutputs.push({
+            id: "out_live_browser",
+            kind: "browser",
+            label: appState.activeDocPill,
+            pillLabel: appState.activeDocPill,
+          })
+        }
+        if (appState.liveExcelWorkbook) {
+          const excelLabel =
+            appState.liveExcelWorkbook.fileName || "Workbook.xlsx"
+          liveOutputs.push({
+            id: "out_live_excel",
+            kind: "excel",
+            label: excelLabel,
+            pillLabel: excelLabel,
+          })
+        }
+        if (appState.slideDeck) {
+          const slideLabel = appState.slideDeck.title || "Presentation"
+          liveOutputs.push({
+            id: "out_live_slides",
+            kind: "slide",
+            label: slideLabel,
+            pillLabel: slideLabel,
+          })
+        }
+        if (appState.activeRightTab === "markdown" && appState.activeDocPill) {
+          liveOutputs.push({
+            id: "out_live_md",
+            kind: "markdown",
+            label: appState.activeDocPill,
+            pillLabel: appState.activeDocPill,
+          })
+        }
+        state.outputs = liveOutputs
+
+        // Fetch live /context token breakdown from Rust daemon when attached to a live session
+        if (
+          activeSessionId &&
+          !activeSessionId.startsWith("ses_") &&
+          bridge?.harness?.runtimeCommand &&
+          (await isHarnessLive())
+        ) {
+          try {
+            const ctxRes = await bridge.harness.runtimeCommand(
+              activeSessionId,
+              "context",
+              []
+            )
+            const ctxObj =
+              ctxRes?.data && typeof ctxRes.data === "object"
+                ? (ctxRes.data as Record<string, unknown>)
+                : null
+            const breakdown =
+              ctxObj?.token_breakdown &&
+              typeof ctxObj.token_breakdown === "object"
+                ? (ctxObj.token_breakdown as Record<string, unknown>)
+                : null
+            if (breakdown) {
+              const num = (k: string) =>
+                typeof breakdown[k] === "number" &&
+                Number.isFinite(breakdown[k] as number)
+                  ? Math.max(0, breakdown[k] as number)
+                  : 0
+              const contextWindow = Math.max(
+                1,
+                num("context_window") ||
+                  (typeof ctxObj?.context_window === "number"
+                    ? (ctxObj.context_window as number)
+                    : 200_000)
+              )
+              const totalUsed = num("total_used")
+              const freeTokens =
+                typeof breakdown.free === "number"
+                  ? Math.max(0, breakdown.free)
+                  : Math.max(0, contextWindow - totalUsed)
+              const fmtTok = (n: number) =>
+                n >= 1_000_000
+                  ? `${(n / 1_000_000).toFixed(1)}M`
+                  : n >= 1_000
+                    ? `${(n / 1_000).toFixed(1)}K`
+                    : String(Math.round(n))
+              const fmtPct = (n: number) =>
+                `${((n / contextWindow) * 100).toFixed(1)}%`
+
+              const systemBase =
+                typeof breakdown.system_base === "number"
+                  ? num("system_base")
+                  : num("system")
+              const instructionFiles = num("instruction_files")
+              const skillsTokens = num("skills")
+              const builtinTools =
+                typeof breakdown.builtin_tools === "number"
+                  ? num("builtin_tools")
+                  : num("tools")
+              const mcpTools = num("mcp_tools")
+              const memoryTokens = num("memory")
+              const filesTokens = num("files")
+              const messagesTokens = num("messages")
+
+              const candidates: Array<{
+                id: string
+                label: string
+                tokens: number
+                colorClass: string
+              }> = [
+                {
+                  id: "system-prompt",
+                  label: "System prompt",
+                  tokens: systemBase,
+                  colorClass: "bg-pill-done-fg",
+                },
+                {
+                  id: "instruction-files",
+                  label: "Instruction files",
+                  tokens: instructionFiles,
+                  colorClass: "bg-muted-ink",
+                },
+                {
+                  id: "skills",
+                  label: "Skills",
+                  tokens: skillsTokens,
+                  colorClass: "bg-brand",
+                },
+                {
+                  id: "system-tools",
+                  label: "Built-in tools",
+                  tokens: builtinTools,
+                  colorClass: "bg-warn",
+                },
+                {
+                  id: "mcp-tools",
+                  label: "MCP tools",
+                  tokens: mcpTools,
+                  colorClass: "bg-info",
+                },
+                {
+                  id: "memory-files",
+                  label: "Memory",
+                  tokens: memoryTokens,
+                  colorClass: "bg-pill-read-fg",
+                },
+                {
+                  id: "files",
+                  label: "Files",
+                  tokens: filesTokens,
+                  colorClass: "bg-pill-grep-fg",
+                },
+                {
+                  id: "messages",
+                  label: "Messages",
+                  tokens: messagesTokens,
+                  colorClass: "bg-pill-edit-fg",
+                },
+              ]
+
+              state.context.usedPctLabel = `${Math.min(100, Math.round((totalUsed / contextWindow) * 100))}% used`
+              state.context.tokensSummary = `${fmtTok(totalUsed)} / ${fmtTok(contextWindow)}`
+              state.context.rows = candidates
+                .filter((c) => c.tokens > 0)
+                .map((c) => ({
+                  id: c.id,
+                  label: c.label,
+                  tokensLabel: fmtTok(c.tokens),
+                  pctLabel: fmtPct(c.tokens),
+                  colorClass: c.colorClass,
+                }))
+              state.context.freeRow = {
+                id: "ctx_free",
+                label: "Free space",
+                tokensLabel: fmtTok(freeTokens),
+                pctLabel: fmtPct(freeTokens),
+                colorClass: "bg-active",
+              }
+            }
+          } catch {
+            // Keep baseline telemetry when /context is unavailable
+          }
         }
       }
       return state
@@ -5481,6 +6495,9 @@ export const ipcClient = {
           // Fall through to default branches
         }
       }
+      if (!IS_TEST_ENV) {
+        return { current: "", branches: [] }
+      }
       return {
         current: "feat/desktop-ui",
         branches: ["feat/desktop-ui", "main", "prototype-ui"],
@@ -5522,6 +6539,15 @@ export const ipcClient = {
             project: "rayucode-v2",
             error: err instanceof Error ? err.message : String(err),
           }
+        }
+      }
+      if (!IS_TEST_ENV) {
+        return {
+          ok: false,
+          path: "",
+          branch: baseBranch ?? "",
+          project: "",
+          error: "Creating a git worktree requires the local Electron git bridge.",
         }
       }
       const shortId = Date.now().toString(36).slice(-4)
@@ -5631,17 +6657,9 @@ export const ipcClient = {
           const res = await bridge.harness.globalRuntimeCommand("swarm", [
             "status",
           ])
-          if (
-            res?.data &&
-            typeof res.data === "object" &&
-            "agents" in res.data &&
-            Array.isArray((res.data as { agents?: unknown }).agents)
-          ) {
-            return {
-              ...runtimeSwarm,
-              ...(res.data as Partial<SwarmState>),
-              available: true,
-            }
+          const mapped = mapRustSwarmSnapshotToSwarmState(res?.data)
+          if (mapped) {
+            return mapped
           }
         } catch {
           // Capability unavailable in current daemon build
@@ -5659,26 +6677,68 @@ export const ipcClient = {
       model: string
       worktree: string
       task: string
+      role?: string
+      workingDir?: string
     }): Promise<SwarmState> {
       if (!IS_TEST_ENV) {
         const bridge = getBridge()
         if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
-          const res = await bridge.harness.globalRuntimeCommand("swarm", [
-            "spawn",
-            input.name,
-            input.task,
-          ])
-          if (
-            res?.data &&
-            typeof res.data === "object" &&
-            "agents" in res.data
+          let resolvedWorkingDir = input.workingDir?.trim() || undefined
+          if (input.worktree === "new git worktree") {
+            if (!bridge.git?.createWorktree) {
+              throw new Error(
+                "Git worktree creation is unavailable in this Desktop runtime."
+              )
+            }
+            const wt = await bridge.git.createWorktree()
+            if (!wt.ok || !wt.path) {
+              throw new Error(
+                wt.error ||
+                  "Failed to create an isolated git worktree for this worker."
+              )
+            }
+            resolvedWorkingDir = wt.path
+          } else if (
+            input.worktree === "local checkout" ||
+            !input.worktree.trim()
           ) {
-            return {
-              ...runtimeSwarm,
-              ...(res.data as Partial<SwarmState>),
-              available: true,
+            resolvedWorkingDir =
+              resolvedWorkingDir ||
+              useAppStore.getState().activeWorkspacePath ||
+              undefined
+          } else {
+            resolvedWorkingDir = input.worktree.trim()
+          }
+
+          const payload: Record<string, unknown> = {
+            name: input.name.trim(),
+            task: input.task.trim(),
+          }
+          if (resolvedWorkingDir) {
+            payload.working_dir = resolvedWorkingDir
+          }
+          const rawModel = input.model.trim()
+          if (
+            rawModel &&
+            rawModel !== "__inherit__" &&
+            rawModel.toLowerCase() !== "inherit"
+          ) {
+            if (rawModel.startsWith("profile:")) {
+              payload.profile = rawModel.slice("profile:".length)
+            } else {
+              payload.model = rawModel
             }
           }
+
+          const res = await bridge.harness.globalRuntimeCommand("swarm", [
+            "spawn",
+            JSON.stringify(payload),
+          ])
+          const mapped = mapRustSwarmSnapshotToSwarmState(res?.data)
+          if (mapped) {
+            return mapped
+          }
+          return ipcClient.swarm.getState()
         }
         throw new Error(
           "Swarm worker spawning is unavailable in the connected daemon."
@@ -5687,11 +6747,11 @@ export const ipcClient = {
       const worker: SwarmAgent = {
         id: input.name,
         name: input.name,
-        role: input.worktree,
+        role: input.role || input.worktree,
         worktree: input.worktree,
         state: "running",
         task: input.task,
-        model: input.model,
+        model: input.model === "__inherit__" ? "Inherited" : input.model,
         laneProgressLabel: "0 / 2 lane items",
         duration: "1s",
         reportsTo: "coordinator",
@@ -5742,7 +6802,7 @@ export const ipcClient = {
             time: "Just now",
             from: "coordinator",
             to: input.name,
-            text: `Spawned ${input.name} (${input.model}) in ${input.worktree}: ${input.task}`,
+            text: `Spawned ${input.name} (${worker.model}) in ${input.worktree}: ${input.task}`,
             tag: "spawned",
             isOk: true,
           },
@@ -5752,25 +6812,26 @@ export const ipcClient = {
       mockSwarm = updated
       return structuredClone(updated)
     },
-    async toggleAgentState(agentId: string): Promise<SwarmState> {
+    async toggleAgentState(
+      agentId: string,
+      currentState?: SwarmAgent["state"]
+    ): Promise<SwarmState> {
       if (!IS_TEST_ENV) {
         const bridge = getBridge()
         if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+          const action =
+            currentState === "stopped" || currentState === "paused"
+              ? "resume"
+              : "stop"
           const res = await bridge.harness.globalRuntimeCommand("swarm", [
-            "toggle",
+            action,
             agentId,
           ])
-          if (
-            res?.data &&
-            typeof res.data === "object" &&
-            "agents" in res.data
-          ) {
-            return {
-              ...runtimeSwarm,
-              ...(res.data as Partial<SwarmState>),
-              available: true,
-            }
+          const mapped = mapRustSwarmSnapshotToSwarmState(res?.data)
+          if (mapped) {
+            return mapped
           }
+          return ipcClient.swarm.getState()
         }
         throw new Error(
           "Swarm agent control is unavailable in the connected daemon."
@@ -5780,9 +6841,41 @@ export const ipcClient = {
         ...mockSwarm,
         agents: mockSwarm.agents.map((a) => {
           if (a.id !== agentId) return a
-          const nextState = a.state === "stopped" ? "running" : "stopped"
+          const nextState =
+            a.state === "stopped" || a.state === "paused"
+              ? "running"
+              : "stopped"
           return { ...a, state: nextState }
         }),
+      }
+      mockSwarm = updated
+      return structuredClone(updated)
+    },
+    async stopAll(): Promise<SwarmState> {
+      if (!IS_TEST_ENV) {
+        const bridge = getBridge()
+        if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+          const res = await bridge.harness.globalRuntimeCommand("swarm", [
+            "stop",
+            "all",
+          ])
+          const mapped = mapRustSwarmSnapshotToSwarmState(res?.data)
+          if (mapped) {
+            return mapped
+          }
+          return ipcClient.swarm.getState()
+        }
+        throw new Error(
+          "Swarm stop-all is unavailable in the connected daemon."
+        )
+      }
+      const updated: SwarmState = {
+        ...mockSwarm,
+        agents: mockSwarm.agents.map((a) =>
+          a.id === "coordinator" || a.state === "coordinating"
+            ? a
+            : { ...a, state: "stopped" }
+        ),
       }
       mockSwarm = updated
       return structuredClone(updated)
@@ -5796,17 +6889,11 @@ export const ipcClient = {
             input.agentId,
             input.message,
           ])
-          if (
-            res?.data &&
-            typeof res.data === "object" &&
-            "agents" in res.data
-          ) {
-            return {
-              ...runtimeSwarm,
-              ...(res.data as Partial<SwarmState>),
-              available: true,
-            }
+          const mapped = mapRustSwarmSnapshotToSwarmState(res?.data)
+          if (mapped) {
+            return mapped
           }
+          return ipcClient.swarm.getState()
         }
         throw new Error(
           "Swarm steering messages are unavailable in the connected daemon."
@@ -5830,6 +6917,42 @@ export const ipcClient = {
       mockSwarm = updated
       return structuredClone(updated)
     },
+    async broadcast(message: string): Promise<SwarmState> {
+      if (!IS_TEST_ENV) {
+        const bridge = getBridge()
+        if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+          const res = await bridge.harness.globalRuntimeCommand("swarm", [
+            "broadcast",
+            message,
+          ])
+          const mapped = mapRustSwarmSnapshotToSwarmState(res?.data)
+          if (mapped) {
+            return mapped
+          }
+          return ipcClient.swarm.getState()
+        }
+        throw new Error(
+          "Swarm broadcast is unavailable in the connected daemon."
+        )
+      }
+      const updated: SwarmState = {
+        ...mockSwarm,
+        messages: [
+          {
+            id: `bcast_${Date.now()}`,
+            time: "Just now",
+            from: "coordinator",
+            to: "@all",
+            text: message,
+            tag: "broadcast",
+            isOk: true,
+          },
+          ...mockSwarm.messages,
+        ],
+      }
+      mockSwarm = updated
+      return structuredClone(updated)
+    },
   },
 
   automations: {
@@ -5840,19 +6963,90 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
         try {
-          const res = await bridge.harness.globalRuntimeCommand("overnight", [
-            "status",
-          ])
+          const [overnightRes, schedulesRes, ambientStatusRes, ambientApprovalsRes] =
+            await Promise.all([
+              bridge.harness
+                .globalRuntimeCommand("overnight", ["list"])
+                .catch(() => null),
+              bridge.harness
+                .globalRuntimeCommand("schedules", ["list"])
+                .catch(() => null),
+              bridge.harness
+                .globalRuntimeCommand("ambient", ["status"])
+                .catch(() => null),
+              bridge.harness
+                .globalRuntimeCommand("ambient", ["approvals"])
+                .catch(() => null),
+            ])
+
           if (
-            res?.data &&
-            typeof res.data === "object" &&
-            ("running" in res.data || "schedules" in res.data)
+            overnightRes ||
+            schedulesRes ||
+            ambientStatusRes ||
+            ambientApprovalsRes
           ) {
-            return {
-              ...runtimeAutomations,
-              ...(res.data as Partial<AutomationsState>),
-              available: true,
-            }
+            const logsByRunId: Record<string, string[]> = {}
+            const rawRuns =
+              overnightRes?.data &&
+              typeof overnightRes.data === "object" &&
+              Array.isArray((overnightRes.data as { runs?: unknown }).runs)
+                ? ((overnightRes.data as { runs: Array<Record<string, unknown>> })
+                    .runs)
+                : []
+            const activeRunIds = rawRuns
+              .filter((r) => {
+                const st = String(r.status ?? "").toLowerCase()
+                return st === "running" || st === "starting" || st === "cancel_requested"
+              })
+              .slice(0, 3)
+              .map((r) => String(r.run_id ?? r.id ?? "").trim())
+              .filter(Boolean)
+
+            await Promise.all(
+              activeRunIds.map(async (runId) => {
+                try {
+                  const logRes = await bridge.harness!.globalRuntimeCommand!(
+                    "overnight",
+                    ["log", runId]
+                  )
+                  const events =
+                    logRes?.data &&
+                    typeof logRes.data === "object" &&
+                    Array.isArray((logRes.data as { events?: unknown }).events)
+                      ? ((logRes.data as { events: Array<Record<string, unknown>> })
+                          .events)
+                      : []
+                  if (events.length > 0) {
+                    logsByRunId[runId] = events.slice(-40).map((ev) => {
+                      const ts = formatIsoTimeShort(
+                        typeof ev.timestamp === "string"
+                          ? ev.timestamp
+                          : typeof ev.at === "string"
+                            ? ev.at
+                            : null
+                      )
+                      const kind = String(ev.kind ?? ev.event ?? "event")
+                      const msg = String(
+                        ev.message ?? ev.detail ?? ev.summary ?? JSON.stringify(ev)
+                      )
+                      return `${ts}  ${kind}  ${msg}`
+                    })
+                  } else if (logRes?.message) {
+                    logsByRunId[runId] = logRes.message.split("\n").slice(-40)
+                  }
+                } catch {
+                  // Best-effort event log loading
+                }
+              })
+            )
+
+            return mapRustAutomationsState({
+              overnightList: overnightRes?.data,
+              schedulesList: schedulesRes?.data,
+              ambientStatus: ambientStatusRes?.data,
+              ambientApprovals: ambientApprovalsRes?.data,
+              logsByRunId,
+            })
           }
         } catch {
           // Capability unavailable in current daemon build
@@ -5870,25 +7064,36 @@ export const ipcClient = {
       duration: string
       maxAgents: string
       permissionMode: string
+      repo?: string
+      workingDir?: string
+      handoffTime?: string
     }): Promise<AutomationsState> {
       if (!IS_TEST_ENV) {
         const bridge = getBridge()
         if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
-          const res = await bridge.harness.globalRuntimeCommand("overnight", [
-            "start",
-            input.mission,
-          ])
-          if (
-            res?.data &&
-            typeof res.data === "object" &&
-            "running" in res.data
-          ) {
-            return {
-              ...runtimeAutomations,
-              ...(res.data as Partial<AutomationsState>),
-              available: true,
-            }
+          const parsedMaxAgents = Number.parseInt(
+            input.maxAgents.replace(/[^0-9]/g, ""),
+            10
+          )
+          const durationToken = input.duration.trim().split(/\s+/)[0] || "8h"
+          const workingDir =
+            input.workingDir?.trim() ||
+            (input.repo && input.repo.includes("/") ? input.repo.trim() : undefined) ||
+            useAppStore.getState().activeWorkspacePath ||
+            undefined
+          const payload: Record<string, unknown> = {
+            mission: input.mission.trim(),
+            duration: durationToken,
+            max_agents: Number.isFinite(parsedMaxAgents) ? parsedMaxAgents : 4,
+            permission_mode: input.permissionMode,
+            ...(input.handoffTime ? { handoff_time: input.handoffTime } : {}),
+            ...(workingDir ? { working_dir: workingDir } : {}),
           }
+          await bridge.harness.globalRuntimeCommand("overnight", [
+            "start",
+            JSON.stringify(payload),
+          ])
+          return ipcClient.automations.getState()
         }
         throw new Error(
           "Overnight automation launching is unavailable in the connected daemon."
@@ -5899,10 +7104,11 @@ export const ipcClient = {
         title: input.mission,
         status: "Running",
         host: "local",
+        ...(input.repo ? { repo: input.repo } : {}),
         maxAgents: input.maxAgents,
         duration: input.duration,
         wakeTime: "07:00",
-        handoffTime: "06:45",
+        handoffTime: input.handoffTime || "06:45",
         taskCardsCount: 1,
         validationsGreen: 0,
         eventLog: [
@@ -5916,25 +7122,141 @@ export const ipcClient = {
       mockAutomations = updated
       return structuredClone(updated)
     },
+    async cancelOvernight(runId: string): Promise<AutomationsState> {
+      if (!IS_TEST_ENV) {
+        const bridge = getBridge()
+        if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+          await bridge.harness.globalRuntimeCommand("overnight", [
+            "cancel",
+            runId,
+          ])
+          return ipcClient.automations.getState()
+        }
+        throw new Error(
+          "Overnight cancellation is unavailable in the connected daemon."
+        )
+      }
+      const updated: AutomationsState = {
+        ...mockAutomations,
+        running: mockAutomations.running.map((run) =>
+          run.id === runId
+            ? {
+                ...run,
+                status: "Cancelled",
+                eventLog: [
+                  ...run.eventLog,
+                  `Just now  coordinator cancelled overnight run (${run.id})`,
+                ],
+              }
+            : run
+        ),
+      }
+      mockAutomations = updated
+      return structuredClone(updated)
+    },
+    async reviewOvernight(runId: string): Promise<OvernightReviewResult> {
+      if (!IS_TEST_ENV) {
+        const bridge = getBridge()
+        if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+          const res = await bridge.harness.globalRuntimeCommand("overnight", [
+            "review",
+            runId,
+          ])
+          const dataObj =
+            res?.data && typeof res.data === "object"
+              ? (res.data as Record<string, unknown>)
+              : {}
+          return {
+            runId:
+              typeof dataObj.run_id === "string" ? dataObj.run_id : runId,
+            markdown: res?.message || "No review details recorded yet.",
+            ...(typeof dataObj.html === "string" ? { html: dataObj.html } : {}),
+            ...(typeof dataObj.path === "string" ? { path: dataObj.path } : {}),
+          }
+        }
+        throw new Error(
+          "Overnight review is unavailable in the connected daemon."
+        )
+      }
+      const found =
+        mockAutomations.running.find((r) => r.id === runId) ??
+        mockAutomations.reports.find((r) => r.id === runId)
+      return {
+        runId,
+        markdown: `# Overnight review: ${runId}\n\n${found ? found.title : "Completed overnight run"}`,
+      }
+    },
+    async createSchedule(input: CreateScheduleInput): Promise<AutomationsState> {
+      if (!IS_TEST_ENV) {
+        const bridge = getBridge()
+        if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+          const payload: Record<string, unknown> = {
+            title: input.title.trim(),
+            prompt: input.prompt.trim(),
+            task: input.prompt.trim(),
+            working_dir:
+              input.workingDir?.trim() ||
+              useAppStore.getState().activeWorkspacePath ||
+              undefined,
+            permission_mode: input.permissionMode ?? "Auto-edit",
+            enabled: input.enabled ?? true,
+          }
+          if (input.recurrenceKind === "cron" && input.cronExpr?.trim()) {
+            payload.cron = input.cronExpr.trim()
+          } else if (
+            input.recurrenceKind === "interval" &&
+            input.everyMinutes
+          ) {
+            payload.every_minutes = input.everyMinutes
+          } else if (input.wakeAt?.trim()) {
+            payload.wake_at = input.wakeAt.trim()
+          } else {
+            payload.wake_in_minutes = input.wakeInMinutes ?? 30
+          }
+          await bridge.harness.globalRuntimeCommand("schedules", [
+            "create",
+            JSON.stringify(payload),
+          ])
+          return ipcClient.automations.getState()
+        }
+        throw new Error(
+          "Creating schedules is unavailable in the connected daemon."
+        )
+      }
+      const created: AutomationSchedule = {
+        id: `sch_${Date.now()}`,
+        title: input.title.trim(),
+        modeBadge: input.permissionMode ?? "Auto-edit",
+        cronSummary:
+          input.recurrenceKind === "cron"
+            ? input.cronExpr?.trim() || "0 9 * * *"
+            : input.recurrenceKind === "interval"
+              ? `Every ${input.everyMinutes ?? 30}m`
+              : `In ${input.wakeInMinutes ?? 30}m`,
+        repo: input.workingDir
+          ? formatShortBasename(input.workingDir)
+          : "ambient",
+        description: input.prompt.trim(),
+        enabled: input.enabled ?? true,
+        prompt: input.prompt.trim(),
+        recurrenceKind: input.recurrenceKind,
+      }
+      const updated: AutomationsState = {
+        ...mockAutomations,
+        schedules: [created, ...mockAutomations.schedules],
+      }
+      mockAutomations = updated
+      return structuredClone(updated)
+    },
     async toggleSchedule(scheduleId: string): Promise<AutomationsState> {
       if (!IS_TEST_ENV) {
         const bridge = getBridge()
         if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
-          const res = await bridge.harness.globalRuntimeCommand("schedules", [
+          await bridge.harness.globalRuntimeCommand("schedules", [
             "toggle",
             scheduleId,
           ])
-          if (
-            res?.data &&
-            typeof res.data === "object" &&
-            "schedules" in res.data
-          ) {
-            return {
-              ...runtimeAutomations,
-              ...(res.data as Partial<AutomationsState>),
-              available: true,
-            }
-          }
+          return ipcClient.automations.getState()
         }
         throw new Error(
           "Recurring schedule toggling is unavailable in the connected daemon."
@@ -5944,6 +7266,70 @@ export const ipcClient = {
         ...mockAutomations,
         schedules: mockAutomations.schedules.map((s) =>
           s.id === scheduleId ? { ...s, enabled: !s.enabled } : s
+        ),
+      }
+      mockAutomations = updated
+      return structuredClone(updated)
+    },
+    async runScheduleNow(scheduleId: string): Promise<AutomationsState> {
+      if (!IS_TEST_ENV) {
+        const bridge = getBridge()
+        if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+          await bridge.harness.globalRuntimeCommand("schedules", [
+            "run",
+            scheduleId,
+          ])
+          return ipcClient.automations.getState()
+        }
+        throw new Error(
+          "Running scheduled tasks is unavailable in the connected daemon."
+        )
+      }
+      return structuredClone(mockAutomations)
+    },
+    async deleteSchedule(scheduleId: string): Promise<AutomationsState> {
+      if (!IS_TEST_ENV) {
+        const bridge = getBridge()
+        if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+          await bridge.harness.globalRuntimeCommand("schedules", [
+            "cancel",
+            scheduleId,
+          ])
+          return ipcClient.automations.getState()
+        }
+        throw new Error(
+          "Deleting scheduled tasks is unavailable in the connected daemon."
+        )
+      }
+      const updated: AutomationsState = {
+        ...mockAutomations,
+        schedules: mockAutomations.schedules.filter((s) => s.id !== scheduleId),
+      }
+      mockAutomations = updated
+      return structuredClone(updated)
+    },
+    async decideAmbientApproval(
+      requestId: string,
+      allow: boolean
+    ): Promise<AutomationsState> {
+      if (!IS_TEST_ENV) {
+        const bridge = getBridge()
+        if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+          await bridge.harness.globalRuntimeCommand("ambient", [
+            "decide",
+            requestId,
+            allow ? "allow" : "deny",
+          ])
+          return ipcClient.automations.getState()
+        }
+        throw new Error(
+          "Ambient approval decisions are unavailable in the connected daemon."
+        )
+      }
+      const updated: AutomationsState = {
+        ...mockAutomations,
+        ambientApprovals: (mockAutomations.ambientApprovals ?? []).filter(
+          (item) => item.id !== requestId
         ),
       }
       mockAutomations = updated
@@ -6045,23 +7431,273 @@ export const ipcClient = {
       }
 
       const bridge = getBridge()
+      let baseState: PluginsState
       if (!IS_TEST_ENV && bridge?.extensions?.list) {
         try {
           const ext = await bridge.extensions.list()
-          return mapExtensionsSnapshot(ext)
+          baseState = mapExtensionsSnapshot(ext)
         } catch {
-          // Fall through
+          baseState = mapExtensionsSnapshot({
+            mcpConfigPath: "~/.rayu/mcp.json",
+            mcpServers: [],
+            skills: [],
+            memories: [],
+          })
         }
-      }
-      if (!IS_TEST_ENV) {
-        return mapExtensionsSnapshot({
+      } else if (!IS_TEST_ENV) {
+        baseState = mapExtensionsSnapshot({
           mcpConfigPath: "~/.rayu/mcp.json",
           mcpServers: [],
           skills: [],
           memories: [],
         })
+      } else {
+        return structuredClone(mockPlugins)
       }
-      return structuredClone(mockPlugins)
+
+      if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+        const wsDir = useAppStore.getState().activeWorkspacePath?.trim()
+        const wdArgs = wsDir ? ["--working-dir", wsDir] : []
+        const [mcpRes, skillsRes, memoryRes] = await Promise.all([
+          bridge.harness
+            .globalRuntimeCommand("mcp", ["list", ...wdArgs])
+            .catch(() => null),
+          bridge.harness
+            .globalRuntimeCommand("skills", ["list", ...wdArgs])
+            .catch(() => null),
+          bridge.harness
+            .globalRuntimeCommand("memory", ["list", ...wdArgs])
+            .catch(() => null),
+        ])
+
+        // Overlay live MCP connection status & tool counts from Rust SharedMcpPool
+        if (
+          mcpRes?.data &&
+          typeof mcpRes.data === "object" &&
+          Array.isArray((mcpRes.data as { servers?: unknown }).servers)
+        ) {
+          const liveServers = (
+            mcpRes.data as { servers: Array<Record<string, unknown>> }
+          ).servers
+          const liveById = new Map<string, Record<string, unknown>>()
+          for (const srv of liveServers) {
+            const id = String(srv.id ?? "").trim().toLowerCase()
+            if (id) liveById.set(id, srv)
+          }
+          baseState = {
+            ...baseState,
+            plugins: baseState.plugins.map((plugin) => {
+              const key = (plugin.mcpServerId ?? plugin.id).toLowerCase()
+              const live = liveById.get(key)
+              if (!live) return plugin
+              const rawStatus = String(live.status ?? "disconnected")
+              const liveStatus: "connected" | "disconnected" | "disabled" =
+                rawStatus === "connected"
+                  ? "connected"
+                  : rawStatus === "disabled"
+                    ? "disabled"
+                    : "disconnected"
+              return {
+                ...plugin,
+                installed: true,
+                liveConnected: Boolean(live.connected),
+                liveStatus,
+                liveToolCount:
+                  typeof live.tool_count === "number" ? live.tool_count : 0,
+                liveError:
+                  typeof live.last_error === "string" ? live.last_error : null,
+              }
+            }),
+          }
+        }
+
+        // Replace Skills with live Rust SkillRegistry + config.toml skills.disabled
+        if (
+          skillsRes?.data &&
+          typeof skillsRes.data === "object" &&
+          Array.isArray((skillsRes.data as { skills?: unknown }).skills)
+        ) {
+          const rustSkills = (
+            skillsRes.data as { skills: Array<Record<string, unknown>> }
+          ).skills
+          baseState = {
+            ...baseState,
+            skills: rustSkills.map((sk) => {
+              const name = String(sk.name ?? "skill")
+              const tokensNum =
+                typeof sk.tokens === "number" ? sk.tokens : 0
+              const tokensLabel =
+                tokensNum >= 1_000
+                  ? `${(tokensNum / 1_000).toFixed(1)}K tok`
+                  : `${tokensNum} tok`
+              const rawScope = String(sk.scope ?? "global")
+              const scopeLabel =
+                rawScope === "project" ? "Workspace" : "Global"
+              return {
+                id: name,
+                name,
+                scope: scopeLabel,
+                tokens: tokensLabel,
+                description:
+                  typeof sk.description === "string" && sk.description.trim()
+                    ? sk.description.trim()
+                    : typeof sk.path === "string"
+                      ? sk.path
+                      : "Loaded Rayu skill",
+                enabled: sk.enabled !== false,
+              }
+            }),
+          }
+        }
+
+        // Replace Memory files & add live Jev Memory Graph entries from Rust
+        if (memoryRes?.data && typeof memoryRes.data === "object") {
+          const memData = memoryRes.data as Record<string, unknown>
+          const rawFiles = Array.isArray(memData.instruction_files)
+            ? (memData.instruction_files as Array<Record<string, unknown>>)
+            : null
+          const rawGraph = Array.isArray(memData.graph_entries)
+            ? (memData.graph_entries as Array<Record<string, unknown>>)
+            : []
+          const formatTok = (n: number) =>
+            n >= 1_000 ? `${(n / 1_000).toFixed(1)}K tok` : `${n} tok`
+          const mappedFiles: MemoryFileItem[] | null = rawFiles
+            ? rawFiles.map((f, idx) => {
+                const modMs =
+                  typeof f.modified_ms === "number" ? f.modified_ms : null
+                return {
+                  id: `mem_${idx}_${String(f.name ?? "file")}`,
+                  path: String(f.name ?? f.path ?? "AGENTS.md"),
+                  tokens: formatTok(
+                    typeof f.tokens === "number" ? f.tokens : 0
+                  ),
+                  updatedAt: modMs
+                    ? formatRelativeTimestamp(modMs)
+                    : "Loaded",
+                  preview:
+                    typeof f.preview === "string" && f.preview.trim()
+                      ? f.preview.trim()
+                      : "Instruction file",
+                }
+              })
+            : null
+          const mappedGraph: MemoryGraphItem[] = rawGraph.map((g, idx) => ({
+            id: String(g.id ?? `graph_${idx}`),
+            scope: String(g.scope ?? "global"),
+            category: String(g.category ?? "learning"),
+            content: String(g.content ?? ""),
+            tags: Array.isArray(g.tags)
+              ? g.tags.filter((t): t is string => typeof t === "string")
+              : [],
+            ...(typeof g.confidence === "number"
+              ? { confidence: g.confidence }
+              : {}),
+            updatedAt:
+              typeof g.updated_at === "string"
+                ? formatRelativeTimestamp(Date.parse(g.updated_at))
+                : "Active",
+            tokens: formatTok(typeof g.tokens === "number" ? g.tokens : 0),
+          }))
+          baseState = {
+            ...baseState,
+            ...(mappedFiles ? { memories: mappedFiles } : {}),
+            memoryGraph: mappedGraph,
+            ...(typeof memData.enabled === "boolean"
+              ? { memoryEnabled: memData.enabled }
+              : {}),
+            ...(typeof memData.jev_provider === "boolean"
+              ? { memoryJevProvider: memData.jev_provider }
+              : {}),
+          }
+        }
+      }
+
+      return baseState
+    },
+    async testMcp(serverId: string): Promise<{
+      ok: boolean
+      status: string
+      toolCount: number
+      message: string
+    }> {
+      const bridge = getBridge()
+      if (
+        !IS_TEST_ENV &&
+        bridge?.harness?.globalRuntimeCommand &&
+        (await isHarnessLive())
+      ) {
+        const wsDir = useAppStore.getState().activeWorkspacePath?.trim()
+        const args = ["test", serverId, ...(wsDir ? ["--working-dir", wsDir] : [])]
+        const res = await bridge.harness.globalRuntimeCommand("mcp", args)
+        const d =
+          res?.data && typeof res.data === "object"
+            ? (res.data as Record<string, unknown>)
+            : {}
+        return {
+          ok: d.connected === true || d.ok === true,
+          status: String(d.status ?? (d.connected ? "connected" : "failed")),
+          toolCount: typeof d.tool_count === "number" ? d.tool_count : 0,
+          message: res?.message || `Tested MCP server ${serverId}`,
+        }
+      }
+      return {
+        ok: true,
+        status: "connected",
+        toolCount: 0,
+        message: `Tested ${serverId}`,
+      }
+    },
+    async setMemoryEnabled(enabled: boolean): Promise<PluginsState> {
+      const bridge = getBridge()
+      if (
+        !IS_TEST_ENV &&
+        bridge?.harness?.globalRuntimeCommand &&
+        (await isHarnessLive())
+      ) {
+        await bridge.harness.globalRuntimeCommand("memory", [
+          enabled ? "on" : "off",
+        ])
+        const activeSessionId = useAppStore.getState().activeSessionId
+        if (
+          activeSessionId &&
+          !activeSessionId.startsWith("ses_") &&
+          bridge.harness.runtimeCommand
+        ) {
+          await bridge.harness
+            .runtimeCommand(activeSessionId, "memory", [enabled ? "on" : "off"])
+            .catch(() => {})
+        }
+        return this.getState()
+      }
+      return { ...structuredClone(mockPlugins), memoryEnabled: enabled }
+    },
+    async extractMemory(
+      sessionId: string
+    ): Promise<{ scheduled: boolean; message: string }> {
+      const bridge = getBridge()
+      if (
+        !IS_TEST_ENV &&
+        sessionId &&
+        !sessionId.startsWith("ses_") &&
+        bridge?.harness?.runtimeCommand &&
+        (await isHarnessLive())
+      ) {
+        const res = await bridge.harness.runtimeCommand(sessionId, "memory", [
+          "extract",
+        ])
+        const d =
+          res?.data && typeof res.data === "object"
+            ? (res.data as Record<string, unknown>)
+            : {}
+        return {
+          scheduled: d.scheduled !== false,
+          message: res?.message || "Memory extraction scheduled.",
+        }
+      }
+      return {
+        scheduled: true,
+        message: "Extracted durable learnings from active session.",
+      }
     },
     async toggleInstall(pluginId: string): Promise<PluginsState> {
       const bridge = getBridge()
@@ -6207,6 +7843,24 @@ export const ipcClient = {
     },
     async toggleSkill(skillId: string): Promise<PluginsState> {
       const bridge = getBridge()
+      if (
+        !IS_TEST_ENV &&
+        bridge?.harness?.globalRuntimeCommand &&
+        (await isHarnessLive())
+      ) {
+        const wsDir = useAppStore.getState().activeWorkspacePath?.trim()
+        const normalizedName = skillId.replace(
+          /^(workspace|global|rayu|project)_/i,
+          ""
+        )
+        const args = [
+          "toggle",
+          normalizedName,
+          ...(wsDir ? ["--working-dir", wsDir] : []),
+        ]
+        await bridge.harness.globalRuntimeCommand("skills", args)
+        return this.getState()
+      }
       if (!IS_TEST_ENV && bridge?.extensions?.toggleSkill) {
         await bridge.extensions.toggleSkill(skillId)
         return this.getState()
@@ -6736,6 +8390,10 @@ export const ipcClient = {
         lastSyncedModelBySession.set(sessionId, spec)
       }
     },
+    clearSyncedModel(sessionId: string): void {
+      if (!sessionId) return
+      lastSyncedModelBySession.delete(sessionId)
+    },
     recordSyncedEffort(sessionId: string, effort?: string): void {
       if (!sessionId) return
       const normalized = effort?.trim().toLowerCase() ?? ""
@@ -6744,6 +8402,10 @@ export const ipcClient = {
       } else {
         lastSyncedEffortBySession.delete(sessionId)
       }
+    },
+    clearSyncedEffort(sessionId: string): void {
+      if (!sessionId) return
+      lastSyncedEffortBySession.delete(sessionId)
     },
     stagePromptEffort(sessionId: string, effort?: string): void {
       if (!sessionId) return
@@ -7582,6 +9244,31 @@ export const ipcClient = {
     },
   },
 
+  app: {
+    async getVersionInfo(): Promise<AppVersionInfo> {
+      const bridge = getBridge()
+      if (bridge?.app?.getVersionInfo && !IS_TEST_ENV) {
+        try {
+          const info = await bridge.app.getVersionInfo()
+          cachedAppVersionInfo = info
+          return info
+        } catch {
+          // Fall back to runtime defaults when IPC is unavailable
+        }
+      }
+      if (cachedAppVersionInfo) return cachedAppVersionInfo
+      return {
+        appVersion: "dev",
+        pinnedEngineVersion: "local",
+        electronVersion: "",
+        nodeVersion: "",
+        platform: typeof navigator !== "undefined" ? navigator.platform : "unknown",
+        arch: "unknown",
+        isPackaged: false,
+      }
+    },
+  },
+
   updater: {
     async getState(): Promise<DesktopUpdateState> {
       const bridge = getBridge()
@@ -7590,7 +9277,7 @@ export const ipcClient = {
       }
       return {
         status: "idle",
-        currentVersion: "0.1.0",
+        currentVersion: getFallbackAppVersion(),
         channel: "preview",
         autoUpdateEnabled: true,
         installMode: "dev",
@@ -7607,7 +9294,7 @@ export const ipcClient = {
       }
       return {
         status: "up-to-date",
-        currentVersion: "0.1.0",
+        currentVersion: getFallbackAppVersion(),
         channel: opts?.channel ?? "preview",
         autoUpdateEnabled: true,
         installMode: "dev",
@@ -7622,7 +9309,7 @@ export const ipcClient = {
       }
       return {
         status: "idle",
-        currentVersion: "0.1.0",
+        currentVersion: getFallbackAppVersion(),
         channel: "preview",
         autoUpdateEnabled: true,
         installMode: "dev",
@@ -7638,7 +9325,7 @@ export const ipcClient = {
       }
       return {
         status: "idle",
-        currentVersion: "0.1.0",
+        currentVersion: getFallbackAppVersion(),
         channel: "preview",
         autoUpdateEnabled: true,
         installMode: "dev",
@@ -7652,7 +9339,7 @@ export const ipcClient = {
       }
       return {
         status: "idle",
-        currentVersion: "0.1.0",
+        currentVersion: getFallbackAppVersion(),
         channel: "preview",
         autoUpdateEnabled: true,
         installMode: "dev",
@@ -7670,7 +9357,7 @@ export const ipcClient = {
       }
       return {
         status: "idle",
-        currentVersion: "0.1.0",
+        currentVersion: getFallbackAppVersion(),
         channel: patch.updateChannel ?? "preview",
         autoUpdateEnabled: patch.autoUpdateEnabled ?? true,
         installMode: "dev",

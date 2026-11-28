@@ -393,8 +393,11 @@ function TurnView({
             upToMessageId={turn.sourceEndMessageId}
             responseMarkdown={responseMarkdown}
             timestamp={turn.timestamp}
-            credits={turn.credits}
+            workedDuration={turn.workedDuration || undefined}
+            credits={turn.credits || undefined}
+            creditsExact={turn.creditsExact}
             kvCachePct={turn.kvCachePct}
+            kvCacheMissReason={turn.kvCacheMissReason}
             pinned={turn.pinned}
             onForked={onForked}
             onPinToggled={onPinToggled}
@@ -998,7 +1001,7 @@ export function ChatStream({
                 lines: [],
               },
               timestamp: "Just now",
-              credits: "0.00 cr",
+              credits: "",
               kvCachePct: 0,
               pinned: false,
             }

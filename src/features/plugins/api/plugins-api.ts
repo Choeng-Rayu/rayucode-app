@@ -98,3 +98,53 @@ export async function toggleSkillEnabled(
     )
   }
 }
+
+export async function testMcpServer(serverId: string): Promise<
+  ActionResult<{
+    ok: boolean
+    status: string
+    toolCount: number
+    message: string
+  }>
+> {
+  if (!serverId.trim()) {
+    return err("MCP server ID is required")
+  }
+  try {
+    const res = await ipcClient.plugins.testMcp(serverId)
+    return ok(res)
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to test MCP connection"
+    )
+  }
+}
+
+export async function setMemoryEnabled(
+  enabled: boolean
+): Promise<ActionResult<PluginsState>> {
+  try {
+    const raw = await ipcClient.plugins.setMemoryEnabled(enabled)
+    return ok(pluginsStateSchema.parse(raw))
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to update memory setting"
+    )
+  }
+}
+
+export async function extractSessionMemory(
+  sessionId: string
+): Promise<ActionResult<{ scheduled: boolean; message: string }>> {
+  if (!sessionId.trim()) {
+    return err("Open an active session to extract memory.")
+  }
+  try {
+    const res = await ipcClient.plugins.extractMemory(sessionId)
+    return ok(res)
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to extract memory"
+    )
+  }
+}

@@ -136,7 +136,7 @@ describe("storage-bridge persistence & local workspace scanning", () => {
       "---\nname: my-custom-skill\ndescription: Helps verify RayuCode Desktop\n---\n# Details\n"
     )
     fs.writeFileSync(
-      path.join(ws, "CLAUDE.md"),
+      path.join(ws, "AGENTS.md"),
       "# Project Rules\nAlways run full verification before reporting completion.\n"
     )
 
@@ -149,7 +149,7 @@ describe("storage-bridge persistence & local workspace scanning", () => {
       scope: "Workspace",
       description: "Helps verify RayuCode Desktop",
     })
-    expect(snapshot.memories.some((m) => m.path === "CLAUDE.md")).toBe(true)
+    expect(snapshot.memories.some((m) => m.path === "AGENTS.md")).toBe(true)
   })
 
   it("discovers .rayu/mcp.json and filters out disabled MCP entries", () => {

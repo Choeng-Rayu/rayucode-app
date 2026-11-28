@@ -37,6 +37,8 @@ export interface TelegramState {
   qrPath?: string | null
   pendingUntil?: number | null
   daemonError?: string | null
+  bridgeRunning?: boolean
+  bridgeWarning?: string | null
 }
 
 export interface TelegramDaemonAdapter {
@@ -78,6 +80,8 @@ interface RustTelegramStatusData {
   pending_until?: number | null
   auth_path?: string | null
   uninstall_enabled?: boolean
+  bridge_running?: boolean
+  bridge_warning?: string | null
 }
 
 interface RustTelegramApprovalRaw {
@@ -264,6 +268,11 @@ export class RayuTelegramManager {
         approvals,
         commands: [...TELEGRAM_CHAT_COMMANDS],
         daemonError: null,
+        bridgeRunning:
+          typeof status.bridge_running === "boolean"
+            ? status.bridge_running
+            : undefined,
+        bridgeWarning: status.bridge_warning ?? null,
       }
     } catch (error) {
       this.pendingPairing = null

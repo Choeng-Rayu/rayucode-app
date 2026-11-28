@@ -6,6 +6,9 @@
 const { contextBridge, ipcRenderer } = require("electron")
 
 const rayuApi = {
+  app: {
+    getVersionInfo: () => ipcRenderer.invoke("rayu:app:version-info"),
+  },
   daemon: {
     getStatus: () => ipcRenderer.invoke("rayu:daemon:status"),
     launch: () => ipcRenderer.invoke("rayu:daemon:launch"),

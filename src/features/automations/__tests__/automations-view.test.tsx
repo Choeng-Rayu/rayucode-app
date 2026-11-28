@@ -200,12 +200,14 @@ describe("AutomationsView", () => {
     fireEvent.click(screen.getByTestId("launch-overnight-btn"))
 
     await waitFor(() => {
-      expect(ipcClient.automations.launchOvernight).toHaveBeenCalledWith({
-        mission: "Harden retry_budget edge cases and stage report",
-        duration: "8h",
-        maxAgents: "4 agents",
-        permissionMode: "Auto-edit",
-      })
+      expect(ipcClient.automations.launchOvernight).toHaveBeenCalledWith(
+        expect.objectContaining({
+          mission: "Harden retry_budget edge cases and stage report",
+          duration: "8h",
+          maxAgents: "4 agents",
+          permissionMode: "Auto-edit",
+        })
+      )
     })
 
     const runningList = screen.getByTestId("ovn-running-list")
@@ -218,7 +220,21 @@ describe("AutomationsView", () => {
     expect(screen.queryByTestId("overnight-launcher")).not.toBeInTheDocument()
   })
 
-  it("expands and collapses the running manifest event log and supports Pause/Resume and Run now", async () => {
+  it("expands and collapses the running manifest event log and supports Cancel and Review", async () => {
+    const cancelSpy = vi
+      .spyOn(ipcClient.automations, "cancelOvernight")
+      .mockImplementation(async (runId) => {
+        stateRef = {
+          ...stateRef,
+          running: stateRef.running.filter((r) => r.id !== runId),
+        }
+        return structuredClone(stateRef)
+      })
+    vi.spyOn(ipcClient.automations, "reviewOvernight").mockResolvedValue({
+      runId: "ovn_8f2a",
+      markdown: "# Morning Review\nAll 14 tests passed.",
+    })
+
     renderAutomationsView()
 
     await screen.findByTestId("overnight-run-ovn_8f2a")
@@ -244,37 +260,25 @@ describe("AutomationsView", () => {
       screen.queryByTestId("event-log-drawer-ovn_8f2a")
     ).not.toBeInTheDocument()
 
-    // Pause then Resume
-    const pauseBtn = screen.getByTestId("toggle-pause-ovn_8f2a")
-    fireEvent.click(pauseBtn)
+    // Inspect overnight review calls real reviewOvernight IPC
+    fireEvent.click(screen.getByTestId("review-run-ovn_8f2a"))
     await waitFor(() => {
-      expect(screen.getByTestId("overnight-run-ovn_8f2a")).toHaveTextContent(
-        "Paused"
-      )
-      expect(pauseBtn).toHaveTextContent("Resume")
+      expect(screen.getByText(/All 14 tests passed\./)).toBeInTheDocument()
     })
 
-    fireEvent.click(pauseBtn)
+    // Cancel overnight run calls real cancelOvernight IPC
+    const cancelBtn = screen.getByTestId("cancel-run-ovn_8f2a")
+    fireEvent.click(cancelBtn)
     await waitFor(() => {
-      expect(screen.getByTestId("overnight-run-ovn_8f2a")).toHaveTextContent(
-        "Running"
-      )
-      expect(pauseBtn).toHaveTextContent("Pause")
-    })
-
-    // Trigger Run now
-    fireEvent.click(screen.getByTestId("run-now-ovn_8f2a"))
-    await waitFor(() => {
-      expect(screen.getByTestId("overnight-run-ovn_8f2a")).toHaveTextContent(
-        "2 validations green"
-      )
-      expect(
-        screen.getByTestId("event-log-drawer-ovn_8f2a")
-      ).toHaveTextContent("verifier-1 passed immediate validation check")
+      expect(cancelSpy).toHaveBeenCalledWith("ovn_8f2a")
     })
   })
 
   it("toggles recurring schedule switch and triggers Run now", async () => {
+    const runNowSpy = vi
+      .spyOn(ipcClient.automations, "runScheduleNow")
+      .mockResolvedValue(structuredClone(stateRef))
+
     renderAutomationsView()
 
     await screen.findByTestId("schedule-row-sch_1")
@@ -294,9 +298,10 @@ describe("AutomationsView", () => {
       )
     })
 
-    const schRow = screen.getByTestId("schedule-row-sch_2")
     fireEvent.click(screen.getByTestId("trigger-schedule-sch_2"))
-    expect(within(schRow).getByText("Queued now")).toBeInTheDocument()
+    await waitFor(() => {
+      expect(runNowSpy).toHaveBeenCalledWith("sch_2")
+    })
   })
 
   it("navigates to target route when clicking Morning Handoff Report action buttons", async () => {

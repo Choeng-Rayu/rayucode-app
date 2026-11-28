@@ -230,10 +230,8 @@ describe("TelegramView", () => {
 
     activateTab(screen.getByTestId("tg-mode-hosted"))
 
-    await waitFor(() => {
-      expect(ipcClient.telegram.setMode).toHaveBeenCalledWith("hosted")
-    })
     const hostedPanel = await screen.findByTestId("tg-panel-hosted")
+    expect(ipcClient.telegram.setMode).not.toHaveBeenCalled()
     const qrMatrix = within(hostedPanel).getByTestId("tg-qr-matrix")
     const svg = qrMatrix.querySelector("svg")
     expect(svg).toHaveAttribute("viewBox", "0 0 29 29")
@@ -267,10 +265,8 @@ describe("TelegramView", () => {
 
     activateTab(screen.getByTestId("tg-mode-byo"))
 
-    await waitFor(() => {
-      expect(ipcClient.telegram.setMode).toHaveBeenCalledWith("byo")
-    })
     expect(await screen.findByTestId("tg-panel-byo")).toBeInTheDocument()
+    expect(ipcClient.telegram.setMode).not.toHaveBeenCalled()
     expect(screen.getByTestId("tg-byo-token-input")).toBeInTheDocument()
     expect(screen.getByTestId("tg-byo-chat-id-input")).toBeInTheDocument()
   })
@@ -480,15 +476,9 @@ describe("TelegramView", () => {
 
     fireEvent.click(screen.getByTestId("tg-disconnect-btn"))
     await waitFor(() => {
-      expect(
-        screen.getByTestId("tg-connection-status-badge")
-      ).toHaveTextContent("Disconnected")
-      expect(screen.getByTestId("tg-reconnect-btn")).toBeInTheDocument()
+      expect(ipcClient.telegram.disconnect).toHaveBeenCalled()
+      expect(screen.getByTestId("tg-panel-hosted")).toBeInTheDocument()
     })
-
-    fireEvent.click(screen.getByTestId("tg-reconnect-btn"))
-    await waitFor(() => {
-      expect(ipcClient.telegram.setMode).toHaveBeenCalledWith("connected")
-    })
+    expect(screen.queryByTestId("tg-reconnect-btn")).not.toBeInTheDocument()
   })
 })

@@ -207,13 +207,11 @@ export function useSelectTelegramSession() {
 
 export function useTelegramBridgeActions() {
   const queryClient = useQueryClient()
-  const [isDisconnected, setIsDisconnected] = React.useState(false)
 
   const disconnect = React.useCallback(
     async (localOnly = false) => {
       const result = await disconnectTelegramBridge(localOnly)
       if (result.ok) {
-        setIsDisconnected(true)
         queryClient.setQueryData<TelegramState>(
           telegramQueryKeys.state(),
           result.data
@@ -224,27 +222,12 @@ export function useTelegramBridgeActions() {
     [queryClient]
   )
 
-  const reconnect = React.useCallback(async () => {
-    const result = await setTelegramMode("connected")
-    if (result.ok) {
-      setIsDisconnected(false)
-      queryClient.setQueryData<TelegramState>(
-        telegramQueryKeys.state(),
-        result.data
-      )
-    }
-    return result
-  }, [queryClient])
-
   const ping = React.useCallback(async () => {
     return sendTelegramTestPing()
   }, [])
 
   return {
-    isDisconnected,
-    setIsDisconnected,
     disconnect,
-    reconnect,
     ping,
   }
 }

@@ -54,6 +54,8 @@ export const telegramStateSchema = z.object({
   qrPath: z.string().nullable().optional(),
   pendingUntil: z.number().nullable().optional(),
   daemonError: z.string().nullable().optional(),
+  bridgeRunning: z.boolean().optional(),
+  bridgeWarning: z.string().nullable().optional(),
 })
 
 export const connectBotTokenInputSchema = z.object({

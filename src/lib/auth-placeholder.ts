@@ -36,8 +36,9 @@ export function getAuthSession(): AuthSession {
   return IS_TEST_ENV ? TEST_AUTH_SESSION : SIGNED_OUT_SESSION
 }
 
-export function getAuthHeaders(): Record<string, string> {
+export function getAuthHeaders(appVersion?: string): Record<string, string> {
+  const version = appVersion?.trim() || "desktop"
   return {
-    "X-Rayu-Client": "rayucode-desktop/0.1.0",
+    "X-Rayu-Client": `rayucode-desktop/${version}`,
   }
 }

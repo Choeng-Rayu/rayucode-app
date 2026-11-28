@@ -1,11 +1,11 @@
 import * as React from "react"
+import { formatDaemonVersionLabel } from "@rayu-dev/rayucode-session-core/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ArrowUpRight,
   ChevronRight,
   Crown,
   FileText,
-  Ghost,
   Gift,
   HeartHandshake,
   Info,
@@ -51,6 +51,7 @@ import { useAppStore, type AppRoute } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
+import { AboutDialog } from "./AboutDialog"
 import { GettingStartedCard } from "./GettingStartedCard"
 import { SidebarProjectsPane } from "./sidebar-projects-pane"
 
@@ -235,7 +236,26 @@ export function IconRail() {
   )
   const [usageNowMs, setUsageNowMs] = React.useState<number>(() => Date.now())
   const [usageOpen, setUsageOpen] = React.useState(false)
+  const [aboutOpen, setAboutOpen] = React.useState(false)
   const isSignedIn = Boolean(authState?.signedIn)
+
+  const versionInfoQuery = useQuery({
+    queryKey: ["app", "version-info"],
+    queryFn: () => ipcClient.app.getVersionInfo(),
+    staleTime: Infinity,
+  })
+  const daemonStatusQuery = useQuery({
+    queryKey: ["daemon", "status"],
+    queryFn: () => ipcClient.daemon.getStatus(),
+    staleTime: 30_000,
+  })
+  const desktopVersionLabel = versionInfoQuery.data?.appVersion
+    ? `v${versionInfoQuery.data.appVersion}`
+    : "dev"
+  const engineVersionLabel = daemonStatusQuery.data?.version
+    ? formatDaemonVersionLabel(daemonStatusQuery.data.version) ||
+      daemonStatusQuery.data.version
+    : "offline"
 
   React.useEffect(() => {
     if (!usageOpen || !isSignedIn) return
@@ -796,26 +816,6 @@ export function IconRail() {
             <ArrowUpRight className="ml-auto size-3.5 text-muted-ink" strokeWidth={1.65} aria-hidden="true" />
           </DropdownMenuItem>
           <DropdownMenuItem
-            onClick={() => {
-              void ipcClient.settings.getState().then(async (current) => {
-                const nextVisible = !current.preferences.showMiniPet
-                await ipcClient.settings.updatePreferences({
-                  showMiniPet: nextVisible,
-                })
-                void queryClient.invalidateQueries({ queryKey: ["settings"] })
-                toast(
-                  nextVisible
-                    ? "Mini & Pet companion shown"
-                    : "Mini & Pet companion hidden"
-                )
-              })
-            }}
-            className="rounded-[10px] px-2.5 py-2 text-sm"
-          >
-            <Ghost className="size-4 text-muted-ink" strokeWidth={1.65} aria-hidden="true" />
-            <span>Toggle pet companion</span>
-          </DropdownMenuItem>
-          <DropdownMenuItem
             onClick={() => setActiveRoute("settings")}
             className="rounded-[10px] px-2.5 py-2 text-sm"
           >
@@ -856,14 +856,12 @@ export function IconRail() {
             <ArrowUpRight className="ml-auto size-3.5 text-muted-ink" strokeWidth={1.65} aria-hidden="true" />
           </DropdownMenuItem>
           <DropdownMenuItem
-            onClick={() =>
-              void ipcClient.native.openExternal("https://rayucode.com/about")
-            }
+            data-testid="sidebar-about-menu-item"
+            onClick={() => setAboutOpen(true)}
             className="rounded-[10px] px-2.5 py-2 text-sm"
           >
             <Info className="size-4 text-muted-ink" strokeWidth={1.65} aria-hidden="true" />
             <span>About RayuCode</span>
-            <ArrowUpRight className="ml-auto size-3.5 text-muted-ink" strokeWidth={1.65} aria-hidden="true" />
           </DropdownMenuItem>
           <DropdownMenuSeparator />
           {!isSignedIn ? (
@@ -886,8 +884,26 @@ export function IconRail() {
               <span>Sign out</span>
             </DropdownMenuItem>
           )}
+          <DropdownMenuSeparator />
+          <button
+            type="button"
+            data-testid="sidebar-version-footer"
+            onClick={() => setAboutOpen(true)}
+            className="flex w-full cursor-pointer items-center justify-between rounded-[9px] px-2.5 py-1.5 font-mono text-[11px] text-muted-ink tabular-nums transition-colors hover:bg-hover hover:text-ink"
+          >
+            <span className="truncate">
+              Desktop {desktopVersionLabel} · Engine {engineVersionLabel}
+            </span>
+          </button>
         </DropdownMenuContent>
       </DropdownMenu>
+
+      <AboutDialog
+        open={aboutOpen}
+        onOpenChange={setAboutOpen}
+        versionInfo={versionInfoQuery.data}
+        daemonStatus={daemonStatusQuery.data}
+      />
     </nav>
   )
 }

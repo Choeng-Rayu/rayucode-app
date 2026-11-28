@@ -5,6 +5,10 @@ import fs from "node:fs"
 import http from "node:http"
 import os from "node:os"
 import path from "node:path"
+import {
+  parseRayuRequestCharge,
+  RayuCreditsAccumulator,
+} from "@rayu-dev/rayucode-sdk"
 
 import type { BrowserCdpController } from "./browser-cdp.js"
 import {
@@ -104,6 +108,11 @@ export interface CloudStreamEvent {
   input?: number
   output?: number
   cache_read_input?: number
+  cache_creation_input?: number
+  credits?: number
+  turn_credits?: number
+  billable_tokens?: number
+  tokens_per_credit?: number
   message?: string
   reason?: string
 }
@@ -1353,6 +1362,7 @@ export class RayuAuthManager extends EventEmitter {
     try {
       const maxRounds = hasTools ? 6 : 1
       let terminated = false
+      const turnCredits = new RayuCreditsAccumulator()
 
       for (let round = 0; round < maxRounds && !terminated; round += 1) {
         armWatchdog(
@@ -1487,6 +1497,7 @@ export class RayuAuthManager extends EventEmitter {
                     input_tokens?: number
                     output_tokens?: number
                     cache_read_input_tokens?: number
+                    cache_creation_input_tokens?: number
                   }
                 | undefined
               if (usage) {
@@ -1496,6 +1507,24 @@ export class RayuAuthManager extends EventEmitter {
                   input: usage.input_tokens ?? 0,
                   output: usage.output_tokens ?? 0,
                   cache_read_input: usage.cache_read_input_tokens ?? 0,
+                  cache_creation_input: usage.cache_creation_input_tokens ?? 0,
+                })
+              }
+              const charge = parseRayuRequestCharge(evt.rayu)
+              if (charge) {
+                turnCredits.recordCredits(charge.credits)
+                const turnTotal = turnCredits.totalCredits ?? charge.credits
+                input.onEvent({
+                  ev: "rayu_credits",
+                  session_id: input.sessionId,
+                  credits: charge.credits,
+                  turn_credits: turnTotal,
+                  ...(charge.billableTokens !== undefined
+                    ? { billable_tokens: charge.billableTokens }
+                    : {}),
+                  ...(charge.tokensPerCredit !== undefined
+                    ? { tokens_per_credit: charge.tokensPerCredit }
+                    : {}),
                 })
               }
             } else if (type === "error") {

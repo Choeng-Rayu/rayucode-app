@@ -231,21 +231,12 @@ describe("AppearancePanel & SettingsView", () => {
       within(accountPanel).getByText("Monthly plan allowance")
     ).toBeInTheDocument()
 
-    // Toggle "Use all available credits"
-    const useAllSwitch = screen.getByTestId("use-all-credits-switch")
-    expect(useAllSwitch).toHaveAttribute("aria-checked", "false")
-    fireEvent.click(useAllSwitch)
-    await waitFor(() => {
-      expect(ipcClient.settings.setUseAllCredits).toHaveBeenCalledWith(true)
-    })
-    await waitFor(() => {
-      expect(screen.getByTestId("use-all-credits-switch")).toHaveAttribute(
-        "aria-checked",
-        "true"
-      )
-    })
+    // Unbacked "Use all available credits" toggle is removed
+    expect(
+      screen.queryByTestId("use-all-credits-switch")
+    ).not.toBeInTheDocument()
 
-    // 2. Appearance section (Local to Desktop preferences incl. MiniPet)
+    // 2. Appearance section (Local to Desktop preferences, no unbacked MiniPet)
     fireEvent.click(screen.getByTestId("settings-nav-appearance"))
     expect(screen.getByTestId("appearance-panel")).toBeInTheDocument()
     expect(screen.getByTestId("settings-local-badge")).toHaveTextContent(
@@ -255,14 +246,7 @@ describe("AppearancePanel & SettingsView", () => {
     expect(document.documentElement.getAttribute("data-theme")).toBe("light")
     fireEvent.click(screen.getByTestId("accent-card-blue"))
     expect(document.documentElement.getAttribute("data-accent")).toBe("blue")
-
-    const miniPetSwitch = screen.getByTestId("mini-pet-switch")
-    fireEvent.click(miniPetSwitch)
-    await waitFor(() => {
-      expect(ipcClient.settings.updatePreferences).toHaveBeenCalledWith({
-        showMiniPet: true,
-      })
-    })
+    expect(screen.queryByTestId("mini-pet-switch")).not.toBeInTheDocument()
 
     // 3. Models & Inference section (Synced with ~/.rayu/config.toml)
     fireEvent.click(screen.getByTestId("settings-nav-models"))
@@ -271,21 +255,10 @@ describe("AppearancePanel & SettingsView", () => {
       "Synced with ~/.rayu/config.toml"
     )
 
-    // 4. Voice & Audio section
-    fireEvent.click(screen.getByTestId("settings-nav-voice"))
-    expect(screen.getByTestId("settings-panel-voice")).toBeInTheDocument()
-    fireEvent.click(screen.getByTestId("voice-model-select"))
-    const emberVoiceOption = await screen.findByRole("option", {
-      name: "Ember · Warm",
-    })
-    fireEvent.click(emberVoiceOption)
-    await waitFor(() => {
-      expect(ipcClient.settings.updatePreferences).toHaveBeenCalledWith({
-        voiceModel: "Ember · Warm",
-      })
-    })
+    // Unbacked Voice & Audio section is removed
+    expect(screen.queryByTestId("settings-nav-voice")).not.toBeInTheDocument()
 
-    // 5. Connections & Daemon section
+    // 4. Connections & Daemon section
     fireEvent.click(screen.getByTestId("settings-nav-connections"))
     const daemonCard = screen.getByTestId("daemon-diagnostics-card")
     expect(

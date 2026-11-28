@@ -58,6 +58,25 @@ function toWirePermissionMode(mode: PermissionModeId): string {
   return mode
 }
 
+function fromWirePermissionMode(raw: string): PermissionModeId | null {
+  switch (raw.trim()) {
+    case "default":
+      return "default"
+    case "accept_edits":
+    case "acceptEdits":
+      return "acceptEdits"
+    case "plan":
+      return "plan"
+    case "full_manage":
+    case "fullManage":
+      return "fullManage"
+    case "orchestrator":
+      return "orchestrator"
+    default:
+      return null
+  }
+}
+
 function isUnixSocketPath(socketPath: string): boolean {
   try {
     return fs.statSync(socketPath).isSocket()
@@ -379,14 +398,19 @@ export class RayuDaemonClient extends EventEmitter {
   private latestHistorySessionId: string | null = null
   private status: DaemonConnectionStatus
   private readonly resolveBinary: () => string | undefined
+  private readonly appVersion: string
 
   private readonly todoRefreshSeqBySession = new Map<string, number>()
 
   constructor(
     customSocketPathOrOptions?:
       | string
-      | { socketPath?: string; resolveBinary?: () => string | undefined },
-    options?: { resolveBinary?: () => string | undefined }
+      | {
+          socketPath?: string
+          resolveBinary?: () => string | undefined
+          appVersion?: string
+        },
+    options?: { resolveBinary?: () => string | undefined; appVersion?: string }
   ) {
     super()
     const customSocketPath =
@@ -399,6 +423,13 @@ export class RayuDaemonClient extends EventEmitter {
         ? customSocketPathOrOptions?.resolveBinary
         : undefined) ??
       resolveLocalRayuBinary
+    this.appVersion =
+      options?.appVersion ??
+      (typeof customSocketPathOrOptions === "object"
+        ? customSocketPathOrOptions?.appVersion
+        : undefined) ??
+      process.env.npm_package_version ??
+      "dev"
     this.socketPath = customSocketPath ?? apiSocketPath()
     this.status = {
       connected: false,
@@ -422,6 +453,16 @@ export class RayuDaemonClient extends EventEmitter {
         const resolvedSid =
           (typeof frame.session_id === "string" && frame.session_id.trim()) ||
           sessionId
+        if (
+          resolvedSid &&
+          frame.ev === "permission_mode_changed" &&
+          typeof frame.mode === "string"
+        ) {
+          const mapped = fromWirePermissionMode(frame.mode)
+          if (mapped) {
+            this.syncedPermissionModeBySession.set(resolvedSid, mapped)
+          }
+        }
         if (
           resolvedSid &&
           isTodoToolEvent(frame as unknown as Record<string, unknown>)
@@ -522,6 +563,19 @@ export class RayuDaemonClient extends EventEmitter {
   private bindPrimaryCloseFallback(client: RayucodeClient): void {
     if (this.boundPrimaryCloseClients.has(client)) return
     this.boundPrimaryCloseClients.add(client)
+    // Forward sessionless global daemon broadcasts (config_changed,
+    // credential_updated, models, runtime_info) once from the active primary
+    // control client. SessionSocketPool intentionally drops sessionless frames
+    // on per-session sockets so multi-session pools don't emit duplicates.
+    client.on("event", (frame: ServerFrame) => {
+      if (this.client !== client) return
+      const rec = frame as unknown as Record<string, unknown>
+      const hasSessionId =
+        typeof rec.session_id === "string" && rec.session_id.trim().length > 0
+      if (!hasSessionId) {
+        this.emit("harness-event", frame)
+      }
+    })
     client.once("close", () => {
       if (this.client === client) {
         this.handlePrimaryClientDisconnected(client)
@@ -619,7 +673,7 @@ export class RayuDaemonClient extends EventEmitter {
     const connectOptions = {
       socketPath: targetSocket,
       ...(transport ? { transport } : {}),
-      clientName: "rayucode-desktop/0.1.0",
+      clientName: `rayucode-desktop/${this.appVersion}`,
       supportsUserResponse: true,
       supportsUserQuestions: true,
       supportsPermissions: true,
@@ -762,7 +816,7 @@ export class RayuDaemonClient extends EventEmitter {
           },
           inheritLogins: true,
           allowSignedOut: true,
-          clientName: "rayucode-desktop/0.1.0",
+          clientName: `rayucode-desktop/${this.appVersion}`,
           supportsUserResponse: true,
           supportsUserQuestions: true,
           supportsPermissions: true,
@@ -1636,8 +1690,13 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   async readFile(sessionId: string, filePath: string): Promise<FileContent> {
-    const client = await this.connect()
-    return client.readFile(sessionId, filePath)
+    return this.runSerialized(async () => {
+      let client = await this.connect()
+      client = await this.ensureAttached(client, sessionId, {
+        deferPostAttachSync: true,
+      })
+      return client.readFile(sessionId, filePath)
+    })
   }
 
   async runtimeCommand(
@@ -1947,7 +2006,14 @@ export class RayuDaemonClient extends EventEmitter {
     const p = (params ?? {}) as Record<string, unknown>
     switch (method) {
       case "sessions.list":
-        return (await this.listSessions(Boolean(p.includeArchived))) as T
+        return (await this.listSessions(Boolean(p.includeArchived), {
+          ...(typeof p.includeExternal === "boolean"
+            ? { includeExternal: p.includeExternal }
+            : {}),
+          ...(Array.isArray(p.sources)
+            ? { sources: p.sources.map(String) }
+            : {}),
+        })) as T
       case "sessions.create":
         return (await this.createSession(String(p.workingDir ?? process.cwd()))) as T
       case "sessions.attach":
@@ -1964,7 +2030,11 @@ export class RayuDaemonClient extends EventEmitter {
       case "sessions.history":
         return (await this.getHistory(String(p.sessionId))) as T
       case "sessions.send":
-        await this.sendMessage(String(p.sessionId), String(p.content))
+        await this.sendMessage(
+          String(p.sessionId),
+          String(p.content),
+          Array.isArray(p.images) ? (p.images as ImageAttachment[]) : undefined
+        )
         return { ok: true } as T
       case "sessions.softInterrupt":
         return (await this.softInterrupt(
@@ -1974,6 +2044,9 @@ export class RayuDaemonClient extends EventEmitter {
             urgent: Boolean(p.urgent),
             clientId:
               typeof p.clientId === "string" ? p.clientId : undefined,
+            images: Array.isArray(p.images)
+              ? (p.images as ImageAttachment[])
+              : undefined,
           }
         )) as T
       case "sessions.cancelSoftInterrupts":

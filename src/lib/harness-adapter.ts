@@ -1,4 +1,8 @@
 import {
+  formatRayuCredits,
+  formatRayuCreditsExact,
+} from "@rayu-dev/rayucode-sdk/browser"
+import {
   filterVisibleHistory,
   formatDaemonVersionLabel,
   settleHarnessErrorFrame,
@@ -151,11 +155,15 @@ export type MappedLiveTraceEvent =
       requestId: string
       toolName: string
       description: string
+      riskTier?: string
     }
   | { type: "file-changes"; snapshot: FileChangesSnapshot }
   | { type: "answer-delta"; delta: string }
   | { type: "answer-replace"; text: string }
   | { type: "text-done"; stopReason?: string }
+  | { type: "connection-phase"; phase: string | null }
+  | { type: "kv-cache-miss"; reason: string }
+  | { type: "credits"; credits: string; creditsExact?: string }
   | {
       type: "model-info"
       sessionId: string
@@ -179,7 +187,9 @@ export type MappedLiveTraceEvent =
       type: "complete"
       workedDuration: string
       credits?: string
+      creditsExact?: string
       kvCachePct?: number
+      kvCacheMissReason?: string
       timestamp?: string
     }
 
@@ -298,7 +308,13 @@ function describeActiveTool(
   if (lower === "run_command" || lower === "bash" || lower === "shell") {
     return "Running command..."
   }
-  if (lower === "edit" || lower === "write" || lower === "apply_patch") {
+  if (
+    lower === "edit" ||
+    lower === "edit_file" ||
+    lower === "write" ||
+    lower === "write_file" ||
+    lower === "apply_patch"
+  ) {
     const p =
       typeof args.file_path === "string"
         ? args.file_path
@@ -390,11 +406,11 @@ export function mapSessionInfoToSummary(
     externalProjectName: info.external_project_name,
     imported: info.imported,
     syncStale: info.sync_stale,
-    modelId: "claude-opus-5-5",
-    modelLabel: "Claude Opus 5.5",
+    modelId: "",
+    modelLabel: "Default",
     effort: "Medium",
     permissionMode: "default",
-    kvWarmPct: 94,
+    kvWarmPct: 0,
     creditsUsed: 0,
   }
 }
@@ -816,12 +832,55 @@ function resolveAttemptStatus(
   return trimmedText.length > 0 ? "answered" : "failed"
 }
 
+export interface HarnessRenderedImageLike {
+  media_type?: string
+  data?: string
+  label?: string
+  source?: { kind?: string }
+  anchor?: { kind?: string; ordinal?: number; id?: string }
+  history_message_index?: number
+}
+
 export function mapHistoryMessagesToTurns(
   sessionId: string,
-  messages: HarnessHistoryMessageLike[]
+  messages: HarnessHistoryMessageLike[],
+  images?: HarnessRenderedImageLike[]
 ): ExecutionTurn[] {
+  const userImagesByOrdinal = new Map<
+    number,
+    Array<{ name: string; mediaType: string; dataUrl: string }>
+  >()
+  if (Array.isArray(images)) {
+    for (let i = 0; i < images.length; i += 1) {
+      const img = images[i]
+      if (!img?.data) continue
+      if (img.source?.kind && img.source.kind !== "user_input") continue
+      const ordinal =
+        img.anchor?.kind === "user_prompt" &&
+        typeof img.anchor.ordinal === "number"
+          ? img.anchor.ordinal
+          : undefined
+      if (ordinal === undefined) continue
+      const mediaType = img.media_type || "image/png"
+      const dataUrl = img.data.startsWith("data:")
+        ? img.data
+        : `data:${mediaType};base64,${img.data}`
+      const list = userImagesByOrdinal.get(ordinal) ?? []
+      list.push({
+        name: img.label?.trim() || `Attachment ${list.length + 1}`,
+        mediaType,
+        dataUrl,
+      })
+      userImagesByOrdinal.set(ordinal, list)
+    }
+  }
+
   const turns: ExecutionTurn[] = []
+  let userPromptOrdinal = 0
   let currentUserPrompt: string | null = null
+  let currentUserImages:
+    | Array<{ name: string; mediaType: string; dataUrl: string }>
+    | undefined
   let assistantChunks: string[] = []
   let workNotes: string[] = []
   let toolSteps: TraceStepItem[] = []
@@ -906,11 +965,20 @@ export function mapHistoryMessagesToTurns(
     const kvCachePct =
       cacheTotal > 0 && stats?.cache_read_tokens
         ? Math.min(99, Math.round((stats.cache_read_tokens / cacheTotal) * 100))
-        : 94
+        : 0
+    const rawRayuCredits =
+      typeof stats?.rayu_credits === "number" &&
+      Number.isFinite(stats.rayu_credits)
+        ? stats.rayu_credits
+        : undefined
     const credits =
-      typeof stats?.rayu_credits === "number"
-        ? `${stats.rayu_credits.toFixed(2)} cr`
-        : "0.00 cr"
+      rawRayuCredits !== undefined
+        ? `${formatRayuCredits(rawRayuCredits)} cr`
+        : ""
+    const creditsExact =
+      rawRayuCredits !== undefined
+        ? formatRayuCreditsExact(rawRayuCredits)
+        : undefined
     const finalAttempt =
       attempts.length > 0 ? attempts[attempts.length - 1] : null
     const finalAttemptId = finalAttempt ? finalAttempt.id : null
@@ -935,7 +1003,13 @@ export function mapHistoryMessagesToTurns(
       id: `hist_${sessionId}_${turns.length + 1}`,
       sessionId,
       userPrompt: currentUserPrompt,
-      workedDuration: formatDurationSeconds(stats?.duration_secs),
+      ...(currentUserImages && currentUserImages.length > 0
+        ? { userImages: currentUserImages }
+        : {}),
+      workedDuration:
+        typeof stats?.duration_secs === "number" && stats.duration_secs > 0
+          ? formatDurationSeconds(stats.duration_secs)
+          : "",
       notes: workNotes,
       groups:
         toolSteps.length > 0
@@ -953,6 +1027,7 @@ export function mapHistoryMessagesToTurns(
       diffCard: EMPTY_DIFF,
       timestamp: "History",
       credits,
+      ...(creditsExact ? { creditsExact } : {}),
       kvCachePct,
       pinned: false,
       ...(outcome ? { outcome } : {}),
@@ -968,6 +1043,7 @@ export function mapHistoryMessagesToTurns(
         : {}),
     })
     currentUserPrompt = null
+    currentUserImages = undefined
     assistantChunks = []
     workNotes = []
     toolSteps = []
@@ -1072,6 +1148,8 @@ export function mapHistoryMessagesToTurns(
       }
       flushTurn()
       currentUserPrompt = msg.content
+      currentUserImages = userImagesByOrdinal.get(userPromptOrdinal)
+      userPromptOrdinal += 1
       recordTurnMessageBoundary(msgIdx, msg)
     } else if (msg.role === "tool") {
       if (currentUserPrompt !== null) {
@@ -1182,7 +1260,9 @@ export interface HarnessStreamTracker {
   phaseHasSearches: boolean
   phaseCommandCount: number
   lastCredits?: string
+  lastCreditsExact?: string
   lastKvCachePct?: number
+  lastKvCacheMissReason?: string
 }
 
 export function createHarnessStreamTracker(): HarnessStreamTracker {
@@ -1357,7 +1437,13 @@ function mapSingleWorkStep(
     return fileStep
   }
 
-  if (lower === "edit" || lower === "write" || lower === "apply_patch") {
+  if (
+    lower === "edit" ||
+    lower === "edit_file" ||
+    lower === "write" ||
+    lower === "write_file" ||
+    lower === "apply_patch"
+  ) {
     tracker.phaseHasReads = true
     const relPath =
       typeof args.file_path === "string"
@@ -1368,7 +1454,7 @@ function mapSingleWorkStep(
     const fileStep: FileReadStep = {
       id: callId,
       kind: "read",
-      label: lower === "write" ? "Wrote" : "Edited",
+      label: lower === "write" || lower === "write_file" ? "Wrote" : "Edited",
       files: [
         {
           file: basenameOf(relPath),
@@ -1582,11 +1668,16 @@ export function mapHarnessFrameToLiveEvents(
 ): MappedLiveTraceEvent[] {
   const ev = typeof frame.ev === "string" ? frame.ev : ""
 
-  if (ev === "turn_start") {
+  if (ev === "turn_start" || ev === "message_accepted") {
     tracker.startedAtMs = Date.now()
     tracker.turnActive = true
+    tracker.turnCompleted = false
     tracker.batchEpoch = 1
     tracker.hasStreamedTextInPhase = false
+    tracker.lastCredits = undefined
+    tracker.lastCreditsExact = undefined
+    tracker.lastKvCachePct = undefined
+    tracker.lastKvCacheMissReason = undefined
     resetTrackerPhase(tracker)
     tracker.toolInputs.clear()
     return []
@@ -2041,6 +2132,8 @@ export function mapHarnessFrameToLiveEvents(
         typeof frame.description === "string" && frame.description.trim()
           ? frame.description.trim()
           : `Allow RayuCode to run ${toolName}?`
+      const riskTier =
+        typeof frame.risk_tier === "string" ? frame.risk_tier : undefined
       return [
         {
           type: "permission-request",
@@ -2048,8 +2141,20 @@ export function mapHarnessFrameToLiveEvents(
           requestId,
           toolName,
           description,
+          ...(riskTier ? { riskTier } : {}),
         },
       ]
+    }
+    case "connection_phase": {
+      const phase = typeof frame.phase === "string" ? frame.phase : null
+      return [{ type: "connection-phase", phase }]
+    }
+    case "kv_cache_miss": {
+      const reason = String(
+        frame.message ?? frame.reason ?? "Prompt cache miss"
+      )
+      tracker.lastKvCacheMissReason = reason
+      return [{ type: "kv-cache-miss", reason }]
     }
     case "file_changes_state": {
       const sessionId =
@@ -2073,9 +2178,18 @@ export function mapHarnessFrameToLiveEvents(
     }
     case "rayu_credits": {
       const turnCredits =
-        typeof frame.turn_credits === "number" ? frame.turn_credits : undefined
+        typeof frame.turn_credits === "number" &&
+        Number.isFinite(frame.turn_credits)
+          ? frame.turn_credits
+          : typeof frame.credits === "number" && Number.isFinite(frame.credits)
+            ? frame.credits
+            : undefined
       if (turnCredits !== undefined) {
-        tracker.lastCredits = `${turnCredits.toFixed(2)} cr`
+        const formatted = `${formatRayuCredits(turnCredits)} cr`
+        const exact = formatRayuCreditsExact(turnCredits)
+        tracker.lastCredits = formatted
+        tracker.lastCreditsExact = exact
+        return [{ type: "credits", credits: formatted, creditsExact: exact }]
       }
       return []
     }
@@ -2161,13 +2275,25 @@ export function mapHarnessFrameToLiveEvents(
       events.push({
         type: "complete",
         workedDuration: formatDurationSeconds(elapsedSec),
-        credits: tracker.lastCredits,
-        kvCachePct: tracker.lastKvCachePct,
+        ...(tracker.lastCredits ? { credits: tracker.lastCredits } : {}),
+        ...(tracker.lastCreditsExact
+          ? { creditsExact: tracker.lastCreditsExact }
+          : {}),
+        ...(tracker.lastKvCachePct !== undefined
+          ? { kvCachePct: tracker.lastKvCachePct }
+          : {}),
+        ...(tracker.lastKvCacheMissReason
+          ? { kvCacheMissReason: tracker.lastKvCacheMissReason }
+          : {}),
         timestamp: "Just now",
       })
       tracker.batchEpoch = 1
       tracker.turnActive = false
       tracker.hasStreamedTextInPhase = false
+      tracker.lastCredits = undefined
+      tracker.lastCreditsExact = undefined
+      tracker.lastKvCachePct = undefined
+      tracker.lastKvCacheMissReason = undefined
       tracker.toolInputs.clear()
       resetTrackerPhase(tracker)
       return events

@@ -225,6 +225,10 @@ function prepareTrackerForPrompt(
   tracker.phaseHasCommands = false
   tracker.phaseHasSearches = false
   tracker.phaseCommandCount = 0
+  tracker.lastCredits = undefined
+  tracker.lastCreditsExact = undefined
+  tracker.lastKvCachePct = undefined
+  tracker.lastKvCacheMissReason = undefined
   tracker.toolInputs.clear()
   return tracker
 }
@@ -289,8 +293,8 @@ export function startSessionLiveTurn(input: StartLiveTurnInput): ExecutionTurn {
     answerBullets: [],
     diffCard: EMPTY_DIFF_CARD,
     timestamp: "Just now",
-    credits: "0.08 cr",
-    kvCachePct: 94,
+    credits: "",
+    kvCachePct: 0,
     pinned: false,
   }
   if (

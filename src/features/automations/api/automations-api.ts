@@ -5,9 +5,15 @@ import { ipcClient } from "@/lib/ipc-client"
 
 import {
   automationsStateSchema,
+  createScheduleInputSchema,
   launchOvernightInputSchema,
 } from "../schemas"
-import type { AutomationsState, LaunchOvernightInput } from "../types"
+import type {
+  AutomationsState,
+  CreateScheduleInput,
+  LaunchOvernightInput,
+  OvernightReviewResult,
+} from "../types"
 
 export const automationsQueryKeys = {
   all: ["automations"] as const,
@@ -23,7 +29,7 @@ export function automationsQueryOptions() {
   return queryOptions({
     queryKey: automationsQueryKeys.state(),
     queryFn: fetchAutomationsState,
-    staleTime: 30_000,
+    staleTime: 15_000,
   })
 }
 
@@ -47,6 +53,11 @@ export async function launchOvernightMission(
       duration: parsed.data.duration,
       maxAgents: parsed.data.maxAgents,
       permissionMode: parsed.data.permissionMode,
+      ...(parsed.data.repo ? { repo: parsed.data.repo } : {}),
+      ...(parsed.data.workingDir ? { workingDir: parsed.data.workingDir } : {}),
+      ...(parsed.data.handoffTime
+        ? { handoffTime: parsed.data.handoffTime }
+        : {}),
     })
     const validated = automationsStateSchema.parse(raw)
 
@@ -55,7 +66,7 @@ export async function launchOvernightMission(
     if (headRun && headRun.title === parsed.data.mission) {
       const enrichedHead = {
         ...headRun,
-        repo: parsed.data.repo,
+        repo: headRun.repo ?? parsed.data.repo,
         handoffTime: parsed.data.handoffTime,
       }
       return ok({
@@ -72,6 +83,56 @@ export async function launchOvernightMission(
   }
 }
 
+export async function cancelOvernightMission(
+  runId: string
+): Promise<ActionResult<AutomationsState>> {
+  try {
+    const raw = await ipcClient.automations.cancelOvernight(runId)
+    return ok(automationsStateSchema.parse(raw))
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to cancel overnight run"
+    )
+  }
+}
+
+export async function inspectOvernightReview(
+  runId: string
+): Promise<ActionResult<OvernightReviewResult>> {
+  try {
+    const review = await ipcClient.automations.reviewOvernight(runId)
+    return ok(review)
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to load overnight review"
+    )
+  }
+}
+
+export async function createAutomationSchedule(
+  input: CreateScheduleInput
+): Promise<ActionResult<AutomationsState>> {
+  const parsed = createScheduleInputSchema.safeParse(input)
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0]
+    const fieldErrors: Record<string, string[]> = {}
+    for (const issue of parsed.error.issues) {
+      const key = String(issue.path[0] ?? "form")
+      fieldErrors[key] = [...(fieldErrors[key] ?? []), issue.message]
+    }
+    return err(firstIssue?.message ?? "Invalid schedule configuration", fieldErrors)
+  }
+
+  try {
+    const raw = await ipcClient.automations.createSchedule(parsed.data)
+    return ok(automationsStateSchema.parse(raw))
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to create schedule"
+    )
+  }
+}
+
 export async function toggleAutomationSchedule(
   scheduleId: string
 ): Promise<ActionResult<AutomationsState>> {
@@ -83,5 +144,50 @@ export async function toggleAutomationSchedule(
     const message =
       error instanceof Error ? error.message : "Failed to toggle schedule"
     return err(message)
+  }
+}
+
+export async function runAutomationScheduleNow(
+  scheduleId: string
+): Promise<ActionResult<AutomationsState>> {
+  try {
+    const raw = await ipcClient.automations.runScheduleNow(scheduleId)
+    return ok(automationsStateSchema.parse(raw))
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to run schedule now"
+    )
+  }
+}
+
+export async function deleteAutomationSchedule(
+  scheduleId: string
+): Promise<ActionResult<AutomationsState>> {
+  try {
+    const raw = await ipcClient.automations.deleteSchedule(scheduleId)
+    return ok(automationsStateSchema.parse(raw))
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to delete schedule"
+    )
+  }
+}
+
+export async function resolveAmbientApproval(
+  requestId: string,
+  allow: boolean
+): Promise<ActionResult<AutomationsState>> {
+  try {
+    const raw = await ipcClient.automations.decideAmbientApproval(
+      requestId,
+      allow
+    )
+    return ok(automationsStateSchema.parse(raw))
+  } catch (error) {
+    return err(
+      error instanceof Error
+        ? error.message
+        : "Failed to resolve ambient approval"
+    )
   }
 }

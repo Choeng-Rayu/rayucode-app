@@ -204,11 +204,12 @@ describe("SettingsView v1.16 ~/.rayu/config.toml sync & local preference separat
       await screen.findByTestId("settings-v115-fallback-banner")
     ).toHaveTextContent("Connected to an older Rayu daemon (v1.15)")
 
-    // Switch to Appearance -> Local to Desktop badge + MiniPet live locally
+    // Switch to Appearance -> Local to Desktop badge + persisted Appearance controls
     fireEvent.click(screen.getByTestId("settings-nav-appearance"))
     expect(
       await screen.findByTestId("settings-local-badge")
     ).toHaveTextContent("Local to Desktop")
-    expect(screen.getByTestId("mini-pet-switch")).toBeInTheDocument()
+    expect(screen.getByTestId("appearance-panel")).toBeInTheDocument()
+    expect(screen.queryByTestId("mini-pet-switch")).not.toBeInTheDocument()
   })
 })

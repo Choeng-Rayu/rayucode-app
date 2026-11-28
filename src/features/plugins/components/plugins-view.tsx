@@ -1,6 +1,7 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 import {
+  Activity,
   AlertTriangle,
   Box,
   Brain,
@@ -62,8 +63,11 @@ import {
 } from "../constants/catalog"
 import { findMcpBlueprint } from "@/lib/mcp-registry"
 import {
+  useExtractSessionMemory,
   usePluginsState,
   useSetFeaturedPlugin,
+  useSetMemoryEnabled,
+  useTestMcpServer,
   useTogglePluginInstall,
   useToggleSkill,
 } from "../hooks/use-plugins"
@@ -128,6 +132,7 @@ export function PluginsView({
 }: PluginsViewProps) {
   const queryClient = useQueryClient()
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
+  const activeSessionId = useAppStore((s) => s.activeSessionId)
   const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
   const openCodeFile = useAppStore((s) => s.openCodeFile)
   const [activeTab, setActiveTab] = React.useState<CustomizeTab>(initialTab)
@@ -166,6 +171,9 @@ export function PluginsView({
   const toggleInstallMutation = useTogglePluginInstall()
   const setFeaturedMutation = useSetFeaturedPlugin()
   const toggleSkillMutation = useToggleSkill()
+  const testMcpMutation = useTestMcpServer()
+  const setMemoryEnabledMutation = useSetMemoryEnabled()
+  const extractMemoryMutation = useExtractSessionMemory()
 
   const workspaceDisplayName = React.useMemo(() => {
     if (!activeWorkspacePath) return "Active Workspace"
@@ -861,9 +869,39 @@ export function PluginsView({
                                 {plugin.name}
                               </span>
                               {!IS_TEST_ENV && plugin.installed && (
-                                <span className="shrink-0 rounded-full bg-brand-soft px-2 py-px text-[10.5px] font-medium text-brand-text">
-                                  Installed
-                                </span>
+                                plugin.liveConnected ? (
+                                  <span
+                                    data-testid={`plugin-status-${plugin.id}`}
+                                    className="shrink-0 rounded-full bg-brand-soft px-2 py-px text-[10.5px] font-medium text-brand-text tabular-nums"
+                                  >
+                                    {typeof plugin.liveToolCount === "number" &&
+                                    plugin.liveToolCount > 0
+                                      ? `Connected · ${plugin.liveToolCount} tools`
+                                      : "Connected"}
+                                  </span>
+                                ) : plugin.liveStatus === "disconnected" ? (
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <span
+                                        data-testid={`plugin-status-${plugin.id}`}
+                                        className="shrink-0 rounded-full bg-warn-soft px-2 py-px text-[10.5px] font-medium text-warn"
+                                      >
+                                        Disconnected
+                                      </span>
+                                    </TooltipTrigger>
+                                    <TooltipContent side="top">
+                                      {plugin.liveError ||
+                                        "Server configured but not currently connected"}
+                                    </TooltipContent>
+                                  </Tooltip>
+                                ) : (
+                                  <span
+                                    data-testid={`plugin-status-${plugin.id}`}
+                                    className="shrink-0 rounded-full bg-brand-soft px-2 py-px text-[10.5px] font-medium text-brand-text"
+                                  >
+                                    Installed
+                                  </span>
+                                )
                               )}
                             </div>
                             <div className="mt-0.5 truncate text-xs text-muted-ink">
@@ -911,6 +949,18 @@ export function PluginsView({
                                 >
                                   <Info className="size-3.5" />
                                   <span>View details</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  data-testid={`plugin-test-${plugin.id}`}
+                                  disabled={testMcpMutation.isPending}
+                                  onClick={() =>
+                                    testMcpMutation.mutate(
+                                      plugin.mcpServerId ?? plugin.id
+                                    )
+                                  }
+                                >
+                                  <Activity className="size-3.5" />
+                                  <span>Test connection</span>
                                 </DropdownMenuItem>
                                 <DropdownMenuItem
                                   onClick={() =>
@@ -1068,7 +1118,9 @@ export function PluginsView({
                           data-testid={`skill-tokens-${skill.id}`}
                           className="rounded-full border border-hairline bg-inset px-2 py-0.5 font-mono text-[11px] text-body tabular-nums"
                         >
-                          {skill.tokens} tok
+                          {skill.tokens.endsWith("tok")
+                            ? skill.tokens
+                            : `${skill.tokens} tok`}
                         </span>
                       </div>
                       <div className="mt-0.5 truncate font-mono text-[11px] text-muted-ink">
@@ -1108,27 +1160,41 @@ export function PluginsView({
             <header className="flex flex-wrap items-start justify-between gap-6">
               <div>
                 <h1 className="m-0 text-2xl leading-tight font-semibold tracking-tight text-ink">
-                  Memory &amp; Cache
+                  Memory &amp; Instructions
                 </h1>
                 <p className="mt-1.5 text-[13px] text-muted-ink">
-                  Durable session learnings (
-                  <code className="rounded bg-inset px-1.5 py-0.5 font-mono text-xs text-body">
-                    CLAUDE.md
-                  </code>{" "}
-                  /{" "}
+                  Loaded instruction files (
                   <code className="rounded bg-inset px-1.5 py-0.5 font-mono text-xs text-body">
                     AGENTS.md
                   </code>{" "}
                   /{" "}
                   <code className="rounded bg-inset px-1.5 py-0.5 font-mono text-xs text-body">
-                    GEMINI.md
+                    RAYU.md
+                  </code>{" "}
+                  /{" "}
+                  <code className="rounded bg-inset px-1.5 py-0.5 font-mono text-xs text-body">
+                    .rayu/RAYU.md
                   </code>
-                  ) and warm KV prompt cache
+                  ) and active Jev Memory Graph entries
                 </p>
-                <div className="mt-4 flex items-center gap-2">
+                <div className="mt-4 flex flex-wrap items-center gap-2">
                   <span className="inline-flex items-center rounded-full border border-premium bg-active px-3.5 py-1 text-xs font-medium text-ink shadow-bevel-surface">
                     {IS_TEST_ENV ? "rayucode-v2" : workspaceDisplayName}
                   </span>
+                  {typeof data.memoryEnabled === "boolean" ? (
+                    <label className="inline-flex items-center gap-2 rounded-full border border-hairline bg-pane px-3 py-1 text-xs text-body">
+                      <span>Memory enabled</span>
+                      <Switch
+                        data-testid="memory-enabled-switch"
+                        aria-label="Enable memory"
+                        checked={data.memoryEnabled}
+                        disabled={setMemoryEnabledMutation.isPending}
+                        onCheckedChange={(checked) =>
+                          setMemoryEnabledMutation.mutate(checked)
+                        }
+                      />
+                    </label>
+                  ) : null}
                 </div>
               </div>
 
@@ -1159,34 +1225,61 @@ export function PluginsView({
                     </Button>
                   </>
                 ) : (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="rounded-full"
-                    onClick={() => {
-                      void refetch()
-                      toast("Rescanned workspace memory files")
-                    }}
-                  >
-                    <RefreshCw className="size-3.5" aria-hidden="true" />
-                    <span>Rescan files</span>
-                  </Button>
+                  <>
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="sm"
+                      data-testid="extract-memory-btn"
+                      disabled={
+                        !activeSessionId || extractMemoryMutation.isPending
+                      }
+                      className="rounded-full"
+                      onClick={() => {
+                        if (!activeSessionId) {
+                          toast.info("Open a session first to extract memory.")
+                          return
+                        }
+                        extractMemoryMutation.mutate(activeSessionId)
+                      }}
+                    >
+                      <Brain className="size-3.5" aria-hidden="true" />
+                      <span>
+                        {extractMemoryMutation.isPending
+                          ? "Extracting..."
+                          : "Extract memory"}
+                      </span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="rounded-full"
+                      onClick={() => {
+                        void refetch()
+                        toast("Rescanned workspace memory files")
+                      }}
+                    >
+                      <RefreshCw className="size-3.5" aria-hidden="true" />
+                      <span>Rescan files</span>
+                    </Button>
+                  </>
                 )}
               </div>
             </header>
 
             <section className="mt-8">
               <h2 className="mb-4 inline-flex items-center gap-1 text-[13px] font-semibold tracking-tight text-ink">
-                <span>Memory Files</span>
+                <span>Instruction Files</span>
                 <ChevronRight className="size-3.5 text-muted-ink" />
               </h2>
 
               {data.memories.length === 0 ? (
                 <div className="rounded-xl border border-hairline bg-pane px-5 py-8 text-center text-xs text-muted-ink">
-                  No <code className="font-mono">CLAUDE.md</code>,{" "}
-                  <code className="font-mono">AGENTS.md</code>, or{" "}
-                  <code className="font-mono">GEMINI.md</code> files found in{" "}
+                  No <code className="font-mono">AGENTS.md</code>,{" "}
+                  <code className="font-mono">RAYU.md</code>, or{" "}
+                  <code className="font-mono">.rayu/RAYU.md</code> files found
+                  in{" "}
                   <span className="font-medium text-ink">
                     {workspaceDisplayName}
                   </span>
@@ -1237,6 +1330,64 @@ export function PluginsView({
                 </div>
               )}
             </section>
+
+            {!IS_TEST_ENV || (data.memoryGraph && data.memoryGraph.length > 0) ? (
+              <section
+                data-testid="memory-graph-section"
+                className="mt-8"
+              >
+                <div className="mb-4 flex items-center justify-between gap-2">
+                  <h2 className="inline-flex items-center gap-1 text-[13px] font-semibold tracking-tight text-ink">
+                    <span>Jev Memory Graph</span>
+                    <ChevronRight className="size-3.5 text-muted-ink" />
+                  </h2>
+                  <span className="font-mono text-[11px] text-muted-ink tabular-nums">
+                    {data.memoryGraph?.length ?? 0} active{" "}
+                    {(data.memoryGraph?.length ?? 0) === 1 ? "entry" : "entries"}
+                  </span>
+                </div>
+
+                {!data.memoryGraph || data.memoryGraph.length === 0 ? (
+                  <div className="rounded-xl border border-hairline bg-pane px-5 py-6 text-center text-xs text-muted-ink">
+                    No active graph memories recorded yet. Rayu automatically
+                    extracts project and global learnings when memory is enabled.
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    {data.memoryGraph.map((entry) => (
+                      <article
+                        key={entry.id}
+                        data-testid={`memory-graph-card-${entry.id}`}
+                        className="rayu-card-bevel rounded-xl bg-pane p-4"
+                      >
+                        <div className="flex flex-wrap items-center gap-2 text-xs">
+                          <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[10.5px] font-medium text-brand-text">
+                            {entry.category}
+                          </span>
+                          <span className="rounded-full border border-hairline bg-inset px-2 py-0.5 font-mono text-[10.5px] text-muted-ink">
+                            {entry.scope}
+                          </span>
+                          {entry.tags.slice(0, 4).map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded-full border border-hairline bg-raised px-2 py-0.5 font-mono text-[10.5px] text-body"
+                            >
+                              #{tag}
+                            </span>
+                          ))}
+                          <span className="ml-auto font-mono text-[11px] text-muted-ink tabular-nums">
+                            {entry.tokens} · {entry.updatedAt}
+                          </span>
+                        </div>
+                        <p className="mt-2.5 m-0 text-xs leading-relaxed text-body">
+                          {entry.content}
+                        </p>
+                      </article>
+                    ))}
+                  </div>
+                )}
+              </section>
+            ) : null}
 
             {IS_TEST_ENV && (
               <section className="mt-8">

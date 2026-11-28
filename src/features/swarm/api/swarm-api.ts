@@ -56,6 +56,7 @@ export async function spawnSwarmWorker(
   try {
     const raw = await ipcClient.swarm.spawnWorker({
       name: parsed.data.name,
+      role: parsed.data.role,
       model: parsed.data.model,
       worktree: parsed.data.worktree,
       task: parsed.data.task,
@@ -64,7 +65,7 @@ export async function spawnSwarmWorker(
     const enriched: SwarmState = {
       ...validated,
       agents: validated.agents.map((agent) =>
-        agent.id === parsed.data.name
+        agent.id === parsed.data.name || agent.name === parsed.data.name
           ? { ...agent, role: parsed.data.role }
           : agent
       ),
@@ -78,7 +79,8 @@ export async function spawnSwarmWorker(
 }
 
 export async function toggleSwarmAgentState(
-  agentId: string
+  agentId: string,
+  currentState?: SwarmAgent["state"]
 ): Promise<ActionResult<SwarmState>> {
   const parsed = toggleAgentStateInputSchema.safeParse({ agentId })
   if (!parsed.success) {
@@ -86,7 +88,10 @@ export async function toggleSwarmAgentState(
   }
 
   try {
-    const raw = await ipcClient.swarm.toggleAgentState(parsed.data.agentId)
+    const raw = await ipcClient.swarm.toggleAgentState(
+      parsed.data.agentId,
+      currentState
+    )
     return ok(swarmStateSchema.parse(raw))
   } catch (error) {
     return err(
@@ -120,15 +125,32 @@ export async function sendSwarmAgentDm(
   }
 }
 
+export async function broadcastSwarmMessage(
+  message: string
+): Promise<ActionResult<SwarmState>> {
+  const trimmed = message.trim()
+  if (!trimmed) {
+    return err("Broadcast message cannot be empty")
+  }
+  try {
+    const raw = await ipcClient.swarm.broadcast(trimmed)
+    return ok(swarmStateSchema.parse(raw))
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to broadcast message"
+    )
+  }
+}
+
 export async function toggleAllSwarmWorkers(
   agents: SwarmAgent[],
-  shouldPause: boolean
+  shouldStop: boolean
 ): Promise<ActionResult<SwarmState>> {
   const targets = agents.filter((agent) => {
     if (agent.id === "coordinator" || agent.state === "coordinating") {
       return false
     }
-    return shouldPause
+    return shouldStop
       ? agent.state === "running"
       : agent.state === "stopped" || agent.state === "paused"
   })
@@ -145,9 +167,13 @@ export async function toggleAllSwarmWorkers(
   }
 
   try {
+    if (shouldStop && typeof ipcClient.swarm.stopAll === "function") {
+      const stopped = await ipcClient.swarm.stopAll()
+      return ok(swarmStateSchema.parse(stopped))
+    }
     let latest: SwarmState | null = null
     for (const target of targets) {
-      latest = await ipcClient.swarm.toggleAgentState(target.id)
+      latest = await ipcClient.swarm.toggleAgentState(target.id, target.state)
     }
     if (!latest) {
       latest = await ipcClient.swarm.getState()
@@ -157,9 +183,9 @@ export async function toggleAllSwarmWorkers(
     return err(
       error instanceof Error
         ? error.message
-        : shouldPause
-          ? "Failed to pause running workers"
-          : "Failed to resume paused workers"
+        : shouldStop
+          ? "Failed to stop running workers"
+          : "Failed to resume stopped workers"
     )
   }
 }

@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Check, Copy, GitFork, Pin } from "lucide-react"
+import { Check, Clock, Copy, GitFork, Pin, RotateCcw } from "lucide-react"
 import { toast } from "sonner"
 
 import {
@@ -20,11 +20,15 @@ export interface TurnActionsProps {
   upToMessageId?: string
   responseMarkdown: string
   timestamp: string
-  credits: string
-  kvCachePct: number
+  workedDuration?: string
+  credits?: string
+  creditsExact?: string
+  kvCachePct?: number
+  kvCacheMissReason?: string
   pinned?: boolean
   onForked?: (session: SessionSummary) => void
   onPinToggled?: (turnId: string, pinned: boolean) => void
+  onRetry?: (turnId: string) => void
   onReplayTrace?: () => void
   className?: string
 }
@@ -36,9 +40,15 @@ export function TurnActions({
   upToMessageId,
   responseMarkdown,
   timestamp,
+  workedDuration,
+  credits,
+  creditsExact,
+  kvCachePct,
+  kvCacheMissReason,
   pinned: initialPinned = false,
   onForked,
   onPinToggled,
+  onRetry,
   className,
 }: TurnActionsProps) {
   const [copied, setCopied] = React.useState(false)
@@ -211,7 +221,90 @@ export function TurnActions({
           </TooltipContent>
         </Tooltip>
 
+        {onRetry && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                data-testid={`turn-retry-${turnId}`}
+                onClick={() => onRetry(turnId)}
+                aria-label="Retry turn"
+                className="grid size-7 cursor-pointer place-items-center rounded-lg border border-transparent text-muted-ink transition-colors hover:bg-active hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <RotateCcw className="size-[14px]" aria-hidden="true" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent
+              side="top"
+              align="start"
+              sideOffset={10}
+              className="w-auto rounded-xl border border-premium-hi bg-popover px-3 py-2 text-left shadow-bevel-card shadow-rayu-2"
+            >
+              <div className="text-[13px] font-medium tracking-tight text-ink">
+                Retry / Regenerate
+              </div>
+            </TooltipContent>
+          </Tooltip>
+        )}
+
         <span className="ml-2 text-[12.5px] text-muted-ink">{timestamp}</span>
+
+        {workedDuration && (
+          <span
+            data-slot="turn-duration"
+            data-testid={`turn-duration-${turnId}`}
+            className="ml-2 inline-flex items-center gap-1 font-mono text-[11px] text-muted-ink tabular-nums"
+          >
+            <Clock className="size-3 shrink-0 text-faint" aria-hidden="true" />
+            <span>Worked for {workedDuration}</span>
+          </span>
+        )}
+
+        {credits && credits.trim().length > 0 && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span
+                data-slot="turn-credits"
+                data-testid={`turn-credits-${turnId}`}
+                className="ml-2 cursor-default font-mono text-[11px] text-faint tabular-nums"
+              >
+                · {credits}
+              </span>
+            </TooltipTrigger>
+            <TooltipContent
+              side="top"
+              sideOffset={8}
+              className="w-auto rounded-xl border border-premium-hi bg-popover px-3 py-1.5 text-left text-xs text-ink shadow-bevel-card shadow-rayu-2"
+            >
+              {creditsExact
+                ? `Rayu credits charged for this turn: ${creditsExact}`
+                : `Total Rayu credits consumed: ${credits}`}
+            </TooltipContent>
+          </Tooltip>
+        )}
+
+        {kvCachePct !== undefined && kvCachePct > 0 && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <span
+                data-slot="turn-kv-cache"
+                data-testid={`turn-kv-cache-${turnId}`}
+                className="ml-1.5 cursor-default font-mono text-[11px] text-faint tabular-nums"
+              >
+                · {kvCachePct}% KV
+              </span>
+            </TooltipTrigger>
+            <TooltipContent
+              side="top"
+              sideOffset={8}
+              className="w-auto rounded-xl border border-premium-hi bg-popover px-3 py-1.5 text-left text-xs text-ink shadow-bevel-card shadow-rayu-2"
+            >
+              {kvCacheMissReason
+                ? `KV cache notice: ${kvCacheMissReason}`
+                : `${kvCachePct}% warm KV cache hit rate`}
+            </TooltipContent>
+          </Tooltip>
+        )}
       </div>
     </TooltipProvider>
   )

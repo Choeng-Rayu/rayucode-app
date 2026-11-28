@@ -81,10 +81,15 @@ export type LiveTraceEvent =
   | { type: "bullet"; bullet: AnswerBullet }
   | { type: "diff"; diffCard: InlineDiffCardData }
   | { type: "duration"; workedDuration: string }
+  | { type: "credits"; credits: string; creditsExact?: string }
+  | { type: "kv-cache-miss"; reason: string }
+  | { type: "connection-phase"; phase: string | null }
   | {
       type: "complete"
       workedDuration: string
       credits?: string
+      creditsExact?: string
       kvCachePct?: number
+      kvCacheMissReason?: string
       timestamp?: string
     }

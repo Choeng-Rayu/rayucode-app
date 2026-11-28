@@ -5,6 +5,7 @@ import { toast } from "sonner"
 import type { ActionResult } from "@/lib/action-result"
 
 import {
+  broadcastSwarmMessage,
   prefetchSwarmState,
   sendSwarmAgentDm,
   spawnSwarmWorker,
@@ -83,6 +84,8 @@ export interface UseSwarmResult {
     message: string
   ) => Promise<ActionResult<SwarmState>>
   isSendingDm: boolean
+  broadcastPlan: (message: string) => Promise<ActionResult<SwarmState>>
+  isBroadcasting: boolean
   togglePauseAll: () => Promise<ActionResult<SwarmState>>
   isTogglingAll: boolean
 }
@@ -91,7 +94,14 @@ export function useSwarm(): UseSwarmResult {
   const queryClient = useQueryClient()
   const [selectedAgentId, setSelectedAgentId] = React.useState<string>("worker-1")
 
-  const query = useQuery(swarmStateQueryOptions())
+  const query = useQuery({
+    ...swarmStateQueryOptions(),
+    refetchInterval: (q) => {
+      if (import.meta.env.MODE === "test") return false
+      if (q.state.data?.available === false) return false
+      return 3_000
+    },
+  })
 
   const telemetry = React.useMemo(
     () => computeSwarmTelemetry(query.data),
@@ -103,6 +113,7 @@ export function useSwarm(): UseSwarmResult {
     if (agents.length === 0) return undefined
     return (
       agents.find((agent) => agent.id === selectedAgentId) ??
+      agents.find((agent) => agent.name === selectedAgentId) ??
       agents.find((agent) => agent.id === "worker-1") ??
       agents[0]
     )
@@ -118,20 +129,32 @@ export function useSwarm(): UseSwarmResult {
         return
       }
       queryClient.setQueryData<SwarmState>(swarmKeys.state(), result.data)
-      setSelectedAgentId(variables.name.trim())
-      toast(`Spawned ${variables.name.trim()} (${variables.model})`)
+      const spawned =
+        result.data.agents.find(
+          (a) => a.name === variables.name.trim() || a.id === variables.name.trim()
+        ) ?? result.data.agents[result.data.agents.length - 1]
+      setSelectedAgentId(spawned?.id ?? variables.name.trim())
+      const modelLabel =
+        variables.model === "__inherit__" ? "Inherited" : variables.model
+      toast(`Spawned ${variables.name.trim()} (${modelLabel})`)
     },
   })
 
   const toggleAgentMutation = useMutation({
-    mutationFn: (agentId: string) => toggleSwarmAgentState(agentId),
-    onSuccess: (result, agentId) => {
+    mutationFn: ({
+      agentId,
+      currentState,
+    }: {
+      agentId: string
+      currentState?: SwarmAgent["state"]
+    }) => toggleSwarmAgentState(agentId, currentState),
+    onSuccess: (result, variables) => {
       if (!result.ok) {
         toast.error(result.error)
         return
       }
       queryClient.setQueryData<SwarmState>(swarmKeys.state(), result.data)
-      const updated = result.data.agents.find((a) => a.id === agentId)
+      const updated = result.data.agents.find((a) => a.id === variables.agentId)
       if (updated) {
         toast(
           updated.state === "stopped"
@@ -155,14 +178,26 @@ export function useSwarm(): UseSwarmResult {
     },
   })
 
+  const broadcastMutation = useMutation({
+    mutationFn: (message: string) => broadcastSwarmMessage(message),
+    onSuccess: (result) => {
+      if (!result.ok) {
+        toast.error(result.error)
+        return
+      }
+      queryClient.setQueryData<SwarmState>(swarmKeys.state(), result.data)
+      toast(`Broadcasted update to all workers in ${result.data.swarmId}`)
+    },
+  })
+
   const toggleAllMutation = useMutation({
     mutationFn: ({
       agents,
-      shouldPause,
+      shouldStop,
     }: {
       agents: SwarmAgent[]
-      shouldPause: boolean
-    }) => toggleAllSwarmWorkers(agents, shouldPause),
+      shouldStop: boolean
+    }) => toggleAllSwarmWorkers(agents, shouldStop),
     onSuccess: (result, variables) => {
       if (!result.ok) {
         toast.error(result.error)
@@ -170,8 +205,8 @@ export function useSwarm(): UseSwarmResult {
       }
       queryClient.setQueryData<SwarmState>(swarmKeys.state(), result.data)
       toast(
-        variables.shouldPause
-          ? `Paused running workers in ${result.data.swarmId}`
+        variables.shouldStop
+          ? `Stopped running workers in ${result.data.swarmId}`
           : `Resumed workers in ${result.data.swarmId}`
       )
     },
@@ -187,8 +222,13 @@ export function useSwarm(): UseSwarmResult {
   )
 
   const toggleAgentState = React.useCallback(
-    (agentId: string) => toggleAgentMutation.mutateAsync(agentId),
-    [toggleAgentMutation]
+    (agentId: string) => {
+      const currentState = query.data?.agents.find(
+        (a) => a.id === agentId
+      )?.state
+      return toggleAgentMutation.mutateAsync({ agentId, currentState })
+    },
+    [query.data?.agents, toggleAgentMutation]
   )
 
   const sendDm = React.useCallback(
@@ -197,10 +237,15 @@ export function useSwarm(): UseSwarmResult {
     [sendDmMutation]
   )
 
+  const broadcastPlan = React.useCallback(
+    (message: string) => broadcastMutation.mutateAsync(message),
+    [broadcastMutation]
+  )
+
   const togglePauseAll = React.useCallback(async () => {
     const agents = query.data?.agents ?? []
-    const shouldPause = !telemetry.allWorkersPaused
-    return toggleAllMutation.mutateAsync({ agents, shouldPause })
+    const shouldStop = !telemetry.allWorkersPaused
+    return toggleAllMutation.mutateAsync({ agents, shouldStop })
   }, [query.data, telemetry.allWorkersPaused, toggleAllMutation])
 
   const refetch = React.useCallback(() => {
@@ -224,6 +269,8 @@ export function useSwarm(): UseSwarmResult {
     isTogglingAgent: toggleAgentMutation.isPending,
     sendDm,
     isSendingDm: sendDmMutation.isPending,
+    broadcastPlan,
+    isBroadcasting: broadcastMutation.isPending,
     togglePauseAll,
     isTogglingAll: toggleAllMutation.isPending,
   }

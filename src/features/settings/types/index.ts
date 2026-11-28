@@ -14,7 +14,6 @@ export type SettingsSectionId =
   | "account"
   | "appearance"
   | "models"
-  | "voice"
   | "connections"
   | "shortcuts"
 

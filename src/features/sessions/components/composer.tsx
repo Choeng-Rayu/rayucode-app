@@ -578,11 +578,9 @@ export function SessionComposer({
   const [internalCheckout, setInternalCheckout] =
     React.useState(DEFAULT_CHECKOUT)
   const userPickedCheckoutRef = React.useRef<string | null>(null)
-  const [branchOptions, setBranchOptions] = React.useState<string[]>([
-    "feat/desktop-ui",
-    "main",
-    "prototype-ui",
-  ])
+  const [branchOptions, setBranchOptions] = React.useState<string[]>(() =>
+    isTestEnv ? ["feat/desktop-ui", "main", "prototype-ui"] : []
+  )
   const [workspaceOptions, setWorkspaceOptions] = React.useState<
     Array<{ name: string; path?: string }>
   >(() => (isTestEnv ? HOME_PROJECTS.map((name) => ({ name })) : []))
@@ -620,13 +618,6 @@ export function SessionComposer({
     staleTime: 30_000,
   })
 
-  const settingsQuery = useQuery({
-    queryKey: ["settings", "state"],
-    queryFn: () => ipcClient.settings.getState(),
-    enabled: !isTestEnv && slashOpen,
-    staleTime: 30_000,
-  })
-
   const sessionsQuery = useQuery({
     queryKey: ["sessions", "list"],
     queryFn: () => ipcClient.sessions.list(),
@@ -660,7 +651,6 @@ export function SessionComposer({
     () => (sessionsQuery.data ?? []).slice(0, 8),
     [sessionsQuery.data]
   )
-  const showMiniPet = Boolean(settingsQuery.data?.preferences?.showMiniPet)
 
   const carouselTemplates = React.useMemo<ComposerTemplateItem[]>(() => {
     if (!activeTemplateKind) return []
@@ -1235,14 +1225,6 @@ export function SessionComposer({
     setActiveTemplateKind(kind)
     setSlashOpen(false)
     localTextareaRef.current?.focus()
-  }
-
-  const handleTogglePets = async () => {
-    const next = !showMiniPet
-    setSlashOpen(false)
-    await ipcClient.settings.updatePreferences({ showMiniPet: next })
-    void queryClient.invalidateQueries({ queryKey: ["settings"] })
-    toast(next ? "RayuCode desktop pet enabled" : "RayuCode desktop pet hidden")
   }
 
   const handleOpenFolder = async () => {
@@ -2934,65 +2916,6 @@ export function SessionComposer({
                         type="button"
                         onClick={() => {
                           setSlashOpen(false)
-                          addSkillToken({
-                            id: "computer",
-                            label: "Computer",
-                            command: "/computer",
-                            icon: "computer",
-                          })
-                          localTextareaRef.current?.focus()
-                        }}
-                        className="flex w-full cursor-pointer items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13.5px] text-ink transition-colors hover:bg-hover"
-                      >
-                        <PluginBadgeIcon kind="computer" />
-                        <span className="font-medium">Computer</span>
-                        <span className="truncate text-muted-ink">
-                          Control Mac apps from RayuCode
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSlashOpen(false)
-                          addSkillToken({
-                            id: "pages",
-                            label: "Pages",
-                            command: "/pages",
-                            icon: "pages",
-                          })
-                          localTextareaRef.current?.focus()
-                        }}
-                        className="flex w-full cursor-pointer items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13.5px] text-ink transition-colors hover:bg-hover"
-                      >
-                        <PluginBadgeIcon kind="pages" />
-                        <span className="font-medium">Pages</span>
-                        <span className="truncate text-muted-ink">
-                          Create and edit pages and spaces
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => void handleTogglePets()}
-                        className="flex w-full cursor-pointer items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13.5px] text-ink transition-colors hover:bg-hover"
-                      >
-                        <PluginBadgeIcon kind="pets" />
-                        <span className="font-medium">Pets</span>
-                        <span className="truncate text-muted-ink">
-                          Create and manage animated RayuCode pets
-                        </span>
-                        {showMiniPet ? (
-                          <span className="ml-auto rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand-text">
-                            On
-                          </span>
-                        ) : null}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSlashOpen(false)
                           setActiveRoute("plugins")
                         }}
                         className="flex w-full cursor-pointer items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13.5px] text-ink transition-colors hover:bg-hover"
@@ -3001,50 +2924,6 @@ export function SessionComposer({
                         <span className="font-medium">Plugin Management</span>
                         <span className="truncate text-muted-ink">
                           Discover and manage plugins
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSlashOpen(false)
-                          addSkillToken({
-                            id: "sites",
-                            label: "Sites",
-                            command: "/sites",
-                            icon: "sites",
-                            tone: "info",
-                          })
-                          localTextareaRef.current?.focus()
-                        }}
-                        className="flex w-full cursor-pointer items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13.5px] text-ink transition-colors hover:bg-hover"
-                      >
-                        <PluginBadgeIcon kind="sites" />
-                        <span className="font-medium">Sites</span>
-                        <span className="truncate text-muted-ink">
-                          Build and deploy websites
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSlashOpen(false)
-                          addSkillToken({
-                            id: "visualize",
-                            label: "Visualize",
-                            command: "/visualize",
-                            icon: "visualize",
-                            tone: "info",
-                          })
-                          localTextareaRef.current?.focus()
-                        }}
-                        className="flex w-full cursor-pointer items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13.5px] text-ink transition-colors hover:bg-hover"
-                      >
-                        <PluginBadgeIcon kind="visualize" />
-                        <span className="font-medium">Visualize</span>
-                        <span className="truncate text-muted-ink">
-                          Create interactive visuals
                         </span>
                       </button>
 

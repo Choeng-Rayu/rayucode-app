@@ -1,5 +1,5 @@
 import * as React from "react"
-import { Network, Pause, Play, Plus } from "lucide-react"
+import { Network, Play, Plus, Square } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { ErrorState } from "@/components/ui/error-state"
@@ -37,6 +37,8 @@ export function SwarmView({ className }: SwarmViewProps) {
     isTogglingAgent,
     sendDm,
     isSendingDm,
+    broadcastPlan,
+    isBroadcasting,
     togglePauseAll,
     isTogglingAll,
   } = useSwarm()
@@ -194,8 +196,8 @@ export function SwarmView({ className }: SwarmViewProps) {
                 </>
               ) : (
                 <>
-                  <Pause className="size-3.5" aria-hidden="true" />
-                  <span>Pause All</span>
+                  <Square className="size-3.5" aria-hidden="true" />
+                  <span>Stop All</span>
                 </>
               )}
             </Button>
@@ -281,8 +283,14 @@ export function SwarmView({ className }: SwarmViewProps) {
             planVersion={swarm.planVersion}
             isTogglingAgent={isTogglingAgent}
             isSendingDm={isSendingDm}
+            isBroadcasting={isBroadcasting}
             onToggleAgentState={toggleAgentState}
             onSendDm={handleSendDm}
+            onBroadcast={async (message) => {
+              const res = await broadcastPlan(message)
+              if (res.ok) setLedgerTab("board")
+              return res
+            }}
           />
         </div>
 

@@ -45,7 +45,6 @@ import {
   useResolveTelegramApproval,
   useSelectTelegramSession,
   useSetRemoteUninstall,
-  useSetTelegramMode,
   useStartHostedPairing,
   useTelegramBridgeActions,
   useTelegramState,
@@ -284,15 +283,13 @@ function ApprovalRow({ item, isResolving, onResolve }: ApprovalRowProps) {
 
 export function TelegramView({ className }: TelegramViewProps) {
   const { data, isPending, isError, error, refetch } = useTelegramState()
-  const setModeMutation = useSetTelegramMode()
   const startHostedMutation = useStartHostedPairing()
   const connectBotMutation = useConnectBotToken()
   const resolveApprovalMutation = useResolveTelegramApproval()
   const setRemoteUninstallMutation = useSetRemoteUninstall()
   const selectSessionMutation = useSelectTelegramSession()
 
-  const { isDisconnected, setIsDisconnected, disconnect, reconnect, ping } =
-    useTelegramBridgeActions()
+  const { disconnect, ping } = useTelegramBridgeActions()
   const sessionsQuery = useSessions()
 
   const activeSessionId = useAppStore((s) => s.activeSessionId)
@@ -322,13 +319,12 @@ export function TelegramView({ className }: TelegramViewProps) {
     if (prevLinked === false && currentLinked === true && data) {
       setSelectedTab("connected")
       setHostedError(null)
-      setIsDisconnected(false)
       toast.success(
         `Telegram connected (${data.connectedBotHandle} · Chat ID ${data.chatId})`
       )
     }
     prevLinkedRef.current = currentLinked
-  }, [data, setIsDisconnected])
+  }, [data])
 
   React.useEffect(() => {
     if (!data?.pendingUntil || data.linked) return
@@ -338,7 +334,7 @@ export function TelegramView({ className }: TelegramViewProps) {
     return () => clearInterval(timer)
   }, [data?.pendingUntil, data?.linked])
 
-  const handleModeChange = async (nextMode: string) => {
+  const handleModeChange = (nextMode: string) => {
     if (
       nextMode !== "connected" &&
       nextMode !== "hosted" &&
@@ -349,14 +345,6 @@ export function TelegramView({ className }: TelegramViewProps) {
     const mode = nextMode as TelegramConnectionMode
     setSelectedTab(mode)
     setHostedError(null)
-    const result = await setModeMutation.mutateAsync(mode)
-    if (!result.ok) {
-      toast.error(result.error)
-      return
-    }
-    if (mode === "connected") {
-      setIsDisconnected(false)
-    }
   }
 
   const handleStartHosted = async (replaceExisting: boolean) => {
@@ -369,7 +357,6 @@ export function TelegramView({ className }: TelegramViewProps) {
       return
     }
     setNowSec(Math.floor(Date.now() / 1000))
-    setIsDisconnected(false)
     toast.success("Generated fresh 10-minute Telegram pairing QR")
   }
 
@@ -410,16 +397,6 @@ export function TelegramView({ className }: TelegramViewProps) {
     }
     setLastPingNote(null)
     toast.info(`Disconnected ${data.connectedBotHandle} from this host`)
-  }
-
-  const handleReconnect = async () => {
-    if (!data) return
-    const result = await reconnect()
-    if (!result.ok) {
-      toast.error(result.error)
-      return
-    }
-    toast.success(`Reconnected ${data.connectedBotHandle}`)
   }
 
   const handleByoSubmit = async (
@@ -476,7 +453,6 @@ export function TelegramView({ className }: TelegramViewProps) {
     setBotToken("")
     setAllowedChatId("")
     setByoError(null)
-    setIsDisconnected(false)
     if (result.data.linked === false) {
       setNowSec(Math.floor(Date.now() / 1000))
       setSelectedTab("byo")
@@ -549,8 +525,10 @@ export function TelegramView({ className }: TelegramViewProps) {
 
   const activeTab = selectedTab ?? data.mode
   const isDaemonOffline = data.daemonConnected === false
-  const isLinked = (data.linked ?? !isDisconnected) && !isDisconnected
-  const isListening = isLinked && !isDaemonOffline
+  const isLinked = Boolean(data.linked)
+  const isListening = isLinked && !isDaemonOffline && data.bridgeRunning !== false
+  const showBridgeWarning =
+    !isDaemonOffline && Boolean(data.configured) && data.bridgeRunning === false
   const isQrExpired = Boolean(
     !isLinked && data.pendingUntil && data.pendingUntil <= nowSec
   )
@@ -567,6 +545,12 @@ export function TelegramView({ className }: TelegramViewProps) {
     (item) => item.status === "pending"
   ).length
   const commands = mergeCommands(data.commands)
+  const matchedDrivingSession = sessionsQuery.data?.find(
+    (sess) => sess.id === data.drivingSession
+  )
+  const drivingSessionDisplay = matchedDrivingSession?.title
+    ? `${matchedDrivingSession.title} (${data.drivingSession.slice(0, 8)})`
+    : data.drivingSession
 
   return (
     <div
@@ -655,6 +639,32 @@ export function TelegramView({ className }: TelegramViewProps) {
           </div>
         ) : null}
 
+        {showBridgeWarning ? (
+          <div
+            data-testid="tg-bridge-warning-banner"
+            role="status"
+            className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-premium bg-warn-soft px-4 py-3 text-xs text-warn"
+          >
+            <div className="flex items-center gap-2">
+              <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
+              <span>
+                {data.bridgeWarning ??
+                  "Telegram polling bridge is not active on this daemon socket. Restart the daemon to receive incoming messages."}
+              </span>
+            </div>
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              onClick={() => {
+                void refetch()
+              }}
+            >
+              Refresh status
+            </Button>
+          </div>
+        ) : null}
+
         {/* Section 1: Bot Connection & 3-Mode Switcher */}
         <section id="tg-connection" className="mt-7.5 border-t border-hairline pt-5.5">
           <Tabs value={activeTab} onValueChange={handleModeChange} className="gap-3.5">
@@ -714,8 +724,8 @@ export function TelegramView({ className }: TelegramViewProps) {
                       >
                         {isDaemonOffline
                           ? "Offline"
-                          : isDisconnected
-                            ? "Disconnected"
+                          : showBridgeWarning
+                            ? "Bridge inactive"
                             : !isLinked
                               ? data.statusLabel || "Not paired"
                               : "Listening"}
@@ -761,30 +771,31 @@ export function TelegramView({ className }: TelegramViewProps) {
                       <Send className="size-3" aria-hidden="true" />
                       Send test ping
                     </Button>
-                    {isDisconnected ? (
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        data-testid="tg-reconnect-btn"
-                        onClick={() => {
-                          void handleReconnect()
-                        }}
-                      >
-                        Reconnect
-                      </Button>
-                    ) : !isLinked ? (
-                      <Button
-                        type="button"
-                        variant="primary"
-                        size="sm"
-                        data-testid="tg-pair-qr-btn"
-                        onClick={() => {
-                          void handleModeChange("hosted")
-                        }}
-                      >
-                        Pair via QR
-                      </Button>
+                    {!isLinked ? (
+                      <>
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          data-testid="tg-pair-qr-btn"
+                          onClick={() => {
+                            handleModeChange("hosted")
+                          }}
+                        >
+                          Pair via QR
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="default"
+                          size="sm"
+                          data-testid="tg-pair-byo-btn"
+                          onClick={() => {
+                            handleModeChange("byo")
+                          }}
+                        >
+                          @BotFather Token
+                        </Button>
+                      </>
                     ) : (
                       <Button
                         type="button"
@@ -815,7 +826,7 @@ export function TelegramView({ className }: TelegramViewProps) {
                       data-testid="tg-driving-session"
                       className="font-mono text-xs text-body tabular-nums"
                     >
-                      {data.drivingSession}
+                      {drivingSessionDisplay}
                     </span>
                     {isListening &&
                     (sessionsQuery.data?.length ?? 0) > 0 ? (

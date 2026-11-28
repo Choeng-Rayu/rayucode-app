@@ -9,7 +9,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { useAgentsState } from "@/features/agents"
+import { useModelCatalog } from "@/features/sessions"
 import type { ActionResult } from "@/lib/action-result"
+import { useAppStore } from "@/lib/app-store"
 import { cn } from "@/lib/utils"
 
 import { spawnWorkerInputSchema } from "../schemas"
@@ -23,19 +26,11 @@ const WORKER_ROLES = [
   "Worktree Manager",
 ] as const
 
-const WORKER_MODELS = [
-  "Claude Sonnet 5",
-  "Claude Opus 5.5",
-  "GPT-6.1 Sol",
-  "DeepSeek V4 Flash",
-  "Gemini 3.1 Pro",
-] as const
+const INHERIT_MODEL_VALUE = "__inherit__"
 
 const WORKTREE_SCOPES = [
-  { value: "new git worktree", label: "New git worktree" },
-  { value: "wt/retry-budget", label: "wt/retry-budget" },
-  { value: "wt/session-shards", label: "wt/session-shards" },
-  { value: "local checkout", label: "Local checkout (read-only)" },
+  { value: "new git worktree", label: "Create new git worktree" },
+  { value: "local checkout", label: "Current workspace" },
 ] as const
 
 export interface SpawnWorkerBarProps {
@@ -62,11 +57,40 @@ export function SpawnWorkerBar({
   onCancel,
   className,
 }: SpawnWorkerBarProps) {
+  const activeSessionId = useAppStore((s) => s.activeSessionId)
+  const { models: liveModels } = useModelCatalog()
+  const agentsQuery = useAgentsState(activeSessionId)
+
+  const modelOptions = React.useMemo(() => {
+    const options: Array<{ value: string; label: string }> = [
+      { value: INHERIT_MODEL_VALUE, label: "Inherit coordinator" },
+    ]
+    const seen = new Set<string>([INHERIT_MODEL_VALUE])
+    for (const profile of agentsQuery.data?.profiles ?? []) {
+      const value = `profile:${profile.name}`
+      if (seen.has(value)) continue
+      seen.add(value)
+      options.push({
+        value,
+        label: `Persona: ${profile.name} (${profile.model})`,
+      })
+    }
+    for (const item of liveModels) {
+      if (!item.id || seen.has(item.id)) continue
+      seen.add(item.id)
+      options.push({
+        value: item.id,
+        label: item.label || item.id,
+      })
+    }
+    return options
+  }, [agentsQuery.data?.profiles, liveModels])
+
   const [name, setName] = React.useState(() =>
     getDefaultWorkerName(existingAgentNames)
   )
   const [role, setRole] = React.useState<string>("Worker")
-  const [model, setModel] = React.useState<string>("Claude Sonnet 5")
+  const [model, setModel] = React.useState<string>(INHERIT_MODEL_VALUE)
   const [worktree, setWorktree] = React.useState<string>("new git worktree")
   const [task, setTask] = React.useState<string>("")
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>(
@@ -190,9 +214,9 @@ export function SpawnWorkerBar({
             <SelectValue placeholder="Model" />
           </SelectTrigger>
           <SelectContent position="popper">
-            {WORKER_MODELS.map((item) => (
-              <SelectItem key={item} value={item}>
-                {item}
+            {modelOptions.map((item) => (
+              <SelectItem key={item.value} value={item.value}>
+                {item.label}
               </SelectItem>
             ))}
           </SelectContent>

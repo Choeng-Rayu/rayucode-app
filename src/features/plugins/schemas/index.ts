@@ -33,6 +33,10 @@ export const pluginCatalogItemSchema = z.object({
   timeout: z.number().optional(),
   revision: z.string().optional(),
   isCustomMcp: z.boolean().optional(),
+  liveConnected: z.boolean().optional(),
+  liveStatus: z.enum(["connected", "disconnected", "disabled"]).optional(),
+  liveToolCount: z.number().int().nonnegative().optional(),
+  liveError: z.string().nullable().optional(),
 })
 
 export const skillItemSchema = z.object({
@@ -52,6 +56,17 @@ export const memoryFileItemSchema = z.object({
   preview: z.string(),
 })
 
+export const memoryGraphItemSchema = z.object({
+  id: z.string().min(1),
+  scope: z.string().min(1),
+  category: z.string().min(1),
+  content: z.string(),
+  tags: z.array(z.string()),
+  confidence: z.number().optional(),
+  updatedAt: z.string(),
+  tokens: z.string(),
+})
+
 export const mcpConfigErrorSchema = z.object({
   filePath: z.string().min(1),
   scope: z.enum(["global", "workspace"]),
@@ -63,6 +78,9 @@ export const pluginsStateSchema = z.object({
   plugins: z.array(pluginCatalogItemSchema),
   skills: z.array(skillItemSchema),
   memories: z.array(memoryFileItemSchema),
+  memoryGraph: z.array(memoryGraphItemSchema).optional(),
+  memoryEnabled: z.boolean().optional(),
+  memoryJevProvider: z.boolean().optional(),
   mcpConfigErrors: z.array(mcpConfigErrorSchema).optional(),
   revisions: z.record(z.string(), z.string()).optional(),
   lastWriteStatus: z

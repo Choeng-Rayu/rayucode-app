@@ -357,6 +357,20 @@ describe("SwarmView orchestration surface", () => {
       }
     )
 
+    vi.spyOn(ipcClient.swarm, "stopAll").mockImplementation(async () => {
+      state = {
+        ...state,
+        agents: state.agents.map((a) =>
+          a.id === "coordinator" || a.state === "coordinating"
+            ? a
+            : a.state === "running"
+              ? { ...a, state: "stopped" }
+              : a
+        ),
+      }
+      return structuredClone(state)
+    })
+
     vi.spyOn(ipcClient.swarm, "sendDm").mockImplementation(async (input) => {
       state = {
         ...state,
@@ -498,12 +512,15 @@ describe("SwarmView orchestration surface", () => {
     fireEvent.click(spawnBtn)
 
     await waitFor(() => {
-      expect(ipcClient.swarm.spawnWorker).toHaveBeenCalledWith({
-        name: "worker-3",
-        model: "Claude Sonnet 5",
-        worktree: "new git worktree",
-        task: "Verify retry jitter bounds under concurrent load",
-      })
+      expect(ipcClient.swarm.spawnWorker).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "worker-3",
+          model: "__inherit__",
+          role: "Worker",
+          worktree: "new git worktree",
+          task: "Verify retry jitter bounds under concurrent load",
+        })
+      )
     })
 
     // Roster immediately includes worker-3 and updates agent count to 5
@@ -535,7 +552,10 @@ describe("SwarmView orchestration surface", () => {
     fireEvent.click(stopBtn)
 
     await waitFor(() => {
-      expect(ipcClient.swarm.toggleAgentState).toHaveBeenCalledWith("worker-1")
+      expect(ipcClient.swarm.toggleAgentState).toHaveBeenCalledWith(
+        "worker-1",
+        "running"
+      )
     })
 
     // Button flips to Resume and roster reflects stopped state
@@ -621,15 +641,15 @@ describe("SwarmView orchestration surface", () => {
     expect(useAppStore.getState().activeCodeLine).toBe(1)
   })
 
-  it("pauses and resumes all running workers from the Swarm header", async () => {
+  it("stops and resumes all running workers from the Swarm header", async () => {
     renderSwarmView()
 
     await screen.findByRole("heading", {
       name: "Gateway retry & session shards",
     })
 
-    const pauseAllBtn = screen.getByRole("button", { name: /Pause All/i })
-    fireEvent.click(pauseAllBtn)
+    const stopAllBtn = screen.getByRole("button", { name: /Stop All/i })
+    fireEvent.click(stopAllBtn)
 
     await waitFor(() => {
       expect(
@@ -644,7 +664,7 @@ describe("SwarmView orchestration surface", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: /Pause All/i })
+        screen.getByRole("button", { name: /Stop All/i })
       ).toBeInTheDocument()
     })
     expect(
@@ -698,12 +718,15 @@ describe("SwarmView orchestration surface", () => {
     fireEvent.click(screen.getByRole("button", { name: /Start swarm/i }))
 
     await waitFor(() => {
-      expect(ipcClient.swarm.spawnWorker).toHaveBeenCalledWith({
-        name: "worker-1",
-        model: "Claude Sonnet 5",
-        worktree: "new git worktree",
-        task: "Refactor auth middleware and add unit tests",
-      })
+      expect(ipcClient.swarm.spawnWorker).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: "worker-1",
+          model: "__inherit__",
+          role: "Worker",
+          worktree: "new git worktree",
+          task: "Refactor auth middleware and add unit tests",
+        })
+      )
     })
 
     // Transitions out of Launchpad into the live orchestration workbench

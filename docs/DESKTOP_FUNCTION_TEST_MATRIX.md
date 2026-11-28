@@ -293,8 +293,9 @@ Legend for **Caller Surface**: `[UI]` = direct production React caller; `[Adp]` 
 | **Telegram (8)** | `rayu:telegram:state`, `rayu:telegram:start-hosted`, `rayu:telegram:connect-bot-token`, `rayu:telegram:disconnect`, `rayu:telegram:resolve-approval`, `rayu:telegram:set-remote-uninstall`, `rayu:telegram:select-session`, `rayu:telegram:ping` | Global calls use `GlobalRuntimeCommand` (`0 phantom chats`) | `telegram-bridge.test`, `telegram-view.test` |
 | **Agents (5)** | `rayu:agents:state`, `rayu:agents:set-role-model`, `rayu:agents:set-subagent-model`, `rayu:agents:upsert-profile`, `rayu:agents:delete-profile` | Global scope uses `GlobalRuntimeCommand`; `--` flag separator | `agents-bridge.test`, `agents-view.test` |
 | **Updater (6)** | `rayu:updater:state`, `rayu:updater:check`, `rayu:updater:download`, `rayu:updater:install`, `rayu:updater:dismiss`, `rayu:updater:set-preferences` | SHA-256 verified GitHub Releases auto-updater (`update-bridge.ts`) + trusted sender check | `update-bridge.test`, `update-banner.test` |
+| **App Info (1)** | `rayu:app:version-info` | Trusted sender check; returns live Electron app version, platform, arch, and connected Rust engine version | `AboutDialog`, `LeftSidebar`, `SettingsView` |
 
-*(Count check: 3 Daemon + 26 Harness + 3 FileChanges + 1 Todos + 11 Workspace + 9 Storage + 5 Extensions + 11 Git + 5 Terminal + 7 Auth + 2 Cloud + 6 Native + 4 Office + 5 Browser + 8 Telegram + 5 Agents + 6 Updater = **117 channels** exact.)*
+*(Count check: 3 Daemon + 26 Harness + 3 FileChanges + 1 Todos + 11 Workspace + 9 Storage + 5 Extensions + 11 Git + 5 Terminal + 7 Auth + 2 Cloud + 6 Native + 4 Office + 5 Browser + 8 Telegram + 5 Agents + 6 Updater + 1 App Info = **118 channels** exact.)*
 
 ### C.2 All 9 Push Events (`webContents.send`)
 `rayu:daemon:status-changed` · `rayu:harness:event` · `rayu:terminal:pty-data` · `rayu:terminal:pty-exit` · `rayu:auth:changed` · `rayu:storage:sidebar-changed` · `rayu:desktop:artifact` · `rayu:browser:ensure-open` · `rayu:updater:state-changed`

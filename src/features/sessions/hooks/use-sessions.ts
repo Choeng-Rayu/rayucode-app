@@ -258,6 +258,7 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
   const modelIdRef = React.useRef<string>(selectedModel.id)
   const effortRef = React.useRef<ReasoningEffort>(effectiveEffort)
   const modelsRef = React.useRef<readonly ModelOption[]>(models)
+  const permissionModeRef = React.useRef<PermissionModeId>(permissionMode)
 
   React.useEffect(() => {
     modelIdRef.current = selectedModel.id
@@ -271,12 +272,40 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
     modelsRef.current = models
   }, [models])
 
+  React.useEffect(() => {
+    permissionModeRef.current = permissionMode
+  }, [permissionMode])
+
   // Reconcile live active model & effort whenever daemon emits `model_info`.
   // Note: Rust `ApiEvent::ModelInfo` omits `reasoning_effort` when cleared
   // (`skip_serializing_if = "Option::is_none"`), so absent effort overwrites
   // (clears) any stale effort rather than preserving the prior value.
   React.useEffect(() => {
     return ipcClient.harness.onEvent((frame) => {
+      if (frame.ev === "permission_mode_changed") {
+        const sid = useAppStore.getState().activeSessionId
+        const frameSid =
+          typeof frame.session_id === "string" ? frame.session_id : ""
+        if (sid && frameSid && frameSid !== sid) return
+        const rawMode =
+          typeof frame.mode === "string" ? frame.mode.trim() : ""
+        const mappedMode: PermissionModeId | null =
+          rawMode === "accept_edits" || rawMode === "acceptEdits"
+            ? "acceptEdits"
+            : rawMode === "full_manage" || rawMode === "fullManage"
+              ? "fullManage"
+              : rawMode === "default" ||
+                  rawMode === "plan" ||
+                  rawMode === "orchestrator"
+                ? rawMode
+                : null
+        if (mappedMode) {
+          permissionModeRef.current = mappedMode
+          setPermissionModeState(mappedMode)
+          persistPermissionMode(mappedMode)
+        }
+        return
+      }
       if (frame.ev !== "model_info") return
       const sid = useAppStore.getState().activeSessionId
       const frameSid =
@@ -379,6 +408,11 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
             return
           }
           if (res.code === "busy") {
+            ipcClient.harness.clearSyncedModel(sid)
+            ipcClient.harness.clearSyncedEffort(sid)
+            if (reconciledEffort) {
+              ipcClient.harness.stagePromptEffort(sid, reconciledEffort)
+            }
             setDeferredNoticeState({
               sessionId: sid,
               text: "Applies on next turn",
@@ -439,6 +473,8 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
             return
           }
           if (res.code === "busy") {
+            ipcClient.harness.clearSyncedEffort(sid)
+            ipcClient.harness.stagePromptEffort(sid, normalized)
             setDeferredNoticeState({
               sessionId: sid,
               text: "Applies on next turn",
@@ -458,8 +494,6 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
         })
     }
   }, [])
-
-  const permissionModeRef = React.useRef<PermissionModeId>(permissionMode)
 
   const setPermissionMode = React.useCallback(
     (

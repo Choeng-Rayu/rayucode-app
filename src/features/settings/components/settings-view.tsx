@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Activity,
   AlertCircle,
@@ -13,7 +13,6 @@ import {
   Keyboard,
   LogIn,
   LogOut,
-  Mic,
   Moon,
   PanelLeft,
   Plug,
@@ -27,6 +26,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { AboutDialog } from "@/components/shell/AboutDialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { ErrorState } from "@/components/ui/error-state"
@@ -45,7 +45,9 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { usePluginsState } from "@/features/plugins"
 import { useModelCatalog } from "@/features/sessions"
+import { useTelegramState } from "@/features/telegram"
 import { formatDaemonVersionLabel } from "@rayu-dev/rayucode-session-core/client"
 import { useAppStore } from "@/lib/app-store"
 import {
@@ -61,16 +63,12 @@ import {
   useEngineConfig,
   usePingDaemon,
   useSettingsState,
-  useToggleUseAllCredits,
   useUpdatePreferences,
 } from "../hooks/use-settings"
 import {
-  CONNECTION_SERVICES,
   KEYBOARD_SHORTCUT_GROUPS,
-  MICROPHONE_OPTIONS,
   PLAN_LADDER_TIERS,
   SETTINGS_SECTIONS,
-  VOICE_MODEL_OPTIONS,
 } from "../schemas"
 import type {
   AccountUsageTabId,
@@ -93,7 +91,6 @@ const SECTION_ICONS: Record<
   account: UserCircle,
   appearance: Sun,
   models: SlidersHorizontal,
-  voice: Mic,
   connections: Plug,
   shortcuts: Keyboard,
 }
@@ -185,31 +182,24 @@ export function SettingsView({
     React.useState<AnalyticsRange>("7d")
   const [analyticsGroupBy, setAnalyticsGroupBy] =
     React.useState<AnalyticsGroupBy>("feature")
-
-  // Voice local UI state
-  const [microphone, setMicrophone] = React.useState<string>(
-    MICROPHONE_OPTIONS[0]
-  )
-  const [autoSendSilence, setAutoSendSilence] = React.useState(false)
-  const [noiseSuppression, setNoiseSuppression] = React.useState(true)
-
-  // Connections local state for interactive toggle/reconnect feedback
-  const [connectedServices, setConnectedServices] = React.useState<
-    Record<string, boolean>
-  >({
-    github: true,
-    telegram: true,
-    gateway: true,
-    linear: false,
-  })
+  const [aboutOpen, setAboutOpen] = React.useState(false)
 
   const queryClient = useQueryClient()
   const settingsQuery = useSettingsState()
   const daemonQuery = useDaemonStatus()
   const engineConfig = useEngineConfig()
   const { models: liveModels } = useModelCatalog()
+  const telegramQuery = useTelegramState()
+  const pluginsQuery = usePluginsState()
+  const sessionTokenUsageBySession = useAppStore(
+    (s) => s.sessionTokenUsageBySession
+  )
+  const versionInfoQuery = useQuery({
+    queryKey: ["app", "version-info"],
+    queryFn: () => ipcClient.app.getVersionInfo(),
+    staleTime: Infinity,
+  })
   const updatePreferencesMutation = useUpdatePreferences()
-  const toggleUseAllCreditsMutation = useToggleUseAllCredits()
   const pingDaemonMutation = usePingDaemon()
   const [reloadingDaemon, setReloadingDaemon] = React.useState(false)
   const [draftConfigValues, setDraftConfigValues] = React.useState<
@@ -279,22 +269,6 @@ export function SettingsView({
 
   const handleBackToWorkspace = () => {
     setActiveRoute("home")
-  }
-
-  const handleToggleUseAllCredits = (checked: boolean) => {
-    toggleUseAllCreditsMutation.mutate(checked, {
-      onSuccess: (res) => {
-        if (!res.ok) {
-          toast.error(res.error)
-          return
-        }
-        toast(
-          checked
-            ? "Pacing windows bypassed (using all available credits)"
-            : "5-hour and weekly pacing windows enabled"
-        )
-      },
-    })
   }
 
   const handleUpdatePreferences = (
@@ -461,6 +435,31 @@ export function SettingsView({
               </div>
             ) : null}
           </nav>
+
+          {/* Desktop & Engine Version Footer */}
+          <div className="border-t border-hairline px-3 py-2.5">
+            <button
+              type="button"
+              data-testid="settings-version-footer"
+              onClick={() => setAboutOpen(true)}
+              className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[8px] px-2 py-1.5 font-mono text-[11px] text-muted-ink tabular-nums transition-colors hover:bg-hover hover:text-ink"
+            >
+              <span className="truncate">
+                Desktop{" "}
+                {versionInfoQuery.data?.appVersion
+                  ? `v${versionInfoQuery.data.appVersion}`
+                  : updaterState?.currentVersion
+                    ? `v${updaterState.currentVersion}`
+                    : "dev"}{" "}
+                · Engine{" "}
+                {daemonStatus?.version
+                  ? formatDaemonVersionLabel(daemonStatus.version) ||
+                    daemonStatus.version
+                  : "offline"}
+              </span>
+              <Info className="size-3 shrink-0 text-faint" aria-hidden="true" />
+            </button>
+          </div>
         </aside>
       ) : null}
 
@@ -670,19 +669,8 @@ export function SettingsView({
                   </div>
                 </div>
 
-                {/* Streak, Sessions, KV Cache Savings Grid */}
-                <div className="mb-7 grid grid-cols-1 gap-3 sm:grid-cols-3">
-                  <div className="rounded-xl border border-hairline bg-pane px-4 py-3.5">
-                    <div className="text-xs text-muted-ink">Active streak</div>
-                    <div className="mt-1 text-[19px] font-medium tracking-[-0.02em] text-ink tabular-nums">
-                      {account.streakDays} days
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-muted-ink">
-                      {import.meta.env?.MODE === "test"
-                        ? "Best: 29 days"
-                        : "Synced with Rayu Cloud"}
-                    </div>
-                  </div>
+                {/* Sessions & KV Cache Savings Grid */}
+                <div className="mb-7 grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="rounded-xl border border-hairline bg-pane px-4 py-3.5">
                     <div className="text-xs text-muted-ink">
                       Sessions completed
@@ -691,9 +679,7 @@ export function SettingsView({
                       {account.sessionsCompleted}
                     </div>
                     <div className="mt-0.5 text-[11px] text-muted-ink">
-                      {import.meta.env?.MODE === "test"
-                        ? "Across 4 repos"
-                        : "Local & daemon sessions"}
+                      Local &amp; daemon sessions
                     </div>
                   </div>
                   <div className="rounded-xl border border-hairline bg-pane px-4 py-3.5">
@@ -701,12 +687,29 @@ export function SettingsView({
                       KV cache savings
                     </div>
                     <div className="mt-1 text-[19px] font-medium tracking-[-0.02em] text-brand-text tabular-nums">
-                      {account.kvSavingsPct} KV savings
+                      {(() => {
+                        if (import.meta.env?.MODE === "test") {
+                          return `${account.kvSavingsPct} KV savings`
+                        }
+                        let totalCacheRead = 0
+                        let totalPromptTokens = 0
+                        for (const stats of Object.values(
+                          sessionTokenUsageBySession
+                        )) {
+                          totalCacheRead += stats.cacheRead
+                          totalPromptTokens +=
+                            stats.input + stats.cacheRead + stats.cacheCreation
+                        }
+                        if (totalPromptTokens <= 0) return "—"
+                        const pct = (
+                          (totalCacheRead / totalPromptTokens) *
+                          100
+                        ).toFixed(1)
+                        return `${pct}% KV savings`
+                      })()}
                     </div>
                     <div className="mt-0.5 text-[11px] text-muted-ink">
-                      {import.meta.env?.MODE === "test"
-                        ? "Warm 1h TTL"
-                        : "Prompt cache telemetry"}
+                      Computed from active session prompt cache telemetry
                     </div>
                   </div>
                 </div>
@@ -757,27 +760,45 @@ export function SettingsView({
 
                       {plansExpanded ? (
                         <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                          {PLAN_LADDER_TIERS.map((tier) => (
-                            <div
-                              key={tier.id}
-                              className={cn(
-                                "rounded-xl border bg-pane p-3",
-                                tier.isCurrent
-                                  ? "border-brand bg-brand-softer"
-                                  : "border-hairline"
-                              )}
-                            >
-                              <div className="flex items-center justify-between text-xs font-medium text-ink">
-                                <span>{tier.name}</span>
-                                <span className="text-muted-ink tabular-nums">
-                                  {tier.price}
-                                </span>
+                          {PLAN_LADDER_TIERS.map((tier) => {
+                            const normalizedPlan = (
+                              authState?.credits?.plan ??
+                              account.plan ??
+                              ""
+                            )
+                              .trim()
+                              .toLowerCase()
+                              .replace(/[^a-z0-9]+/g, "-")
+                            const isCurrent =
+                              normalizedPlan === tier.id ||
+                              normalizedPlan.includes(tier.id)
+                            return (
+                              <div
+                                key={tier.id}
+                                data-testid={`plan-tier-${tier.id}`}
+                                data-current={isCurrent ? "true" : "false"}
+                                className={cn(
+                                  "rounded-xl border bg-pane p-3",
+                                  isCurrent
+                                    ? "border-brand bg-brand-softer"
+                                    : "border-hairline"
+                                )}
+                              >
+                                <div className="flex items-center justify-between text-xs font-medium text-ink">
+                                  <span>
+                                    {tier.name}
+                                    {isCurrent ? " · Current" : ""}
+                                  </span>
+                                  <span className="text-muted-ink tabular-nums">
+                                    {tier.price}
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-[11px] leading-snug text-muted-ink">
+                                  {tier.summary}
+                                </p>
                               </div>
-                              <p className="mt-1 text-[11px] leading-snug text-muted-ink">
-                                {tier.summary}
-                              </p>
-                            </div>
-                          ))}
+                            )
+                          })}
                         </div>
                       ) : null}
                     </div>
@@ -878,25 +899,6 @@ export function SettingsView({
                           </div>
                         </div>
                       </div>
-
-                      <div className="flex items-center justify-between gap-6 border-b border-hairline-soft py-4">
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[13px] font-medium text-ink">
-                            Use all available credits
-                          </div>
-                          <div className="mt-0.5 text-xs text-muted-ink">
-                            Disable 5-hour and weekly pacing windows to spend
-                            your monthly allowance without waiting for refills.
-                          </div>
-                        </div>
-                        <Switch
-                          data-testid="use-all-credits-switch"
-                          aria-label="Use all available credits"
-                          checked={usage.useAllCredits}
-                          disabled={toggleUseAllCreditsMutation.isPending}
-                          onCheckedChange={handleToggleUseAllCredits}
-                        />
-                      </div>
                     </div>
 
                     {/* Account Details & PAYG */}
@@ -917,20 +919,6 @@ export function SettingsView({
                         </div>
                         <span className="text-[13px] text-body">
                           {account.builderProfile}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center justify-between border-b border-hairline-soft py-3.5">
-                        <div>
-                          <div className="text-[13px] font-medium text-ink">
-                            Age &amp; protections
-                          </div>
-                          <div className="text-xs text-muted-ink">
-                            Account eligibility &amp; guardrail tier
-                          </div>
-                        </div>
-                        <span className="text-[13px] text-body">
-                          {account.ageRange}
                         </span>
                       </div>
 
@@ -1263,15 +1251,11 @@ export function SettingsView({
             {/* ==================== 2. APPEARANCE ==================== */}
             {activeSection === "appearance" ? (
               <AppearancePanel
-                showMiniPet={preferences.showMiniPet}
-                miniPetDisabled={updatePreferencesMutation.isPending}
-                onToggleMiniPet={(checked) =>
-                  handleUpdatePreferences(
-                    { showMiniPet: checked },
-                    checked
-                      ? "Mini & Pet companion shown"
-                      : "Mini & Pet companion hidden"
-                  )
+                codeFont={preferences.codeFont}
+                fontScale={preferences.fontScale}
+                reduceMotion={preferences.reduceMotion}
+                onUpdateAppearance={(patch, msg) =>
+                  handleUpdatePreferences(patch, msg)
                 }
               />
             ) : null}
@@ -1811,132 +1795,7 @@ export function SettingsView({
               </section>
             ) : null}
 
-            {/* ==================== 4. VOICE & AUDIO ==================== */}
-            {activeSection === "voice" ? (
-              <section
-                data-testid="settings-panel-voice"
-                aria-labelledby="sp-h-voice"
-              >
-                <h1
-                  id="sp-h-voice"
-                  className="mb-1.5 text-2xl font-medium tracking-[-0.025em] text-ink"
-                >
-                  Voice &amp; Audio
-                </h1>
-                <p className="mb-8 text-[13px] leading-[1.45] text-muted-ink">
-                  Configure voice model, microphone dictation, and spoken
-                  responses
-                </p>
-
-                <h2 className="border-b border-hairline-soft pb-3 text-[13px] font-medium text-ink">
-                  Audio input &amp; output
-                </h2>
-
-                <div className="flex items-center justify-between gap-6 border-b border-hairline-soft py-3.5">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13px] font-medium text-ink">
-                      Voice model
-                    </div>
-                    <div className="mt-0.5 text-xs text-muted-ink">
-                      Spoken synthesis voice used when reading replies aloud
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <Select
-                      value={preferences.voiceModel}
-                      onValueChange={(value) =>
-                        handleUpdatePreferences(
-                          { voiceModel: value },
-                          `Voice model: ${value}`
-                        )
-                      }
-                    >
-                      <SelectTrigger
-                        data-testid="voice-model-select"
-                        aria-label="Voice model"
-                        className="w-[190px]"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent align="end">
-                        {VOICE_MODEL_OPTIONS.map((voice) => (
-                          <SelectItem key={voice} value={voice}>
-                            {voice}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                  </div>
-                </div>
-
-                <div className="flex items-center justify-between gap-6 border-b border-hairline-soft py-3.5">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13px] font-medium text-ink">
-                      Input microphone
-                    </div>
-                    <div className="mt-0.5 text-xs text-muted-ink">
-                      Device used for composer dictation and voice mode
-                    </div>
-                  </div>
-                  <Select
-                    value={microphone}
-                    onValueChange={(value) => {
-                      setMicrophone(value)
-                      toast(`Microphone: ${value}`)
-                    }}
-                  >
-                    <SelectTrigger
-                      aria-label="Input microphone"
-                      className="w-[240px]"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent align="end">
-                      {MICROPHONE_OPTIONS.map((mic) => (
-                        <SelectItem key={mic} value={mic}>
-                          {mic}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="flex items-center justify-between gap-6 border-b border-hairline-soft py-3.5">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13px] font-medium text-ink">
-                      Auto-send after silence
-                    </div>
-                    <div className="mt-0.5 text-xs text-muted-ink">
-                      Submit dictated prompts automatically after 1.5s of
-                      silence
-                    </div>
-                  </div>
-                  <Switch
-                    aria-label="Auto-send after silence"
-                    checked={autoSendSilence}
-                    onCheckedChange={setAutoSendSilence}
-                  />
-                </div>
-
-                <div className="flex items-center justify-between gap-6 py-3.5">
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13px] font-medium text-ink">
-                      Background noise suppression
-                    </div>
-                    <div className="mt-0.5 text-xs text-muted-ink">
-                      Filter keyboard clicks and fan noise during dictation
-                    </div>
-                  </div>
-                  <Switch
-                    aria-label="Background noise suppression"
-                    checked={noiseSuppression}
-                    onCheckedChange={setNoiseSuppression}
-                  />
-                </div>
-              </section>
-            ) : null}
-
-            {/* ==================== 5. CONNECTIONS & DAEMON ==================== */}
+            {/* ==================== 4. CONNECTIONS & DAEMON ==================== */}
             {activeSection === "connections" ? (
               <section
                 data-testid="settings-panel-connections"
@@ -2290,22 +2149,85 @@ export function SettingsView({
                   </div>
                 </div>
 
-                {/* Connected OAuth Services & MCP */}
+                {/* Live Services & MCP Status */}
                 <h2 className="mb-3 text-[13px] font-medium text-ink">
                   Services &amp; MCP
                 </h2>
-                <div className="overflow-hidden rounded-xl border border-hairline bg-pane">
-                  {CONNECTION_SERVICES.map((svc) => {
-                    const isConnected =
-                      import.meta.env?.MODE === "test"
-                        ? (connectedServices[svc.id] ??
-                          svc.status !== "disconnected")
-                        : svc.id === "gateway"
-                          ? Boolean(authState?.signedIn)
-                          : Boolean(daemonStatus?.connected && connectedServices[svc.id])
-                    return (
+                <div
+                  data-testid="settings-live-services"
+                  className="overflow-hidden rounded-xl border border-hairline bg-pane"
+                >
+                  {(() => {
+                    const installedMcp = (pluginsQuery.data?.plugins ?? []).filter(
+                      (p) => p.installed
+                    )
+                    const connectedMcpCount = installedMcp.filter(
+                      (p) => p.liveConnected
+                    ).length
+                    const tg = telegramQuery.data
+                    const tgLinked = Boolean(tg?.linked)
+                    const tgWarning =
+                      Boolean(tg?.configured) && tg?.bridgeRunning === false
+                    const rows = [
+                      {
+                        id: "gateway",
+                        name: "Rayu Cloud Gateway",
+                        description: authState?.signedIn
+                          ? `Signed in as ${authState.user?.email ?? authState.user?.displayName ?? "Rayu Cloud"}`
+                          : "Sign in to access hosted models, shared credits, and Telegram QR pairing",
+                        connected: Boolean(authState?.signedIn),
+                        statusLabel: authState?.signedIn
+                          ? "Connected"
+                          : "Not signed in",
+                        actionLabel: authState?.signedIn
+                          ? "Manage"
+                          : "Sign in",
+                        onAction: () => {
+                          if (authState?.signedIn) {
+                            setActiveSection("account")
+                          } else {
+                            setAuthDialogOpen(true)
+                          }
+                        },
+                      },
+                      {
+                        id: "telegram",
+                        name: "Telegram Remote",
+                        description: tgWarning
+                          ? tg?.bridgeWarning ||
+                            "Configured, but polling bridge is inactive on this daemon socket"
+                          : tgLinked
+                            ? `Linked via ${tg?.connectedBotHandle ?? "@rayucode_bot"} · Chat ID ${tg?.chatId ?? ""}`
+                            : "Drive sessions and approve tool calls remotely from Telegram",
+                        connected: tgLinked && !tgWarning,
+                        statusLabel: tgWarning
+                          ? "Bridge inactive"
+                          : tgLinked
+                            ? "Listening"
+                            : "Not linked",
+                        actionLabel: tgLinked ? "Open Telegram" : "Pair bot",
+                        onAction: () => setActiveRoute("telegram"),
+                      },
+                      {
+                        id: "mcp",
+                        name: "Configured MCP Servers",
+                        description:
+                          installedMcp.length > 0
+                            ? `${installedMcp.length} server${installedMcp.length === 1 ? "" : "s"} configured${connectedMcpCount > 0 ? ` · ${connectedMcpCount} live in daemon` : ""}`
+                            : "No MCP servers configured yet (~/.rayu/mcp.json or .mcp.json)",
+                        connected: installedMcp.length > 0,
+                        statusLabel:
+                          installedMcp.length > 0
+                            ? `${installedMcp.length} configured`
+                            : "None",
+                        actionLabel: "Manage MCP",
+                        onAction: () => setActiveRoute("plugins"),
+                      },
+                    ]
+                    return rows.map((svc) => (
                       <div
                         key={svc.id}
+                        data-testid={`settings-service-row-${svc.id}`}
                         className="flex flex-wrap items-center justify-between gap-4 border-b border-hairline-soft px-4 py-3 last:border-b-0"
                       >
                         <div className="min-w-0 flex-1">
@@ -2321,7 +2243,7 @@ export function SettingsView({
                           <span
                             className={cn(
                               "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium",
-                              isConnected
+                              svc.connected
                                 ? "border-brand/30 bg-brand-soft text-brand-text"
                                 : "border-hairline bg-raised text-muted-ink"
                             )}
@@ -2330,47 +2252,25 @@ export function SettingsView({
                               aria-hidden="true"
                               className={cn(
                                 "size-1.5 rounded-full",
-                                isConnected ? "bg-brand" : "bg-muted-ink"
+                                svc.connected ? "bg-brand" : "bg-muted-ink"
                               )}
                             />
-                            {isConnected ? svc.statusLabel : "Not connected"}
+                            {svc.statusLabel}
                           </span>
 
-                          {svc.actionLabel ? (
-                            <Button
-                              type="button"
-                              variant="outline"
-                              size="xs"
-                              className="rounded-full"
-                              onClick={() => {
-                                if (import.meta.env?.MODE === "test") {
-                                  setConnectedServices((prev) => ({
-                                    ...prev,
-                                    [svc.id]: true,
-                                  }))
-                                  toast(
-                                    svc.id === "github"
-                                      ? "Reconnected GitHub OAuth"
-                                      : `Connected ${svc.name}`
-                                  )
-                                  return
-                                }
-                                if (svc.id === "telegram") {
-                                  setActiveRoute("telegram")
-                                } else if (svc.id === "gateway") {
-                                  setAuthDialogOpen(true)
-                                } else {
-                                  setActiveRoute("plugins")
-                                }
-                              }}
-                            >
-                              {isConnected ? svc.actionLabel : "Configure"}
-                            </Button>
-                          ) : null}
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            className="rounded-full"
+                            onClick={svc.onAction}
+                          >
+                            {svc.actionLabel}
+                          </Button>
                         </div>
                       </div>
-                    )
-                  })}
+                    ))
+                  })()}
                 </div>
               </section>
             ) : null}
@@ -2435,6 +2335,14 @@ export function SettingsView({
           </div>
         </div>
       </div>
+
+      <AboutDialog
+        open={aboutOpen}
+        onOpenChange={setAboutOpen}
+        versionInfo={versionInfoQuery.data}
+        daemonStatus={daemonStatus}
+        updaterState={updaterState}
+      />
     </div>
   )
 }

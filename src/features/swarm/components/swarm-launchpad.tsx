@@ -19,7 +19,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { useAgentsState } from "@/features/agents"
+import { useModelCatalog } from "@/features/sessions"
 import type { ActionResult } from "@/lib/action-result"
+import { useAppStore } from "@/lib/app-store"
 import { cn } from "@/lib/utils"
 
 import type { SpawnWorkerInput, SwarmState } from "../types"
@@ -107,13 +110,7 @@ const TEAM_PRESETS: readonly TeamPreset[] = [
   },
 ] as const
 
-const LAUNCHPAD_MODELS = [
-  "Claude Sonnet 5",
-  "Claude Opus 5.5",
-  "GPT-6.1 Sol",
-  "DeepSeek V4 Flash",
-  "Gemini 3.1 Pro",
-] as const
+const INHERIT_MODEL_VALUE = "__inherit__"
 
 interface StarterTemplate {
   id: string
@@ -175,9 +172,38 @@ export function SwarmLaunchpad({
   onSpawnWorker,
   className,
 }: SwarmLaunchpadProps) {
+  const activeSessionId = useAppStore((s) => s.activeSessionId)
+  const { models: liveModels } = useModelCatalog()
+  const agentsQuery = useAgentsState(activeSessionId)
+
+  const modelOptions = React.useMemo(() => {
+    const options: Array<{ value: string; label: string }> = [
+      { value: INHERIT_MODEL_VALUE, label: "Inherit coordinator" },
+    ]
+    const seen = new Set<string>([INHERIT_MODEL_VALUE])
+    for (const profile of agentsQuery.data?.profiles ?? []) {
+      const value = `profile:${profile.name}`
+      if (seen.has(value)) continue
+      seen.add(value)
+      options.push({
+        value,
+        label: `Persona: ${profile.name} (${profile.model})`,
+      })
+    }
+    for (const item of liveModels) {
+      if (!item.id || seen.has(item.id)) continue
+      seen.add(item.id)
+      options.push({
+        value: item.id,
+        label: item.label || item.id,
+      })
+    }
+    return options
+  }, [agentsQuery.data?.profiles, liveModels])
+
   const [goal, setGoal] = React.useState("")
   const [presetId, setPresetId] = React.useState<TeamPresetId>("build-verify")
-  const [model, setModel] = React.useState<string>("Claude Sonnet 5")
+  const [model, setModel] = React.useState<string>(INHERIT_MODEL_VALUE)
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
   const [isLaunchingTeam, setIsLaunchingTeam] = React.useState(false)
   const [showCustomBar, setShowCustomBar] = React.useState(false)
@@ -326,9 +352,9 @@ export function SwarmLaunchpad({
                   <SelectValue placeholder="Model" />
                 </SelectTrigger>
                 <SelectContent position="popper">
-                  {LAUNCHPAD_MODELS.map((item) => (
-                    <SelectItem key={item} value={item}>
-                      {item}
+                  {modelOptions.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
                     </SelectItem>
                   ))}
                 </SelectContent>

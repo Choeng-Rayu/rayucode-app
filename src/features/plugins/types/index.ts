@@ -26,6 +26,10 @@ export interface PluginCatalogItem {
   timeout?: number
   revision?: string
   isCustomMcp?: boolean
+  liveConnected?: boolean
+  liveStatus?: "connected" | "disconnected" | "disabled"
+  liveToolCount?: number
+  liveError?: string | null
 }
 
 export interface SkillItem {
@@ -45,11 +49,25 @@ export interface MemoryFileItem {
   preview: string
 }
 
+export interface MemoryGraphItem {
+  id: string
+  scope: string
+  category: string
+  content: string
+  tags: string[]
+  confidence?: number
+  updatedAt: string
+  tokens: string
+}
+
 export interface PluginsState {
   featuredId: string
   plugins: PluginCatalogItem[]
   skills: SkillItem[]
   memories: MemoryFileItem[]
+  memoryGraph?: MemoryGraphItem[]
+  memoryEnabled?: boolean
+  memoryJevProvider?: boolean
   mcpConfigErrors?: Array<{
     filePath: string
     scope: "global" | "workspace"

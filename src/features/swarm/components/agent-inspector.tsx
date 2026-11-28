@@ -30,11 +30,13 @@ export interface AgentInspectorProps {
   planVersion?: string
   isTogglingAgent?: boolean
   isSendingDm?: boolean
+  isBroadcasting?: boolean
   onToggleAgentState: (agentId: string) => Promise<ActionResult<SwarmState>>
   onSendDm: (
     agentId: string,
     message: string
   ) => Promise<ActionResult<SwarmState>>
+  onBroadcast?: (message: string) => Promise<ActionResult<SwarmState>>
   className?: string
 }
 
@@ -62,8 +64,10 @@ export function AgentInspector({
   planVersion = "plan v3",
   isTogglingAgent = false,
   isSendingDm = false,
+  isBroadcasting = false,
   onToggleAgentState,
   onSendDm,
+  onBroadcast,
   className,
 }: AgentInspectorProps) {
   const [collapsedByAgent, setCollapsedByAgent] = React.useState<
@@ -193,12 +197,19 @@ export function AgentInspector({
               type="button"
               variant="ghost"
               size="sm"
-              onClick={() =>
-                toast(`Broadcasted ${planVersion} to all active workers`)
-              }
+              disabled={isBroadcasting}
+              data-testid="swarm-broadcast-plan-btn"
+              onClick={() => {
+                const text = `Broadcast ${planVersion}: align active workers on the shared plan.`
+                if (onBroadcast) {
+                  void onBroadcast(text)
+                } else {
+                  toast(`Broadcasted ${planVersion} to all active workers`)
+                }
+              }}
             >
               <Radio className="size-3.5" aria-hidden="true" />
-              <span>Broadcast plan</span>
+              <span>{isBroadcasting ? "Broadcasting..." : "Broadcast plan"}</span>
             </Button>
           ) : (
             <>

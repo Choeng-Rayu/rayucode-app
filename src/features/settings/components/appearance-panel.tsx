@@ -12,15 +12,24 @@ import {
 } from "@/components/ui/select"
 import { Switch } from "@/components/ui/switch"
 import { useAppStore } from "@/lib/app-store"
+import { applyAppearancePreferences } from "@/lib/appearance-prefs"
 import { cn } from "@/lib/utils"
 
 import { CODE_FONT_OPTIONS } from "../schemas"
 import type { CodeFontFamily, FontScale } from "../types"
 
 export interface AppearancePanelProps {
-  showMiniPet?: boolean
-  onToggleMiniPet?: (checked: boolean) => void
-  miniPetDisabled?: boolean
+  codeFont?: CodeFontFamily
+  fontScale?: FontScale
+  reduceMotion?: boolean
+  onUpdateAppearance?: (
+    patch: {
+      codeFont?: CodeFontFamily
+      fontScale?: FontScale
+      reduceMotion?: boolean
+    },
+    successMessage: string
+  ) => void
   className?: string
 }
 
@@ -31,9 +40,10 @@ const FONT_SCALE_OPTIONS: Array<{ value: FontScale; label: string }> = [
 ]
 
 export function AppearancePanel({
-  showMiniPet,
-  onToggleMiniPet,
-  miniPetDisabled = false,
+  codeFont: propCodeFont,
+  fontScale: propFontScale,
+  reduceMotion: propReduceMotion,
+  onUpdateAppearance,
   className,
 }: AppearancePanelProps) {
   const theme = useAppStore((s) => s.theme)
@@ -41,10 +51,49 @@ export function AppearancePanel({
   const setTheme = useAppStore((s) => s.setTheme)
   const setAccent = useAppStore((s) => s.setAccent)
 
-  const [codeFont, setCodeFont] =
-    React.useState<CodeFontFamily>("JetBrains Mono")
-  const [fontScale, setFontScale] = React.useState<FontScale>("default")
-  const [reduceMotion, setReduceMotion] = React.useState(false)
+  const [localCodeFont, setLocalCodeFont] =
+    React.useState<CodeFontFamily>(propCodeFont ?? "JetBrains Mono")
+  const [localFontScale, setLocalFontScale] = React.useState<FontScale>(
+    propFontScale ?? "default"
+  )
+  const [localReduceMotion, setLocalReduceMotion] = React.useState(
+    propReduceMotion ?? false
+  )
+
+  const codeFont = propCodeFont ?? localCodeFont
+  const fontScale = propFontScale ?? localFontScale
+  const reduceMotion = propReduceMotion ?? localReduceMotion
+
+  const handleSelectCodeFont = (next: CodeFontFamily) => {
+    setLocalCodeFont(next)
+    applyAppearancePreferences({ codeFont: next })
+    if (onUpdateAppearance) {
+      onUpdateAppearance({ codeFont: next }, `Code font: ${next}`)
+    } else {
+      toast(`Code font: ${next}`)
+    }
+  }
+
+  const handleSelectFontScale = (next: FontScale, label: string) => {
+    setLocalFontScale(next)
+    applyAppearancePreferences({ fontScale: next })
+    if (onUpdateAppearance) {
+      onUpdateAppearance({ fontScale: next }, `Font size: ${label}`)
+    } else {
+      toast(`Font size: ${label}`)
+    }
+  }
+
+  const handleToggleReduceMotion = (checked: boolean) => {
+    setLocalReduceMotion(checked)
+    applyAppearancePreferences({ reduceMotion: checked })
+    const msg = checked ? "Reduced motion enabled" : "Reduced motion disabled"
+    if (onUpdateAppearance) {
+      onUpdateAppearance({ reduceMotion: checked }, msg)
+    } else {
+      toast(msg)
+    }
+  }
 
   const handleSelectTheme = (nextTheme: "dark" | "light") => {
     setTheme(nextTheme)
@@ -274,11 +323,14 @@ export function AppearancePanel({
         <Select
           value={codeFont}
           onValueChange={(value) => {
-            setCodeFont(value as CodeFontFamily)
-            toast(`Code font: ${value}`)
+            handleSelectCodeFont(value as CodeFontFamily)
           }}
         >
-          <SelectTrigger aria-label="Code font" className="w-[170px]">
+          <SelectTrigger
+            data-testid="code-font-select"
+            aria-label="Code font"
+            className="w-[170px]"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent align="end">
@@ -307,10 +359,10 @@ export function AppearancePanel({
             <button
               key={opt.value}
               type="button"
+              data-testid={`font-scale-${opt.value}`}
               aria-pressed={fontScale === opt.value}
               onClick={() => {
-                setFontScale(opt.value)
-                toast(`Font size: ${opt.label}`)
+                handleSelectFontScale(opt.value, opt.label)
               }}
               className={cn(
                 "cursor-pointer rounded-sm px-2.5 py-1 text-xs font-medium transition-colors",
@@ -325,7 +377,7 @@ export function AppearancePanel({
         </div>
       </div>
 
-      <div className="flex items-center justify-between gap-6 border-b border-hairline-soft py-3.5">
+      <div className="flex items-center justify-between gap-6 py-3.5">
         <div className="min-w-0 flex-1">
           <div className="text-[13px] font-medium text-ink">Reduce motion</div>
           <div className="mt-0.5 text-xs text-muted-ink">
@@ -333,42 +385,12 @@ export function AppearancePanel({
           </div>
         </div>
         <Switch
+          data-testid="reduce-motion-switch"
           aria-label="Reduce motion"
           checked={reduceMotion}
-          onCheckedChange={(checked) => {
-            setReduceMotion(checked)
-            toast(
-              checked ? "Reduced motion enabled" : "Reduced motion disabled"
-            )
-          }}
+          onCheckedChange={handleToggleReduceMotion}
         />
       </div>
-
-      {typeof showMiniPet === "boolean" && onToggleMiniPet ? (
-        <div className="mt-6">
-          <h2 className="border-b border-hairline-soft pb-3 text-[13px] font-medium text-ink">
-            Local Workspace Preferences
-          </h2>
-          <div className="flex items-center justify-between gap-6 py-3.5">
-            <div className="min-w-0 flex-1">
-              <div className="text-[13px] font-medium text-ink">
-                Show Mini &amp; Pet companion
-              </div>
-              <div className="mt-0.5 text-xs text-muted-ink">
-                Keep the floating Rayu Fox companion visible above desktop
-                windows
-              </div>
-            </div>
-            <Switch
-              data-testid="mini-pet-switch"
-              aria-label="Show Mini & Pet companion"
-              checked={showMiniPet}
-              disabled={miniPetDisabled}
-              onCheckedChange={onToggleMiniPet}
-            />
-          </div>
-        </div>
-      ) : null}
     </section>
   )
 }

@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Check,
   ChevronDown,
@@ -26,7 +26,11 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { BrandLogo } from "@/features/plugins"
 import { useAppStore } from "@/lib/app-store"
-import { ipcClient, type GettingStartedItem } from "@/lib/ipc-client"
+import {
+  ipcClient,
+  type ExternalProjectSummary,
+  type GettingStartedItem,
+} from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
 interface ImportAppSource {
@@ -117,6 +121,49 @@ export function GettingStartedCard() {
   )
   const [importDialogOpen, setImportDialogOpen] = React.useState(false)
   const [importState, setImportState] = React.useState(loadSavedImportSources)
+  const [disabledExternalSources, setDisabledExternalSources] = React.useState<
+    Record<string, boolean>
+  >({})
+  const [importingExternal, setImportingExternal] = React.useState(false)
+
+  const externalProjectsQuery = useQuery({
+    queryKey: ["sessions", "external-projects"],
+    queryFn: () => ipcClient.sessions.listExternalProjects(),
+    enabled: importDialogOpen && !IS_TEST_ENV,
+    staleTime: 30_000,
+  })
+  const discoveredProjects: ExternalProjectSummary[] = React.useMemo(
+    () => externalProjectsQuery.data ?? [],
+    [externalProjectsQuery.data]
+  )
+  const loadingImports = externalProjectsQuery.isFetching
+
+  const resolvedImportSources: ImportAppSource[] = React.useMemo(() => {
+    if (IS_TEST_ENV || discoveredProjects.length === 0) {
+      return importState.sources
+    }
+    const sourceCounts = new Map<string, number>()
+    for (const proj of discoveredProjects) {
+      sourceCounts.set(
+        proj.source,
+        (sourceCounts.get(proj.source) ?? 0) +
+          (proj.sessionCount || proj.sessions.length)
+      )
+    }
+    const labels: Record<string, string> = {
+      claude: "Claude Code",
+      codex: "OpenAI Codex",
+      cursor: "Cursor",
+      opencode: "OpenCode",
+      pi: "Pi",
+    }
+    return Array.from(sourceCounts.entries()).map(([src, count]) => ({
+      id: src,
+      name: `${labels[src] ?? src} (${count} ${count === 1 ? "session" : "sessions"})`,
+      icon: src === "claude" ? "code" : "cowork",
+      enabled: !disabledExternalSources[src],
+    }))
+  }, [disabledExternalSources, discoveredProjects, importState.sources])
 
   const handleToggleCollapsed = React.useCallback(() => {
     setCollapsed((prev) => {
@@ -234,7 +281,7 @@ export function GettingStartedCard() {
   }
 
   const handleConfirmImport = async () => {
-    const enabledSources = importState.sources.filter((s) => s.enabled)
+    const enabledSources = resolvedImportSources.filter((s) => s.enabled)
     if (typeof window !== "undefined") {
       try {
         window.localStorage.setItem(
@@ -248,10 +295,56 @@ export function GettingStartedCard() {
         // ignore storage errors
       }
     }
+
+    if (!IS_TEST_ENV && enabledSources.length > 0 && discoveredProjects.length > 0) {
+      const enabledIds = new Set(enabledSources.map((s) => s.id))
+      const items = discoveredProjects
+        .filter((proj) => enabledIds.has(proj.source))
+        .flatMap((proj) =>
+          proj.sessions.map((sess) => ({
+            source: proj.source,
+            external_session_id: sess.externalSessionId ?? sess.id,
+            ...(sess.externalPath ? { external_path: sess.externalPath } : {}),
+            ...(sess.workingDir ?? proj.workingDir
+              ? { working_dir: (sess.workingDir ?? proj.workingDir) as string }
+              : {}),
+          }))
+        )
+        .slice(0, 100)
+
+      if (items.length > 0) {
+        setImportingExternal(true)
+        try {
+          const result = await ipcClient.sessions.importExternal(items, {
+            forceResync: false,
+            forkOnConflict: false,
+          })
+          void queryClient.invalidateQueries({ queryKey: ["sessions"] })
+          setImportDialogOpen(false)
+          await markItemState("gs_import_ai", true)
+          toast.success(
+            `Imported ${result.sessions.length} external ${result.sessions.length === 1 ? "session" : "sessions"}${result.skipped.length > 0 ? ` (${result.skipped.length} already synced)` : ""}`
+          )
+          return
+        } catch (err) {
+          toast.error(
+            err instanceof Error
+              ? err.message
+              : "Failed to import external sessions"
+          )
+          return
+        } finally {
+          setImportingExternal(false)
+        }
+      }
+    }
+
     setImportDialogOpen(false)
     await markItemState("gs_import_ai", true)
     if (enabledSources.length === 0) {
       toast("No external AI apps selected for import")
+    } else if (!IS_TEST_ENV && discoveredProjects.length === 0) {
+      toast("No external AI sessions found on this machine yet")
     } else {
       const names = enabledSources.map((s) => s.name).join(" and ")
       toast(
@@ -405,7 +498,7 @@ export function GettingStartedCard() {
           </DialogHeader>
 
           <div className="flex flex-col gap-3">
-            {importState.sources.map((source) => (
+            {resolvedImportSources.map((source) => (
               <div
                 key={source.id}
                 className="flex items-center gap-3.5 rounded-2xl border border-hairline-soft bg-inset px-4 py-3.5"
@@ -428,14 +521,21 @@ export function GettingStartedCard() {
                 <Switch
                   checked={source.enabled}
                   aria-label={`Import from ${source.name}`}
-                  onCheckedChange={(checked) =>
-                    setImportState((prev) => ({
-                      ...prev,
-                      sources: prev.sources.map((s) =>
-                        s.id === source.id ? { ...s, enabled: checked } : s
-                      ),
-                    }))
-                  }
+                  onCheckedChange={(checked) => {
+                    if (!IS_TEST_ENV && discoveredProjects.length > 0) {
+                      setDisabledExternalSources((prev) => ({
+                        ...prev,
+                        [source.id]: !checked,
+                      }))
+                    } else {
+                      setImportState((prev) => ({
+                        ...prev,
+                        sources: prev.sources.map((s) =>
+                          s.id === source.id ? { ...s, enabled: checked } : s
+                        ),
+                      }))
+                    }
+                  }}
                 />
               </div>
             ))}
@@ -483,10 +583,15 @@ export function GettingStartedCard() {
             </button>
             <button
               type="button"
+              disabled={importingExternal || loadingImports}
               onClick={() => void handleConfirmImport()}
-              className="cursor-pointer rounded-full bg-ink px-5 py-2 text-[13px] font-semibold text-canvas transition-opacity hover:opacity-90"
+              className="cursor-pointer rounded-full bg-ink px-5 py-2 text-[13px] font-semibold text-canvas transition-opacity hover:opacity-90 disabled:opacity-50"
             >
-              Continue
+              {importingExternal
+                ? "Importing..."
+                : loadingImports
+                  ? "Scanning..."
+                  : "Continue"}
             </button>
           </div>
         </DialogContent>

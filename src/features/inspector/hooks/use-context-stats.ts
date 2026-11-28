@@ -39,8 +39,8 @@ export interface ContextBarSegment {
 }
 
 export function useInspectorState() {
-  const query = useQuery(inspectorStateQueryOptions())
   const activeSessionId = useAppStore((s) => s.activeSessionId)
+  const query = useQuery(inspectorStateQueryOptions(activeSessionId))
   const sessionUsage = useAppStore((s) =>
     activeSessionId ? s.sessionTokenUsageBySession[activeSessionId] : undefined
   )

@@ -1,5 +1,6 @@
 import { queryOptions } from "@tanstack/react-query"
 
+import { useAppStore } from "@/lib/app-store"
 import { ipcClient, type InspectorState } from "@/lib/ipc-client"
 
 import {
@@ -293,13 +294,19 @@ function normalizeInspectorState(raw: InspectorState): InspectorViewModel {
 
   const rows: ContextBreakdownRow[] = usePrototypeDefaults
     ? DEFAULT_CONTEXT_ROWS
-    : raw.context.rows.map((r, index) => ({
-        ...r,
-        barWidthPct:
+    : raw.context.rows.map((r, index) => {
+        const parsedPct = Number.parseFloat(r.pctLabel.replace("%", ""))
+        const barWidthPct =
           r.tokensLabel === "0"
             ? 0
-            : Math.max(2, 12 - index * 1.5),
-      }))
+            : Number.isFinite(parsedPct) && parsedPct > 0
+              ? Math.max(1.5, Math.min(100, parsedPct))
+              : Math.max(2, 12 - index * 1.5)
+        return {
+          ...r,
+          barWidthPct,
+        }
+      })
 
   const normalized: InspectorViewModel = {
     environment: {
@@ -344,9 +351,29 @@ function normalizeInspectorState(raw: InspectorState): InspectorViewModel {
     codeFiles: normalizeCodeFiles(raw.codeFiles),
     terminalLines: raw.terminalLines.map((line) => ({
       ...line,
-      isError: false,
+      isError: Boolean(
+        (line as { isError?: boolean }).isError ||
+          line.isOk === false
+      ),
     })),
-    tasks: IS_TEST_ENV ? DEFAULT_TASKS : [],
+    tasks: (() => {
+      if (IS_TEST_ENV) return DEFAULT_TASKS
+      const activeSid = useAppStore.getState().activeSessionId
+      const liveTodos = activeSid
+        ? (useAppStore.getState().sessionTodosBySession[activeSid] ?? [])
+        : []
+      return liveTodos.map((todo, idx) => ({
+        id: todo.id ?? `todo_${idx + 1}`,
+        title: todo.activeForm || todo.content,
+        detail:
+          todo.status === "in_progress"
+            ? "In progress"
+            : todo.status === "completed"
+              ? "Completed"
+              : "Pending",
+        completed: todo.status === "completed",
+      }))
+    })(),
   }
 
   return inspectorViewModelSchema.parse(normalized)
@@ -354,7 +381,8 @@ function normalizeInspectorState(raw: InspectorState): InspectorViewModel {
 
 export const inspectorKeys = {
   all: ["inspector"] as const,
-  state: () => [...inspectorKeys.all, "state"] as const,
+  state: (sessionId?: string | null) =>
+    [...inspectorKeys.all, "state", sessionId ?? "global"] as const,
   codeFile: (fileKey: string) =>
     [...inspectorKeys.all, "code-file", fileKey] as const,
   changes: () => [...inspectorKeys.all, "changes"] as const,
@@ -553,11 +581,11 @@ export async function openFileInVSCode(
   return ipcClient.native.openInVSCode(filePath, line ?? undefined)
 }
 
-export function inspectorStateQueryOptions() {
+export function inspectorStateQueryOptions(sessionId?: string | null) {
   return queryOptions({
-    queryKey: inspectorKeys.state(),
+    queryKey: inspectorKeys.state(sessionId),
     queryFn: fetchInspectorState,
-    staleTime: 30_000,
+    staleTime: 10_000,
   })
 }
 

@@ -1,4 +1,5 @@
 import * as React from "react"
+import { useQuery } from "@tanstack/react-query"
 import { Rocket } from "lucide-react"
 import { toast } from "sonner"
 
@@ -10,6 +11,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+import { useAppStore } from "@/lib/app-store"
+import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
 import { useLaunchOvernightMission } from "../hooks/use-automations"
@@ -18,7 +21,6 @@ import {
   OVERNIGHT_DURATION_OPTIONS,
   OVERNIGHT_HANDOFF_TIME_OPTIONS,
   OVERNIGHT_PERMISSION_OPTIONS,
-  OVERNIGHT_REPO_OPTIONS,
   launchOvernightInputSchema,
 } from "../schemas"
 import type { AutomationsState, LaunchOvernightInput } from "../types"
@@ -30,13 +32,10 @@ export interface OvernightLauncherProps {
   className?: string
 }
 
-const DEFAULT_FORM_STATE: LaunchOvernightInput = {
-  mission: "",
-  repo: OVERNIGHT_REPO_OPTIONS[0],
-  duration: "8h",
-  maxAgents: "4 agents",
-  permissionMode: "Auto-edit",
-  handoffTime: "07:30 AM",
+function shortWorkspaceName(pathLike: string): string {
+  const trimmed = pathLike.replace(/[\\/]+$/, "")
+  const parts = trimmed.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] || trimmed
 }
 
 export function OvernightLauncher({
@@ -45,10 +44,67 @@ export function OvernightLauncher({
   onLaunched,
   className,
 }: OvernightLauncherProps) {
-  const [form, setForm] = React.useState<LaunchOvernightInput>(DEFAULT_FORM_STATE)
+  const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
+  const recentQuery = useQuery({
+    queryKey: ["workspace", "recent"],
+    queryFn: () => ipcClient.workspace.listRecent(),
+    enabled: open,
+    staleTime: 30_000,
+  })
+  const sidebarQuery = useQuery({
+    queryKey: ["storage", "sidebar-state"],
+    queryFn: () => ipcClient.sidebar.getState(),
+    enabled: open,
+    staleTime: 30_000,
+  })
+
+  const workspaceOptions = React.useMemo(() => {
+    const list: Array<{ value: string; label: string; workingDir?: string }> = []
+    const seen = new Set<string>()
+    const addPath = (rawPath?: string | null, explicitLabel?: string) => {
+      const cleaned = rawPath?.trim()
+      if (!cleaned || seen.has(cleaned)) return
+      seen.add(cleaned)
+      list.push({
+        value: cleaned,
+        label: explicitLabel?.trim() || shortWorkspaceName(cleaned),
+        workingDir: cleaned,
+      })
+    }
+    addPath(activeWorkspacePath)
+    for (const proj of sidebarQuery.data?.projects ?? []) {
+      addPath(proj.folders?.[0], proj.name)
+    }
+    for (const recent of recentQuery.data ?? []) {
+      addPath(recent.path, recent.name)
+    }
+    if (list.length === 0) {
+      list.push({
+        value: "Current workspace",
+        label: "Current workspace",
+      })
+    }
+    return list
+  }, [activeWorkspacePath, recentQuery.data, sidebarQuery.data?.projects])
+
+  const defaultRepo = workspaceOptions[0]?.value ?? "Current workspace"
+
+  const [form, setForm] = React.useState<LaunchOvernightInput>({
+    mission: "",
+    repo: defaultRepo,
+    workingDir: workspaceOptions[0]?.workingDir,
+    duration: "8h",
+    maxAgents: "4 agents",
+    permissionMode: "Auto-edit",
+    handoffTime: "07:30 AM",
+  })
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
   const inputRef = React.useRef<HTMLInputElement>(null)
   const launchMutation = useLaunchOvernightMission()
+
+  const resolvedRepo = workspaceOptions.some((opt) => opt.value === form.repo)
+    ? form.repo
+    : defaultRepo
 
   React.useEffect(() => {
     if (open) {
@@ -63,7 +119,16 @@ export function OvernightLauncher({
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
 
-    const parsed = launchOvernightInputSchema.safeParse(form)
+    const selectedWorkspace = workspaceOptions.find(
+      (opt) => opt.value === resolvedRepo
+    )
+    const candidate: LaunchOvernightInput = {
+      ...form,
+      repo: selectedWorkspace?.label ?? resolvedRepo,
+      workingDir: selectedWorkspace?.workingDir,
+    }
+
+    const parsed = launchOvernightInputSchema.safeParse(candidate)
     if (!parsed.success) {
       const message =
         parsed.error.issues[0]?.message ?? "Check overnight mission fields"
@@ -81,7 +146,15 @@ export function OvernightLauncher({
     }
 
     toast.success(`Launched overnight run (${parsed.data.duration})`)
-    setForm(DEFAULT_FORM_STATE)
+    setForm({
+      mission: "",
+      repo: defaultRepo,
+      workingDir: workspaceOptions[0]?.workingDir,
+      duration: "8h",
+      maxAgents: "4 agents",
+      permissionMode: "Auto-edit",
+      handoffTime: "07:30 AM",
+    })
     onLaunched?.(result.data)
     onClose()
   }
@@ -146,22 +219,27 @@ export function OvernightLauncher({
 
       <div className="flex flex-wrap items-center gap-2.5">
         <Select
-          value={form.repo}
-          onValueChange={(value) =>
-            setForm((prev) => ({ ...prev, repo: value }))
-          }
+          value={resolvedRepo}
+          onValueChange={(value) => {
+            const matched = workspaceOptions.find((opt) => opt.value === value)
+            setForm((prev) => ({
+              ...prev,
+              repo: value,
+              workingDir: matched?.workingDir,
+            }))
+          }}
         >
           <SelectTrigger
             size="sm"
             aria-label="Target repository"
             data-testid="overnight-repo-select"
           >
-            <SelectValue placeholder="Repository" />
+            <SelectValue placeholder="Workspace" />
           </SelectTrigger>
           <SelectContent position="popper" align="start">
-            {OVERNIGHT_REPO_OPTIONS.map((repo) => (
-              <SelectItem key={repo} value={repo}>
-                {repo}
+            {workspaceOptions.map((opt) => (
+              <SelectItem key={opt.value} value={opt.value}>
+                {opt.label}
               </SelectItem>
             ))}
           </SelectContent>

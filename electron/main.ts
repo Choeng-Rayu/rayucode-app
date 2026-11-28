@@ -175,7 +175,27 @@ import {
 } from "./workspace-bridge.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const daemonClient = new RayuDaemonClient()
+const appVersion = app.getVersion()
+const pinnedEngineVersion = (() => {
+  const candidates = [
+    path.resolve(__dirname, "..", "engine.json"),
+    path.resolve(process.cwd(), "engine.json"),
+  ]
+  for (const candidate of candidates) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(candidate, "utf8")) as {
+        version?: string
+      }
+      if (typeof parsed.version === "string" && parsed.version.trim()) {
+        return parsed.version.trim()
+      }
+    } catch {
+      // try next path
+    }
+  }
+  return "unknown"
+})()
+const daemonClient = new RayuDaemonClient({ appVersion })
 const authManager = new RayuAuthManager()
 const terminalPty = new TerminalPtyManager()
 const browserCdp = new BrowserCdpController()
@@ -248,6 +268,19 @@ function registerIpcHandlers(): void {
       assertTrustedSender(event, trustedOriginOptions)
       return listener(event, ...args)
     })
+
+  // App metadata & version info
+  handleTrusted("rayu:app:version-info", async () => {
+    return {
+      appVersion,
+      pinnedEngineVersion,
+      electronVersion: process.versions.electron ?? "",
+      nodeVersion: process.versions.node ?? "",
+      platform: process.platform,
+      arch: process.arch,
+      isPackaged: app.isPackaged,
+    }
+  })
 
   // Daemon lifecycle
   handleTrusted("rayu:daemon:status", async () => {

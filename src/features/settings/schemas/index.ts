@@ -45,6 +45,9 @@ export const settingsPreferencesSchema = z.object({
   autoCompactContext: z.boolean(),
   showMiniPet: z.boolean(),
   defaultPermissionMode: permissionModeIdSchema,
+  codeFont: z.enum(["JetBrains Mono", "SF Mono", "Berkeley Mono"]).optional(),
+  fontScale: z.enum(["compact", "default", "large"]).optional(),
+  reduceMotion: z.boolean().optional(),
 })
 
 export const settingsStateSchema = z.object({
@@ -90,13 +93,6 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     group: "App",
     description: "Permission defaults, context compaction, and desktop alerts",
     keywords: "models inference permissions ask auto-edit plan compact notifications",
-  },
-  {
-    id: "voice",
-    label: "Voice & Audio",
-    group: "App",
-    description: "Voice model, microphone dictation, and spoken playback",
-    keywords: "voice audio microphone dictation tts stt",
   },
   {
     id: "connections",
@@ -193,11 +189,10 @@ export const PLAN_LADDER_TIERS: readonly PlanLadderTier[] = [
   },
   {
     id: "plus",
-    name: "Plus · Current",
+    name: "Plus",
     price: "$20/mo",
     summary:
       "115,000 cr/mo · 28,750/wk · 1,437 cr/5h · Full hosted catalog & API",
-    isCurrent: true,
   },
   {
     id: "max",

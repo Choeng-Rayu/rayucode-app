@@ -7,11 +7,13 @@ import {
   Globe,
   Minus,
   Plus,
+  X,
 } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
+import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
 import type { BrowserChatMessage } from "../types"
@@ -24,6 +26,7 @@ export interface FloatingAskChatProps {
   minimized?: boolean
   onMinimizedChange?: (minimized: boolean) => void
   onSendMessage: (question: string) => void | Promise<void>
+  onAttachContext?: () => Promise<string | null>
   isSending?: boolean
   className?: string
 }
@@ -36,11 +39,16 @@ export function FloatingAskChat({
   minimized: controlledMinimized,
   onMinimizedChange,
   onSendMessage,
+  onAttachContext,
   isSending = false,
   className,
 }: FloatingAskChatProps) {
   const [internalMinimized, setInternalMinimized] = React.useState(false)
   const [draft, setDraft] = React.useState("")
+  const [attachedContext, setAttachedContext] = React.useState<string | null>(
+    null
+  )
+  const [attachingContext, setAttachingContext] = React.useState(false)
   const inputRef = React.useRef<HTMLInputElement | null>(null)
   const endRef = React.useRef<HTMLDivElement | null>(null)
 
@@ -63,12 +71,47 @@ export function FloatingAskChat({
     }
   }, [messages.length, minimized])
 
+  const handleAttachContext = async () => {
+    setAttachingContext(true)
+    try {
+      if (onAttachContext) {
+        const ctx = await onAttachContext()
+        if (ctx) {
+          setAttachedContext(ctx)
+          toast("Attached live context")
+          return
+        }
+      }
+      if (contextKind === "browser") {
+        const snap = await ipcClient.browser.snapshot()
+        if (snap.ok && snap.tree) {
+          const snippet = `Page: ${snap.title || snap.url} (${snap.url})\n${snap.tree.slice(0, 2000)}`
+          setAttachedContext(snippet)
+          toast(`Attached live page snapshot (${snap.refCount} refs)`)
+          return
+        }
+      }
+      setAttachedContext(`Context: ${contextLabel}`)
+      toast(
+        contextKind === "excel"
+          ? `Attached active sheet (${contextLabel})`
+          : `Attached page reference (${contextLabel})`
+      )
+    } finally {
+      setAttachingContext(false)
+    }
+  }
+
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     const trimmed = draft.trim()
     if (!trimmed || isSending) return
+    const payload = attachedContext
+      ? `[Attached ${contextKind} context]\n${attachedContext}\n\n${trimmed}`
+      : trimmed
     setDraft("")
-    await onSendMessage(trimmed)
+    setAttachedContext(null)
+    await onSendMessage(payload)
   }
 
   const ContextIcon = contextKind === "excel" ? FileSpreadsheet : Globe
@@ -168,6 +211,25 @@ export function FloatingAskChat({
             </div>
           </ScrollArea>
 
+          {attachedContext ? (
+            <div
+              data-testid="floating-chat-attached-context"
+              className="flex items-center justify-between gap-2 border-t border-hairline bg-inset px-3 py-1.5 text-[11px] text-muted-ink"
+            >
+              <span className="truncate font-mono text-brand-text">
+                Attached {contextKind} context ({contextLabel})
+              </span>
+              <button
+                type="button"
+                aria-label="Remove attached context"
+                onClick={() => setAttachedContext(null)}
+                className="cursor-pointer rounded p-0.5 text-muted-ink hover:bg-hover hover:text-ink"
+              >
+                <X className="size-3" aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
+
           <form
             onSubmit={handleSubmit}
             className="flex items-center gap-1.5 border-t border-hairline bg-pane px-2.5 py-2"
@@ -176,14 +238,11 @@ export function FloatingAskChat({
               type="button"
               variant="ghost"
               size="icon-xs"
+              disabled={attachingContext}
               aria-label="Attach page context"
-              onClick={() =>
-                toast(
-                  contextKind === "excel"
-                    ? "Attached active Excel range"
-                    : "Attached live page context"
-                )
-              }
+              onClick={() => {
+                void handleAttachContext()
+              }}
             >
               <Plus className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
             </Button>

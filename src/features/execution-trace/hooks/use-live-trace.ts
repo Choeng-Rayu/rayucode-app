@@ -160,14 +160,32 @@ export function applyTraceEvents(
         next.workedDuration = event.workedDuration
         break
       }
+      case "credits": {
+        next.credits = event.credits
+        if (event.creditsExact !== undefined) {
+          next.creditsExact = event.creditsExact
+        }
+        break
+      }
+      case "kv-cache-miss": {
+        next.kvCacheMissReason = event.reason
+        break
+      }
+      case "connection-phase": {
+        next.connectionPhaseLabel = event.phase
+        break
+      }
       case "complete": {
         next = {
           ...next,
           isLive: false,
           activeToolStatus: null,
+          connectionPhaseLabel: null,
           workedDuration: event.workedDuration,
           credits: event.credits ?? next.credits,
+          creditsExact: event.creditsExact ?? next.creditsExact,
           kvCachePct: event.kvCachePct ?? next.kvCachePct,
+          kvCacheMissReason: event.kvCacheMissReason ?? next.kvCacheMissReason,
           timestamp: event.timestamp ?? "Just now",
         }
         break
@@ -332,8 +350,8 @@ export function useLiveTrace(
         answerBullets: [],
         diffCard: EMPTY_DIFF_CARD,
         timestamp: "Just now",
-        credits: "0.08 cr",
-        kvCachePct: 94,
+        credits: "",
+        kvCachePct: 0,
         pinned: false,
       }
       liveTurnRef.current = initialTurn

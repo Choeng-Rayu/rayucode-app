@@ -1,0 +1,79 @@
+import "@testing-library/jest-dom/vitest"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { afterEach, describe, expect, it, vi } from "vitest"
+
+import { AboutDialog } from "@/components/shell/AboutDialog"
+import { applyAppearancePreferences } from "@/lib/appearance-prefs"
+import { ipcClient } from "@/lib/ipc-client"
+
+describe("Desktop <-> Rust parity utilities & AboutDialog", () => {
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+    document.documentElement.style.removeProperty("--font-mono")
+    document.documentElement.removeAttribute("data-font-scale")
+    document.documentElement.removeAttribute("data-reduce-motion")
+  })
+
+  it("applies persisted Appearance preferences (codeFont, fontScale, reduceMotion) onto documentElement", () => {
+    applyAppearancePreferences({
+      codeFont: "Berkeley Mono",
+      fontScale: "large",
+      reduceMotion: true,
+    })
+
+    expect(
+      document.documentElement.style.getPropertyValue("--font-mono")
+    ).toContain("Berkeley Mono")
+    expect(document.documentElement.getAttribute("data-font-scale")).toBe(
+      "large"
+    )
+    expect(document.documentElement.getAttribute("data-reduce-motion")).toBe(
+      "true"
+    )
+  })
+
+  it("renders live Desktop version and Rust engine version in AboutDialog", async () => {
+    vi.spyOn(ipcClient.app, "getVersionInfo").mockResolvedValue({
+      appVersion: "0.9.4",
+      pinnedEngineVersion: "3.0.11",
+      electronVersion: "45.4.1",
+      nodeVersion: "22.22.1",
+      platform: "linux",
+      arch: "x64",
+      isPackaged: false,
+    })
+    vi.spyOn(ipcClient.daemon, "getStatus").mockResolvedValue({
+      connected: true,
+      reconnecting: false,
+      socketPath: "/tmp/rayu-api.sock",
+      version: "3.0.11",
+      latencyMs: 3,
+      mode: "live",
+    })
+    vi.spyOn(ipcClient.updater, "getState").mockResolvedValue({
+      status: "up-to-date",
+      currentVersion: "0.9.4",
+      channel: "stable",
+      autoUpdateEnabled: true,
+      installMode: "linux-deb",
+      canSelfInstall: true,
+    })
+
+    const onOpenChange = vi.fn()
+    render(<AboutDialog open onOpenChange={onOpenChange} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("about-desktop-version")).toHaveTextContent(
+        "v0.9.4"
+      )
+      expect(screen.getByTestId("about-engine-version")).toHaveTextContent(
+        "v3.0.11"
+      )
+    })
+
+    const copyBtn = screen.getByTestId("about-copy-diagnostics-btn")
+    fireEvent.click(copyBtn)
+    expect(copyBtn).toBeInTheDocument()
+  })
+})

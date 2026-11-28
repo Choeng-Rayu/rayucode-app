@@ -2,10 +2,13 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
 import {
+  extractSessionMemory,
   pluginsQueryKeys,
   pluginsQueryOptions,
   prefetchPluginsState,
   setFeaturedPlugin,
+  setMemoryEnabled,
+  testMcpServer,
   togglePluginInstall,
   toggleSkillEnabled,
 } from "../api/plugins-api"
@@ -105,6 +108,62 @@ export function useToggleSkill() {
             : `Disabled skill ${updated.name}`
         )
       }
+    },
+  })
+}
+
+export function useTestMcpServer() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (serverId: string) => testMcpServer(serverId),
+    onSuccess: (result) => {
+      if (!result.ok) {
+        toast.error(result.error)
+        return
+      }
+      void queryClient.invalidateQueries({ queryKey: pluginsQueryKeys.state() })
+      if (result.data.ok) {
+        toast.success(result.data.message)
+      } else {
+        toast.error(result.data.message)
+      }
+    },
+  })
+}
+
+export function useSetMemoryEnabled() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (enabled: boolean) => setMemoryEnabled(enabled),
+    onSuccess: (result, enabled) => {
+      if (!result.ok) {
+        toast.error(result.error)
+        return
+      }
+      queryClient.setQueryData<PluginsState>(
+        pluginsQueryKeys.state(),
+        result.data
+      )
+      toast(
+        enabled
+          ? "Session memory enabled in Rust engine"
+          : "Session memory disabled in Rust engine"
+      )
+    },
+  })
+}
+
+export function useExtractSessionMemory() {
+  return useMutation({
+    mutationFn: (sessionId: string) => extractSessionMemory(sessionId),
+    onSuccess: (result) => {
+      if (!result.ok) {
+        toast.error(result.error)
+        return
+      }
+      toast.success(result.data.message)
     },
   })
 }

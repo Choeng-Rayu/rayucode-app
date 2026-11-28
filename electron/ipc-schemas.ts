@@ -380,6 +380,9 @@ export const StoragePreferencesPatchSchema = z.object({
   kvCacheTtl: z.string().min(1).max(64).optional(),
   autoUpdateEnabled: z.boolean().optional(),
   updateChannel: z.enum(["stable", "preview"]).optional(),
+  codeFont: z.enum(["JetBrains Mono", "SF Mono", "Berkeley Mono"]).optional(),
+  fontScale: z.enum(["compact", "default", "large"]).optional(),
+  reduceMotion: z.boolean().optional(),
 })
 
 export const StorageSessionStoreSchema = z.object({

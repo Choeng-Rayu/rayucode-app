@@ -29,6 +29,9 @@ export interface PersistedDesktopPreferences {
   engineConfigMigratedV1?: boolean
   autoUpdateEnabled?: boolean
   updateChannel?: "stable" | "preview"
+  codeFont?: "JetBrains Mono" | "SF Mono" | "Berkeley Mono"
+  fontScale?: "compact" | "default" | "large"
+  reduceMotion?: boolean
 }
 
 export interface PersistedSessionStore {
@@ -173,6 +176,9 @@ const DEFAULT_PREFERENCES: PersistedDesktopPreferences = {
   defaultPermissionMode: "default",
   useAllCredits: false,
   autoUpdateEnabled: true,
+  codeFont: "JetBrains Mono",
+  fontScale: "default",
+  reduceMotion: false,
 }
 
 const IGNORED_DIRS = new Set([
@@ -596,7 +602,9 @@ export function listLocalExtensions(
   workspaceDir: string
 ): LocalExtensionsSnapshot {
   const mcpConfigPath = path.join(getRayuConfigDir(), "mcp.json")
-  const userHomeMcpPath = path.join(os.homedir(), ".mcp.json")
+  const rayuGlobalConfigJsonPath = path.join(getRayuConfigDir(), "config.json")
+  const claudeHomeJsonPath = path.join(os.homedir(), ".claude.json")
+  const claudeHomeMcpPath = path.join(os.homedir(), ".claude", "mcp.json")
   const workspaceRayuMcpPath = path.join(workspaceDir, ".rayu", "mcp.json")
   const workspaceMcpPath = path.join(workspaceDir, ".mcp.json")
   const claudeMcpPath = path.join(workspaceDir, ".claude", "mcp.json")
@@ -605,7 +613,9 @@ export function listLocalExtensions(
   const revisions: Record<string, string> = {}
 
   const sources: Array<{ cfgPath: string; scope: "global" | "workspace" }> = [
-    { cfgPath: userHomeMcpPath, scope: "global" },
+    { cfgPath: claudeHomeJsonPath, scope: "global" },
+    { cfgPath: claudeHomeMcpPath, scope: "global" },
+    { cfgPath: rayuGlobalConfigJsonPath, scope: "global" },
     { cfgPath: mcpConfigPath, scope: "global" },
     { cfgPath: workspaceRayuMcpPath, scope: "workspace" },
     { cfgPath: workspaceMcpPath, scope: "workspace" },
@@ -701,10 +711,12 @@ export function listLocalExtensions(
   const disabledSet = new Set(prefs.disabledSkills ?? [])
   const skills: LocalSkillEntry[] = []
   const skillRoots: Array<{ dir: string; scope: string }> = [
+    { dir: path.join(workspaceDir, ".rayu", "skills"), scope: "Workspace" },
     { dir: path.join(workspaceDir, ".agents", "skills"), scope: "Workspace" },
     { dir: path.join(workspaceDir, ".claude", "skills"), scope: "Workspace" },
-    { dir: path.join(os.homedir(), ".gemini", "skills"), scope: "Global" },
-    { dir: path.join(getRayuConfigDir(), "skills"), scope: "Rayu" },
+    { dir: path.join(getRayuConfigDir(), "skills"), scope: "Global" },
+    { dir: path.join(os.homedir(), ".agents", "skills"), scope: "Global" },
+    { dir: path.join(os.homedir(), ".claude", "skills"), scope: "Global" },
   ]
 
   for (const root of skillRoots) {
@@ -742,12 +754,12 @@ export function listLocalExtensions(
 
   const memories: LocalMemoryEntry[] = []
   const memoryCandidates = [
-    path.join(workspaceDir, "CLAUDE.md"),
-    path.join(workspaceDir, "GEMINI.md"),
     path.join(workspaceDir, "AGENTS.md"),
-    path.join(workspaceDir, "DESIGN.md"),
-    path.join(workspaceDir, "MEMORY.md"),
-    path.join(getRayuConfigDir(), "MEMORY.md"),
+    path.join(workspaceDir, "RAYU.md"),
+    path.join(workspaceDir, ".rayu", "RAYU.md"),
+    path.join(workspaceDir, "RAYU.local.md"),
+    path.join(os.homedir(), "AGENTS.md"),
+    path.join(getRayuConfigDir(), "RAYU.md"),
   ]
 
   for (const memFile of memoryCandidates) {
@@ -944,11 +956,15 @@ export function removeLocalMcpServer(
       : scope === "global"
         ? [
             path.join(getRayuConfigDir(), "mcp.json"),
-            path.join(os.homedir(), ".mcp.json"),
+            path.join(getRayuConfigDir(), "config.json"),
+            path.join(os.homedir(), ".claude.json"),
+            path.join(os.homedir(), ".claude", "mcp.json"),
           ]
         : [
             path.join(getRayuConfigDir(), "mcp.json"),
-            path.join(os.homedir(), ".mcp.json"),
+            path.join(getRayuConfigDir(), "config.json"),
+            path.join(os.homedir(), ".claude.json"),
+            path.join(os.homedir(), ".claude", "mcp.json"),
             path.join(workspaceDir, ".mcp.json"),
             path.join(workspaceDir, ".rayu", "mcp.json"),
             path.join(workspaceDir, ".claude", "mcp.json"),
