@@ -18,17 +18,11 @@
     }
   },
   "include": [
-    "shared/vscodeProtocol.ts",
-    "host/harnessExtension.ts",
-    "host/harnessSession.ts",
-    "host/runtime/**/*.ts",
-    "host/bridges/**/*.ts",
-    "host/panel/workspacePanelManager.ts",
-    "webview/harnessApp.tsx",
+    "shared/**/*.ts",
+    "host/**/*.ts",
     "webview/src/**/*.ts",
     "webview/src/**/*.tsx",
-    "test/harnessSession.test.ts",
-    "test/runtime/**/*.ts",
+    "test/**/*.ts",
     "vite.config.ts",
     "vitest.config.ts"
   ],

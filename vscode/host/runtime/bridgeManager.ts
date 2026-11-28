@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import crypto from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
@@ -26,10 +26,40 @@ const STDERR_TAIL_BYTES = 4096;
 
 function extractServerSemver(rawServer?: string): string | undefined {
   if (!rawServer) return undefined;
-  const match = /(?:^|\/)v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(
+  const match = /(?:^|[\s/])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(
     rawServer.trim(),
   );
   return match?.[1];
+}
+
+function probeBinarySemver(binaryPath: string): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        binaryPath,
+        ["--version"],
+        {
+          timeout: 2_000,
+          windowsHide: true,
+          env: {
+            ...process.env,
+            RAYU_NO_AUTO_UPDATE: "1",
+          },
+        },
+        (err, stdout, stderr) => {
+          if (err) {
+            resolve(undefined);
+            return;
+          }
+          resolve(
+            extractServerSemver(stdout) ?? extractServerSemver(stderr),
+          );
+        },
+      );
+    } catch {
+      resolve(undefined);
+    }
+  });
 }
 
 export type BinarySource =
@@ -1263,7 +1293,6 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
         });
       }
 
-      const previousStatus = this.getStatus();
       let updated = false;
       let installedBinaryPath: string | undefined;
       let currentVersion: string | undefined;
@@ -1362,15 +1391,23 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
       const resolved = resolveRayuBinaryWithSource({
         workspacePaths: this.getWorkspacePaths(),
         storageDir: this.storageDir,
+        preferManaged: this.preferManagedBinary,
       });
 
       // Fresh machine with no local/system `rayu` binary: immediately download
-      // and warm up the managed engine + api-bridge in the background.
+      // and warm up the managed engine (+ api-bridge when auto-start is enabled).
       if (!resolved) {
-        if (this.isAutoStartEnabled() || this.isAutoUpdateEnabled()) {
+        if (this.isAutoStartEnabled()) {
           await this.ensureConnected().catch((err) => {
             this.log(
               `Startup engine bootstrap failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          });
+        } else if (this.isAutoUpdateEnabled()) {
+          const socketPath = this.getConfiguredSocketPath();
+          await this.ensureManagedBinaryLocked(socketPath, false).catch((err) => {
+            this.log(
+              `Startup engine download failed: ${err instanceof Error ? err.message : String(err)}`,
             );
           });
         }
@@ -1389,7 +1426,8 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
 
       const installedVersionHint = existingManaged
         ? undefined
-        : extractServerSemver(this.status.version);
+        : extractServerSemver(this.status.version) ??
+          (await probeBinarySemver(resolved.path));
 
       const socketPath = this.getConfiguredSocketPath();
       const task = (async () => {

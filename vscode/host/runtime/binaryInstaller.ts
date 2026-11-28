@@ -1204,14 +1204,19 @@ export async function checkAndUpdateManagedBinary(
   const extensionChanged =
     Boolean(options.extensionVersion) &&
     state?.lastExtensionVersion !== options.extensionVersion;
+  const hasValidVersionHint = Boolean(
+    options.installedVersionHint && isValidReleaseTag(options.installedVersionHint),
+  );
+  const canHonorCooldown =
+    Boolean(current) || (hasValidVersionHint && !state?.lastError);
 
-  if (current && !options.force && !extensionChanged && state?.lastCheckedAt) {
+  if (canHonorCooldown && !options.force && !extensionChanged && state?.lastCheckedAt) {
     const lastCheckedMs = Date.parse(state.lastCheckedAt);
     if (Number.isFinite(lastCheckedMs) && Date.now() - lastCheckedMs < checkIntervalMs) {
       return {
         checked: false,
         updated: false,
-        currentVersion: current?.version,
+        currentVersion: current?.version ?? options.installedVersionHint?.trim(),
         latestVersion: state.lastKnownLatestVersion,
         binaryPath: current?.binaryPath,
       };

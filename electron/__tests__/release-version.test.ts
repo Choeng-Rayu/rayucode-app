@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 
 // @ts-expect-error ESM release helper script has no .d.ts declaration
-import { computeNextMainRelease, highestStableTag, parsePackageBaseVersion } from "../../scripts/resolve-release-version.mjs"
+import { computeNextMainRelease, highestStableTag, isVsCodeOnlyPath, parsePackageBaseVersion } from "../../scripts/resolve-release-version.mjs"
 
 describe("resolve-release-version auto-bump logic", () => {
   it("cuts the first stable release from package.json when only preview tags exist", () => {
@@ -71,5 +71,39 @@ describe("resolve-release-version auto-bump logic", () => {
     expect(highestStableTag(["v0.1.9", "v0.1.10", "v0.1.11-preview.1"])?.tag).toBe(
       "v0.1.10"
     )
+  })
+
+  it("skips Desktop auto-release when only VS Code extension files changed on main", () => {
+    expect(isVsCodeOnlyPath("vscode/host/runtime/bridgeManager.ts")).toBe(true)
+    expect(isVsCodeOnlyPath("how-to-release-vscode.md")).toBe(true)
+    expect(isVsCodeOnlyPath(".github/workflows/publish-vscode.yml")).toBe(true)
+    expect(isVsCodeOnlyPath("scripts/publish_vscode.mjs")).toBe(true)
+    expect(isVsCodeOnlyPath("src/App.tsx")).toBe(false)
+    expect(isVsCodeOnlyPath("engine.json")).toBe(false)
+
+    const vscodeOnly = computeNextMainRelease({
+      packageVersion: [0, 1, 0],
+      allTags: ["v0.1.0"],
+      headTags: [],
+      commitMessage: "fix(vscode): improve engine auto-update",
+      headSha: "ccc111122223333",
+      changedFiles: [
+        "vscode/host/runtime/bridgeManager.ts",
+        "vscode/test/binaryInstaller.test.ts",
+        "how-to-release-vscode.md",
+      ],
+    })
+    expect(vscodeOnly.should_release).toBe("false")
+
+    const mixedChange = computeNextMainRelease({
+      packageVersion: [0, 1, 0],
+      allTags: ["v0.1.0"],
+      headTags: [],
+      commitMessage: "feat: bump shared engine",
+      headSha: "ddd111122223333",
+      changedFiles: ["vscode/package.json", "engine.json"],
+    })
+    expect(mixedChange.should_release).toBe("true")
+    expect(mixedChange.tag).toBe("v0.1.1")
   })
 })

@@ -530,6 +530,7 @@ test("checkAndUpdateManagedBinary uses installedVersionHint to skip up-to-date l
       storageDir: dir,
       platform: "linux",
       arch: "x64",
+      extensionVersion: "3.0.4",
       installedVersionHint: "3.0.14",
       fetchImpl: fakeFetch,
     });
@@ -537,10 +538,26 @@ test("checkAndUpdateManagedBinary uses installedVersionHint to skip up-to-date l
     assert.equal(upToDate.updated, false);
     assert.equal(downloads, 0);
 
+    // Subsequent check within cooldown honors checkIntervalMs without extra network hits
+    const cooledDown = await checkAndUpdateManagedBinary({
+      storageDir: dir,
+      platform: "linux",
+      arch: "x64",
+      extensionVersion: "3.0.4",
+      installedVersionHint: "3.0.14",
+      fetchImpl: async () => {
+        throw new Error("should not hit network during cooldown for up-to-date local CLI");
+      },
+    });
+    assert.equal(cooledDown.checked, false);
+    assert.equal(cooledDown.updated, false);
+    assert.equal(cooledDown.currentVersion, "3.0.14");
+
     const upgraded = await checkAndUpdateManagedBinary({
       storageDir: dir,
       platform: "linux",
       arch: "x64",
+      extensionVersion: "3.0.4",
       installedVersionHint: "3.0.13",
       force: true,
       fetchImpl: fakeFetch,

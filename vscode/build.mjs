@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build as esbuild } from "esbuild";
@@ -14,32 +13,11 @@ const manifest = JSON.parse(
 await rm(stage, { recursive: true, force: true });
 await mkdir(media, { recursive: true });
 
-const reactEntryPath = fileURLToPath(
-  new URL("./webview/src/main.tsx", import.meta.url),
-);
-
 async function buildWebview() {
-  if (existsSync(reactEntryPath)) {
-    const { build: viteBuild } = await import("vite");
-    await viteBuild({
-      configFile: fileURLToPath(new URL("./vite.config.ts", import.meta.url)),
-      logLevel: "warn",
-    });
-    return;
-  }
-
-  // Fallback before Wave 4 wires webview/src/main.tsx so build:vscode stays green mid-swarm.
-  await esbuild({
-    absWorkingDir: source,
-    entryPoints: ["webview/harnessApp.tsx"],
-    outfile: fileURLToPath(new URL("webview.js", media)),
-    platform: "browser",
-    format: "iife",
-    target: "chrome132",
-    bundle: true,
-    jsx: "automatic",
-    minify: true,
-    define: { "process.env.NODE_ENV": '"production"' },
+  const { build: viteBuild } = await import("vite");
+  await viteBuild({
+    configFile: fileURLToPath(new URL("./vite.config.ts", import.meta.url)),
+    logLevel: "warn",
   });
 }
 

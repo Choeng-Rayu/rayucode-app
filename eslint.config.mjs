@@ -11,6 +11,7 @@ export default tseslint.config(
       "resources/**",
       ".engine/**",
       "prototype/**",
+      "vscode/**",
       "node_modules/**",
       "scripts/**",
       "electron/preload.cjs",

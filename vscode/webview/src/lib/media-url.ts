@@ -1,7 +1,7 @@
 /**
- * Resolves bundled extension media assets (`rayu-fox.png`, `app-icon.png`, fonts)
+ * Resolves bundled extension media assets (`rayu-fox.png`, `rayu-fox-icon.svg`, fonts)
  * cleanly in both VS Code Webview (`window.__RAYU_MEDIA_BASE__` / `rayucode.host.init`)
- * and standalone Vite dev harness (`npm run dev:webview`).
+ * and standalone Vite dev harness (`pnpm --filter @rayu-dev/rayucode-vscode dev:webview`).
  */
 
 declare global {

@@ -130,7 +130,12 @@ function step(message) {
 }
 
 function run(command, argv, cwd = ROOT) {
-  const result = spawnSync(command, argv, { cwd, stdio: 'inherit', env: process.env });
+  const result = spawnSync(command, argv, {
+    cwd,
+    stdio: 'inherit',
+    env: process.env,
+    shell: process.platform === 'win32' && command === 'pnpm',
+  });
   if (result.error) throw result.error;
   if (result.status !== 0) fail(`${command} ${argv.join(' ')} exited with ${result.status}`);
 }

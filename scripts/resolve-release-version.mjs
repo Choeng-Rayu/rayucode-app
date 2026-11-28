@@ -24,6 +24,17 @@ import { fileURLToPath } from "node:url"
 const STABLE_TAG_RE = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/
 const ANY_SEMVER_RE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?$/
 const SKIP_MARKER_RE = /\[(skip release|no release)\]/i
+const VSCODE_ONLY_PATH_RE =
+  /^(?:vscode\/|how-to-release-vscode\.md$|scripts\/publish_vscode\.mjs$|scripts\/test_publish_vscode\.mjs$|\.github\/workflows\/publish-vscode\.yml$)/
+
+/**
+ * Returns true if `filePath` belongs exclusively to the VS Code extension
+ * workspace / release tooling and should not trigger a Desktop auto-release.
+ * @param {string} filePath
+ */
+export function isVsCodeOnlyPath(filePath) {
+  return VSCODE_ONLY_PATH_RE.test(String(filePath || "").replace(/\\/g, "/").replace(/^\.\//, ""))
+}
 
 /**
  * @param {string} tag
@@ -90,6 +101,7 @@ export function highestStableTag(tags) {
  *   headTags: string[]
  *   commitMessage: string
  *   headSha: string
+ *   changedFiles?: string[]
  *   allowAlreadyTagged?: boolean
  * }} input
  */
@@ -100,6 +112,7 @@ export function computeNextMainRelease(input) {
     headTags,
     commitMessage,
     headSha,
+    changedFiles,
     allowAlreadyTagged = false,
   } = input
 
@@ -132,6 +145,26 @@ export function computeNextMainRelease(input) {
 
   const latest = highestStableTag(allTags)
   const prevTag = latest ? latest.tag : ""
+
+  if (
+    !allowAlreadyTagged &&
+    Array.isArray(changedFiles) &&
+    changedFiles.length > 0 &&
+    changedFiles.every((file) => isVsCodeOnlyPath(file))
+  ) {
+    return {
+      should_release: "false",
+      reason: prevTag
+        ? `Only VS Code extension files changed since ${prevTag}; skipping Desktop auto-release`
+        : "Only VS Code extension files changed; skipping Desktop auto-release",
+      tag: "",
+      semver: "",
+      prev_tag: prevTag,
+      tag_sha: headSha,
+      create_tag: "false",
+      is_prerelease: "false",
+    }
+  }
   /** @type {[number, number, number]} */
   const nextTriple =
     !latest || compareTriple(packageVersion, latest.triple) > 0
@@ -314,6 +347,23 @@ export function resolveFromRepo(repo, opts) {
     : []
   const commitMessage = gitOutput(repo, ["log", "-1", "--format=%B", headSha])
   const packageVersion = parsePackageBaseVersion(pkg.version || "0.1.0")
+  const latestStable = highestStableTag(allTags)
+  let changedFiles
+  if (opts.eventName === "push") {
+    try {
+      const diffRaw = latestStable
+        ? gitOutput(repo, ["diff", "--name-only", `${latestStable.tag}..${headSha}`])
+        : gitOutput(repo, ["diff-tree", "--no-commit-id", "--name-only", "-r", headSha])
+      changedFiles = diffRaw
+        ? diffRaw
+            .split(/\r?\n/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : []
+    } catch {
+      changedFiles = undefined
+    }
+  }
 
   return finalize(
     computeNextMainRelease({
@@ -322,6 +372,7 @@ export function resolveFromRepo(repo, opts) {
       headTags,
       commitMessage,
       headSha,
+      changedFiles,
       allowAlreadyTagged: opts.eventName === "workflow_dispatch",
     })
   )

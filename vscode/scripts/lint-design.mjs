@@ -21,29 +21,6 @@ const vscodeDir = path.resolve(__dirname, "..");
 const webviewSrcDir = path.join(vscodeDir, "webview", "src");
 const sharedDir = path.join(vscodeDir, "shared");
 
-const LEGACY_SHARED_FILES = new Set([
-  "accountChildProtocol.ts",
-  "attachChannels.ts",
-  "attachProtocol.ts",
-  "commandProtocol.ts",
-  "connectProtocol.ts",
-  "contextMentions.ts",
-  "engineExitCodes.ts",
-  "inferenceSettings.ts",
-  "loginProtocol.ts",
-  "pairingProtocol.ts",
-  "pastedPaths.ts",
-  "permissionModes.ts",
-  "planApproval.ts",
-  "settingsChildProtocol.ts",
-  "settingsProtocol.ts",
-  "taskProjection.ts",
-  "telegramConnectProtocol.ts",
-  "toolStats.ts",
-  "turnProgress.ts",
-  "webviewProtocol.ts",
-]);
-
 const STYLE_RULES = [
   {
     id: "no-arbitrary-tailwind-color",
@@ -100,9 +77,6 @@ function walk(dir, opts = {}, out = []) {
       /\.(ts|tsx)$/.test(entry.name) &&
       !/\.test\.(ts|tsx)$/.test(entry.name)
     ) {
-      if (opts.skipLegacyShared && LEGACY_SHARED_FILES.has(entry.name)) {
-        continue;
-      }
       out.push(full);
     }
   }
@@ -151,7 +125,7 @@ function getOwningFeature(filePath) {
 
 function main() {
   const webviewFiles = walk(webviewSrcDir);
-  const sharedFiles = walk(sharedDir, { skipLegacyShared: true });
+  const sharedFiles = walk(sharedDir);
   const files = [...webviewFiles, ...sharedFiles];
   const violations = [];
 

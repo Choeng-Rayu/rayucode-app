@@ -119,7 +119,7 @@ class LiveBridgeAdapter
     });
   }
 
-  async ping(): Promise<{ ok: boolean; latencyMs?: number; version?: string }> {
+  async ping(): Promise<{ ok: boolean; latencyMs: number; version?: string }> {
     const client = await this.ensureConnected();
     const start = Date.now();
     await client.ping();
@@ -303,7 +303,7 @@ test(
       sessionHub = new SessionHubCore(hostAdapter, bridge, {
         workspaceRegistry,
       });
-      sessionHub.registerSurface("live-test", "panel", (msg) => {
+      sessionHub.registerSurface("live-test", "editorPanel", (msg) => {
         broadcastEvents.push(msg);
       });
 
