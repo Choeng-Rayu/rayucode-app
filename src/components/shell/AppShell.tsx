@@ -97,6 +97,12 @@ export function AppShell({
           (prev) => (prev ? { ...prev, excel: nextExcel } : prev)
         )
         store.openDocPreview("excel", workbook.fileName)
+        return
+      }
+      if (artifact.kind === "word") {
+        const doc = artifact.document
+        store.setLiveWordDocument(doc)
+        store.openDocPreview("word", doc.fileName || doc.title || "Document")
       }
     })
 

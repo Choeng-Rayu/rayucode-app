@@ -34,7 +34,12 @@ import type {
 import { EditorialMarkdown } from "./cite-link"
 import { ShellCard } from "./shell-card"
 
-export type WorkPreviewDocKind = "browser" | "excel" | "markdown" | "slide"
+export type WorkPreviewDocKind =
+  | "browser"
+  | "excel"
+  | "word"
+  | "markdown"
+  | "slide"
 
 export interface WorkTraceProps {
   workedDuration: string
@@ -118,7 +123,8 @@ function renderFileReadStep(
         {step.files.map((target, idx) => {
           const lower = target.file.toLowerCase()
           const isMarkdown = lower.endsWith(".md")
-          const isExcel = lower.endsWith(".xlsx")
+          const isExcel = lower.endsWith(".xlsx") || lower.endsWith(".xlsm")
+          const isWord = lower.endsWith(".docx") || lower.endsWith(".doc")
           const isSlide =
             lower.endsWith(".pptx") || lower.includes("slide")
           return (
@@ -132,7 +138,13 @@ function renderFileReadStep(
                   } else if (isMarkdown) {
                     onOpenDocPreview("markdown", target.file)
                   } else if (isExcel) {
-                    onOpenDocPreview("excel", target.file)
+                    useAppStore
+                      .getState()
+                      .openExcelFile(target.path || target.file, target.file)
+                  } else if (isWord) {
+                    useAppStore
+                      .getState()
+                      .openWordFile(target.path || target.file, target.file)
                   } else {
                     onOpenCodeFile(target.file, target.line)
                   }
@@ -229,7 +241,13 @@ function renderListOrPreviewStep(
                     )}
                     {thumb.kind === "excel" && (
                       <FileSpreadsheet
-                        className="size-[11px] shrink-0 text-muted-ink"
+                        className="size-[11px] shrink-0 text-office-excel"
+                        aria-hidden="true"
+                      />
+                    )}
+                    {thumb.kind === "word" && (
+                      <FileText
+                        className="size-[11px] shrink-0 text-office-word"
                         aria-hidden="true"
                       />
                     )}

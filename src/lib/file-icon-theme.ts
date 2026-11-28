@@ -19,6 +19,7 @@ export function getFileColorClass(filenameOrPath: string): string {
   if (/\.(json|ya?ml|env|lock)$/.test(lower)) return "text-code-str"
   if (/\.(md|mdx|txt)$/.test(lower)) return "text-code-type"
   if (/\.(xlsx|xlsm|xls|csv)$/.test(lower)) return "text-office-excel"
+  if (/\.(docx?|rtf)$/.test(lower)) return "text-office-word"
   if (/\.(pptx|ppt|key)$/.test(lower)) return "text-office-ppt"
   if (/\.(css|scss|html|svg)$/.test(lower)) return "text-info"
   if (/\.(sh|zsh|bash)$/.test(lower)) return "text-code-kw"
@@ -44,7 +45,7 @@ export function classifyInlineCode(raw: string): InlineCodeCategory {
     if (/\.(rs|toml|go|py|sh|zsh)(:\d+(-\d+)?)?$/i.test(val)) {
       return "file-rust"
     }
-    if (/\.(md|mdx|pptx|ppt)(:\d+(-\d+)?)?$/i.test(val)) {
+    if (/\.(md|mdx|docx?|rtf|pptx|ppt)(:\d+(-\d+)?)?$/i.test(val)) {
       return "file-doc"
     }
     if (/\.(json|ya?ml|env|xlsx|xlsm|csv)(:\d+(-\d+)?)?$/i.test(val)) {

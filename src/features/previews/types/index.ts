@@ -1,4 +1,10 @@
-export type PreviewTabKind = "browser" | "excel" | "markdown" | "slide" | "diagram"
+export type PreviewTabKind =
+  | "browser"
+  | "excel"
+  | "word"
+  | "markdown"
+  | "slide"
+  | "diagram"
 
 export type BrowserDeviceMode = "desktop" | "mobile"
 
@@ -74,6 +80,9 @@ export interface ExcelSheetData {
   name: string
   columns: string[]
   rows: ExcelRowData[]
+  truncated?: boolean
+  totalRows?: number
+  totalColumns?: number
 }
 
 export interface ExcelWorkbookState {

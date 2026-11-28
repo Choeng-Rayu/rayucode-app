@@ -15,6 +15,11 @@ export function officeSheetsToExcelSheets(
     id: sheet.id,
     name: sheet.name,
     columns: sheet.columns,
+    ...(sheet.truncated ? { truncated: true } : {}),
+    ...(sheet.totalRows !== undefined ? { totalRows: sheet.totalRows } : {}),
+    ...(sheet.totalColumns !== undefined
+      ? { totalColumns: sheet.totalColumns }
+      : {}),
     rows: [
       {
         rowNumber: 1,

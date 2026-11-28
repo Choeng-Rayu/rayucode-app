@@ -320,7 +320,7 @@ export interface ListStep {
   highlight?: string
   previews?: Array<{
     id: string
-    kind: "browser" | "excel" | "markdown" | "slide"
+    kind: "browser" | "excel" | "markdown" | "slide" | "word"
     badge: string
     label: string
     pillLabel: string
@@ -341,10 +341,11 @@ export type TraceTimelineItem =
   | { type: "group"; group: TraceGroup }
 
 export interface TurnOutputArtifact {
-  kind: "slide" | "excel" | "markdown"
+  kind: "slide" | "excel" | "word" | "markdown"
   title: string
   subtitle: string
   pillLabel: string
+  filePath?: string
 }
 
 export interface InlineDiffHunkLine {
@@ -452,7 +453,7 @@ export interface ExecutionTurn {
     body: string
     citations: Array<{
       label: string
-      kind: "code" | "excel" | "markdown" | "browser" | "slide"
+      kind: "code" | "excel" | "word" | "markdown" | "browser" | "slide"
       file: string
       line?: number
     }>
@@ -511,7 +512,7 @@ export interface InspectorState {
   }>
   outputs: Array<{
     id: string
-    kind: "browser" | "markdown" | "excel" | "slide"
+    kind: "browser" | "markdown" | "excel" | "slide" | "word"
     label: string
     pillLabel: string
   }>
@@ -563,6 +564,9 @@ export interface OfficeExcelSheetPayload {
   columns: string[]
   headers: Record<string, string>
   rows: OfficeExcelRowData[]
+  truncated?: boolean
+  totalRows?: number
+  totalColumns?: number
 }
 
 export interface OfficeExcelWorkbookData {
@@ -572,6 +576,85 @@ export interface OfficeExcelWorkbookData {
 }
 
 export type OfficeExcelWorkbookPayload = OfficeExcelWorkbookData
+
+export interface OfficeWordTextRun {
+  text: string
+  bold?: boolean
+  italic?: boolean
+  underline?: boolean
+  code?: boolean
+}
+
+export type OfficeWordBlock =
+  | {
+      id: string
+      type: "heading"
+      level: 1 | 2 | 3
+      text: string
+      runs?: OfficeWordTextRun[]
+    }
+  | {
+      id: string
+      type: "paragraph"
+      text: string
+      runs?: OfficeWordTextRun[]
+      align?: "left" | "center" | "right"
+    }
+  | {
+      id: string
+      type: "list"
+      ordered?: boolean
+      items: string[]
+    }
+  | {
+      id: string
+      type: "table"
+      headers: string[]
+      rows: string[][]
+    }
+  | {
+      id: string
+      type: "callout"
+      title?: string
+      text: string
+    }
+  | {
+      id: string
+      type: "divider"
+    }
+
+export interface OfficeWordDocumentStats {
+  words: number
+  paragraphs: number
+  headings: number
+  tables: number
+  pages: number
+}
+
+export interface OfficeWordDocumentPayload {
+  fileName: string
+  filePath: string
+  title: string
+  subtitle?: string
+  author?: string
+  updatedAt?: string
+  blocks: OfficeWordBlock[]
+  stats: OfficeWordDocumentStats
+}
+
+export interface OfficeWordBlockInput {
+  id?: string
+  type: "heading" | "paragraph" | "list" | "table" | "callout" | "divider"
+  level?: 1 | 2 | 3
+  text?: string
+  runs?: OfficeWordTextRun[]
+  align?: "left" | "center" | "right"
+  ordered?: boolean
+  items?: string[]
+  headers?: string[]
+  rows?: string[][]
+  title?: string
+}
 
 export type DesktopArtifactEvent =
   | {
@@ -595,6 +678,11 @@ export type DesktopArtifactEvent =
       kind: "excel"
       sessionId?: string
       workbook: OfficeExcelWorkbookPayload
+    }
+  | {
+      kind: "word"
+      sessionId?: string
+      document: OfficeWordDocumentPayload
     }
 
 export interface ExcelSheetData {
@@ -3634,7 +3722,8 @@ export interface RayuBridgeApi {
     cancelStream?: (sessionId: string) => Promise<{ ok: boolean }>
   }
   native?: {
-    openInExcel?: (filePath: string) => Promise<{ ok: boolean }>
+    openInExcel?: (filePath: string) => Promise<{ ok: boolean; error?: string }>
+    openInWord?: (filePath: string) => Promise<{ ok: boolean; error?: string }>
     openInPowerPoint?: (input: {
       filePath?: string
       fileName?: string
@@ -3668,6 +3757,22 @@ export interface RayuBridgeApi {
       sheetCount: number
       rowCount: number
       workbook?: OfficeExcelWorkbookPayload
+    }>
+    pickWordFile?: () => Promise<OfficeWordDocumentPayload | null>
+    readWord?: (filePath: string) => Promise<OfficeWordDocumentPayload>
+    writeWord?: (input: {
+      filePath?: string
+      fileName?: string
+      title: string
+      subtitle?: string
+      author?: string
+      blocks: OfficeWordBlockInput[]
+    }) => Promise<{
+      ok: boolean
+      filePath: string
+      blockCount: number
+      wordCount: number
+      document: OfficeWordDocumentPayload
     }>
     createPowerPoint?: (input: {
       filePath?: string
@@ -6083,6 +6188,18 @@ export const ipcClient = {
             kind: "slide",
             label: slideLabel,
             pillLabel: slideLabel,
+          })
+        }
+        if (appState.liveWordDocument) {
+          const wordLabel =
+            appState.liveWordDocument.fileName ||
+            appState.liveWordDocument.title ||
+            "Document.docx"
+          liveOutputs.push({
+            id: "out_live_word",
+            kind: "word",
+            label: wordLabel,
+            pillLabel: wordLabel,
           })
         }
         if (appState.activeRightTab === "markdown" && appState.activeDocPill) {
@@ -8814,10 +8931,17 @@ export const ipcClient = {
   },
 
   native: {
-    async openInExcel(filePath: string): Promise<{ ok: boolean }> {
+    async openInExcel(filePath: string): Promise<{ ok: boolean; error?: string }> {
       const bridge = getBridge()
       if (bridge?.native?.openInExcel) {
         return bridge.native.openInExcel(filePath)
+      }
+      return { ok: true }
+    },
+    async openInWord(filePath: string): Promise<{ ok: boolean; error?: string }> {
+      const bridge = getBridge()
+      if (bridge?.native?.openInWord) {
+        return bridge.native.openInWord(filePath)
       }
       return { ok: true }
     },
@@ -9172,6 +9296,53 @@ export const ipcClient = {
         ok: true,
         filePath: input.filePath ?? "~/.rayu/presentations/deck.pptx",
         slideCount: input.slides.length,
+      }
+    },
+    async pickWordFile(): Promise<OfficeWordDocumentPayload | null> {
+      const bridge = getBridge()
+      if (bridge?.office?.pickWordFile) {
+        return bridge.office.pickWordFile()
+      }
+      return null
+    },
+    async readWord(filePath: string): Promise<OfficeWordDocumentPayload | null> {
+      const bridge = getBridge()
+      if (bridge?.office?.readWord) {
+        return bridge.office.readWord(filePath)
+      }
+      return null
+    },
+    async writeWord(input: {
+      filePath?: string
+      fileName?: string
+      title: string
+      subtitle?: string
+      author?: string
+      blocks: OfficeWordBlockInput[]
+    }): Promise<{
+      ok: boolean
+      filePath: string
+      blockCount: number
+      wordCount: number
+      document?: OfficeWordDocumentPayload
+    }> {
+      const bridge = getBridge()
+      if (bridge?.office?.writeWord) {
+        return bridge.office.writeWord(input)
+      }
+      const fallbackPath =
+        input.filePath ??
+        `~/.rayu/documents/${(input.fileName ?? input.title)
+          .toLowerCase()
+          .replace(/[^a-z0-9-_]+/g, "-") || "document"}.docx`
+      return {
+        ok: true,
+        filePath: fallbackPath,
+        blockCount: input.blocks.length,
+        wordCount: input.blocks.reduce(
+          (sum, b) => sum + (b.text?.split(/\s+/).filter(Boolean).length ?? 0),
+          0
+        ),
       }
     },
   },

@@ -10,6 +10,7 @@ export {
   type FloatingAskChatProps,
 } from "./components/floating-ask-chat"
 export { ExcelPane, type ExcelPaneProps } from "./components/excel-pane"
+export { WordPane, type WordPaneProps } from "./components/word-pane"
 export {
   MarkdownPane,
   type MarkdownPaneProps,
@@ -36,6 +37,7 @@ export {
   openExcelInNativeApp,
   openMarkdownInVSCode,
   openUrlInSystemBrowser,
+  openWordInNativeApp,
   parseNumericCellValue,
   previewsKeys,
   previewsQueryOptions,

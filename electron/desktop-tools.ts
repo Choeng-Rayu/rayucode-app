@@ -8,10 +8,15 @@ import type { BrowserCdpController } from "./browser-cdp.js"
 import {
   createRealPowerPointDeck,
   formatExcelSummaryForAi,
+  formatWordSummaryForAi,
   readRealExcelWorkbook,
+  readRealWordDocument,
   writeRealExcelWorkbook,
+  writeRealWordDocument,
   type OfficeExcelWorkbookPayload,
   type OfficePowerPointSlideSpec,
+  type OfficeWordBlockInput,
+  type OfficeWordDocumentPayload,
 } from "./office-bridge.js"
 import {
   readCustomTemplates,
@@ -30,6 +35,11 @@ export type DesktopArtifactEvent =
       kind: "excel"
       sessionId?: string
       workbook: OfficeExcelWorkbookPayload
+    }
+  | {
+      kind: "word"
+      sessionId?: string
+      document: OfficeWordDocumentPayload
     }
 
 export interface DesktopToolDeps {
@@ -162,6 +172,125 @@ export const DESKTOP_TOOL_DEFINITIONS: SessionToolDefinition[] = [
         },
       },
       required: ["title", "slides"],
+    },
+  },
+  {
+    name: "read_word",
+    description:
+      "Read a real .docx Microsoft Word document from the workspace or filesystem, returning structured title, headings, paragraphs, lists, callouts, and tables.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description:
+            "Path to the .docx file (relative to workspace or absolute).",
+        },
+        file_path: {
+          type: "string",
+          description: "Alias for path.",
+        },
+      },
+    },
+  },
+  {
+    name: "write_word",
+    description:
+      "Create or update a real .docx Microsoft Word document on disk with styled title, headings, paragraphs, bullet/numbered lists, callout boxes, and tables, and open it in RayuCode Desktop's live Word preview.",
+    parameters: {
+      type: "object",
+      properties: {
+        file_path: {
+          type: "string",
+          description:
+            "Optional output .docx path (relative to workspace or absolute; defaults to ~/.rayu/documents/<title>.docx).",
+        },
+        file_name: {
+          type: "string",
+          description: "Optional output filename stem.",
+        },
+        title: {
+          type: "string",
+          description: "Document title.",
+        },
+        subtitle: {
+          type: "string",
+          description: "Optional document subtitle.",
+        },
+        author: {
+          type: "string",
+          description: "Optional author metadata.",
+        },
+        blocks: {
+          type: "array",
+          description:
+            "Structured document blocks (heading, paragraph, list, table, callout, divider).",
+          items: {
+            type: "object",
+            properties: {
+              type: {
+                type: "string",
+                enum: [
+                  "heading",
+                  "paragraph",
+                  "list",
+                  "table",
+                  "callout",
+                  "divider",
+                ],
+              },
+              level: { type: "integer", minimum: 1, maximum: 3 },
+              text: { type: "string" },
+              align: { type: "string", enum: ["left", "center", "right"] },
+              ordered: { type: "boolean" },
+              items: { type: "array", items: { type: "string" } },
+              headers: { type: "array", items: { type: "string" } },
+              rows: {
+                type: "array",
+                items: { type: "array", items: { type: "string" } },
+              },
+              title: { type: "string" },
+            },
+            required: ["type"],
+          },
+        },
+        sections: {
+          type: "array",
+          description:
+            "Alternative shorthand sections array ({ heading, body, bullets, table }).",
+          items: {
+            type: "object",
+            properties: {
+              heading: { type: "string" },
+              level: { type: "integer", minimum: 1, maximum: 3 },
+              body: { type: "string" },
+              bullets: { type: "array", items: { type: "string" } },
+              ordered: { type: "boolean" },
+              callout: { type: "string" },
+              table: {
+                type: "object",
+                properties: {
+                  headers: { type: "array", items: { type: "string" } },
+                  rows: {
+                    type: "array",
+                    items: { type: "array", items: { type: "string" } },
+                  },
+                },
+              },
+            },
+          },
+        },
+        markdown: {
+          type: "string",
+          description:
+            "Alternative Markdown body automatically converted into styled Word headings, paragraphs, lists, callouts, and tables.",
+        },
+        content: {
+          type: "string",
+          description: "Alias for markdown.",
+        },
+      },
+      required: ["title"],
     },
   },
   {
@@ -442,6 +571,238 @@ function normalizeExcelSheets(
   return normalized
 }
 
+function parseMarkdownToWordBlocks(markdown: string): OfficeWordBlockInput[] {
+  const blocks: OfficeWordBlockInput[] = []
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n")
+  let i = 0
+
+  while (i < lines.length) {
+    const rawLine = lines[i]
+    const trimmed = rawLine.trim()
+    if (!trimmed) {
+      i += 1
+      continue
+    }
+
+    if (/^[-*_]{3,}$/.test(trimmed)) {
+      blocks.push({ type: "divider" })
+      i += 1
+      continue
+    }
+
+    const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed)
+    if (headingMatch) {
+      const level =
+        headingMatch[1].length <= 1 ? 1 : headingMatch[1].length === 2 ? 2 : 3
+      blocks.push({
+        type: "heading",
+        level,
+        text: headingMatch[2].trim(),
+      })
+      i += 1
+      continue
+    }
+
+    if (trimmed.startsWith(">")) {
+      const quoteLines: string[] = []
+      while (i < lines.length && lines[i].trim().startsWith(">")) {
+        quoteLines.push(lines[i].trim().replace(/^>\s?/, ""))
+        i += 1
+      }
+      const joined = quoteLines.join("\n").trim()
+      if (joined) {
+        blocks.push({ type: "callout", text: joined })
+      }
+      continue
+    }
+
+    // Markdown pipe table
+    if (
+      trimmed.includes("|") &&
+      i + 1 < lines.length &&
+      /^\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i + 1].trim())
+    ) {
+      const parseRow = (line: string) =>
+        line
+          .trim()
+          .replace(/^\|/, "")
+          .replace(/\|$/, "")
+          .split("|")
+          .map((cell) => cell.trim())
+      const headers = parseRow(trimmed)
+      i += 2
+      const rows: string[][] = []
+      while (i < lines.length && lines[i].trim().includes("|")) {
+        const line = lines[i].trim()
+        if (!line) break
+        rows.push(parseRow(line))
+        i += 1
+      }
+      blocks.push({ type: "table", headers, rows })
+      continue
+    }
+
+    // Bullet list
+    if (/^[-*+]\s+/.test(trimmed)) {
+      const items: string[] = []
+      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^[-*+]\s+/, ""))
+        i += 1
+      }
+      blocks.push({ type: "list", ordered: false, items })
+      continue
+    }
+
+    // Ordered list
+    if (/^\d+[.)]\s+/.test(trimmed)) {
+      const items: string[] = []
+      while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^\d+[.)]\s+/, ""))
+        i += 1
+      }
+      blocks.push({ type: "list", ordered: true, items })
+      continue
+    }
+
+    // Regular paragraph (merge consecutive plain lines)
+    const paraLines: string[] = [trimmed]
+    i += 1
+    while (i < lines.length) {
+      const next = lines[i].trim()
+      if (
+        !next ||
+        /^#{1,6}\s+/.test(next) ||
+        /^[-*+]\s+/.test(next) ||
+        /^\d+[.)]\s+/.test(next) ||
+        next.startsWith(">") ||
+        /^[-*_]{3,}$/.test(next)
+      ) {
+        break
+      }
+      paraLines.push(next)
+      i += 1
+    }
+    blocks.push({ type: "paragraph", text: paraLines.join(" ") })
+  }
+
+  return blocks
+}
+
+function normalizeWordBlocks(args: Record<string, unknown>): OfficeWordBlockInput[] {
+  const blocks: OfficeWordBlockInput[] = []
+
+  if (Array.isArray(args.blocks)) {
+    for (const raw of args.blocks) {
+      if (!raw || typeof raw !== "object") continue
+      const obj = raw as Record<string, unknown>
+      const type = typeof obj.type === "string" ? obj.type.toLowerCase() : "paragraph"
+      if (type === "heading") {
+        const rawLevel = Number(obj.level)
+        const level: 1 | 2 | 3 = rawLevel === 2 ? 2 : rawLevel === 3 ? 3 : 1
+        blocks.push({
+          type: "heading",
+          level,
+          text: String(obj.text ?? obj.title ?? "").trim(),
+        })
+      } else if (type === "list") {
+        const items = Array.isArray(obj.items)
+          ? obj.items.map((item) => String(item ?? "").trim()).filter(Boolean)
+          : []
+        if (items.length > 0) {
+          blocks.push({
+            type: "list",
+            ordered: Boolean(obj.ordered),
+            items,
+          })
+        }
+      } else if (type === "table") {
+        const headers = Array.isArray(obj.headers)
+          ? obj.headers.map((h) => String(h ?? ""))
+          : []
+        const rows = Array.isArray(obj.rows)
+          ? obj.rows.map((r) =>
+              Array.isArray(r) ? r.map((c) => String(c ?? "")) : [String(r ?? "")]
+            )
+          : []
+        if (headers.length > 0 || rows.length > 0) {
+          blocks.push({ type: "table", headers, rows })
+        }
+      } else if (type === "callout") {
+        blocks.push({
+          type: "callout",
+          title: typeof obj.title === "string" ? obj.title : undefined,
+          text: String(obj.text ?? "").trim(),
+        })
+      } else if (type === "divider") {
+        blocks.push({ type: "divider" })
+      } else {
+        const text = String(obj.text ?? "").trim()
+        if (text) {
+          const align =
+            obj.align === "center" || obj.align === "right" ? obj.align : "left"
+          blocks.push({ type: "paragraph", text, align })
+        }
+      }
+    }
+  }
+
+  if (blocks.length === 0 && Array.isArray(args.sections)) {
+    for (const raw of args.sections) {
+      if (!raw || typeof raw !== "object") continue
+      const sec = raw as Record<string, unknown>
+      if (typeof sec.heading === "string" && sec.heading.trim()) {
+        const rawLevel = Number(sec.level)
+        const level: 1 | 2 | 3 = rawLevel === 2 ? 2 : rawLevel === 3 ? 3 : 1
+        blocks.push({ type: "heading", level, text: sec.heading.trim() })
+      }
+      if (typeof sec.body === "string" && sec.body.trim()) {
+        for (const para of sec.body.split(/\n{2,}/)) {
+          const trimmed = para.trim()
+          if (trimmed) blocks.push({ type: "paragraph", text: trimmed })
+        }
+      }
+      if (Array.isArray(sec.bullets) && sec.bullets.length > 0) {
+        blocks.push({
+          type: "list",
+          ordered: Boolean(sec.ordered),
+          items: sec.bullets.map((b) => String(b ?? "").trim()).filter(Boolean),
+        })
+      }
+      if (typeof sec.callout === "string" && sec.callout.trim()) {
+        blocks.push({ type: "callout", text: sec.callout.trim() })
+      }
+      if (sec.table && typeof sec.table === "object") {
+        const tbl = sec.table as Record<string, unknown>
+        const headers = Array.isArray(tbl.headers)
+          ? tbl.headers.map((h) => String(h ?? ""))
+          : []
+        const rows = Array.isArray(tbl.rows)
+          ? tbl.rows.map((r) =>
+              Array.isArray(r) ? r.map((c) => String(c ?? "")) : [String(r ?? "")]
+            )
+          : []
+        if (headers.length > 0 || rows.length > 0) {
+          blocks.push({ type: "table", headers, rows })
+        }
+      }
+    }
+  }
+
+  if (blocks.length === 0) {
+    const md =
+      typeof args.markdown === "string" && args.markdown.trim()
+        ? args.markdown
+        : typeof args.content === "string" && args.content.trim()
+          ? args.content
+          : ""
+    if (md) {
+      blocks.push(...parseMarkdownToWordBlocks(md))
+    }
+  }
+
+  return blocks
+}
+
 export async function executeDesktopTool(
   deps: DesktopToolDeps,
   name: string,
@@ -532,6 +893,66 @@ export async function executeDesktopTool(
         })
         return {
           output: `Created real PowerPoint deck at ${res.filePath} (${res.slideCount} slides).`,
+        }
+      }
+
+      case "read_word": {
+        const filePath =
+          typeof args.path === "string" && args.path.trim()
+            ? args.path.trim()
+            : typeof args.file_path === "string"
+              ? args.file_path.trim()
+              : ""
+        if (!filePath) return { output: "", error: "path is required" }
+        const doc = await readRealWordDocument(workspaceDir, filePath)
+        return { output: formatWordSummaryForAi(doc) }
+      }
+
+      case "write_word": {
+        const title =
+          typeof args.title === "string" && args.title.trim()
+            ? args.title.trim()
+            : "RayuCode Document"
+        const subtitle =
+          typeof args.subtitle === "string" && args.subtitle.trim()
+            ? args.subtitle.trim()
+            : undefined
+        const author =
+          typeof args.author === "string" && args.author.trim()
+            ? args.author.trim()
+            : undefined
+        const filePath =
+          typeof args.file_path === "string" && args.file_path.trim()
+            ? args.file_path.trim()
+            : typeof args.path === "string" && args.path.trim()
+              ? args.path.trim()
+              : undefined
+        const fileName =
+          typeof args.file_name === "string" && args.file_name.trim()
+            ? args.file_name.trim()
+            : undefined
+        const blocks = normalizeWordBlocks(args)
+        if (blocks.length === 0) {
+          return {
+            output: "",
+            error: "blocks, sections, or markdown content is required",
+          }
+        }
+        const res = await writeRealWordDocument(workspaceDir, {
+          filePath,
+          fileName,
+          title,
+          subtitle,
+          author,
+          blocks,
+        })
+        deps.onArtifact?.({
+          kind: "word",
+          sessionId,
+          document: res.document,
+        })
+        return {
+          output: `Saved real Word document to ${res.filePath} (${res.blockCount} blocks, ${res.wordCount} words).`,
         }
       }
 

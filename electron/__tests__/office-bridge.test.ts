@@ -6,8 +6,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import {
   createRealPowerPointDeck,
   formatExcelSummaryForAi,
+  formatWordSummaryForAi,
   readRealExcelWorkbook,
+  readRealWordDocument,
   writeRealExcelWorkbook,
+  writeRealWordDocument,
 } from "../office-bridge"
 
 describe("office-bridge (real .xlsx & .pptx generation and reading)", () => {
@@ -170,5 +173,102 @@ describe("office-bridge (real .xlsx & .pptx generation and reading)", () => {
       "Untouched sheet row"
     )
     expect(Number(after.sheets[0].rows[0].cells.B)).toBeCloseTo(0.945, 4)
+  })
+
+  it("writes a real OOXML .docx Word document with headings, rich text runs, lists, callouts, and tables and reads it back accurately", async () => {
+    const outPath = path.join(tmpDir, "Architecture-Spec.docx")
+    const written = await writeRealWordDocument(tmpDir, {
+      filePath: outPath,
+      title: "RayuCode Engine Architecture",
+      subtitle: "Desktop & CLI Runtime Specification",
+      author: "RayuCode QA",
+      blocks: [
+        { type: "heading", level: 1, text: "Executive Summary" },
+        {
+          type: "paragraph",
+          text: "The engine shares a **single Rust daemon** with `rayu api-bridge` for *deterministic* tool execution.",
+        },
+        {
+          type: "list",
+          ordered: false,
+          items: ["Zero external docx deps", "Live split-view rendering"],
+        },
+        {
+          type: "list",
+          ordered: true,
+          items: ["Parse OOXML document.xml", "Render editable blocks"],
+        },
+        {
+          type: "callout",
+          title: "Security Note",
+          text: "All IPC channels validate payloads through Zod schemas.",
+        },
+        {
+          type: "table",
+          headers: ["Component", "Format", "Status"],
+          rows: [
+            ["Word", ".docx", "Ready"],
+            ["Excel", ".xlsx", "Ready"],
+            ["PowerPoint", ".pptx", "Ready"],
+          ],
+        },
+        { type: "divider" },
+      ],
+    })
+
+    expect(written.ok).toBe(true)
+    expect(fs.existsSync(written.filePath)).toBe(true)
+    expect(written.wordCount).toBeGreaterThan(25)
+
+    // Verify valid PKZIP signature (PK\x03\x04)
+    const buf = fs.readFileSync(written.filePath)
+    expect(buf[0]).toBe(0x50)
+    expect(buf[1]).toBe(0x4b)
+    expect(buf[2]).toBe(0x03)
+    expect(buf[3]).toBe(0x04)
+
+    const loaded = await readRealWordDocument(tmpDir, written.filePath)
+    expect(loaded.fileName).toBe("Architecture-Spec.docx")
+    expect(loaded.title).toBe("RayuCode Engine Architecture")
+    expect(loaded.subtitle).toBe("Desktop & CLI Runtime Specification")
+    expect(loaded.author).toBe("RayuCode QA")
+    expect(loaded.stats.headings).toBe(1)
+    expect(loaded.stats.tables).toBe(1)
+    expect(loaded.stats.pages).toBe(1)
+
+    const heading = loaded.blocks.find((b) => b.type === "heading")
+    expect(heading?.type === "heading" && heading.text).toBe("Executive Summary")
+
+    const para = loaded.blocks.find((b) => b.type === "paragraph")
+    expect(para?.type === "paragraph" && para.text).toContain("single Rust daemon")
+    expect(
+      para?.type === "paragraph" &&
+        para.runs?.some((r) => r.bold && r.text === "single Rust daemon")
+    ).toBe(true)
+    expect(
+      para?.type === "paragraph" &&
+        para.runs?.some((r) => r.code && r.text === "rayu api-bridge")
+    ).toBe(true)
+
+    const lists = loaded.blocks.filter((b) => b.type === "list")
+    expect(lists).toHaveLength(2)
+    expect(lists[0].type === "list" && lists[0].ordered).toBe(false)
+    expect(lists[1].type === "list" && lists[1].ordered).toBe(true)
+
+    const callout = loaded.blocks.find((b) => b.type === "callout")
+    expect(callout?.type === "callout" && callout.title).toBe("Security Note")
+    expect(callout?.type === "callout" && callout.text).toContain("Zod schemas")
+
+    const table = loaded.blocks.find((b) => b.type === "table")
+    expect(table?.type === "table" && table.headers).toEqual([
+      "Component",
+      "Format",
+      "Status",
+    ])
+    expect(table?.type === "table" && table.rows).toHaveLength(3)
+
+    const summary = formatWordSummaryForAi(loaded)
+    expect(summary).toContain("RayuCode Engine Architecture")
+    expect(summary).toContain("| Component | Format | Status |")
   })
 })

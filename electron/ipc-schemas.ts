@@ -9,6 +9,10 @@ export const OpenInExcelPayloadSchema = z.object({
   filePath: z.string().min(1),
 })
 
+export const OpenInWordPayloadSchema = z.object({
+  filePath: z.string().min(1),
+})
+
 export const OpenInPowerPointPayloadSchema = z.object({
   filePath: z.string().trim().min(1).max(2048).optional(),
   fileName: z.string().max(160).optional(),
@@ -532,6 +536,48 @@ export const OfficeCreatePptxPayloadSchema = z.object({
     )
     .min(1)
     .max(60),
+})
+
+const OfficeWordTextRunSchema = z.object({
+  text: z.string(),
+  bold: z.boolean().optional(),
+  italic: z.boolean().optional(),
+  underline: z.boolean().optional(),
+  code: z.boolean().optional(),
+})
+
+const OfficeWordBlockInputSchema = z.object({
+  id: z.string().optional(),
+  type: z.enum([
+    "heading",
+    "paragraph",
+    "list",
+    "table",
+    "callout",
+    "divider",
+  ]),
+  level: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
+  text: z.string().optional(),
+  runs: z.array(OfficeWordTextRunSchema).optional(),
+  align: z.enum(["left", "center", "right"]).optional(),
+  ordered: z.boolean().optional(),
+  items: z.array(z.string()).optional(),
+  headers: z.array(z.string()).optional(),
+  rows: z.array(z.array(z.string())).optional(),
+  title: z.string().optional(),
+})
+
+export const OfficeReadWordPayloadSchema = z.object({
+  filePath: z.string().trim().min(1).max(2048),
+})
+
+export const OfficeWriteWordPayloadSchema = z.object({
+  filePath: z.string().trim().min(1).max(2048).optional(),
+  fileName: z.string().max(160).optional(),
+  title: z.string().min(1).max(240),
+  subtitle: z.string().max(500).optional(),
+  author: z.string().max(120).optional(),
+  blocks: z.array(OfficeWordBlockInputSchema).max(500),
 })
 
 export const BrowserCdpNavigateSchema = z.object({

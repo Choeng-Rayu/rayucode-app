@@ -40,7 +40,7 @@ export const inspectorConnectorSchema = z.object({
 
 export const inspectorOutputSchema = z.object({
   id: z.string().min(1),
-  kind: z.enum(["browser", "markdown", "excel"]),
+  kind: z.enum(["browser", "markdown", "excel", "slide", "word"]),
   label: z.string().min(1),
   pillLabel: z.string().min(1),
 })

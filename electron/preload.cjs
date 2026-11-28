@@ -297,6 +297,8 @@ const rayuApi = {
   native: {
     openInExcel: (filePath) =>
       ipcRenderer.invoke("rayu:native:open-excel", { filePath }),
+    openInWord: (filePath) =>
+      ipcRenderer.invoke("rayu:native:open-word", { filePath }),
     openInPowerPoint: (input) =>
       ipcRenderer.invoke("rayu:native:open-powerpoint", input),
     openInVSCode: (targetPath, line) =>
@@ -315,6 +317,10 @@ const rayuApi = {
     writeExcel: (input) => ipcRenderer.invoke("rayu:office:write-excel", input),
     createPowerPoint: (input) =>
       ipcRenderer.invoke("rayu:office:create-pptx", input),
+    pickWordFile: () => ipcRenderer.invoke("rayu:office:pick-word"),
+    readWord: (filePath) =>
+      ipcRenderer.invoke("rayu:office:read-word", { filePath }),
+    writeWord: (input) => ipcRenderer.invoke("rayu:office:write-word", input),
   },
   desktop: {
     onArtifact: (callback) => {

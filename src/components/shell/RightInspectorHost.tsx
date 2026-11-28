@@ -52,6 +52,7 @@ function getDefaultWidthClass(
       return "w-[46%] min-w-[340px] max-w-[calc(100%-320px)]"
     case "slide":
     case "excel":
+    case "word":
     case "markdown":
     case "diagram":
     case "code":

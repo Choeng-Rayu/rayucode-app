@@ -28,7 +28,7 @@ export const fileReadStepSchema = z.object({
 
 export const previewThumbSchema = z.object({
   id: z.string().min(1),
-  kind: z.enum(["browser", "excel", "markdown", "slide"]),
+  kind: z.enum(["browser", "excel", "word", "markdown", "slide"]),
   badge: z.string(),
   label: z.string(),
   pillLabel: z.string(),
@@ -75,7 +75,7 @@ export const inlineDiffCardDataSchema = z.object({
 
 export const citationSchema = z.object({
   label: z.string().min(1),
-  kind: z.enum(["code", "excel", "markdown", "browser", "slide"]),
+  kind: z.enum(["code", "excel", "word", "markdown", "browser", "slide"]),
   file: z.string().min(1),
   line: z.number().int().min(1).optional(),
 })
@@ -128,10 +128,11 @@ export const executionTurnSchema = z.object({
   activeToolStatus: z.string().nullable().optional(),
   outputArtifact: z
     .object({
-      kind: z.enum(["slide", "excel", "markdown"]),
+      kind: z.enum(["slide", "excel", "word", "markdown"]),
       title: z.string(),
       subtitle: z.string(),
       pillLabel: z.string(),
+      filePath: z.string().optional(),
     })
     .optional(),
   answerIntro: z.string(),

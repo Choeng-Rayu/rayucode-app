@@ -16,6 +16,9 @@ const DiagramPane = React.lazy(() =>
 const ExcelPane = React.lazy(() =>
   import("./excel-pane").then((m) => ({ default: m.ExcelPane }))
 )
+const WordPane = React.lazy(() =>
+  import("./word-pane").then((m) => ({ default: m.WordPane }))
+)
 const MarkdownPane = React.lazy(() =>
   import("./markdown-pane").then((m) => ({ default: m.MarkdownPane }))
 )
@@ -59,6 +62,8 @@ export function PreviewsHost({ tab, className }: PreviewsHostProps) {
         return <BrowserPane />
       case "excel":
         return <ExcelPane />
+      case "word":
+        return <WordPane />
       case "markdown":
         return <MarkdownPane />
       case "slide":

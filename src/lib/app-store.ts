@@ -8,6 +8,7 @@ import { create } from "zustand"
 import type {
   FileChangesSnapshot,
   OfficeExcelWorkbookData,
+  OfficeWordDocumentPayload,
   PromptImageAttachment,
   RayuAuthState,
 } from "./ipc-client"
@@ -34,6 +35,7 @@ export type RightTabId =
   | "files"
   | "code"
   | "excel"
+  | "word"
   | "markdown"
   | "slide"
   | "diagram"
@@ -41,6 +43,7 @@ export type RightTabId =
 export type DocPreviewKind =
   | "code"
   | "excel"
+  | "word"
   | "markdown"
   | "browser"
   | "terminal"
@@ -195,6 +198,10 @@ export interface AppStoreState {
   slideDeck: SlideDeckState | null
   liveExcelWorkbook: OfficeExcelWorkbookData | null
   liveExcelWorkbookVersion: number
+  activeExcelFilePath: string | null
+  liveWordDocument: OfficeWordDocumentPayload | null
+  liveWordDocumentVersion: number
+  activeWordFilePath: string | null
   activeDiagram: ActiveDiagramState
   sessionFileChangesBySession: Record<string, FileChangesSnapshot>
   sessionTodosBySession: Record<string, SessionTodoItem[]>
@@ -278,6 +285,11 @@ export interface AppStoreState {
   setOpenFilesActiveFile: (file: string | null) => void
   setSlideDeck: (deck: SlideDeckState | null) => void
   setLiveExcelWorkbook: (workbook: OfficeExcelWorkbookData | null) => void
+  setActiveExcelFilePath: (filePath: string | null) => void
+  openExcelFile: (filePath: string, pillLabel?: string) => void
+  setLiveWordDocument: (doc: OfficeWordDocumentPayload | null) => void
+  setActiveWordFilePath: (filePath: string | null) => void
+  openWordFile: (filePath: string, pillLabel?: string) => void
   setActiveSlideIndex: (index: number) => void
   updateSlide: (slideId: string, patch: Partial<SlideItem>) => void
   addSlide: (slide?: Partial<SlideItem>) => void
@@ -367,6 +379,7 @@ const DEFAULT_TAB_PILLS: Record<RightTabId, string | null> = {
   files: "Files",
   code: "Code",
   excel: "Excel",
+  word: "Document",
   markdown: "Markdown",
   slide: "Slide",
   diagram: "Flowchart",
@@ -507,6 +520,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   slideDeck: IS_TEST_ENV ? DEFAULT_SLIDE_DECK : null,
   liveExcelWorkbook: null,
   liveExcelWorkbookVersion: 0,
+  activeExcelFilePath: null,
+  liveWordDocument: null,
+  liveWordDocumentVersion: 0,
+  activeWordFilePath: null,
   activeDiagram: DEFAULT_DIAGRAM_STATE,
   sessionFileChangesBySession: {},
   sessionTodosBySession: {},
@@ -1140,6 +1157,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const tabMap: Record<DocPreviewKind, RightTabId> = {
       code: "code",
       excel: "excel",
+      word: "word",
       markdown: "markdown",
       browser: "browser",
       terminal: "terminal",
@@ -1248,7 +1266,38 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set((state) => ({
       liveExcelWorkbook,
       liveExcelWorkbookVersion: state.liveExcelWorkbookVersion + 1,
+      activeExcelFilePath: liveExcelWorkbook?.filePath ?? null,
     }))
+  },
+
+  setActiveExcelFilePath: (activeExcelFilePath) => {
+    set({ activeExcelFilePath })
+  },
+
+  openExcelFile: (filePath, pillLabel) => {
+    const clean = filePath.trim()
+    const base = pillLabel?.trim() || clean.split(/[\\/]/).pop() || "Excel"
+    set({ activeExcelFilePath: clean || null })
+    get().openDocPreview("excel", base)
+  },
+
+  setLiveWordDocument: (liveWordDocument) => {
+    set((state) => ({
+      liveWordDocument,
+      liveWordDocumentVersion: state.liveWordDocumentVersion + 1,
+      activeWordFilePath: liveWordDocument?.filePath ?? null,
+    }))
+  },
+
+  setActiveWordFilePath: (activeWordFilePath) => {
+    set({ activeWordFilePath })
+  },
+
+  openWordFile: (filePath, pillLabel) => {
+    const clean = filePath.trim()
+    const base = pillLabel?.trim() || clean.split(/[\\/]/).pop() || "Document"
+    set({ activeWordFilePath: clean || null })
+    get().openDocPreview("word", base)
   },
 
   setActiveSlideIndex: (activeSlideIndex) => {
@@ -1363,6 +1412,7 @@ const VALID_TABS = new Set<RightTabId>([
   "files",
   "code",
   "excel",
+  "word",
   "markdown",
   "slide",
   "diagram",

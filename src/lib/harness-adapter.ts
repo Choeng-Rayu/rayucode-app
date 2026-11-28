@@ -351,6 +351,26 @@ function describeActiveTool(
           : ""
     return p ? `Reading ${basenameOf(p)}...` : "Reading spreadsheet..."
   }
+  if (lower === "write_word") {
+    const p =
+      typeof args.file_path === "string"
+        ? args.file_path
+        : typeof args.filePath === "string"
+          ? args.filePath
+          : typeof args.title === "string"
+            ? args.title.trim()
+            : ""
+    return p ? `Writing ${basenameOf(p)}...` : "Writing Word document..."
+  }
+  if (lower === "read_word") {
+    const p =
+      typeof args.file_path === "string"
+        ? args.file_path
+        : typeof args.path === "string"
+          ? args.path
+          : ""
+    return p ? `Reading ${basenameOf(p)}...` : "Reading Word document..."
+  }
   if (lower.startsWith("browser_")) {
     if (lower === "browser_navigate") {
       const url = typeof args.url === "string" ? args.url.trim() : ""
@@ -2061,6 +2081,68 @@ export function mapHarnessFrameToLiveEvents(
               title: fileName,
               subtitle: rawPath || "Excel workbook (.xlsx)",
               pillLabel: fileName,
+              filePath: rawPath || undefined,
+            },
+          })
+        }
+        return events
+      }
+
+      // Map write_word / read_word into real Word document artifact step card
+      if ((lower === "write_word" || lower === "read_word") && !error) {
+        const docTitle =
+          typeof args.title === "string" && args.title.trim()
+            ? args.title.trim()
+            : ""
+        const rawPath =
+          typeof args.file_path === "string"
+            ? args.file_path
+            : typeof args.filePath === "string"
+              ? args.filePath
+              : typeof args.path === "string"
+                ? args.path
+                : ""
+        const fileName = rawPath
+          ? basenameOf(rawPath)
+          : docTitle
+            ? `${docTitle}.docx`
+            : "document.docx"
+        const wordStep: ListStep = {
+          id: callId,
+          kind: "previews",
+          text:
+            lower === "write_word"
+              ? `Updated ${fileName}`
+              : `Read ${fileName}`,
+          previews: [
+            {
+              id: `word_${callId}`,
+              kind: "word",
+              badge: ".docx",
+              label: docTitle || fileName,
+              pillLabel: fileName,
+            },
+          ],
+        }
+        const events: MappedLiveTraceEvent[] = [
+          { type: "tool-status", label: null },
+          {
+            type: "step",
+            groupId: `codex_word_${epoch}`,
+            groupTitle:
+              lower === "write_word" ? "Updated document" : "Read document",
+            step: wordStep,
+          },
+        ]
+        if (lower === "write_word") {
+          events.push({
+            type: "artifact",
+            artifact: {
+              kind: "word",
+              title: docTitle || fileName,
+              subtitle: rawPath || "Word document (.docx)",
+              pillLabel: fileName,
+              filePath: rawPath || undefined,
             },
           })
         }

@@ -64,6 +64,14 @@ function OutputKindIcon({ kind }: { kind: InspectorOutputKind }) {
           aria-hidden="true"
         />
       )
+    case "word":
+      return (
+        <FileText
+          className="size-3.5 shrink-0 text-office-word"
+          strokeWidth={1.65}
+          aria-hidden="true"
+        />
+      )
   }
 }
 

@@ -38,12 +38,14 @@ describe("desktop-tools unified SdkTool registry", () => {
     vi.restoreAllMocks()
   })
 
-  it("exposes all 9 Desktop tools with valid object JSON schemas", () => {
+  it("exposes all 11 Desktop tools with valid object JSON schemas", () => {
     const names = DESKTOP_TOOL_DEFINITIONS.map((d) => d.name)
     expect(names).toEqual([
       "read_excel",
       "write_excel",
       "create_powerpoint",
+      "read_word",
+      "write_word",
       "list_templates",
       "save_template",
       "browser_navigate",
@@ -401,5 +403,64 @@ describe("desktop-tools unified SdkTool registry", () => {
     expect(typeof okRes === "object" && !okRes.error).toBe(true)
     expect(fs.existsSync(path.join(dirB, "calc.xlsx"))).toBe(true)
     expect(fs.existsSync(path.join(dirA, "calc.xlsx"))).toBe(false)
+  })
+
+  it("executes write_word with markdown/sections, writes real .docx, emits word artifact, and reads it back via read_word", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-word-"))
+    tempDirs.push(dir)
+    const artifacts: DesktopArtifactEvent[] = []
+    const tools = buildDesktopSdkTools({
+      getWorkspaceDir: () => dir,
+      onArtifact: (ev) => artifacts.push(ev),
+    })
+
+    const writeWordTool = tools.find((t) => t.name === "write_word")
+    const readWordTool = tools.find((t) => t.name === "read_word")
+    expect(writeWordTool).toBeDefined()
+    expect(readWordTool).toBeDefined()
+
+    const writeRes = await writeWordTool!.execute(
+      {
+        file_path: "docs/Release-Brief.docx",
+        title: "Q4 Release Brief",
+        subtitle: "Desktop Office & Editor Upgrades",
+        markdown: [
+          "# Highlights",
+          "Shipped full Word rendering and syntax-highlighted code editing.",
+          "",
+          "- Native .docx preview and editing",
+          "- Live Shiki syntax colors while editing code",
+          "",
+          "| Area | Status |",
+          "| --- | --- |",
+          "| Word | Shipped |",
+          "| Excel | Upgraded |",
+        ].join("\n"),
+      },
+      { sessionId: "sess_word", callId: "cw1", signal: new AbortController().signal }
+    )
+
+    expect(typeof writeRes === "object" && !writeRes.error).toBe(true)
+    const outPath = path.join(dir, "docs", "Release-Brief.docx")
+    expect(fs.existsSync(outPath)).toBe(true)
+    expect(artifacts).toHaveLength(1)
+    expect(artifacts[0]?.kind).toBe("word")
+    if (artifacts[0]?.kind === "word") {
+      expect(artifacts[0].sessionId).toBe("sess_word")
+      expect(artifacts[0].document.title).toBe("Q4 Release Brief")
+      expect(artifacts[0].document.stats.tables).toBe(1)
+      expect(artifacts[0].document.stats.headings).toBe(1)
+    }
+
+    const readRes = await readWordTool!.execute(
+      { path: "docs/Release-Brief.docx" },
+      { sessionId: "sess_word", callId: "cw2", signal: new AbortController().signal }
+    )
+    expect(typeof readRes === "object" && !readRes.error).toBe(true)
+    if (typeof readRes === "object") {
+      expect(readRes.output).toContain("Q4 Release Brief")
+      expect(readRes.output).toContain("Native .docx preview and editing")
+      expect(readRes.output).toContain("| Area | Status |")
+    }
   })
 })

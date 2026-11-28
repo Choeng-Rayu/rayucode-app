@@ -62,6 +62,11 @@ function DefaultPreviewPlaceholder({ tab }: { tab: PreviewDocumentTab }) {
       description: "Interactive spreadsheet workbook preview pane ready.",
       Icon: FileSpreadsheet,
     },
+    word: {
+      label: activeDocPill ?? "Document",
+      description: "Interactive Word document (.docx) preview & editor ready.",
+      Icon: FileText,
+    },
     markdown: {
       label: activeDocPill ?? "Document",
       description: "Rendered Markdown document preview pane ready.",
@@ -141,6 +146,7 @@ export function InspectorSidebar({
         return <FilesTabPanel />
       case "browser":
       case "excel":
+      case "word":
       case "markdown":
       case "slide":
       case "diagram": {

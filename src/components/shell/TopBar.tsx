@@ -248,6 +248,7 @@ export function SixIconStrip({ className }: { className?: string }) {
       tab.id === "files" &&
       (activeRightTab === "code" ||
         activeRightTab === "excel" ||
+        activeRightTab === "word" ||
         activeRightTab === "markdown" ||
         activeRightTab === "slide" ||
         activeRightTab === "diagram")

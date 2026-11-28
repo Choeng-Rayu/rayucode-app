@@ -53,6 +53,32 @@ export async function openInExcel(
   }
 }
 
+export async function openInWord(
+  filePath: string,
+  workspaceDir = process.cwd()
+): Promise<{ ok: boolean; filePath?: string; error?: string }> {
+  try {
+    const trimmed = filePath.trim()
+    const target = trimmed.startsWith("~/")
+      ? path.join(os.homedir(), trimmed.slice(2))
+      : path.isAbsolute(trimmed)
+        ? trimmed
+        : path.resolve(workspaceDir, trimmed)
+
+    if (!fs.existsSync(target)) {
+      return { ok: false, error: `Word document not found: ${target}` }
+    }
+
+    const ok = await openFileWithAppOrDefault(target, "Microsoft Word")
+    return { ok, filePath: target }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    }
+  }
+}
+
 export interface PowerPointSlideInput extends OfficePowerPointSlideSpec {
   id: string
 }

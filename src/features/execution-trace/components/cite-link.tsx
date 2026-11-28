@@ -170,8 +170,12 @@ function openInlineFileTarget(raw: string): void {
   const basename = cleanPath.split("/").filter(Boolean).pop() ?? cleanPath
   const lower = cleanPath.toLowerCase()
 
-  if (lower.endsWith(".xlsx") || lower.endsWith(".csv")) {
-    store.openDocPreview("excel", basename)
+  if (lower.endsWith(".xlsx") || lower.endsWith(".xlsm") || lower.endsWith(".csv")) {
+    store.openExcelFile(cleanPath, basename)
+    return
+  }
+  if (lower.endsWith(".docx") || lower.endsWith(".doc")) {
+    store.openWordFile(cleanPath, basename)
     return
   }
   if (lower.endsWith(".pptx")) {
@@ -701,12 +705,15 @@ export interface CiteLinkProps {
 
 export function CiteLink({ citation, onNavigate, className }: CiteLinkProps) {
   const handleClick = () => {
+    const store = useAppStore.getState()
     if (citation.kind === "code") {
-      useAppStore
-        .getState()
-        .openCodeFile(citation.file, citation.line ?? null)
+      store.openCodeFile(citation.file, citation.line ?? null)
+    } else if (citation.kind === "excel") {
+      store.openExcelFile(citation.file)
+    } else if (citation.kind === "word") {
+      store.openWordFile(citation.file)
     } else {
-      useAppStore.getState().openDocPreview(citation.kind, citation.file)
+      store.openDocPreview(citation.kind, citation.file)
     }
     onNavigate?.(citation)
   }
@@ -735,6 +742,12 @@ export function CiteLink({ citation, onNavigate, className }: CiteLinkProps) {
       )}
       {citation.kind === "excel" && (
         <FileSpreadsheet className="size-3 shrink-0" aria-hidden="true" />
+      )}
+      {citation.kind === "word" && (
+        <FileText
+          className="size-3 shrink-0 text-office-word"
+          aria-hidden="true"
+        />
       )}
       {citation.kind === "markdown" && (
         <FileText className="size-3 shrink-0" aria-hidden="true" />

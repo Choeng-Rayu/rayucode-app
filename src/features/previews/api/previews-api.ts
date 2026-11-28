@@ -454,51 +454,142 @@ function expandRangeRefs(rangeExpr: string): string[] {
   return refs
 }
 
-function collectNumericArguments(
-  argList: string,
-  getCell: (cellRef: string) => ExcelCellValue | undefined
-): number[] {
-  const values: number[] = []
-  const tokens = argList
-    .split(",")
-    .map((t) => t.trim())
-    .filter(Boolean)
-
-  for (const token of tokens) {
-    if (token.includes(":")) {
-      const refs = expandRangeRefs(token)
-      for (const ref of refs) {
-        const num = parseNumericCellValue(getCell(ref))
-        if (num !== null) values.push(num)
-      }
-      continue
-    }
-
-    const parsedRef = parseCellReference(token)
-    if (parsedRef) {
-      const num = parseNumericCellValue(
-        getCell(`${parsedRef.column}${parsedRef.rowNumber}`)
-      )
-      if (num !== null) values.push(num)
-      continue
-    }
-
-    const directNum = parseNumericCellValue(token)
-    if (directNum !== null) {
-      values.push(directNum)
-    }
-  }
-
-  return values
+function roundExcelNumber(value: number): number {
+  return Math.round(value * 10_000) / 10_000
 }
 
-function roundExcelNumber(value: number): number {
-  return Math.round(value * 100) / 100
+type FormulaToken =
+  | { kind: "number"; value: number }
+  | { kind: "string"; value: string }
+  | { kind: "ref"; value: string }
+  | { kind: "range"; value: string }
+  | { kind: "ident"; value: string }
+  | { kind: "op"; value: string }
+  | { kind: "paren"; value: "(" | ")" }
+  | { kind: "comma" }
+
+function tokenizeExcelFormula(expr: string): FormulaToken[] | null {
+  const tokens: FormulaToken[] = []
+  let i = 0
+
+  while (i < expr.length) {
+    const ch = expr[i]
+    if (/\s/.test(ch)) {
+      i += 1
+      continue
+    }
+
+    // String literal "..."
+    if (ch === '"') {
+      let str = ""
+      i += 1
+      while (i < expr.length) {
+        if (expr[i] === '"' && expr[i + 1] === '"') {
+          str += '"'
+          i += 2
+          continue
+        }
+        if (expr[i] === '"') {
+          i += 1
+          break
+        }
+        str += expr[i]
+        i += 1
+      }
+      tokens.push({ kind: "string", value: str })
+      continue
+    }
+
+    // Multi-char comparison operators
+    const twoChar = expr.slice(i, i + 2)
+    if (
+      twoChar === "<=" ||
+      twoChar === ">=" ||
+      twoChar === "<>" ||
+      twoChar === "!="
+    ) {
+      tokens.push({ kind: "op", value: twoChar })
+      i += 2
+      continue
+    }
+
+    if (
+      ch === "+" ||
+      ch === "-" ||
+      ch === "*" ||
+      ch === "/" ||
+      ch === "=" ||
+      ch === "<" ||
+      ch === ">"
+    ) {
+      tokens.push({ kind: "op", value: ch })
+      i += 1
+      continue
+    }
+
+    if (ch === "(" || ch === ")") {
+      tokens.push({ kind: "paren", value: ch })
+      i += 1
+      continue
+    }
+
+    if (ch === ",") {
+      tokens.push({ kind: "comma" })
+      i += 1
+      continue
+    }
+
+    // Number literal (with optional trailing %)
+    const numMatch = /^(?:\d+\.\d+|\d+|\.\d+)%?/.exec(expr.slice(i))
+    if (numMatch) {
+      const raw = numMatch[0]
+      const isPct = raw.endsWith("%")
+      const num = Number.parseFloat(isPct ? raw.slice(0, -1) : raw)
+      if (!Number.isFinite(num)) return null
+      tokens.push({ kind: "number", value: isPct ? num / 100 : num })
+      i += raw.length
+      continue
+    }
+
+    // Range ($A$1:$B$5), Cell Ref ($A$1), or Function Name (SUM, AVERAGE, IF)
+    const rangeMatch = /^\$?[A-Za-z]+\$?\d+:\$?[A-Za-z]+\$?\d+/.exec(
+      expr.slice(i)
+    )
+    if (rangeMatch) {
+      tokens.push({ kind: "range", value: rangeMatch[0] })
+      i += rangeMatch[0].length
+      continue
+    }
+
+    const refMatch = /^\$?[A-Za-z]+\$?\d+/.exec(expr.slice(i))
+    if (refMatch && expr[i + refMatch[0].length] !== "(") {
+      tokens.push({ kind: "ref", value: refMatch[0] })
+      i += refMatch[0].length
+      continue
+    }
+
+    const identMatch = /^[A-Za-z_][A-Za-z0-9_.]*/.exec(expr.slice(i))
+    if (identMatch) {
+      tokens.push({ kind: "ident", value: identMatch[0].toUpperCase() })
+      i += identMatch[0].length
+      continue
+    }
+
+    return null
+  }
+
+  return tokens
+}
+
+function isExcelErrorValue(val: ExcelCellValue): boolean {
+  return typeof val === "string" && val.startsWith("#")
 }
 
 /**
- * Evaluates Excel formulas (`=SUM(...)`, `=AVERAGE(...)`, `=MIN(...)`, `=MAX(...)`,
- * `=COUNT(...)`, cell references, and binary arithmetic like `=D3-D2`) safely without `eval`.
+ * Evaluates Excel formulas safely without `eval`, supporting chained arithmetic,
+ * parentheses, comparisons, cell/range references, and common functions
+ * (`SUM`, `AVERAGE`/`AVG`, `MIN`, `MAX`, `COUNT`, `COUNTA`, `MEDIAN`,
+ * `PRODUCT`, `ROUND`, `ABS`, `FLOOR`, `CEIL`/`CEILING`, `IF`).
  */
 export function evaluateExcelFormula(
   formula: string,
@@ -512,12 +603,220 @@ export function evaluateExcelFormula(
 
   const getCell = resolveLookupFunction(lookup)
   const expr = trimmed.slice(1).trim()
+  if (!expr) return ""
 
-  const fnMatch = /^([A-Za-z]+)\((.*)\)$/.exec(expr)
-  if (fnMatch) {
-    const fnName = fnMatch[1].toUpperCase()
-    const argStr = fnMatch[2]
-    const nums = collectNumericArguments(argStr, getCell)
+  const tokens = tokenizeExcelFormula(expr)
+  if (!tokens || tokens.length === 0) return "#ERROR!"
+
+  let pos = 0
+  const peek = () => tokens[pos]
+  const consume = () => tokens[pos++]
+
+  const toNumber = (val: ExcelCellValue): number | null => {
+    if (typeof val === "number") return Number.isFinite(val) ? val : null
+    if (typeof val === "string" && val.startsWith("#")) return null
+    return parseNumericCellValue(val)
+  }
+
+  const parseComparison = (): ExcelCellValue => {
+    let left = parseAdditive()
+    if (isExcelErrorValue(left)) return left
+
+    while (
+      peek()?.kind === "op" &&
+      ["=", "<>", "!=", "<", "<=", ">", ">="].includes(
+        (peek() as { kind: "op"; value: string }).value
+      )
+    ) {
+      const op = (consume() as { kind: "op"; value: string }).value
+      const right = parseAdditive()
+      if (isExcelErrorValue(right)) return right
+      const ln = toNumber(left)
+      const rn = toNumber(right)
+      let res = false
+      if (ln !== null && rn !== null) {
+        if (op === "=") res = Math.abs(ln - rn) < 1e-9
+        else if (op === "<>" || op === "!=") res = Math.abs(ln - rn) >= 1e-9
+        else if (op === "<") res = ln < rn
+        else if (op === "<=") res = ln <= rn
+        else if (op === ">") res = ln > rn
+        else if (op === ">=") res = ln >= rn
+      } else {
+        const ls = String(left).toLowerCase()
+        const rs = String(right).toLowerCase()
+        if (op === "=") res = ls === rs
+        else if (op === "<>" || op === "!=") res = ls !== rs
+        else if (op === "<") res = ls < rs
+        else if (op === "<=") res = ls <= rs
+        else if (op === ">") res = ls > rs
+        else if (op === ">=") res = ls >= rs
+      }
+      left = res ? 1 : 0
+    }
+    return left
+  }
+
+  const parseAdditive = (): ExcelCellValue => {
+    let left = parseMultiplicative()
+    if (isExcelErrorValue(left)) return left
+
+    while (
+      peek()?.kind === "op" &&
+      ((peek() as { kind: "op"; value: string }).value === "+" ||
+        (peek() as { kind: "op"; value: string }).value === "-")
+    ) {
+      const op = (consume() as { kind: "op"; value: string }).value
+      const right = parseMultiplicative()
+      if (isExcelErrorValue(right)) return right
+      const ln = toNumber(left)
+      const rn = toNumber(right)
+      if (ln === null || rn === null) return "#VALUE!"
+      left = roundExcelNumber(op === "+" ? ln + rn : ln - rn)
+    }
+    return left
+  }
+
+  const parseMultiplicative = (): ExcelCellValue => {
+    let left = parseUnary()
+    if (isExcelErrorValue(left)) return left
+
+    while (
+      peek()?.kind === "op" &&
+      ((peek() as { kind: "op"; value: string }).value === "*" ||
+        (peek() as { kind: "op"; value: string }).value === "/")
+    ) {
+      const op = (consume() as { kind: "op"; value: string }).value
+      const right = parseUnary()
+      if (isExcelErrorValue(right)) return right
+      const ln = toNumber(left)
+      const rn = toNumber(right)
+      if (ln === null || rn === null) return "#VALUE!"
+      if (op === "/") {
+        if (rn === 0) return "#DIV/0!"
+        left = roundExcelNumber(ln / rn)
+      } else {
+        left = roundExcelNumber(ln * rn)
+      }
+    }
+    return left
+  }
+
+  const parseUnary = (): ExcelCellValue => {
+    if (
+      peek()?.kind === "op" &&
+      ((peek() as { kind: "op"; value: string }).value === "+" ||
+        (peek() as { kind: "op"; value: string }).value === "-")
+    ) {
+      const op = (consume() as { kind: "op"; value: string }).value
+      const operand = parseUnary()
+      if (isExcelErrorValue(operand)) return operand
+      const num = toNumber(operand)
+      if (num === null) return "#VALUE!"
+      return op === "-" ? roundExcelNumber(-num) : num
+    }
+    return parsePrimary()
+  }
+
+  const parseFunctionCall = (fnName: string): ExcelCellValue => {
+    // Expect '(' already verified
+    consume() // '('
+    type ArgItem =
+      | { kind: "range"; refs: string[] }
+      | { kind: "value"; value: ExcelCellValue }
+    const args: ArgItem[] = []
+
+    if (!(peek()?.kind === "paren" && (peek() as { value: string }).value === ")")) {
+      while (pos < tokens.length) {
+        const cur = peek()
+        const next = tokens[pos + 1]
+        if (
+          cur?.kind === "range" &&
+          (!next ||
+            next.kind === "comma" ||
+            (next.kind === "paren" && next.value === ")"))
+        ) {
+          consume()
+          args.push({ kind: "range", refs: expandRangeRefs(cur.value) })
+        } else {
+          const val = parseComparison()
+          args.push({ kind: "value", value: val })
+        }
+        if (peek()?.kind === "comma") {
+          consume()
+          continue
+        }
+        break
+      }
+    }
+
+    if (!(peek()?.kind === "paren" && (peek() as { value: string }).value === ")")) {
+      return "#ERROR!"
+    }
+    consume() // ')'
+
+    if (fnName === "IF") {
+      const condRaw = args[0]?.kind === "value" ? args[0].value : 0
+      if (isExcelErrorValue(condRaw)) return condRaw
+      const condNum = toNumber(condRaw)
+      const truthy =
+        condNum !== null
+          ? condNum !== 0
+          : String(condRaw).toUpperCase() === "TRUE"
+      const branch = truthy ? args[1] : args[2]
+      return branch?.kind === "value" ? branch.value : truthy ? "TRUE" : "FALSE"
+    }
+
+    const collectNums = (): number[] | string => {
+      const nums: number[] = []
+      for (const arg of args) {
+        if (arg.kind === "range") {
+          for (const ref of arg.refs) {
+            const raw = getCell(ref)
+            const num = parseNumericCellValue(raw)
+            if (num !== null) nums.push(num)
+          }
+        } else {
+          if (isExcelErrorValue(arg.value)) return String(arg.value)
+          const num = toNumber(arg.value)
+          if (num !== null) nums.push(num)
+        }
+      }
+      return nums
+    }
+
+    if (fnName === "COUNTA") {
+      let count = 0
+      for (const arg of args) {
+        if (arg.kind === "range") {
+          for (const ref of arg.refs) {
+            const raw = getCell(ref)
+            if (raw !== undefined && raw !== null && String(raw).trim() !== "") {
+              count += 1
+            }
+          }
+        } else if (String(arg.value).trim() !== "") {
+          count += 1
+        }
+      }
+      return count
+    }
+
+    if (fnName === "ROUND" || fnName === "ABS" || fnName === "FLOOR" || fnName === "CEIL" || fnName === "CEILING") {
+      const firstVal = args[0]?.kind === "value" ? args[0].value : ""
+      if (isExcelErrorValue(firstVal)) return firstVal
+      const num = toNumber(firstVal)
+      if (num === null) return "#VALUE!"
+      if (fnName === "ABS") return roundExcelNumber(Math.abs(num))
+      if (fnName === "FLOOR") return Math.floor(num)
+      if (fnName === "CEIL" || fnName === "CEILING") return Math.ceil(num)
+      const digitsVal = args[1]?.kind === "value" ? toNumber(args[1].value) : 0
+      const factor = 10 ** Math.max(0, Math.min(6, Math.trunc(digitsVal ?? 0)))
+      return Math.round(num * factor) / factor
+    }
+
+    const numsOrErr = collectNums()
+    if (typeof numsOrErr === "string") return numsOrErr
+    const nums = numsOrErr
 
     switch (fnName) {
       case "SUM":
@@ -534,51 +833,68 @@ export function evaluateExcelFormula(
         return nums.length === 0 ? 0 : roundExcelNumber(Math.max(...nums))
       case "COUNT":
         return nums.length
+      case "PRODUCT":
+        return nums.length === 0
+          ? 0
+          : roundExcelNumber(nums.reduce((acc, n) => acc * n, 1))
+      case "MEDIAN": {
+        if (nums.length === 0) return 0
+        const sorted = [...nums].sort((a, b) => a - b)
+        const mid = Math.floor(sorted.length / 2)
+        const med =
+          sorted.length % 2 === 1
+            ? sorted[mid]
+            : (sorted[mid - 1] + sorted[mid]) / 2
+        return roundExcelNumber(med)
+      }
       default:
         return "#NAME?"
     }
   }
 
-  const binaryMatch =
-    /^(\$?[A-Za-z]+\$?\d+|\d+(?:\.\d+)?)\s*([+\-*/])\s*(\$?[A-Za-z]+\$?\d+|\d+(?:\.\d+)?)$/.exec(
-      expr
-    )
-  if (binaryMatch) {
-    const resolveOperand = (token: string): number | null => {
-      const ref = parseCellReference(token)
-      if (ref) {
-        return parseNumericCellValue(getCell(`${ref.column}${ref.rowNumber}`))
+  const parsePrimary = (): ExcelCellValue => {
+    const tok = peek()
+    if (!tok) return "#ERROR!"
+
+    if (tok.kind === "number") {
+      consume()
+      return tok.value
+    }
+    if (tok.kind === "string") {
+      consume()
+      return tok.value
+    }
+    if (tok.kind === "ref") {
+      consume()
+      const parsed = parseCellReference(tok.value)
+      if (!parsed) return "#REF!"
+      const resolved = getCell(`${parsed.column}${parsed.rowNumber}`)
+      return resolved ?? 0
+    }
+    if (tok.kind === "ident") {
+      consume()
+      if (peek()?.kind === "paren" && (peek() as { value: string }).value === "(") {
+        return parseFunctionCall(tok.value)
       }
-      return parseNumericCellValue(token)
+      if (tok.value === "TRUE") return 1
+      if (tok.value === "FALSE") return 0
+      return "#NAME?"
     }
-
-    const left = resolveOperand(binaryMatch[1])
-    const op = binaryMatch[2]
-    const right = resolveOperand(binaryMatch[3])
-
-    if (left === null || right === null) return "#VALUE!"
-    switch (op) {
-      case "+":
-        return roundExcelNumber(left + right)
-      case "-":
-        return roundExcelNumber(left - right)
-      case "*":
-        return roundExcelNumber(left * right)
-      case "/":
-        return right === 0 ? "#DIV/0!" : roundExcelNumber(left / right)
-      default:
-        return "#VALUE!"
+    if (tok.kind === "paren" && tok.value === "(") {
+      consume()
+      const inner = parseComparison()
+      if (peek()?.kind === "paren" && (peek() as { value: string }).value === ")") {
+        consume()
+        return inner
+      }
+      return "#ERROR!"
     }
+    return "#ERROR!"
   }
 
-  const singleRef = parseCellReference(expr)
-  if (singleRef) {
-    const resolved = getCell(`${singleRef.column}${singleRef.rowNumber}`)
-    return resolved ?? ""
-  }
-
-  const literal = parseNumericCellValue(expr)
-  return literal !== null ? literal : "#ERROR!"
+  const result = parseComparison()
+  if (pos < tokens.length) return "#ERROR!"
+  return result
 }
 
 /**
@@ -597,8 +913,8 @@ export function recalculateExcelSheet(sheet: ExcelSheetData): ExcelSheetData {
     })),
   }
 
-  // Up to 2 passes handles chained formulas cleanly without risk of infinite loops
-  for (let pass = 0; pass < 2; pass += 1) {
+  // Up to 4 passes handles chained multi-step formulas cleanly without infinite loops
+  for (let pass = 0; pass < 4; pass += 1) {
     working = {
       ...working,
       rows: working.rows.map((row) => {
@@ -631,8 +947,11 @@ export function formatExcelCellValue(
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
       })}`
-    case "percent":
-      return `${value.toFixed(1)}%`
+    case "percent": {
+      const pct =
+        Math.abs(value) > 0 && Math.abs(value) <= 1 ? value * 100 : value
+      return `${pct.toFixed(1)}%`
+    }
     case "integer":
       return Math.round(value).toLocaleString("en-US")
     case "number":
@@ -822,8 +1141,14 @@ export async function syncBrowserBounds(
 
 export async function openExcelInNativeApp(
   filePath: string
-): Promise<{ ok: boolean }> {
+): Promise<{ ok: boolean; error?: string }> {
   return ipcClient.native.openInExcel(filePath)
+}
+
+export async function openWordInNativeApp(
+  filePath: string
+): Promise<{ ok: boolean; error?: string }> {
+  return ipcClient.native.openInWord(filePath)
 }
 
 export async function openMarkdownInVSCode(

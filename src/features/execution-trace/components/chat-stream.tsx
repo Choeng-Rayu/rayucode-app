@@ -290,25 +290,30 @@ function TurnView({
           >
             <button
               type="button"
-              onClick={() =>
-                useAppStore
-                  .getState()
-                  .openDocPreview(
-                    turn.outputArtifact!.kind,
-                    turn.outputArtifact!.pillLabel
-                  )
-              }
+              onClick={() => {
+                const artifact = turn.outputArtifact!
+                const store = useAppStore.getState()
+                if (artifact.kind === "word" && artifact.filePath) {
+                  store.openWordFile(artifact.filePath, artifact.pillLabel)
+                } else if (artifact.kind === "excel" && artifact.filePath) {
+                  store.openExcelFile(artifact.filePath, artifact.pillLabel)
+                } else {
+                  store.openDocPreview(artifact.kind, artifact.pillLabel)
+                }
+              }}
               className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
             >
               <span
-                className="grid size-9 shrink-0 place-items-center rounded-[10px] border border-hairline bg-inset"
-                style={
+                className={cn(
+                  "grid size-9 shrink-0 place-items-center rounded-[10px] border border-hairline bg-inset",
                   turn.outputArtifact.kind === "slide"
-                    ? { color: "rgb(234, 88, 12)" }
+                    ? "text-office-ppt"
                     : turn.outputArtifact.kind === "excel"
-                      ? { color: "rgb(34, 197, 94)" }
-                      : { color: "rgb(96, 165, 250)" }
-                }
+                      ? "text-office-excel"
+                      : turn.outputArtifact.kind === "word"
+                        ? "text-office-word"
+                        : "text-info"
+                )}
               >
                 {turn.outputArtifact.kind === "slide" ? (
                   <Presentation className="size-4" aria-hidden="true" />
@@ -344,14 +349,17 @@ function TurnView({
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="w-56">
                 <DropdownMenuItem
-                  onClick={() =>
-                    useAppStore
-                      .getState()
-                      .openDocPreview(
-                        turn.outputArtifact!.kind,
-                        turn.outputArtifact!.pillLabel
-                      )
-                  }
+                  onClick={() => {
+                    const artifact = turn.outputArtifact!
+                    const store = useAppStore.getState()
+                    if (artifact.kind === "word" && artifact.filePath) {
+                      store.openWordFile(artifact.filePath, artifact.pillLabel)
+                    } else if (artifact.kind === "excel" && artifact.filePath) {
+                      store.openExcelFile(artifact.filePath, artifact.pillLabel)
+                    } else {
+                      store.openDocPreview(artifact.kind, artifact.pillLabel)
+                    }
+                  }}
                 >
                   <span>Open in RayuCode split view</span>
                 </DropdownMenuItem>
@@ -378,6 +386,62 @@ function TurnView({
                   >
                     <ExternalLink className="mr-2 size-3.5" aria-hidden="true" />
                     <span>Open in Microsoft PowerPoint</span>
+                  </DropdownMenuItem>
+                ) : turn.outputArtifact.kind === "word" ? (
+                  <DropdownMenuItem
+                    onClick={() => {
+                      const targetPath =
+                        turn.outputArtifact?.filePath ||
+                        useAppStore.getState().liveWordDocument?.filePath
+                      if (!targetPath) {
+                        toast.error("No Word document file path available")
+                        return
+                      }
+                      void ipcClient.native
+                        .openInWord(targetPath)
+                        .then((res) => {
+                          if (res.ok) {
+                            toast(
+                              `Opened "${turn.outputArtifact?.title}" in Microsoft Word`
+                            )
+                          } else {
+                            toast.error(
+                              res.error ?? "Could not launch Microsoft Word"
+                            )
+                          }
+                        })
+                    }}
+                  >
+                    <ExternalLink className="mr-2 size-3.5" aria-hidden="true" />
+                    <span>Open in Microsoft Word</span>
+                  </DropdownMenuItem>
+                ) : turn.outputArtifact.kind === "excel" ? (
+                  <DropdownMenuItem
+                    onClick={() => {
+                      const targetPath =
+                        turn.outputArtifact?.filePath ||
+                        useAppStore.getState().liveExcelWorkbook?.filePath
+                      if (!targetPath) {
+                        toast.error("No Excel workbook file path available")
+                        return
+                      }
+                      void ipcClient.native
+                        .openInExcel(targetPath)
+                        .then((res) => {
+                          if (res.ok) {
+                            toast(
+                              `Opened "${turn.outputArtifact?.title}" in Microsoft Excel`
+                            )
+                          } else {
+                            toast.error(
+                              res.error ?? "Could not launch Microsoft Excel"
+                            )
+                          }
+                        })
+                    }}
+                  >
+                    <ExternalLink className="mr-2 size-3.5" aria-hidden="true" />
+                    <span>Open in Microsoft Excel</span>
                   </DropdownMenuItem>
                 ) : null}
               </DropdownMenuContent>

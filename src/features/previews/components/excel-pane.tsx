@@ -1,14 +1,23 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  AlertTriangle,
+  ArrowDownAZ,
+  ArrowUpAZ,
+  Columns3,
+  Download,
   ExternalLink,
   FolderOpen,
   Globe,
   List,
+  Loader2,
   Plus,
+  Rows3,
   Save,
+  Search,
   Sigma,
   Table2,
+  X,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -37,7 +46,7 @@ import {
   updateExcelCell,
 } from "../api/previews-api"
 import { excelEmbedUrlSchema } from "../schemas"
-import type { ExcelRowData, ExcelSheetData } from "../types"
+import type { ExcelCellFormat, ExcelRowData, ExcelSheetData } from "../types"
 import { FloatingAskChat } from "./floating-ask-chat"
 
 export interface ExcelPaneProps {
@@ -48,6 +57,17 @@ export interface ExcelPaneProps {
 const IS_TEST_ENV =
   typeof import.meta !== "undefined" &&
   (import.meta as { env?: { MODE?: string } }).env?.MODE === "test"
+
+function indexToColLetters(index: number): string {
+  let n = index
+  let out = ""
+  while (n > 0) {
+    const rem = (n - 1) % 26
+    out = String.fromCharCode(65 + rem) + out
+    n = Math.floor((n - 1) / 26)
+  }
+  return out || "A"
+}
 
 function getDefaultCellForSheet(sheet: ExcelSheetData): {
   ref: string
@@ -83,6 +103,19 @@ function buildOfficeEmbedSrc(rawUrl: string): string {
   return `https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(rawUrl)}`
 }
 
+function sheetToCsv(sheet: ExcelSheetData): string {
+  const escapeCsv = (val: string | number | undefined) => {
+    const str = val === undefined || val === null ? "" : String(val)
+    if (/[",\n\r]/.test(str)) {
+      return `"${str.replace(/"/g, '""')}"`
+    }
+    return str
+  }
+  return sheet.rows
+    .map((row) => sheet.columns.map((c) => escapeCsv(row.cells[c])).join(","))
+    .join("\n")
+}
+
 export function ExcelPane({
   className,
   allowDemoFallback = IS_TEST_ENV,
@@ -92,6 +125,7 @@ export function ExcelPane({
   const closeDocumentToContext = useAppStore((s) => s.closeDocumentToContext)
   const liveWorkbook = useAppStore((s) => s.liveExcelWorkbook)
   const liveWorkbookVersion = useAppStore((s) => s.liveExcelWorkbookVersion)
+  const activeExcelFilePath = useAppStore((s) => s.activeExcelFilePath)
 
   const { data } = useQuery({
     ...previewsQueryOptions(),
@@ -117,6 +151,18 @@ export function ExcelPane({
   const [activeEmbedSrc, setActiveEmbedSrc] = React.useState<string>("")
   const [chatMinimized, setChatMinimized] = React.useState(false)
   const [appliedLiveVersion, setAppliedLiveVersion] = React.useState(0)
+  const [isDirty, setIsDirty] = React.useState(false)
+  const [failedExcelPath, setFailedExcelPath] = React.useState<string | null>(
+    null
+  )
+  const [filterQuery, setFilterQuery] = React.useState("")
+  const [sortState, setSortState] = React.useState<{
+    col: string
+    dir: "asc" | "desc"
+  } | null>(null)
+
+  const formulaInputRef = React.useRef<HTMLInputElement | null>(null)
+  const cellInputRefs = React.useRef<Map<string, HTMLInputElement>>(new Map())
 
   // Smoothly adopt freshly generated workbooks (write_excel -> desktop artifact event)
   if (liveWorkbookVersion !== appliedLiveVersion) {
@@ -130,6 +176,9 @@ export function ExcelPane({
       setSelectedCellRef(null)
       setFormulaBarValue(null)
       setIsLiveWebMode(false)
+      setIsDirty(false)
+      setFilterQuery("")
+      setSortState(null)
     } else if (!liveWorkbook) {
       setSheetsState(null)
       setLoadedFileName(null)
@@ -137,8 +186,56 @@ export function ExcelPane({
       setActiveSheetId(null)
       setSelectedCellRef(null)
       setFormulaBarValue(null)
+      setIsDirty(false)
     }
   }
+
+  // Auto-load real .xlsx from workspace/disk when opened via Files tab, CiteLink, or WorkTrace
+  const isLoadingFile = Boolean(
+    activeExcelFilePath?.trim() &&
+      loadedFilePath !== activeExcelFilePath.trim() &&
+      failedExcelPath !== activeExcelFilePath.trim()
+  )
+
+  React.useEffect(() => {
+    const targetPath = activeExcelFilePath?.trim()
+    if (!targetPath) return
+    if (loadedFilePath === targetPath) return
+
+    let cancelled = false
+    void ipcClient.office
+      .readExcel(targetPath)
+      .then((wb) => {
+        if (cancelled) return
+        if (!wb || wb.sheets.length === 0) {
+          setFailedExcelPath(targetPath)
+          return
+        }
+        const converted = officeSheetsToExcelSheets(wb.sheets)
+        setSheetsState(converted)
+        setLoadedFileName(wb.fileName)
+        setLoadedFilePath(wb.filePath)
+        setFailedExcelPath(null)
+        setActiveSheetId(converted[0]?.id ?? null)
+        setSelectedCellRef(null)
+        setFormulaBarValue(null)
+        setIsLiveWebMode(false)
+        setIsDirty(false)
+        setFilterQuery("")
+        setSortState(null)
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setFailedExcelPath(targetPath)
+        toast.error(
+          err instanceof Error ? err.message : `Failed to load ${targetPath}`
+        )
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [activeExcelFilePath, loadedFilePath])
 
   const sheets = sheetsState ?? serverWorkbook?.sheets ?? []
   const fileName =
@@ -219,6 +316,7 @@ export function ExcelPane({
 
     setSheetsState(nextSheets)
     setFormulaBarValue(rawInput)
+    setIsDirty(true)
 
     void updateCellMutation.mutate({
       sheetId,
@@ -244,11 +342,184 @@ export function ExcelPane({
 
   const handleSwitchSheet = (sheetId: string) => {
     setActiveSheetId(sheetId)
+    setFilterQuery("")
+    setSortState(null)
     const target = sheets.find((sheet) => sheet.id === sheetId)
     if (target) {
       const def = getDefaultCellForSheet(target)
       setSelectedCellRef(def.ref)
       setFormulaBarValue(def.formula)
+    }
+  }
+
+  const handleAddRow = () => {
+    if (!activeSheet) return
+    const baseSheets = sheetsState ?? serverWorkbook?.sheets ?? []
+    const nextSheets = baseSheets.map((sheet) => {
+      if (sheet.id !== activeSheet.id) return sheet
+      const totalIdx = sheet.rows.findIndex((r) => r.isTotal)
+      const insertAt = totalIdx >= 0 ? totalIdx : sheet.rows.length
+      const blankCells: Record<string, string | number> = {}
+      for (const col of sheet.columns) {
+        blankCells[col] = ""
+      }
+      const inserted: ExcelRowData = {
+        rowNumber: insertAt + 1,
+        cells: blankCells,
+      }
+      const nextRows = [
+        ...sheet.rows.slice(0, insertAt),
+        inserted,
+        ...sheet.rows.slice(insertAt),
+      ].map((row, idx) => {
+        const nextRowNum = idx + 1
+        // Expand single-column range references in total row formulas cleanly
+        if (row.isTotal && row.formulas) {
+          const updatedFormulas: Record<string, string> = {}
+          for (const [c, f] of Object.entries(row.formulas)) {
+            updatedFormulas[c] = f.replace(
+              /([A-Z]+)(\d+):([A-Z]+)(\d+)/gi,
+              (_m, c1: string, r1: string, c2: string, r2: string) => {
+                const endRow = Number.parseInt(r2, 10)
+                return `${c1}${r1}:${c2}${endRow + 1}`
+              }
+            )
+          }
+          return { ...row, rowNumber: nextRowNum, formulas: updatedFormulas }
+        }
+        return { ...row, rowNumber: nextRowNum }
+      })
+      return recalculateExcelSheet({ ...sheet, rows: nextRows })
+    })
+    setSheetsState(nextSheets)
+    setIsDirty(true)
+    toast("Added row to worksheet")
+  }
+
+  const handleAddColumn = () => {
+    if (!activeSheet) return
+    const nextCol = indexToColLetters(activeSheet.columns.length + 1)
+    const baseSheets = sheetsState ?? serverWorkbook?.sheets ?? []
+    const nextSheets = baseSheets.map((sheet) => {
+      if (sheet.id !== activeSheet.id) return sheet
+      return {
+        ...sheet,
+        columns: [...sheet.columns, nextCol],
+        rows: sheet.rows.map((row) => ({
+          ...row,
+          cells: {
+            ...row.cells,
+            [nextCol]: row.isHeader ? `Column ${nextCol}` : "",
+          },
+        })),
+      }
+    })
+    setSheetsState(nextSheets)
+    setIsDirty(true)
+    toast(`Added column ${nextCol}`)
+  }
+
+  const handleAddWorksheet = () => {
+    const baseSheets = sheetsState ?? serverWorkbook?.sheets ?? []
+    const nextIndex = baseSheets.length + 1
+    const newId = `sheet_${Date.now()}_${nextIndex}`
+    const newSheet: ExcelSheetData = {
+      id: newId,
+      name: `Sheet ${nextIndex}`,
+      columns: ["A", "B", "C", "D"],
+      rows: [
+        {
+          rowNumber: 1,
+          isHeader: true,
+          cells: { A: "Item", B: "Category", C: "Amount", D: "Notes" },
+        },
+        {
+          rowNumber: 2,
+          cells: { A: "", B: "", C: 0, D: "" },
+        },
+        {
+          rowNumber: 3,
+          isTotal: true,
+          cells: { A: "Total", B: "", C: 0, D: "" },
+          formulas: { C: "=SUM(C2:C2)" },
+        },
+      ],
+    }
+    setSheetsState([...baseSheets, recalculateExcelSheet(newSheet)])
+    setActiveSheetId(newId)
+    setSelectedCellRef("A2")
+    setFormulaBarValue("")
+    setIsDirty(true)
+    toast(`Added worksheet "${newSheet.name}"`)
+  }
+
+  const handleApplyCellFormat = (nextFormat: ExcelCellFormat | "auto") => {
+    if (!activeSheet) return
+    const parsed = parseRef(selectedCellRef)
+    if (!parsed) return
+    const baseSheets = sheetsState ?? serverWorkbook?.sheets ?? []
+    const nextSheets = baseSheets.map((sheet) => {
+      if (sheet.id !== activeSheet.id) return sheet
+      return {
+        ...sheet,
+        rows: sheet.rows.map((row) => {
+          if (row.rowNumber !== parsed.rowNumber) return row
+          const nextFormats = { ...(row.formats ?? {}) }
+          if (nextFormat === "auto") {
+            delete nextFormats[parsed.column]
+          } else {
+            nextFormats[parsed.column] = nextFormat
+          }
+          return {
+            ...row,
+            formats: Object.keys(nextFormats).length > 0 ? nextFormats : undefined,
+          }
+        }),
+      }
+    })
+    setSheetsState(nextSheets)
+    setIsDirty(true)
+  }
+
+  const handleToggleSortColumn = (col: string) => {
+    setSortState((prev) => {
+      if (!prev || prev.col !== col) return { col, dir: "asc" }
+      if (prev.dir === "asc") return { col, dir: "desc" }
+      return null
+    })
+  }
+
+  const handleExportCsv = () => {
+    if (!activeSheet) return
+    const csv = sheetToCsv(activeSheet)
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(csv)
+    }
+    toast(`Copied "${activeSheet.name}" as CSV`)
+  }
+
+  const handleCellKeyDown = (
+    event: React.KeyboardEvent<HTMLInputElement>,
+    colIdx: number,
+    rowNumber: number
+  ) => {
+    if (!activeSheet) return
+    if (event.key === "Enter") {
+      event.preventDefault()
+      const nextRef = `${activeSheet.columns[colIdx]}${rowNumber + 1}`
+      cellInputRefs.current.get(nextRef)?.focus()
+      return
+    }
+    if (event.key === "Tab") {
+      const nextColIdx = event.shiftKey ? colIdx - 1 : colIdx + 1
+      if (nextColIdx >= 0 && nextColIdx < activeSheet.columns.length) {
+        const nextRef = `${activeSheet.columns[nextColIdx]}${rowNumber}`
+        const target = cellInputRefs.current.get(nextRef)
+        if (target) {
+          event.preventDefault()
+          target.focus()
+        }
+      }
     }
   }
 
@@ -305,6 +576,9 @@ export function ExcelPane({
     setSelectedCellRef(null)
     setFormulaBarValue(null)
     setIsLiveWebMode(false)
+    setIsDirty(false)
+    setFilterQuery("")
+    setSortState(null)
     toast(`Opened real workbook: ${wb.fileName}`)
   }
 
@@ -317,6 +591,7 @@ export function ExcelPane({
     })
     if (res.ok) {
       setLoadedFilePath(res.filePath)
+      setIsDirty(false)
       toast(`Saved ${fileName} (${res.sheetCount} sheets)`)
     } else {
       toast.error("Failed to save Excel workbook")
@@ -328,11 +603,12 @@ export function ExcelPane({
       toast("No workbook open yet - ask RayuCode to create one or use Open .xlsx")
       return
     }
-    if (loadedFilePath && sheets.length > 0) {
+    if (loadedFilePath && sheets.length > 0 && isDirty) {
       await ipcClient.office.writeExcel({
         filePath: loadedFilePath,
         sheets: toOfficeSheetPayloads(sheets),
       })
+      setIsDirty(false)
     }
     await openExcelInNativeApp(filePath)
     toast(`Opened ${fileName} in Microsoft Excel`)
@@ -362,9 +638,57 @@ export function ExcelPane({
     toast("Loaded live Microsoft Office Web Viewer")
   }
 
-  // Compute summary metrics for status bar
+  // Visible rows (respecting filter & column sort while pinning header first and total last)
+  const visibleRows = React.useMemo(() => {
+    if (!activeSheet) return []
+    const headerRows = activeSheet.rows.filter((r) => r.isHeader)
+    const totalRows = activeSheet.rows.filter((r) => r.isTotal)
+    let dataRows = activeSheet.rows.filter((r) => !r.isHeader && !r.isTotal)
+
+    const q = filterQuery.trim().toLowerCase()
+    if (q) {
+      dataRows = dataRows.filter((row) =>
+        activeSheet.columns.some((col) =>
+          String(row.cells[col] ?? "")
+            .toLowerCase()
+            .includes(q)
+        )
+      )
+    }
+
+    if (sortState) {
+      const { col, dir } = sortState
+      dataRows = [...dataRows].sort((a, b) => {
+        const av = a.cells[col] ?? ""
+        const bv = b.cells[col] ?? ""
+        const an = parseNumericCellValue(av)
+        const bn = parseNumericCellValue(bv)
+        const cmp =
+          an !== null && bn !== null
+            ? an - bn
+            : String(av).localeCompare(String(bv), undefined, {
+                numeric: true,
+                sensitivity: "base",
+              })
+        return dir === "asc" ? cmp : -cmp
+      })
+    }
+
+    return [...headerRows, ...dataRows, ...totalRows]
+  }, [activeSheet, filterQuery, sortState])
+
+  // Active cell format for highlighting format toolbar buttons
+  const selectedCellFormat = React.useMemo<ExcelCellFormat | undefined>(() => {
+    if (!activeSheet) return undefined
+    const parsed = parseRef(selectedCellRef)
+    if (!parsed) return undefined
+    const row = activeSheet.rows.find((r) => r.rowNumber === parsed.rowNumber)
+    return row?.formats?.[parsed.column]
+  }, [activeSheet, selectedCellRef])
+
+  // Compute summary metrics for status bar (total row or live numeric stats on selected/last column)
   const statusSummary = React.useMemo(() => {
-    if (!activeSheet) return { count: 0, sumLabel: "Sum: —" }
+    if (!activeSheet) return { count: 0, sumLabel: "Sum: —", avgLabel: "" }
     const dataRows = activeSheet.rows.filter(
       (row) => !row.isHeader && !row.isTotal
     )
@@ -372,15 +696,50 @@ export function ExcelPane({
     const lastCol = activeSheet.columns[activeSheet.columns.length - 1]
     const totalVal = totalRow?.cells[lastCol]
     const totalFormat = totalRow?.formats?.[lastCol]
-    const formatted =
-      totalVal !== undefined
-        ? formatExcelCellValue(totalVal, totalFormat)
-        : "—"
+
+    if (totalVal !== undefined) {
+      const formatted = formatExcelCellValue(totalVal, totalFormat)
+      const colNums = dataRows
+        .map((r) => parseNumericCellValue(r.cells[lastCol]))
+        .filter((n): n is number => n !== null)
+      const avg =
+        colNums.length > 0
+          ? colNums.reduce((a, b) => a + b, 0) / colNums.length
+          : null
+      return {
+        count: dataRows.length,
+        sumLabel: `Sum: ${formatted}`,
+        avgLabel:
+          avg !== null
+            ? `Avg: ${formatExcelCellValue(avg, totalFormat)}`
+            : "",
+      }
+    }
+
+    const parsedSel = parseRef(selectedCellRef)
+    const targetCol = parsedSel?.column ?? lastCol
+    const nums = dataRows
+      .map((r) => parseNumericCellValue(r.cells[targetCol]))
+      .filter((n): n is number => n !== null)
+    const sampleFmt = dataRows.find((r) => r.formats?.[targetCol])?.formats?.[
+      targetCol
+    ]
+    if (nums.length > 0) {
+      const sum = nums.reduce((a, b) => a + b, 0)
+      const avg = sum / nums.length
+      return {
+        count: dataRows.length,
+        sumLabel: `Sum: ${formatExcelCellValue(sum, sampleFmt)}`,
+        avgLabel: `Avg: ${formatExcelCellValue(avg, sampleFmt)}`,
+      }
+    }
+
     return {
       count: dataRows.length,
-      sumLabel: `Sum: ${formatted}`,
+      sumLabel: "Sum: —",
+      avgLabel: "",
     }
-  }, [activeSheet])
+  }, [activeSheet, selectedCellRef])
 
   return (
     <div
@@ -415,9 +774,19 @@ export function ExcelPane({
         >
           {fileName}
         </span>
-        <span className="rounded-full border border-brand/25 bg-brand-soft px-2 py-0.5 text-[10px] font-medium text-brand-text">
-          AutoSave On
-        </span>
+        {isDirty ? (
+          <span
+            data-testid="excel-unsaved-badge"
+            className="inline-flex items-center gap-1 rounded-full border border-warn/30 bg-warn-soft px-2 py-0.5 text-[10px] font-medium text-warn"
+          >
+            <span className="size-1.5 rounded-full bg-warn" aria-hidden="true" />
+            Unsaved
+          </span>
+        ) : (
+          <span className="rounded-full border border-brand/25 bg-brand-soft px-2 py-0.5 text-[10px] font-medium text-brand-text">
+            Saved
+          </span>
+        )}
 
         <div className="ml-auto flex flex-wrap items-center gap-1.5">
           <Button
@@ -434,7 +803,7 @@ export function ExcelPane({
 
           <Button
             type="button"
-            variant="outline"
+            variant={isDirty ? "primary" : "outline"}
             size="xs"
             data-testid="excel-save-file-btn"
             onClick={() => void handleSaveRealExcelFile()}
@@ -489,15 +858,8 @@ export function ExcelPane({
         </div>
       </div>
 
-      {/* Compact Ribbon Toolbar */}
-      <div className="flex items-center gap-2 overflow-x-auto border-b border-hairline bg-chrome px-3 py-1 text-[11px] text-muted-ink">
-        <span
-          style={{ color: "var(--office-excel)" }}
-          className="border-b-2 border-brand pb-0.5 font-semibold"
-        >
-          Home
-        </span>
-        <span className="h-3.5 w-px bg-hairline" aria-hidden="true" />
+      {/* Compact Productivity Ribbon Toolbar */}
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-hairline bg-chrome px-3 py-1 text-[11px] text-muted-ink">
         <button
           type="button"
           onClick={() => {
@@ -505,6 +867,7 @@ export function ExcelPane({
             const def = getDefaultCellForSheet(activeSheet)
             setSelectedCellRef(def.ref)
             setFormulaBarValue(def.formula)
+            formulaInputRef.current?.focus()
             toast(`Selected AutoSum cell ${def.ref} (${def.formula})`)
           }}
           className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-body hover:bg-hover hover:text-ink"
@@ -512,10 +875,129 @@ export function ExcelPane({
           <Sigma className="size-3" strokeWidth={1.7} aria-hidden="true" />
           <span>AutoSum</span>
         </button>
-        <span className="ml-auto font-mono text-[10px] text-muted-ink">
-          {isLiveWebMode ? "Office Web Viewer" : "Interactive Grid"}
-        </span>
+
+        <span className="h-3.5 w-px bg-hairline" aria-hidden="true" />
+
+        <button
+          type="button"
+          data-testid="excel-add-row-btn"
+          disabled={!activeSheet || isLiveWebMode}
+          onClick={handleAddRow}
+          className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-body hover:bg-hover hover:text-ink disabled:opacity-40"
+        >
+          <Rows3 className="size-3" aria-hidden="true" />
+          <span>+ Row</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="excel-add-col-btn"
+          disabled={!activeSheet || isLiveWebMode}
+          onClick={handleAddColumn}
+          className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-body hover:bg-hover hover:text-ink disabled:opacity-40"
+        >
+          <Columns3 className="size-3" aria-hidden="true" />
+          <span>+ Col</span>
+        </button>
+
+        <span className="h-3.5 w-px bg-hairline" aria-hidden="true" />
+
+        {/* Number Format Quick Toggles */}
+        <div
+          role="group"
+          aria-label="Cell number format"
+          className="inline-flex items-center gap-0.5 rounded border border-hairline bg-inset p-0.5 font-mono text-[10px]"
+        >
+          {(
+            [
+              { id: "currency", label: "$" },
+              { id: "percent", label: "%" },
+              { id: "number", label: "#" },
+              { id: "auto", label: "Auto" },
+            ] as const
+          ).map((fmt) => {
+            const active =
+              fmt.id === "auto"
+                ? !selectedCellFormat
+                : selectedCellFormat === fmt.id
+            return (
+              <button
+                key={fmt.id}
+                type="button"
+                disabled={!activeSheet || isLiveWebMode}
+                onClick={() => handleApplyCellFormat(fmt.id)}
+                className={cn(
+                  "cursor-pointer rounded px-1.5 py-0.5 transition-colors disabled:opacity-40",
+                  active
+                    ? "bg-active font-semibold text-ink"
+                    : "text-muted-ink hover:text-ink"
+                )}
+              >
+                {fmt.label}
+              </button>
+            )
+          })}
+        </div>
+
+        <button
+          type="button"
+          data-testid="excel-export-csv-btn"
+          disabled={!activeSheet}
+          onClick={handleExportCsv}
+          className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-body hover:bg-hover hover:text-ink disabled:opacity-40"
+        >
+          <Download className="size-3" aria-hidden="true" />
+          <span>CSV</span>
+        </button>
+
+        {/* Quick Row Filter */}
+        {!isLiveWebMode && activeSheet && (
+          <div className="relative ml-auto flex items-center">
+            <Search
+              className="pointer-events-none absolute left-2 size-3 text-faint"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              data-testid="excel-filter-input"
+              aria-label="Filter rows"
+              value={filterQuery}
+              onChange={(e) => setFilterQuery(e.target.value)}
+              placeholder="Filter rows..."
+              className="h-6 w-32 rounded border border-hairline bg-inset pr-5 pl-6 text-[11px] text-ink outline-none placeholder:text-faint focus:w-44 focus:border-brand transition-[width]"
+            />
+            {filterQuery && (
+              <button
+                type="button"
+                aria-label="Clear filter"
+                onClick={() => setFilterQuery("")}
+                className="absolute right-1.5 cursor-pointer text-faint hover:text-ink"
+              >
+                <X className="size-3" aria-hidden="true" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
+
+      {/* Truncation Notice Banner (for very large workbooks >500 rows / >52 cols) */}
+      {activeSheet?.truncated && !isLiveWebMode && (
+        <div
+          data-testid="excel-truncated-banner"
+          className="flex items-center justify-between gap-2 border-b border-warn/30 bg-warn-soft px-3 py-1 text-[11px] text-warn"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <AlertTriangle className="size-3 shrink-0" aria-hidden="true" />
+            <span>
+              Previewing {activeSheet.rows.length} of{" "}
+              {activeSheet.totalRows ?? activeSheet.rows.length} rows (
+              {activeSheet.columns.length} of{" "}
+              {activeSheet.totalColumns ?? activeSheet.columns.length} cols).
+              Open in Excel App for the full workbook.
+            </span>
+          </span>
+        </div>
+      )}
 
       {/* Formula Bar (Name Box + fx + Editable Formula/Value Input) */}
       <form
@@ -535,6 +1017,7 @@ export function ExcelPane({
           fx
         </div>
         <input
+          ref={formulaInputRef}
           type="text"
           value={formulaBarValue}
           onChange={(event) => setFormulaBarValue(event.target.value)}
@@ -598,6 +1081,11 @@ export function ExcelPane({
             )}
           </div>
         </div>
+      ) : isLoadingFile && !activeSheet ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center gap-2 bg-canvas text-xs text-muted-ink">
+          <Loader2 className="size-4 animate-spin text-office-excel" aria-hidden="true" />
+          <span>Loading Excel workbook...</span>
+        </div>
       ) : (
         <div
           data-testid="excel-grid-scroll"
@@ -614,26 +1102,48 @@ export function ExcelPane({
                     scope="col"
                     className="sticky top-0 left-0 z-20 h-6 w-9 border border-hairline bg-inset text-center font-mono text-[10.5px] font-medium text-muted-ink"
                   />
-                  {activeSheet.columns.map((col) => (
-                    <th
-                      key={col}
-                      scope="col"
-                      className={cn(
-                        "sticky top-0 z-10 h-6 border border-hairline bg-inset px-2.5 text-center font-mono text-[11px] font-medium text-muted-ink",
-                        col === "A"
-                          ? "min-w-[152px]"
-                          : col === "B"
-                            ? "min-w-[132px]"
-                            : "min-w-[92px]"
-                      )}
-                    >
-                      {col}
-                    </th>
-                  ))}
+                  {activeSheet.columns.map((col) => {
+                    const isSorted = sortState?.col === col
+                    return (
+                      <th
+                        key={col}
+                        scope="col"
+                        className={cn(
+                          "sticky top-0 z-10 h-6 border border-hairline bg-inset px-1 text-center font-mono text-[11px] font-medium text-muted-ink",
+                          col === "A"
+                            ? "min-w-[152px]"
+                            : col === "B"
+                              ? "min-w-[132px]"
+                              : "min-w-[92px]"
+                        )}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSortColumn(col)}
+                          title={`Sort column ${col}`}
+                          className="inline-flex w-full cursor-pointer items-center justify-center gap-1 rounded py-0.5 hover:bg-hover hover:text-ink"
+                        >
+                          <span>{col}</span>
+                          {isSorted &&
+                            (sortState.dir === "asc" ? (
+                              <ArrowUpAZ
+                                className="size-3 text-brand-text"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <ArrowDownAZ
+                                className="size-3 text-brand-text"
+                                aria-hidden="true"
+                              />
+                            ))}
+                        </button>
+                      </th>
+                    )
+                  })}
                 </tr>
               </thead>
               <tbody>
-                {activeSheet.rows.map((row) => {
+                {visibleRows.map((row) => {
                   const isHeader = Boolean(row.isHeader)
                   const isTotal = Boolean(row.isTotal)
                   return (
@@ -648,7 +1158,7 @@ export function ExcelPane({
                       <td className="sticky left-0 z-10 h-7 w-9 border border-hairline bg-inset text-center font-mono text-[10.5px] text-muted-ink">
                         {row.rowNumber}
                       </td>
-                      {activeSheet.columns.map((col) => {
+                      {activeSheet.columns.map((col, colIdx) => {
                         const cellRef = `${col}${row.rowNumber}`
                         const rawValue = row.cells[col]
                         const formula = row.formulas?.[col]
@@ -670,6 +1180,12 @@ export function ExcelPane({
                             data-cell-ref={cellRef}
                             data-formula={formula}
                             onClick={() => selectCell(col, row)}
+                            onDoubleClick={() => {
+                              if (!isEditable) {
+                                selectCell(col, row)
+                                formulaInputRef.current?.focus()
+                              }
+                            }}
                             className={cn(
                               "relative h-7 border border-hairline px-0 py-0 align-middle",
                               isHeader && "border-b-brand/50 px-2.5 text-ink",
@@ -681,6 +1197,10 @@ export function ExcelPane({
                           >
                             {isEditable ? (
                               <input
+                                ref={(el) => {
+                                  if (el) cellInputRefs.current.set(cellRef, el)
+                                  else cellInputRefs.current.delete(cellRef)
+                                }}
                                 type="text"
                                 aria-label={`Cell ${cellRef}`}
                                 value={
@@ -695,6 +1215,9 @@ export function ExcelPane({
                                   selectCell(col, row)
                                 }}
                                 onBlur={() => setFocusedCellRef(null)}
+                                onKeyDown={(e) =>
+                                  handleCellKeyDown(e, colIdx, row.rowNumber)
+                                }
                                 onChange={(event) => {
                                   commitCellEdit(
                                     activeSheet.id,
@@ -711,6 +1234,11 @@ export function ExcelPane({
                             ) : (
                               <div
                                 data-testid={`excel-cell-${cellRef}`}
+                                title={
+                                  formula
+                                    ? `${formula} (double-click to edit in formula bar)`
+                                    : "Double-click to edit in formula bar"
+                                }
                                 className={cn(
                                   "flex h-full w-full items-center whitespace-nowrap",
                                   !isHeader && !isTotal && "px-2.5",
@@ -772,7 +1300,7 @@ export function ExcelPane({
         <button
           type="button"
           aria-label="Add worksheet"
-          onClick={() => toast("Worksheet templates available via RayuCode chat")}
+          onClick={handleAddWorksheet}
           className="ml-1 grid size-5 cursor-pointer place-items-center rounded text-muted-ink hover:bg-hover hover:text-ink"
         >
           <Plus className="size-3" strokeWidth={1.75} aria-hidden="true" />
@@ -787,9 +1315,10 @@ export function ExcelPane({
         }}
         className="flex h-6 shrink-0 items-center gap-4 border-t border-hairline px-3 font-mono text-[10.5px] font-medium tabular-nums"
       >
-        <span>Ready</span>
+        <span>{isDirty ? "Modified" : "Ready"}</span>
         <span className="flex-1" />
         <span>Count: {statusSummary.count}</span>
+        {statusSummary.avgLabel ? <span>{statusSummary.avgLabel}</span> : null}
         <span data-testid="excel-status-sum">{statusSummary.sumLabel}</span>
         <span>100%</span>
       </div>
@@ -801,12 +1330,12 @@ export function ExcelPane({
           contextLabel={fileName}
           contextKind="excel"
           messages={data?.browser.chatMessages ?? []}
+          isSending={sendQuestionMutation.isPending}
           minimized={chatMinimized}
           onMinimizedChange={setChatMinimized}
-          onSendMessage={async (question) => {
-            await sendQuestionMutation.mutateAsync(question)
+          onSendMessage={(question: string) => {
+            sendQuestionMutation.mutate(question)
           }}
-          isSending={sendQuestionMutation.isPending}
         />
       )}
     </div>

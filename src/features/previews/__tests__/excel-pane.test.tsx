@@ -13,8 +13,10 @@ import {
   BrowserPane,
   evaluateExcelFormula,
   ExcelPane,
+  formatExcelCellValue,
   MarkdownPane,
   PreviewsHost,
+  WordPane,
 } from "../index"
 
 function renderWithProviders(ui: React.ReactElement) {
@@ -431,5 +433,162 @@ describe("Previews feature (ExcelPane, BrowserPane, FloatingAskChat, MarkdownPan
     expect(editor).toHaveValue(
       "flowchart LR\n  A[Renderer] --> B[Preload] --> C[Main]"
     )
+
+    // Switch to Word tab in PreviewsHost
+    await act(async () => {
+      useAppStore.getState().openRightTab("word", "Spec.docx")
+    })
+    const wordPane = await screen.findByTestId("word-pane")
+    expect(wordPane).toHaveAttribute("data-empty", "true")
+  })
+
+  it("evaluates chained formulas, parentheses, IF/ROUND/MEDIAN, and formats fractional percents accurately", () => {
+    const cells = {
+      B2: 200,
+      C2: 150,
+      D2: 10,
+      D3: 30,
+      D4: 20,
+    }
+    expect(evaluateExcelFormula("=(B2-C2)/B2", cells)).toBe(0.25)
+    expect(evaluateExcelFormula("=SUM(D2:D4)*2+5", cells)).toBe(125)
+    expect(evaluateExcelFormula('=IF(B2>C2,"Profit","Loss")', cells)).toBe("Profit")
+    expect(evaluateExcelFormula("=ROUND(10/3, 2)", cells)).toBe(3.33)
+    expect(evaluateExcelFormula("=MEDIAN(D2:D4)", cells)).toBe(20)
+    expect(evaluateExcelFormula("=B2/0", cells)).toBe("#DIV/0!")
+
+    // Fractional decimal stored by real Excel .xlsx renders as 94.5% (not 0.9%)
+    expect(formatExcelCellValue(0.945, "percent")).toBe("94.5%")
+    expect(formatExcelCellValue(0.15, "percent")).toBe("15.0%")
+    expect(formatExcelCellValue(94.5, "percent")).toBe("94.5%")
+  })
+
+  it("supports adding rows, columns, worksheets, and filtering rows in ExcelPane", async () => {
+    renderWithProviders(<ExcelPane />)
+    await screen.findByTestId("excel-sheet-sheet_q4")
+
+    // Add Row inserts a new row and marks workbook Unsaved
+    fireEvent.click(screen.getByTestId("excel-add-row-btn"))
+    expect(screen.getByTestId("excel-unsaved-badge")).toHaveTextContent("Unsaved")
+
+    // Add Column appends column F
+    fireEvent.click(screen.getByTestId("excel-add-col-btn"))
+    expect(screen.getByRole("button", { name: "F" })).toBeInTheDocument()
+
+    // Filter rows narrows visible entries while keeping header & total
+    const filterInput = screen.getByTestId("excel-filter-input")
+    fireEvent.change(filterInput, { target: { value: "Swarm" } })
+    expect(screen.getByDisplayValue("Swarm Workers (x4)")).toBeInTheDocument()
+    expect(screen.queryByDisplayValue("Interactive Chat")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText("Clear filter"))
+
+    // Add Worksheet creates a real editable sheet tab
+    fireEvent.click(screen.getByLabelText("Add worksheet"))
+    expect(screen.getByRole("tab", { name: "Sheet 4" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    )
+  })
+
+  it("renders, edits, saves, requests AI edits, and opens Word (.docx) documents in WordPane", async () => {
+    const writeWordSpy = vi
+      .spyOn(ipcClient.office, "writeWord")
+      .mockResolvedValue({
+        ok: true,
+        filePath: "/tmp/Strategy.docx",
+        blockCount: 4,
+        wordCount: 30,
+      })
+    const openWordSpy = vi
+      .spyOn(ipcClient.native, "openInWord")
+      .mockResolvedValue({ ok: true })
+
+    useAppStore.getState().setLiveWordDocument({
+      fileName: "Strategy.docx",
+      filePath: "/tmp/Strategy.docx",
+      title: "Product Strategy 2027",
+      subtitle: "Desktop & Office Roadmap",
+      author: "RayuCode Desktop",
+      blocks: [
+        { id: "b1", type: "heading", level: 1, text: "Goals" },
+        {
+          id: "b2",
+          type: "paragraph",
+          text: "Deliver native Word rendering.",
+          runs: [
+            { text: "Deliver " },
+            { text: "native Word", bold: true },
+            { text: " rendering." },
+          ],
+        },
+        {
+          id: "b3",
+          type: "list",
+          ordered: false,
+          items: ["OOXML reader", "Live editor"],
+        },
+        {
+          id: "b4",
+          type: "table",
+          headers: ["Feature", "Status"],
+          rows: [["Word", "Shipped"]],
+        },
+      ],
+      stats: { words: 20, paragraphs: 3, headings: 1, tables: 1, pages: 1 },
+    })
+
+    renderWithProviders(<WordPane />)
+
+    expect(screen.getByTestId("word-pane")).toHaveTextContent(
+      "Product Strategy 2027"
+    )
+    expect(screen.getByTestId("word-pane")).toHaveTextContent("Strategy.docx")
+    expect(screen.getByText("OOXML reader")).toBeInTheDocument()
+    expect(screen.getByText("Shipped")).toBeInTheDocument()
+
+    // Toggle inline editing, update document title, and save .docx
+    fireEvent.click(screen.getByTestId("word-edit-toggle-btn"))
+    expect(screen.getByTestId("word-pane")).toHaveAttribute(
+      "data-editing",
+      "true"
+    )
+    const titleInput = screen.getByLabelText("Document title")
+    fireEvent.change(titleInput, {
+      target: { value: "Product Strategy 2027 Rev 2" },
+    })
+    expect(screen.getByTestId("word-unsaved-badge")).toHaveTextContent("Unsaved")
+
+    fireEvent.click(screen.getByTestId("word-save-file-btn"))
+    await waitFor(() => {
+      expect(writeWordSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filePath: "/tmp/Strategy.docx",
+          title: "Product Strategy 2027 Rev 2",
+        })
+      )
+    })
+
+    // Open in Microsoft Word
+    fireEvent.click(screen.getByTestId("word-open-native-btn"))
+    await waitFor(() => {
+      expect(openWordSpy).toHaveBeenCalledWith("/tmp/Strategy.docx")
+    })
+
+    // Request AI edits queues follow-up prompt calling write_word
+    fireEvent.click(screen.getByTestId("word-request-edits-btn"))
+    fireEvent.change(await screen.findByTestId("word-request-edits-input"), {
+      target: { value: "Add a risks table" },
+    })
+    fireEvent.submit(
+      screen.getByTestId("word-request-edits-input").closest("form")!
+    )
+
+    const queued = useAppStore.getState().pendingStreamPrompt
+    expect(queued?.prompt).toContain("/tmp/Strategy.docx")
+    expect(queued?.prompt).toContain("write_word")
+    expect(queued?.prompt).toContain("Add a risks table")
+
+    useAppStore.getState().setLiveWordDocument(null)
+    useAppStore.setState({ pendingStreamPrompt: null })
   })
 })

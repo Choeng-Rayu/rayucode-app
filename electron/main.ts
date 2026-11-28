@@ -82,11 +82,14 @@ import {
   KeepAwakePayloadSchema,
   OfficeCreatePptxPayloadSchema,
   OfficeReadExcelPayloadSchema,
+  OfficeReadWordPayloadSchema,
   OfficeWriteExcelPayloadSchema,
+  OfficeWriteWordPayloadSchema,
   OpenExternalPayloadSchema,
   OpenInExcelPayloadSchema,
   OpenInPowerPointPayloadSchema,
   OpenInVSCodePayloadSchema,
+  OpenInWordPayloadSchema,
   RevealInFinderPayloadSchema,
   StorageDeleteTemplateSchema,
   StoragePreferencesPatchSchema,
@@ -124,12 +127,15 @@ import {
   openInExcel,
   openInPowerPoint,
   openInVSCode,
+  openInWord,
   revealInFinder,
 } from "./native-bridge.js"
 import {
   createRealPowerPointDeck,
   readRealExcelWorkbook,
+  readRealWordDocument,
   writeRealExcelWorkbook,
+  writeRealWordDocument,
 } from "./office-bridge.js"
 import {
   createLocalSkill,
@@ -1092,6 +1098,14 @@ function registerIpcHandlers(): void {
   )
 
   handleTrusted(
+    "rayu:native:open-word",
+    async (_event, rawPayload: unknown) => {
+      const parsed = OpenInWordPayloadSchema.parse(rawPayload)
+      return openInWord(parsed.filePath, activeWorkspaceDir)
+    }
+  )
+
+  handleTrusted(
     "rayu:native:open-powerpoint",
     async (_event, rawPayload: unknown) => {
       const parsed = OpenInPowerPointPayloadSchema.parse(rawPayload)
@@ -1188,6 +1202,41 @@ function registerIpcHandlers(): void {
     async (_event, rawPayload: unknown) => {
       const parsed = OfficeCreatePptxPayloadSchema.parse(rawPayload)
       return createRealPowerPointDeck(activeWorkspaceDir, parsed)
+    }
+  )
+
+  handleTrusted("rayu:office:pick-word", async () => {
+    const win = mainWindow ?? undefined
+    const result = win
+      ? await dialog.showOpenDialog(win, {
+          title: "Open Word Document",
+          properties: ["openFile"],
+          filters: [{ name: "Word Documents", extensions: ["docx"] }],
+        })
+      : await dialog.showOpenDialog({
+          title: "Open Word Document",
+          properties: ["openFile"],
+          filters: [{ name: "Word Documents", extensions: ["docx"] }],
+        })
+    if (result.canceled || result.filePaths.length === 0) {
+      return null
+    }
+    return readRealWordDocument(activeWorkspaceDir, result.filePaths[0])
+  })
+
+  handleTrusted(
+    "rayu:office:read-word",
+    async (_event, rawPayload: unknown) => {
+      const parsed = OfficeReadWordPayloadSchema.parse(rawPayload)
+      return readRealWordDocument(activeWorkspaceDir, parsed.filePath)
+    }
+  )
+
+  handleTrusted(
+    "rayu:office:write-word",
+    async (_event, rawPayload: unknown) => {
+      const parsed = OfficeWriteWordPayloadSchema.parse(rawPayload)
+      return writeRealWordDocument(activeWorkspaceDir, parsed)
     }
   )
 

@@ -3,6 +3,7 @@ import { z } from "zod"
 export const previewTabKindSchema = z.enum([
   "browser",
   "excel",
+  "word",
   "markdown",
   "slide",
   "diagram",
@@ -83,6 +84,9 @@ export const excelSheetDataSchema = z.object({
   name: z.string().min(1),
   columns: z.array(z.string().min(1)).min(1),
   rows: z.array(excelRowDataSchema),
+  truncated: z.boolean().optional(),
+  totalRows: z.number().int().nonnegative().optional(),
+  totalColumns: z.number().int().nonnegative().optional(),
 })
 
 export const excelWorkbookStateSchema = z.object({

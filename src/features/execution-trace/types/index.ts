@@ -44,7 +44,13 @@ export type {
   TurnOutputArtifact,
 }
 
-export type CitationKind = "code" | "excel" | "markdown" | "browser" | "slide"
+export type CitationKind =
+  | "code"
+  | "excel"
+  | "word"
+  | "markdown"
+  | "browser"
+  | "slide"
 
 export interface CitationItem {
   label: string

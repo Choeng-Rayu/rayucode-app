@@ -1,6 +1,7 @@
 import {
   FileCode2,
   FileSpreadsheet,
+  FileText,
   Image as ImageIcon,
   Presentation,
 } from "lucide-react"
@@ -172,6 +173,20 @@ export function TechFileBadge({ path, className }: TechFileBadgeProps) {
         )}
       >
         <FileSpreadsheet className="size-2.5" strokeWidth={2} />
+      </span>
+    )
+  }
+
+  if (/\.(docx?|rtf)$/.test(lower)) {
+    return (
+      <span
+        aria-hidden="true"
+        className={cn(
+          "grid size-[16px] shrink-0 place-items-center rounded-[3.5px] bg-office-word-soft text-office-word",
+          className
+        )}
+      >
+        <FileText className="size-2.5" strokeWidth={2} />
       </span>
     )
   }
