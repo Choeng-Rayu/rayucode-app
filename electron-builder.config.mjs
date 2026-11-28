@@ -44,6 +44,7 @@ const config = {
     "dist/**/*",
     "dist-electron/**/*",
     "package.json",
+    "engine.json",
     "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}",
     "!**/node_modules/.bin",
   ],

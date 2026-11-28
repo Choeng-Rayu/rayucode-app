@@ -892,7 +892,7 @@ export function IconRail() {
             className="flex w-full cursor-pointer items-center justify-between rounded-[9px] px-2.5 py-1.5 font-mono text-[11px] text-muted-ink tabular-nums transition-colors hover:bg-hover hover:text-ink"
           >
             <span className="truncate">
-              Desktop {desktopVersionLabel} · Engine {engineVersionLabel}
+              {desktopVersionLabel} · Rust {engineVersionLabel}
             </span>
           </button>
         </DropdownMenuContent>
@@ -924,6 +924,53 @@ export function SessionPane() {
 
   const [searchOpen, setSearchOpen] = React.useState(false)
   const [sidebarSearchQuery, setSidebarSearchQuery] = React.useState("")
+  const [aboutOpen, setAboutOpen] = React.useState(false)
+  const [updaterState, setUpdaterState] =
+    React.useState<Awaited<ReturnType<typeof ipcClient.updater.getState>> | null>(
+      null
+    )
+
+  const versionInfoQuery = useQuery({
+    queryKey: ["app", "version-info"],
+    queryFn: () => ipcClient.app.getVersionInfo(),
+    staleTime: 60_000,
+  })
+  const daemonStatusQuery = useQuery({
+    queryKey: ["daemon", "status"],
+    queryFn: () => ipcClient.daemon.getStatus(),
+    staleTime: 10_000,
+  })
+
+  React.useEffect(() => {
+    let active = true
+    void ipcClient.updater.getState().then((next) => {
+      if (active) setUpdaterState(next)
+    })
+    const unsubscribe = ipcClient.updater.onStateChange((next) => {
+      if (active) setUpdaterState(next)
+    })
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [])
+
+  const desktopVersionLabel = versionInfoQuery.data?.appVersion
+    ? `v${versionInfoQuery.data.appVersion}`
+    : updaterState?.currentVersion
+      ? `v${updaterState.currentVersion}`
+      : "dev"
+  const pinnedEngineLabel =
+    versionInfoQuery.data?.pinnedEngineVersion &&
+    versionInfoQuery.data.pinnedEngineVersion !== "unknown"
+      ? versionInfoQuery.data.pinnedEngineVersion
+      : null
+  const engineVersionLabel = daemonStatusQuery.data?.version
+    ? formatDaemonVersionLabel(daemonStatusQuery.data.version) ||
+      daemonStatusQuery.data.version
+    : pinnedEngineLabel ?? "offline"
+  const hasPendingUpdate =
+    updaterState?.status === "ready" || updaterState?.status === "available"
 
   const canGoBack = navHistoryIndex > 0
   const canGoForward = navHistoryIndex < navHistory.length - 1
@@ -1306,6 +1353,48 @@ export function SessionPane() {
 
       {/* Bottom Interactive Getting Started Card (hideable + AI apps import dialog) */}
       <GettingStartedCard />
+
+      {/* Always-visible Desktop & Rust Engine Version Footer */}
+      <div className="mt-1.5 shrink-0 border-t border-hairline-soft pt-1.5">
+        <button
+          type="button"
+          data-testid="workspace-version-footer"
+          onClick={() => setAboutOpen(true)}
+          title="About RayuCode & Desktop Updates"
+          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[8px] px-2 py-1 font-mono text-[11px] text-muted-ink tabular-nums transition-colors hover:bg-hover hover:text-ink"
+        >
+          <span className="flex min-w-0 items-center gap-1.5 truncate">
+            <span
+              aria-hidden="true"
+              className={cn(
+                "size-1.5 shrink-0 rounded-full",
+                daemonStatusQuery.data?.connected ? "bg-brand" : "bg-warn"
+              )}
+            />
+            <span className="truncate">
+              {desktopVersionLabel} · Rust {engineVersionLabel}
+            </span>
+          </span>
+          {hasPendingUpdate ? (
+            <span
+              data-testid="workspace-version-update-pill"
+              className="shrink-0 rounded-full bg-brand-soft px-1.5 py-0.5 font-sans text-[10px] font-medium text-brand-text"
+            >
+              Update
+            </span>
+          ) : (
+            <Info className="size-3 shrink-0 text-faint" aria-hidden="true" />
+          )}
+        </button>
+      </div>
+
+      <AboutDialog
+        open={aboutOpen}
+        onOpenChange={setAboutOpen}
+        versionInfo={versionInfoQuery.data}
+        daemonStatus={daemonStatusQuery.data}
+        updaterState={updaterState}
+      />
     </div>
   )
 }

@@ -445,17 +445,19 @@ export function SettingsView({
               className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[8px] px-2 py-1.5 font-mono text-[11px] text-muted-ink tabular-nums transition-colors hover:bg-hover hover:text-ink"
             >
               <span className="truncate">
-                Desktop{" "}
                 {versionInfoQuery.data?.appVersion
                   ? `v${versionInfoQuery.data.appVersion}`
                   : updaterState?.currentVersion
                     ? `v${updaterState.currentVersion}`
                     : "dev"}{" "}
-                · Engine{" "}
+                · Rust{" "}
                 {daemonStatus?.version
                   ? formatDaemonVersionLabel(daemonStatus.version) ||
                     daemonStatus.version
-                  : "offline"}
+                  : versionInfoQuery.data?.pinnedEngineVersion &&
+                      versionInfoQuery.data.pinnedEngineVersion !== "unknown"
+                    ? versionInfoQuery.data.pinnedEngineVersion
+                    : "offline"}
               </span>
               <Info className="size-3 shrink-0 text-faint" aria-hidden="true" />
             </button>
@@ -1940,6 +1942,20 @@ export function SettingsView({
                       <ArrowDownToLine className="size-4 text-brand-text" />
                       <span className="text-[13px] font-medium text-ink">
                         Version {updaterState?.currentVersion ?? "—"}
+                      </span>
+                      <span
+                        data-testid="updates-card-engine-version"
+                        className="rounded-full border border-hairline bg-raised px-2 py-0.5 font-mono text-[11px] text-body tabular-nums"
+                      >
+                        Engine{" "}
+                        {daemonStatus?.version
+                          ? formatDaemonVersionLabel(daemonStatus.version) ||
+                            daemonStatus.version
+                          : versionInfoQuery.data?.pinnedEngineVersion &&
+                              versionInfoQuery.data.pinnedEngineVersion !==
+                                "unknown"
+                            ? versionInfoQuery.data.pinnedEngineVersion
+                            : "offline"}
                       </span>
                       <span className="rounded-full border border-hairline bg-raised px-2 py-0.5 font-mono text-[11px] text-muted-ink">
                         {updaterState?.installMode ?? "dev"}

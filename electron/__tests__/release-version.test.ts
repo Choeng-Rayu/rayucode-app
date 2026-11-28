@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest"
+
+// @ts-expect-error ESM release helper script has no .d.ts declaration
+import { computeNextMainRelease, highestStableTag, parsePackageBaseVersion } from "../../scripts/resolve-release-version.mjs"
+
+describe("resolve-release-version auto-bump logic", () => {
+  it("cuts the first stable release from package.json when only preview tags exist", () => {
+    const res = computeNextMainRelease({
+      packageVersion: parsePackageBaseVersion("0.1.0"),
+      allTags: ["v0.1.0-preview.1", "v0.1.0-preview.6"],
+      headTags: [],
+      commitMessage: "feat(desktop): auto-update and engine version display",
+      headSha: "abcdef1234567890",
+    })
+    expect(res.should_release).toBe("true")
+    expect(res.tag).toBe("v0.1.0")
+    expect(res.semver).toBe("0.1.0")
+    expect(res.create_tag).toBe("true")
+    expect(res.is_prerelease).toBe("false")
+  })
+
+  it("auto-bumps patch version after existing stable tags on main", () => {
+    const res = computeNextMainRelease({
+      packageVersion: parsePackageBaseVersion("0.1.0"),
+      allTags: ["v0.1.0-preview.6", "v0.1.0", "v0.1.1"],
+      headTags: [],
+      commitMessage: "fix(desktop): polish credits footer",
+      headSha: "1234567890abcdef",
+    })
+    expect(res.should_release).toBe("true")
+    expect(res.tag).toBe("v0.1.2")
+    expect(res.semver).toBe("0.1.2")
+    expect(res.prev_tag).toBe("v0.1.1")
+    expect(res.create_tag).toBe("true")
+  })
+
+  it("honors a manual minor/major bump in package.json when newer than latest tag", () => {
+    const res = computeNextMainRelease({
+      packageVersion: parsePackageBaseVersion("0.2.0"),
+      allTags: ["v0.1.0", "v0.1.4"],
+      headTags: [],
+      commitMessage: "feat(desktop): v0.2.0 milestone",
+      headSha: "fedcba0987654321",
+    })
+    expect(res.should_release).toBe("true")
+    expect(res.tag).toBe("v0.2.0")
+    expect(res.prev_tag).toBe("v0.1.4")
+  })
+
+  it("skips release on [skip release] or already-tagged HEAD commits", () => {
+    expect(
+      computeNextMainRelease({
+        packageVersion: [0, 1, 0],
+        allTags: ["v0.1.0"],
+        headTags: [],
+        commitMessage: "docs: tweak readme [skip release]",
+        headSha: "aaa111122223333",
+      }).should_release
+    ).toBe("false")
+
+    expect(
+      computeNextMainRelease({
+        packageVersion: [0, 1, 0],
+        allTags: ["v0.1.0"],
+        headTags: ["v0.1.0"],
+        commitMessage: "feat: already released",
+        headSha: "bbb111122223333",
+      }).should_release
+    ).toBe("false")
+
+    expect(highestStableTag(["v0.1.9", "v0.1.10", "v0.1.11-preview.1"])?.tag).toBe(
+      "v0.1.10"
+    )
+  })
+})

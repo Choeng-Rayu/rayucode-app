@@ -678,6 +678,7 @@ export class RayuDesktopUpdater extends EventEmitter {
     updateChannel?: DesktopUpdateChannel
   }): DesktopUpdateState {
     this.writePrefs(patch)
+    const wasAuto = this.state.autoUpdateEnabled
     const nextChannel = patch.updateChannel ?? this.state.channel
     const nextAuto = patch.autoUpdateEnabled ?? this.state.autoUpdateEnabled
     const channelChanged = nextChannel !== this.state.channel
@@ -686,6 +687,22 @@ export class RayuDesktopUpdater extends EventEmitter {
       autoUpdateEnabled: nextAuto,
       channel: nextChannel,
     })
+
+    if (!nextAuto) {
+      if (this.initialTimer !== null) {
+        clearTimeout(this.initialTimer)
+        this.initialTimer = null
+      }
+      if (this.periodicTimer !== null) {
+        clearInterval(this.periodicTimer)
+        this.periodicTimer = null
+      }
+    } else if (!wasAuto && this.options.isPackaged) {
+      this.start()
+      if (!channelChanged) {
+        void this.checkForUpdates({ force: false, channel: nextChannel })
+      }
+    }
 
     if (channelChanged && this.options.isPackaged) {
       void this.checkForUpdates({ force: true, channel: nextChannel })
@@ -830,6 +847,11 @@ export class RayuDesktopUpdater extends EventEmitter {
       this.pendingSumsUrl = sumsAsset.browser_download_url
       this.pendingSha256 = null
 
+      if (force && this.meta.dismissedVersion === release.tag_name) {
+        delete this.meta.dismissedVersion
+        this.writeMetadata()
+      }
+
       this.emitState({
         status: "available",
         latestVersion: release.tag_name,
@@ -840,6 +862,7 @@ export class RayuDesktopUpdater extends EventEmitter {
         downloadedBytes: 0,
         progressPct: 0,
         lastCheckedAt: checkedAt,
+        dismissedVersion: this.meta.dismissedVersion,
         error: undefined,
       })
 
@@ -896,38 +919,138 @@ export class RayuDesktopUpdater extends EventEmitter {
     return (await res.json()) as T
   }
 
+  private async fetchTargetReleaseViaWeb(
+    channel: DesktopUpdateChannel
+  ): Promise<GitHubReleaseInfo | null> {
+    const repo = this.getRepo()
+    let tag: string | null = null
+
+    if (channel === "stable") {
+      try {
+        const res = await this.fetchFn(
+          `https://github.com/${repo}/releases/latest`,
+          {
+            method: "HEAD",
+            redirect: "follow",
+            headers: { "User-Agent": "rayucode-desktop-updater" },
+            signal: AbortSignal.timeout(8000),
+          }
+        )
+        if (res.ok && res.url) {
+          const m = /\/releases\/tag\/([^/?#]+)/.exec(res.url)
+          if (m?.[1]) {
+            tag = decodeURIComponent(m[1])
+          }
+        }
+      } catch {
+        // fall through to Atom feed
+      }
+    }
+
+    if (!tag) {
+      const atomRes = await this.fetchFn(
+        `https://github.com/${repo}/releases.atom`,
+        {
+          headers: { "User-Agent": "rayucode-desktop-updater" },
+          signal: AbortSignal.timeout(8000),
+        }
+      )
+      if (!atomRes.ok) {
+        return null
+      }
+      const atomText = await atomRes.text()
+      const m =
+        /<entry>[\s\S]*?href=["'][^"']*\/releases\/tag\/([^"'/?#]+)["']/.exec(
+          atomText
+        )
+      if (m?.[1]) {
+        tag = decodeURIComponent(m[1])
+      }
+    }
+
+    if (!tag) {
+      return null
+    }
+
+    const downloadBase = `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}`
+    const sumsUrl = `${downloadBase}/SHA256SUMS`
+    const sumsRes = await this.fetchFn(sumsUrl, {
+      headers: { "User-Agent": "rayucode-desktop-updater" },
+      redirect: "follow",
+      signal: AbortSignal.timeout(10_000),
+    })
+    if (!sumsRes.ok) {
+      return null
+    }
+
+    const checksums = parseSha256Sums(await sumsRes.text())
+    const assets: GitHubAssetInfo[] = [
+      {
+        name: "SHA256SUMS",
+        browser_download_url: sumsUrl,
+      },
+    ]
+    for (const fileName of checksums.keys()) {
+      assets.push({
+        name: fileName,
+        browser_download_url: `${downloadBase}/${encodeURIComponent(fileName)}`,
+      })
+    }
+
+    return {
+      tag_name: tag,
+      draft: false,
+      prerelease: /-(alpha|beta|rc|preview)/i.test(tag),
+      html_url: `https://github.com/${repo}/releases/tag/${encodeURIComponent(tag)}`,
+      assets,
+    }
+  }
+
   private async fetchTargetRelease(
     channel: DesktopUpdateChannel
   ): Promise<GitHubReleaseInfo | null> {
     const base = `https://api.github.com/repos/${this.getRepo()}/releases`
 
-    if (channel === "preview") {
+    try {
+      if (channel === "preview") {
+        const releases = await this.fetchGitHubJson<GitHubReleaseInfo[]>(
+          `${base}?per_page=20`
+        )
+        return (
+          releases.find((rel) => !rel.draft && Boolean(rel.tag_name)) ?? null
+        )
+      }
+
+      try {
+        const latest = await this.fetchGitHubJson<GitHubReleaseInfo>(
+          `${base}/latest`
+        )
+        if (latest && !latest.draft && latest.tag_name) {
+          return latest
+        }
+      } catch (err) {
+        const status = (err as { status?: number })?.status
+        if (status !== 404) {
+          throw err
+        }
+      }
+
       const releases = await this.fetchGitHubJson<GitHubReleaseInfo[]>(
         `${base}?per_page=20`
       )
-      return (
-        releases.find((rel) => !rel.draft && Boolean(rel.tag_name)) ?? null
-      )
-    }
-
-    try {
-      const latest = await this.fetchGitHubJson<GitHubReleaseInfo>(
-        `${base}/latest`
-      )
-      if (latest && !latest.draft && latest.tag_name) {
-        return latest
+      return releases.find((rel) => !rel.draft && Boolean(rel.tag_name)) ?? null
+    } catch (apiErr) {
+      // Zero-API-quota fallback via github.com/releases/latest + releases.atom + SHA256SUMS
+      try {
+        const webRelease = await this.fetchTargetReleaseViaWeb(channel)
+        if (webRelease) {
+          return webRelease
+        }
+      } catch {
+        // fall through and rethrow original API error (preserving rate-limit backoff)
       }
-    } catch (err) {
-      const status = (err as { status?: number })?.status
-      if (status !== 404) {
-        throw err
-      }
+      throw apiErr
     }
-
-    const releases = await this.fetchGitHubJson<GitHubReleaseInfo[]>(
-      `${base}?per_page=20`
-    )
-    return releases.find((rel) => !rel.draft && Boolean(rel.tag_name)) ?? null
   }
 
   public async downloadUpdate(): Promise<DesktopUpdateState> {
@@ -1224,6 +1347,7 @@ export class RayuDesktopUpdater extends EventEmitter {
       this.target.installMode !== "mac-app" &&
       this.target.installMode !== "linux-appimage" &&
       this.target.installMode !== "linux-targz" &&
+      this.target.installMode !== "win-nsis" &&
       this.target.installMode !== "win-portable"
     ) {
       return false

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Install RayuCode Desktop on Windows.
 .DESCRIPTION
@@ -282,6 +282,33 @@ if (-not $Version) {
 
 if (-not $Version) {
     throw "Could not resolve a published RayuCode Desktop release from https://github.com/$Repo/releases."
+}
+
+# Report existing install version when upgrading in place.
+try {
+    $localAppDataCheck = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData) }
+    $existingCandidates = @(
+        (Join-Path $localAppDataCheck 'Programs\RayuCode\RayuCode.exe'),
+        (Join-Path $localAppDataCheck 'RayuCode\RayuCode.exe')
+    )
+    if ($InstallDir) {
+        $existingCandidates = @((Join-Path $InstallDir 'RayuCode.exe')) + $existingCandidates
+    }
+    foreach ($cand in $existingCandidates) {
+        if ($cand -and (Test-Path $cand)) {
+            $verInfo = (Get-Item $cand).VersionInfo.ProductVersion
+            if ($verInfo) {
+                $cleanVer = ($verInfo -split '\+')[0].Trim()
+                if ($cleanVer -eq $Version.TrimStart('v')) {
+                    Write-Host "RayuCode Desktop $Version is already installed — reinstalling verified build..." -ForegroundColor Cyan
+                } else {
+                    Write-Host "Upgrading RayuCode Desktop (v$cleanVer -> $Version)..." -ForegroundColor Cyan
+                }
+                break
+            }
+        }
+    }
+} catch {
 }
 
 $AssetPattern = if ($Portable) {

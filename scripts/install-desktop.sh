@@ -640,17 +640,84 @@ compute_sha256() {
   fi
 }
 
+resolve_latest_stable_tag() {
+  # Zero GitHub API quota path: follow https://github.com/<repo>/releases/latest redirect.
+  local effective_url tag
+  effective_url=$(curl -fsSL -o /dev/null -w '%{url_effective}' \
+    --retry 2 --retry-delay 1 \
+    -H "User-Agent: rayucode-desktop-installer" \
+    "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)
+  if [ -n "$effective_url" ]; then
+    case "$effective_url" in
+      */releases/tag/*)
+        tag="${effective_url##*/releases/tag/}"
+        tag="${tag%%\?*}"
+        tag="${tag%%#*}"
+        if [ -n "$tag" ]; then
+          printf '%s\n' "$tag"
+          return 0
+        fi
+        ;;
+    esac
+  fi
+
+  local latest_json
+  latest_json=$(github_get "${API_BASE}/latest" 2>/dev/null || true)
+  if [ -n "$latest_json" ]; then
+    printf '%s' "$latest_json" | json_extract_tag || true
+  fi
+}
+
+resolve_newest_release_tag() {
+  # Zero GitHub API quota path: releases.atom lists all published tags (including previews).
+  local atom_xml tag
+  atom_xml=$(curl -fsSL --retry 2 --retry-delay 1 \
+    -H "User-Agent: rayucode-desktop-installer" \
+    "https://github.com/${REPO}/releases.atom" 2>/dev/null || true)
+  if [ -n "$atom_xml" ]; then
+    tag=$(printf '%s' "$atom_xml" | awk '
+      /<entry>/ { in_entry = 1 }
+      in_entry && match($0, /\/releases\/tag\/[^"'\''?#<> ]+/) {
+        s = substr($0, RSTART + 14, RLENGTH - 14)
+        print s
+        exit 0
+      }
+    ' || true)
+    if [ -n "$tag" ]; then
+      printf '%s\n' "$tag"
+      return 0
+    fi
+  fi
+
+  github_get "${API_BASE}?per_page=20" 2>/dev/null | json_extract_first_non_draft_tag || true
+}
+
+detect_installed_version() {
+  if [ "$TARGET_OS" = "mac" ]; then
+    local plist="${INSTALL_DIR}/RayuCode.app/Contents/Info.plist"
+    if [ -f "$plist" ]; then
+      if command -v /usr/libexec/PlistBuddy >/dev/null 2>&1; then
+        /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$plist" 2>/dev/null || true
+      else
+        awk '/CFBundleShortVersionString/{getline; gsub(/.*<string>|<\/string>.*/, ""); print; exit}' "$plist" 2>/dev/null || true
+      fi
+    fi
+  else
+    local ver_file="${INSTALL_DIR}/.installed-version"
+    if [ -f "$ver_file" ]; then
+      cat "$ver_file" 2>/dev/null || true
+    fi
+  fi
+}
+
 API_BASE="https://api.github.com/repos/${REPO}/releases"
 if [ -z "$VERSION" ]; then
   if [ "$CHANNEL" = "preview" ]; then
-    VERSION=$(github_get "${API_BASE}?per_page=20" | json_extract_first_non_draft_tag || true)
+    VERSION=$(resolve_newest_release_tag || true)
   else
-    LATEST_JSON=$(github_get "${API_BASE}/latest" 2>/dev/null || true)
-    if [ -n "$LATEST_JSON" ]; then
-      VERSION=$(printf '%s' "$LATEST_JSON" | json_extract_tag || true)
-    fi
+    VERSION=$(resolve_latest_stable_tag || true)
     if [ -z "$VERSION" ]; then
-      VERSION=$(github_get "${API_BASE}?per_page=20" | json_extract_first_non_draft_tag || true)
+      VERSION=$(resolve_newest_release_tag || true)
       if [ -n "$VERSION" ]; then
         info "No stable release found yet; installing latest preview build ${VERSION}..."
       fi
@@ -662,7 +729,14 @@ if [ -z "$VERSION" ]; then
   err "Could not resolve a published RayuCode Desktop release from https://github.com/${REPO}/releases."
 fi
 
-RELEASE_JSON=$(github_get "${API_BASE}/tags/${VERSION}") || err "Release tag '${VERSION}' not found in ${REPO}."
+INSTALLED_VER=$(detect_installed_version | tr -d '\r\n' || true)
+if [ -n "$INSTALLED_VER" ]; then
+  if [ "$INSTALLED_VER" = "$VERSION" ] || [ "v${INSTALLED_VER}" = "$VERSION" ]; then
+    info "RayuCode Desktop ${VERSION} is already installed — reinstalling latest verified build..."
+  else
+    info "Upgrading RayuCode Desktop (${INSTALLED_VER} -> ${VERSION})..."
+  fi
+fi
 
 if [ "$TARGET_OS" = "mac" ]; then
   ASSET_REGEX="^RayuCode-.*-mac-${TARGET_ARCH}\\.zip$"
@@ -675,24 +749,47 @@ else
   esac
 fi
 
-ASSET_LINE=$(printf '%s' "$RELEASE_JSON" | json_extract_asset_url "$ASSET_REGEX" || true)
-SUMS_LINE=$(printf '%s' "$RELEASE_JSON" | json_extract_asset_url '^SHA256SUMS$' || true)
-
-ASSET_NAME="${ASSET_LINE%%$'\t'*}"
-ASSET_URL="${ASSET_LINE#*$'\t'}"
-SUMS_URL="${SUMS_LINE#*$'\t'}"
-
-if [ -z "$ASSET_NAME" ] || [ "$ASSET_URL" = "$ASSET_LINE" ] || [ -z "$ASSET_URL" ]; then
-  err "Release ${VERSION} does not contain an asset matching ${ASSET_REGEX}."
-fi
-if [ -z "$SUMS_URL" ] || [ "$SUMS_URL" = "$SUMS_LINE" ]; then
-  err "Release ${VERSION} is missing SHA256SUMS."
-fi
-
 TMP_DIR=$(mktemp -d)
+DOWNLOAD_BASE="https://github.com/${REPO}/releases/download/${VERSION}"
+ASSET_NAME=""
+ASSET_URL=""
+SUMS_URL="${DOWNLOAD_BASE}/SHA256SUMS"
+
+# Primary zero-API-quota path: fetch SHA256SUMS directly and match platform asset name.
+if curl -fsSL --retry 2 --retry-delay 1 \
+  -H "User-Agent: rayucode-desktop-installer" \
+  "$SUMS_URL" -o "${TMP_DIR}/SHA256SUMS" 2>/dev/null; then
+  ASSET_NAME=$(awk -v pat="$ASSET_REGEX" '{
+    name = $2
+    sub(/^\*/, "", name)
+    sub(/\r$/, "", name)
+    if (name ~ pat) { print name; exit 0 }
+  }' "${TMP_DIR}/SHA256SUMS" || true)
+  if [ -n "$ASSET_NAME" ]; then
+    ASSET_URL="${DOWNLOAD_BASE}/${ASSET_NAME}"
+  fi
+fi
+
+if [ -z "$ASSET_NAME" ] || [ -z "$ASSET_URL" ]; then
+  RELEASE_JSON=$(github_get "${API_BASE}/tags/${VERSION}") || err "Release tag '${VERSION}' not found in ${REPO}."
+  ASSET_LINE=$(printf '%s' "$RELEASE_JSON" | json_extract_asset_url "$ASSET_REGEX" || true)
+  SUMS_LINE=$(printf '%s' "$RELEASE_JSON" | json_extract_asset_url '^SHA256SUMS$' || true)
+
+  ASSET_NAME="${ASSET_LINE%%$'\t'*}"
+  ASSET_URL="${ASSET_LINE#*$'\t'}"
+  SUMS_URL="${SUMS_LINE#*$'\t'}"
+
+  if [ -z "$ASSET_NAME" ] || [ "$ASSET_URL" = "$ASSET_LINE" ] || [ -z "$ASSET_URL" ]; then
+    err "Release ${VERSION} does not contain an asset matching ${ASSET_REGEX}."
+  fi
+  if [ -z "$SUMS_URL" ] || [ "$SUMS_URL" = "$SUMS_LINE" ]; then
+    err "Release ${VERSION} is missing SHA256SUMS."
+  fi
+  curl -fsSL --retry 3 --retry-delay 2 "$SUMS_URL" -o "${TMP_DIR}/SHA256SUMS"
+fi
+
 info "Downloading ${ASSET_NAME} (${VERSION})..."
 curl -fL --retry 3 --retry-delay 2 "$ASSET_URL" -o "${TMP_DIR}/${ASSET_NAME}"
-curl -fsSL --retry 3 --retry-delay 2 "$SUMS_URL" -o "${TMP_DIR}/SHA256SUMS"
 
 EXPECTED_SHA=$(awk -v target="$ASSET_NAME" '{
   name = $2
@@ -721,8 +818,19 @@ if [ "$TARGET_OS" = "mac" ]; then
   [ -n "$SOURCE_APP" ] || err "Extracted archive did not contain RayuCode.app."
 
   TARGET_APP="${INSTALL_DIR}/RayuCode.app"
-  rm -rf "$TARGET_APP"
-  ditto "$SOURCE_APP" "$TARGET_APP"
+  BACKUP_APP="${INSTALL_DIR}/RayuCode.app.bak.$$"
+  rm -rf "$BACKUP_APP"
+  if [ -d "$TARGET_APP" ]; then
+    mv "$TARGET_APP" "$BACKUP_APP"
+  fi
+  if ! ditto "$SOURCE_APP" "$TARGET_APP"; then
+    if [ -d "$BACKUP_APP" ]; then
+      rm -rf "$TARGET_APP"
+      mv "$BACKUP_APP" "$TARGET_APP"
+    fi
+    err "Failed to install ${TARGET_APP}; restored previous installation."
+  fi
+  rm -rf "$BACKUP_APP"
   xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
 
   echo ""
@@ -739,6 +847,7 @@ case "$LINUX_FORMAT" in
     chmod 755 "$STAGED_APPIMAGE"
     mv -f "$STAGED_APPIMAGE" "$TARGET_APPIMAGE"
     chmod 755 "$TARGET_APPIMAGE"
+    printf '%s\n' "$VERSION" > "${INSTALL_DIR}/.installed-version"
 
     LAUNCHER_PATH="${BIN_DIR}/rayucode-desktop"
     cat > "${LAUNCHER_PATH}.tmp" <<EOF
@@ -788,6 +897,7 @@ EOF
     rm -rf "$TARGET_APP_DIR"
     mv "$STAGED_APP_DIR" "$TARGET_APP_DIR"
     chmod 755 "${TARGET_APP_DIR}/rayucode"
+    printf '%s\n' "$VERSION" > "${INSTALL_DIR}/.installed-version"
 
     LAUNCHER_PATH="${BIN_DIR}/rayucode-desktop"
     cat > "${LAUNCHER_PATH}.tmp" <<EOF

@@ -1,6 +1,14 @@
 import * as React from "react"
 import { formatDaemonVersionLabel } from "@rayu-dev/rayucode-session-core/client"
-import { Check, Copy, Cpu, RefreshCw, Terminal } from "lucide-react"
+import {
+  ArrowDownToLine,
+  Check,
+  Copy,
+  Cpu,
+  RefreshCw,
+  RotateCw,
+  Terminal,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -61,8 +69,12 @@ export function AboutDialog({
         if (active) setFetchedUpdaterState(state)
       })
     }
+    const unsubscribe = ipcClient.updater.onStateChange((state) => {
+      if (active) setFetchedUpdaterState(state)
+    })
     return () => {
       active = false
+      unsubscribe()
     }
   }, [open, propDaemonStatus, propUpdaterState, propVersionInfo])
 
@@ -72,16 +84,25 @@ export function AboutDialog({
 
   const desktopVersion =
     versionInfo?.appVersion ?? updaterState?.currentVersion ?? "dev"
+  const pinnedEngine = versionInfo?.pinnedEngineVersion ?? "unknown"
   const engineVersion = daemonStatus?.version
     ? formatDaemonVersionLabel(daemonStatus.version) || daemonStatus.version
-    : "offline"
-  const pinnedEngine = versionInfo?.pinnedEngineVersion ?? "unknown"
+    : pinnedEngine !== "unknown"
+      ? `${pinnedEngine} (bundled)`
+      : "offline"
   const installChannel = updaterState
     ? `${updaterState.installMode} · ${updaterState.channel}`
     : "dev"
   const platformLabel = versionInfo
     ? `${versionInfo.platform}/${versionInfo.arch}${versionInfo.electronVersion ? ` · Electron ${versionInfo.electronVersion}` : ""}`
     : "Desktop runtime"
+  const isDownloadingUpdate =
+    updaterState?.status === "downloading" ||
+    updaterState?.status === "verifying"
+  const updatePct = Math.max(
+    0,
+    Math.min(100, updaterState?.progressPct ?? 0)
+  )
 
   const handleCheckUpdates = async () => {
     setChecking(true)
@@ -204,6 +225,48 @@ export function AboutDialog({
           </div>
         </div>
 
+        {isDownloadingUpdate ? (
+          <div
+            data-testid="about-update-progress"
+            className="space-y-1.5 rounded-xl border border-hairline bg-pane px-3.5 py-2.5 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate font-medium text-ink">
+                {updaterState?.status === "verifying"
+                  ? `Verifying ${updaterState.latestVersion ?? "update"} SHA-256...`
+                  : `Downloading ${updaterState?.latestVersion ?? "update"}...`}
+              </span>
+              <span className="font-mono text-[11px] text-muted-ink tabular-nums">
+                {updatePct}%
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-inset">
+              <div
+                className="h-full rounded-full bg-brand transition-[width]"
+                style={{ width: `${updatePct}%` }}
+              />
+            </div>
+          </div>
+        ) : updaterState?.status === "ready" ? (
+          <div
+            data-testid="about-update-ready-notice"
+            className="rounded-xl border border-brand/30 bg-brand-soft px-3.5 py-2.5 text-xs text-brand-text"
+          >
+            <div className="font-medium">
+              RayuCode {updaterState.latestVersion ?? "update"} is verified and ready to install.
+            </div>
+            {!updaterState.canSelfInstall && updaterState.manualCommand ? (
+              <code className="mt-1.5 block truncate rounded bg-inset px-2 py-1 font-mono text-[11px] text-ink">
+                {updaterState.manualCommand}
+              </code>
+            ) : null}
+          </div>
+        ) : updaterState?.status === "error" && updaterState.error ? (
+          <div className="rounded-xl border border-danger/30 bg-danger-soft px-3.5 py-2 font-mono text-[11px] text-danger">
+            {updaterState.error}
+          </div>
+        ) : null}
+
         <DialogFooter className="flex flex-wrap items-center justify-between gap-2 sm:justify-between">
           <Button
             type="button"
@@ -219,20 +282,69 @@ export function AboutDialog({
             )}
             <span>{copied ? "Copied" : "Copy diagnostics"}</span>
           </Button>
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            data-testid="about-check-updates-btn"
-            disabled={checking}
-            onClick={() => void handleCheckUpdates()}
-          >
-            <RefreshCw
-              className={checking ? "size-3.5 animate-spin" : "size-3.5"}
-              aria-hidden="true"
-            />
-            <span>{checking ? "Checking..." : "Check for updates"}</span>
-          </Button>
+          <div className="flex items-center gap-2">
+            {updaterState?.status === "available" ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                data-testid="about-download-update-btn"
+                onClick={() => {
+                  void ipcClient.updater.downloadUpdate().then((next) => {
+                    setFetchedUpdaterState(next)
+                  })
+                }}
+              >
+                <ArrowDownToLine className="size-3.5" aria-hidden="true" />
+                <span>Download {updaterState.latestVersion ?? "update"}</span>
+              </Button>
+            ) : updaterState?.status === "ready" &&
+              updaterState.canSelfInstall ? (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                data-testid="about-install-update-btn"
+                onClick={() => {
+                  void ipcClient.updater
+                    .installUpdate({ relaunch: true })
+                    .then((next) => {
+                      setFetchedUpdaterState(next)
+                    })
+                }}
+              >
+                <RotateCw className="size-3.5" aria-hidden="true" />
+                <span>Restart &amp; update</span>
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                data-testid="about-check-updates-btn"
+                disabled={
+                  checking ||
+                  updaterState?.status === "checking" ||
+                  isDownloadingUpdate
+                }
+                onClick={() => void handleCheckUpdates()}
+              >
+                <RefreshCw
+                  className={
+                    checking || updaterState?.status === "checking"
+                      ? "size-3.5 animate-spin"
+                      : "size-3.5"
+                  }
+                  aria-hidden="true"
+                />
+                <span>
+                  {checking || updaterState?.status === "checking"
+                    ? "Checking..."
+                    : "Check for updates"}
+                </span>
+              </Button>
+            )}
+          </div>
         </DialogFooter>
       </DialogContent>
     </Dialog>

@@ -356,4 +356,65 @@ describe("RayuDesktopUpdater check, SHA-256 download & install flow", () => {
     expect(mockFetch.mock.calls.length).toBe(callsAfterFirst)
     updater.dispose()
   })
+
+  it("falls back to zero-quota github.com redirect + SHA256SUMS when api.github.com is rate-limited", async () => {
+    const assetName = "RayuCode-0.1.2-win-x64-setup.exe"
+    const payload = Buffer.from("MZ-fake-nsis-installer-v0.1.2", "utf8")
+    const expectedSha = crypto
+      .createHash("sha256")
+      .update(payload)
+      .digest("hex")
+    const sumsText = `${expectedSha}  ${assetName}\n`
+
+    const mockFetch = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url
+      if (url.startsWith("https://api.github.com/")) {
+        return new Response("rate limit exceeded", { status: 403 })
+      }
+      if (url === "https://github.com/Choeng-Rayu/rayucode-app/releases/latest") {
+        const res = new Response("", { status: 200 })
+        Object.defineProperty(res, "url", {
+          value: "https://github.com/Choeng-Rayu/rayucode-app/releases/tag/v0.1.2",
+        })
+        return res
+      }
+      if (url.endsWith("/releases/download/v0.1.2/SHA256SUMS")) {
+        return new Response(sumsText, { status: 200 })
+      }
+      if (url.endsWith(`/releases/download/v0.1.2/${assetName}`)) {
+        return new Response(payload, {
+          status: 200,
+          headers: { "content-length": String(payload.length) },
+        })
+      }
+      return new Response("Not Found", { status: 404 })
+    })
+
+    const spawnMock = vi.fn()
+    const updater = new RayuDesktopUpdater({
+      appVersion: "0.1.1",
+      isPackaged: true,
+      platform: "win32",
+      arch: "x64",
+      execPath: "C:\\Users\\u\\AppData\\Local\\Programs\\RayuCode\\RayuCode.exe",
+      configDir: tmpDir,
+      fetchFn: mockFetch as unknown as typeof fetch,
+      spawnUpdater: spawnMock,
+      readPreferences: () => ({ autoUpdateEnabled: true, updateChannel: "stable" }),
+      writePreferences: () => {},
+      pathExists: (p) => p.endsWith("Uninstall RayuCode.exe"),
+      isWritable: () => true,
+    })
+
+    await updater.checkForUpdates({ force: true })
+    await vi.waitFor(() => {
+      expect(updater.getState().status).toBe("ready")
+    })
+
+    expect(updater.getState().latestVersion).toBe("v0.1.2")
+    // Verify win-nsis is eligible to auto-apply on quit
+    expect(updater.applyReadyUpdateOnQuitIfEligible()).toBe(true)
+    expect(spawnMock).toHaveBeenCalledTimes(1)
+    updater.dispose()
+  })
 })

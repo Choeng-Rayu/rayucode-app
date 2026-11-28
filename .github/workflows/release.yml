@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release tag (e.g. v0.1.0-preview.1 or v0.1.0); leave blank to build a preview from package.json"
+        description: "Release tag (e.g. v0.1.0 or v0.1.1); leave blank to auto-bump next stable version from main"
         required: false
         type: string
       prerelease:
@@ -26,12 +26,14 @@ on:
         default: true
         type: boolean
   push:
+    branches:
+      - main
     tags:
       - "v*"
       - "desktop-v*"
 
 concurrency:
-  group: desktop-release-${{ github.event_name == 'push' && github.ref_name || (inputs.version || github.run_id) }}
+  group: desktop-release-${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && 'main' || (inputs.version || github.ref_name || github.run_id) }}
   cancel-in-progress: false
 
 permissions:
@@ -43,8 +45,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     outputs:
+      should_release: ${{ steps.meta.outputs.should_release }}
       tag: ${{ steps.meta.outputs.tag }}
       semver: ${{ steps.meta.outputs.semver }}
+      prev_tag: ${{ steps.meta.outputs.prev_tag }}
+      tag_sha: ${{ steps.meta.outputs.tag_sha }}
+      create_tag: ${{ steps.meta.outputs.create_tag }}
       build_number: ${{ steps.meta.outputs.build_number }}
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       engine_repo: ${{ steps.meta.outputs.engine_repo }}
@@ -54,76 +60,24 @@ jobs:
     steps:
       - name: Checkout rayucode-app
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
-      - name: Resolve release metadata & verify engine release availability
+      - name: Resolve release metadata & auto-bump version
         id: meta
         shell: bash
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          REF_NAME: ${{ github.ref_name }}
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_PRERELEASE: ${{ inputs.prerelease || 'auto' }}
           INPUT_ENGINE_VERSION: ${{ inputs.engine_version }}
           INPUT_PUBLISH: ${{ inputs.publish_release }}
-          RUN_NUMBER: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          node - << 'EOF' >> "$GITHUB_OUTPUT"
-          const fs = require("node:fs")
-          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"))
-          const engineCfg = JSON.parse(fs.readFileSync("engine.json", "utf8"))
-
-          const eventName = process.env.EVENT_NAME
-          const rawInputTag = (process.env.INPUT_VERSION || "").trim()
-          const refName = (process.env.REF_NAME || "").trim()
-          const runNum = Number.parseInt(process.env.RUN_NUMBER || "1", 10) || 1
-          const buildNumber = String(((runNum - 1) % 65000) + 1)
-
-          let tag
-          if (eventName === "push") {
-            tag = refName
-          } else if (rawInputTag) {
-            tag = rawInputTag.startsWith("v") || rawInputTag.startsWith("desktop-v")
-              ? rawInputTag
-              : `v${rawInputTag}`
-          } else {
-            const base = String(pkg.version || "0.1.0").split("-")[0]
-            tag = `v${base}-preview.${runNum}`
-          }
-
-          const semver = tag.replace(/^(desktop-)?v/, "")
-          if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(semver)) {
-            throw new Error(`Invalid SemVer derived from tag '${tag}': '${semver}'`)
-          }
-
-          const preInput = process.env.INPUT_PRERELEASE || "auto"
-          const isPrerelease =
-            preInput === "true" ||
-            (preInput === "auto" && /-(alpha|beta|rc|preview)/i.test(semver))
-
-          const engineRepo = engineCfg.repo || "Choeng-Rayu/rayucode-v2"
-          const engineVersion = (process.env.INPUT_ENGINE_VERSION || engineCfg.version || "").trim()
-          if (!engineVersion) {
-            throw new Error("Missing engine version in engine.json")
-          }
-
-          const publishRelease =
-            eventName === "push"
-              ? "true"
-              : process.env.INPUT_PUBLISH === "false"
-                ? "false"
-                : "true"
-
-          console.log(`tag=${tag}`)
-          console.log(`semver=${semver}`)
-          console.log(`build_number=${buildNumber}`)
-          console.log(`is_prerelease=${isPrerelease ? "true" : "false"}`)
-          console.log(`engine_repo=${engineRepo}`)
-          console.log(`engine_version=${engineVersion}`)
-          console.log(`publish_release=${publishRelease}`)
-          EOF
+          git fetch --tags --force origin
+          node scripts/resolve-release-version.mjs --github-output "$GITHUB_OUTPUT"
 
       - name: Verify pinned engine binaries & SHA256SUMS are reachable
+        if: steps.meta.outputs.should_release == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -132,23 +86,28 @@ jobs:
           curl -fsSL --retry 3 --retry-delay 2 "$sums_url" | head -n 20
 
       - name: Sync shared engine TypeScript packages
+        if: steps.meta.outputs.should_release == 'true'
         run: node scripts/sync-engine.mjs --remote --version "${{ steps.meta.outputs.engine_version }}"
 
       - name: Setup pnpm
+        if: steps.meta.outputs.should_release == 'true'
         uses: pnpm/action-setup@v4
         with:
           version: 10
 
       - name: Setup Node.js
+        if: steps.meta.outputs.should_release == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
 
       - name: Install dependencies
+        if: steps.meta.outputs.should_release == 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Build engine packages & run full desktop verification gate
+        if: steps.meta.outputs.should_release == 'true'
         run: |
           pnpm build:engine
           pnpm verify
@@ -156,6 +115,7 @@ jobs:
   package:
     name: Build (${{ matrix.id }})
     needs: [prepare]
+    if: needs.prepare.outputs.should_release == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -191,6 +151,8 @@ jobs:
     steps:
       - name: Checkout rayucode-app
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag_sha }}
 
       - name: Configure optional code signing & notarization credentials (non-fatal if absent)
         id: signing
@@ -305,10 +267,11 @@ jobs:
         shell: bash
         run: pnpm install --frozen-lockfile
 
-      - name: Stamp release version into package.json
+      - name: Stamp release version into package.json and engine.json
         shell: bash
         env:
           RELEASE_SEMVER: ${{ needs.prepare.outputs.semver }}
+          ENGINE_VERSION: ${{ needs.prepare.outputs.engine_version }}
         run: |
           set -euo pipefail
           node -e '
@@ -316,6 +279,11 @@ jobs:
             const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"))
             pkg.version = process.env.RELEASE_SEMVER
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n")
+            const eng = JSON.parse(fs.readFileSync("engine.json", "utf8"))
+            if (process.env.ENGINE_VERSION) {
+              eng.version = process.env.ENGINE_VERSION
+              fs.writeFileSync("engine.json", JSON.stringify(eng, null, 2) + "\n")
+            }
           '
 
       - name: Build engine packages, stage verified rayu binary & build app
@@ -382,13 +350,15 @@ jobs:
   publish:
     name: Publish GitHub Release & SHA256SUMS
     needs: [prepare, package]
-    if: needs.prepare.outputs.publish_release == 'true'
+    if: needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.publish_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
 
     steps:
       - name: Checkout rayucode-app
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Download all 6-target installer artifacts
         uses: actions/download-artifact@v4
@@ -470,6 +440,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          TAG_SHA: ${{ needs.prepare.outputs.tag_sha }}
+          CREATE_TAG: ${{ needs.prepare.outputs.create_tag }}
           IS_PRERELEASE: ${{ needs.prepare.outputs.is_prerelease }}
         run: |
           set -euo pipefail
@@ -481,6 +453,15 @@ jobs:
             CHANNEL_ARGS+=(--latest)
           fi
 
+          if [ "$CREATE_TAG" = "true" ] && [ -n "${TAG_SHA:-}" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            if ! git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+              git tag -a "$TAG" "$TAG_SHA" -m "RayuCode Desktop ${TAG}"
+              git push origin "refs/tags/${TAG}"
+            fi
+          fi
+
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release edit "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
@@ -489,10 +470,15 @@ jobs:
               --draft=false \
               "${CHANNEL_ARGS[@]}"
           else
+            TARGET_ARGS=()
+            if [ -n "${TAG_SHA:-}" ]; then
+              TARGET_ARGS+=(--target "$TAG_SHA")
+            fi
             gh release create "$TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --title "$TITLE" \
               --notes-file release-notes.md \
+              "${TARGET_ARGS[@]}" \
               "${CHANNEL_ARGS[@]}"
           fi
 

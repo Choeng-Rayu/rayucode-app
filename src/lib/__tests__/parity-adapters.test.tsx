@@ -76,4 +76,59 @@ describe("Desktop <-> Rust parity utilities & AboutDialog", () => {
     fireEvent.click(copyBtn)
     expect(copyBtn).toBeInTheDocument()
   })
+
+  it("shows Restart & update action in AboutDialog when a verified update is ready", async () => {
+    vi.spyOn(ipcClient.app, "getVersionInfo").mockResolvedValue({
+      appVersion: "0.1.0",
+      pinnedEngineVersion: "v3.0.13",
+      electronVersion: "45.4.1",
+      nodeVersion: "22.22.1",
+      platform: "linux",
+      arch: "x64",
+      isPackaged: true,
+    })
+    vi.spyOn(ipcClient.daemon, "getStatus").mockResolvedValue({
+      connected: false,
+      reconnecting: false,
+      socketPath: "/tmp/rayu-api.sock",
+      version: "",
+      latencyMs: 0,
+      mode: "demo",
+    })
+    vi.spyOn(ipcClient.updater, "getState").mockResolvedValue({
+      status: "ready",
+      currentVersion: "0.1.0",
+      latestVersion: "v0.1.1",
+      channel: "stable",
+      autoUpdateEnabled: true,
+      installMode: "linux-appimage",
+      canSelfInstall: true,
+      progressPct: 100,
+    })
+    const installSpy = vi
+      .spyOn(ipcClient.updater, "installUpdate")
+      .mockResolvedValue({
+        status: "installing",
+        currentVersion: "0.1.0",
+        latestVersion: "v0.1.1",
+        channel: "stable",
+        autoUpdateEnabled: true,
+        installMode: "linux-appimage",
+        canSelfInstall: true,
+      })
+
+    render(<AboutDialog open onOpenChange={vi.fn()} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("about-engine-version")).toHaveTextContent(
+        "v3.0.13 (bundled)"
+      )
+      expect(screen.getByTestId("about-install-update-btn")).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByTestId("about-install-update-btn"))
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledWith({ relaunch: true })
+    })
+  })
 })
