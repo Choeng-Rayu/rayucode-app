@@ -32,7 +32,14 @@
     "package:mac": "pnpm stage:binary && pnpm build && pnpm exec electron-builder --config electron-builder.config.mjs --mac --publish=never",
     "package:win": "pnpm stage:binary && pnpm build && pnpm exec electron-builder --config electron-builder.config.mjs --win nsis appx zip --publish=never",
     "package:linux": "pnpm stage:binary && pnpm build && pnpm exec electron-builder --config electron-builder.config.mjs --linux AppImage deb rpm tar.gz --publish=never",
-    "verify": "pnpm typecheck && pnpm lint && pnpm lint:design && pnpm test && pnpm build"
+    "verify": "pnpm typecheck && pnpm lint && pnpm lint:design && pnpm test && pnpm build",
+    "build:vscode": "pnpm build:engine && pnpm --filter @rayu-dev/rayucode-vscode build",
+    "test:vscode": "pnpm --filter @rayu-dev/rayucode-vscode test",
+    "lint:design:vscode": "pnpm --filter @rayu-dev/rayucode-vscode lint:design",
+    "verify:vscode": "pnpm --filter @rayu-dev/rayucode-vscode typecheck && pnpm --filter @rayu-dev/rayucode-vscode lint:design && pnpm --filter @rayu-dev/rayucode-vscode test && pnpm --filter @rayu-dev/rayucode-vscode build",
+    "package:vscode": "pnpm build:vscode && pnpm --filter @rayu-dev/rayucode-vscode package:vsix",
+    "release:vscode": "node scripts/publish_vscode.mjs",
+    "test:release-scripts": "node --test scripts/test_publish_vscode.mjs"
   },
   "dependencies": {
     "@rayu-dev/rayucode-sdk": "workspace:*",

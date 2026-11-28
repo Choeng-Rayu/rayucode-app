@@ -101,11 +101,12 @@ jobs:
         if: steps.target.outputs.changed == 'true'
         run: pnpm install --frozen-lockfile
 
-      - name: Build shared engine packages & run desktop verification gate
+      - name: Build shared engine packages & run Desktop + VS Code verification gates
         if: steps.target.outputs.changed == 'true'
         run: |
           pnpm build:engine
           pnpm verify
+          pnpm verify:vscode
 
       - name: Commit engine bump and open PR
         if: steps.target.outputs.changed == 'true'

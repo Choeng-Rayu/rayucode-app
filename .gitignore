@@ -8,5 +8,7 @@ resources/bin/
 .engine/
 .run/
 .swarm-logs/
+vscode/dist/
+vscode/node_modules/
 *.log
 .DS_Store

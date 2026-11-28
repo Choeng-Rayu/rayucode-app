@@ -1,13 +1,14 @@
-# RayuCode Desktop
+# RayuCode Clients (Desktop & VS Code)
 
-Cross-platform Electron + React 19 + TypeScript desktop client for **RayuCode**, backed by the shared Rust `rayu` daemon engine from [`Choeng-Rayu/rayucode-v2`](https://github.com/Choeng-Rayu/rayucode-v2).
+Cross-platform React 19 + TypeScript clients for **RayuCode** — **RayuCode Desktop** (Electron) and **RayuCode for VS Code** (`vscode/`) — backed by the shared Rust `rayu` daemon engine from [`Choeng-Rayu/rayucode-v2`](https://github.com/Choeng-Rayu/rayucode-v2).
 
 ---
 
 ## Engine Sharing Architecture
 
 - **Rust Engine & Protocol (`Choeng-Rayu/rayucode-v2`):** Compiles and publishes the `rayu` binary for all 6 targets (`darwin-arm64`, `darwin-x64`, `windows-x64`, `windows-arm64`, `linux-x64`, `linux-arm64`) with `SHA256SUMS`, plus the shared TypeScript packages (`@rayu-dev/rayucode-sdk`, `@rayu-dev/rayucode-session-core`, `@rayu-dev/rayucode-ui`).
-- **Desktop Client (`Choeng-Rayu/rayucode-app`):** Pins the tested engine release in [`engine.json`](./engine.json), builds the shared TS packages into `.engine/`, downloads & SHA-256 verifies the prebuilt Rust binary into `resources/bin/<os>-<arch>/`, and packages installers across macOS, Windows, and Linux.
+- **Desktop Client (`src/`, `electron/`):** Pins the tested engine release in [`engine.json`](./engine.json), builds the shared TS packages into `.engine/`, bundles the SHA-256 verified Rust binary into `resources/bin/<os>-<arch>/`, and packages installers across macOS, Windows, and Linux with built-in auto-update.
+- **VS Code Extension (`vscode/`):** Shares the same workspace, React/design-token system, and `.engine/` TypeScript packages. On first launch (when no `rayu` CLI is found) it automatically downloads and SHA-256 verifies the matching Rust `rayu` binary from `Choeng-Rayu/rayucode-v2` GitHub Releases, and automatically checks for and applies new engine releases in the background. See [how-to-release-vscode.md](./how-to-release-vscode.md).
 
 ---
 
@@ -22,10 +23,14 @@ node scripts/sync-engine.mjs
 pnpm install
 pnpm build:engine
 
-# 3. Run typecheck, lint, design-token audit, tests, and Vite/Electron builds
+# 3. Run Desktop verification gate (typecheck, lint, design tokens, tests, Vite/Electron build)
 pnpm verify
 
-# 4. Run Vite dev server (localhost:5173) or full Electron app
+# 4. Run VS Code extension verification gate & VSIX packaging
+pnpm verify:vscode
+pnpm package:vscode
+
+# 5. Run Vite dev server (localhost:5173) or full Electron app
 pnpm dev
 # or:
 pnpm dev:electron

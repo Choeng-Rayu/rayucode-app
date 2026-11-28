@@ -1,10 +1,17 @@
 packages:
   - "."
+  - "vscode"
   - ".engine/sdk/typescript"
   - ".engine/packages/session-core"
   - ".engine/packages/ui"
 
+allowBuilds:
+  '@vscode/vsce-sign': true
+  electron: true
+  esbuild: true
+
 linkWorkspacePackages: true
 onlyBuiltDependencies:
+  - "@vscode/vsce-sign"
   - "electron"
   - "esbuild"

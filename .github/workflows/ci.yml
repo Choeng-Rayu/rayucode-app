@@ -55,6 +55,48 @@ jobs:
           bash -n scripts/install-desktop.sh
           node -e 'import("./electron-builder.config.mjs").then((m) => { if (!m.default?.appId) process.exit(1); console.log("electron-builder.config.mjs OK:", m.default.appId); })'
 
+  verify-vscode:
+    name: Verify VS Code Extension (Typecheck, Design Tokens, Tests, VSIX)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout rayucode-app
+        uses: actions/checkout@v4
+
+      - name: Sync shared engine packages from pinned rayucode-v2 tag
+        run: node scripts/sync-engine.mjs --remote
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared engine TypeScript packages
+        run: pnpm build:engine
+
+      - name: Run VS Code verification gate & release script tests
+        run: |
+          pnpm verify:vscode
+          pnpm package:vscode
+          pnpm test:release-scripts
+
+      - name: Upload preview VSIX artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rayucode-vscode
+          path: vscode/dist/rayucode-*.vsix
+          if-no-files-found: error
+
   verify-win-installer:
     name: Smoke Test Windows Installer (PS 5.1, PS 7 & CMD)
     runs-on: windows-latest
