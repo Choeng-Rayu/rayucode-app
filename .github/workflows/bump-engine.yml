@@ -1,0 +1,152 @@
+name: Bump Shared Rayu Engine
+
+on:
+  repository_dispatch:
+    types: [engine-released]
+  workflow_dispatch:
+    inputs:
+      engine_version:
+        description: "Choeng-Rayu/rayucode-v2 release tag (e.g. v3.0.11)"
+        required: true
+        type: string
+
+concurrency:
+  group: bump-engine-${{ github.event.client_payload.engine_version || inputs.engine_version || github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  bump-engine:
+    name: Update engine.json, verify & open PR
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout rayucode-app
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve target engine version
+        id: target
+        shell: bash
+        env:
+          DISPATCH_VERSION: ${{ github.event.client_payload.engine_version }}
+          INPUT_VERSION: ${{ inputs.engine_version }}
+        run: |
+          set -euo pipefail
+          node - << 'EOF' >> "$GITHUB_OUTPUT"
+          const fs = require("node:fs")
+          const cfg = JSON.parse(fs.readFileSync("engine.json", "utf8"))
+          const raw = (process.env.DISPATCH_VERSION || process.env.INPUT_VERSION || "").trim()
+          if (!raw) {
+            throw new Error("Missing engine_version in dispatch payload or workflow input")
+          }
+          const version = raw.startsWith("v") ? raw : `v${raw}`
+          if (!/^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(version)) {
+            throw new Error(`Invalid engine version tag '${version}'`)
+          }
+          const repo = cfg.repo || "Choeng-Rayu/rayucode-v2"
+          const changed = cfg.version !== version
+          console.log(`repo=${repo}`)
+          console.log(`version=${version}`)
+          console.log(`prev_version=${cfg.version || ""}`)
+          console.log(`changed=${changed ? "true" : "false"}`)
+          EOF
+
+      - name: Verify published engine release & SHA256SUMS
+        if: steps.target.outputs.changed == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sums_url="https://github.com/${{ steps.target.outputs.repo }}/releases/download/${{ steps.target.outputs.version }}/SHA256SUMS"
+          echo "Verifying ${sums_url}..."
+          curl -fsSL --retry 4 --retry-delay 3 "$sums_url" | head -n 20
+
+      - name: Update engine.json
+        if: steps.target.outputs.changed == 'true'
+        shell: bash
+        env:
+          NEXT_VERSION: ${{ steps.target.outputs.version }}
+        run: |
+          set -euo pipefail
+          node - << 'EOF'
+          const fs = require("node:fs")
+          const cfg = JSON.parse(fs.readFileSync("engine.json", "utf8"))
+          cfg.version = process.env.NEXT_VERSION
+          fs.writeFileSync("engine.json", `${JSON.stringify(cfg, null, 2)}\n`)
+          EOF
+
+      - name: Sync shared engine TypeScript packages
+        if: steps.target.outputs.changed == 'true'
+        run: node scripts/sync-engine.mjs --remote --version "${{ steps.target.outputs.version }}"
+
+      - name: Setup pnpm
+        if: steps.target.outputs.changed == 'true'
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        if: steps.target.outputs.changed == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        if: steps.target.outputs.changed == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Build shared engine packages & run desktop verification gate
+        if: steps.target.outputs.changed == 'true'
+        run: |
+          pnpm build:engine
+          pnpm verify
+
+      - name: Commit engine bump and open PR
+        if: steps.target.outputs.changed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_VERSION: ${{ steps.target.outputs.version }}
+          PREV_VERSION: ${{ steps.target.outputs.prev_version }}
+          ENGINE_REPO: ${{ steps.target.outputs.repo }}
+        run: |
+          set -euo pipefail
+          branch="chore/bump-engine-${NEXT_VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$branch"
+          git add engine.json
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            exit 0
+          fi
+          git commit -m "chore(engine): bump pinned rayucode-v2 engine to ${NEXT_VERSION}"
+          git push -u origin "$branch" --force-with-lease
+
+          existing=$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')
+          body=$(cat <<EOF
+          Automated bump of the shared Rust engine & TypeScript SDK pinned in \`engine.json\`.
+
+          - **Engine repo:** \`${ENGINE_REPO}\`
+          - **Previous version:** \`${PREV_VERSION}\`
+          - **New version:** \`${NEXT_VERSION}\`
+          - **Release:** https://github.com/${ENGINE_REPO}/releases/tag/${NEXT_VERSION}
+
+          Verified in CI with \`node scripts/sync-engine.mjs --remote\`, \`pnpm build:engine\`, and \`pnpm verify\`.
+          EOF
+          )
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title "chore(engine): bump pinned rayucode-v2 engine to ${NEXT_VERSION}" --body "$body"
+          else
+            gh pr create \
+              --base main \
+              --head "$branch" \
+              --title "chore(engine): bump pinned rayucode-v2 engine to ${NEXT_VERSION}" \
+              --body "$body"
+          fi
