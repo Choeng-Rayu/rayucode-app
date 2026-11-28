@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.0.5
+
+### Changed
+
+- **Unified Client Repository (`Choeng-Rayu/rayucode-app`):** Moved RayuCode for VS Code alongside RayuCode Desktop to share `@rayu-dev/rayucode-sdk`, `@rayu-dev/rayucode-session-core`, and `@rayu-dev/rayucode-ui` cleanly with zero duplicate extension code.
+
+### Fixed
+
+- **Engine Auto-Download & Auto-Update Hardening:** Hardened SHA-256 verified Rust engine download/update flows on startup and extension upgrades, ensured clean idle restart when new `Choeng-Rayu/rayucode-v2` releases are detected, and removed unused legacy extension files.
+
 ## 3.0.4
 
 ### Added
