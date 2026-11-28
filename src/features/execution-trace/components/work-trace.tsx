@@ -229,7 +229,25 @@ function renderListOrPreviewStep(
                 <button
                   key={thumb.id}
                   type="button"
-                  onClick={() => onOpenDocPreview(thumb.kind, thumb.pillLabel)}
+                  onClick={() => {
+                    if (thumb.kind === "word") {
+                      useAppStore
+                        .getState()
+                        .openWordFile(
+                          thumb.filePath || thumb.pillLabel,
+                          thumb.pillLabel
+                        )
+                    } else if (thumb.kind === "excel") {
+                      useAppStore
+                        .getState()
+                        .openExcelFile(
+                          thumb.filePath || thumb.pillLabel,
+                          thumb.pillLabel
+                        )
+                    } else {
+                      onOpenDocPreview(thumb.kind, thumb.pillLabel)
+                    }
+                  }}
                   className="flex h-[70px] w-[112px] shrink-0 cursor-pointer flex-col justify-between rounded-lg border border-premium bg-pane px-2 py-[7px] text-left transition-all hover:-translate-y-px hover:border-brand focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <span className="flex items-center gap-1 font-mono text-[10px] text-muted-ink">

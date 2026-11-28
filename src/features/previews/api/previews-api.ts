@@ -934,6 +934,49 @@ export function recalculateExcelSheet(sheet: ExcelSheetData): ExcelSheetData {
   return working
 }
 
+/**
+ * Hydrates formula cells on a freshly loaded `.xlsx` worksheet: evaluates empty
+ * formula results (such as workbooks created by `write_excel`) and updates
+ * supported formulas, while preserving Excel's cached value if a formula uses
+ * an unsupported Excel-specific function (`#NAME?`).
+ */
+export function hydrateExcelSheetFormulas(sheet: ExcelSheetData): ExcelSheetData {
+  let working: ExcelSheetData = {
+    ...sheet,
+    columns: [...sheet.columns],
+    rows: sheet.rows.map((row) => ({
+      ...row,
+      cells: { ...row.cells },
+      formulas: row.formulas ? { ...row.formulas } : undefined,
+      formats: row.formats ? { ...row.formats } : undefined,
+    })),
+  }
+
+  for (let pass = 0; pass < 4; pass += 1) {
+    working = {
+      ...working,
+      rows: working.rows.map((row) => {
+        if (!row.formulas) return row
+        const nextCells = { ...row.cells }
+        for (const [col, formula] of Object.entries(row.formulas)) {
+          const cached = row.cells[col]
+          const computed = evaluateExcelFormula(formula, working)
+          const computedIsError =
+            typeof computed === "string" && computed.startsWith("#")
+          const hasCachedValue =
+            cached !== undefined && cached !== null && String(cached).trim() !== ""
+          if (!computedIsError || !hasCachedValue) {
+            nextCells[col] = computed
+          }
+        }
+        return { ...row, cells: nextCells }
+      }),
+    }
+  }
+
+  return working
+}
+
 export function formatExcelCellValue(
   value: ExcelCellValue | undefined,
   format?: ExcelCellFormat

@@ -324,6 +324,7 @@ export interface ListStep {
     badge: string
     label: string
     pillLabel: string
+    filePath?: string
   }>
 }
 

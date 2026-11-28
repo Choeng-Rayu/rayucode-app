@@ -591,4 +591,67 @@ describe("Previews feature (ExcelPane, BrowserPane, FloatingAskChat, MarkdownPan
     useAppStore.getState().setLiveWordDocument(null)
     useAppStore.setState({ pendingStreamPrompt: null })
   })
+
+  it("loads relative workspace paths exactly once in WordPane & ExcelPane and hydrates AI-generated Excel formulas immediately", async () => {
+    const readWordSpy = vi
+      .spyOn(ipcClient.office, "readWord")
+      .mockResolvedValue({
+        fileName: "Brief.docx",
+        filePath: "/abs/workspace/docs/Brief.docx",
+        title: "Brief Title",
+        blocks: [{ id: "b1", type: "paragraph", text: "Loaded from relative path" }],
+        stats: { words: 6, paragraphs: 1, headings: 0, tables: 0, pages: 1 },
+      })
+
+    useAppStore.setState({
+      liveWordDocument: null,
+      activeWordFilePath: "docs/Brief.docx",
+    })
+    const { unmount: unmountWord } = renderWithProviders(<WordPane />)
+
+    expect(
+      await screen.findByText("Loaded from relative path")
+    ).toBeInTheDocument()
+    // Must not loop when resolved absolute filePath differs from relative request path
+    expect(readWordSpy).toHaveBeenCalledTimes(1)
+    unmountWord()
+
+    const readExcelSpy = vi
+      .spyOn(ipcClient.office, "readExcel")
+      .mockResolvedValue({
+        fileName: "Budget.xlsx",
+        filePath: "/abs/workspace/reports/Budget.xlsx",
+        sheets: [
+          {
+            id: "sheet_budget",
+            name: "Budget",
+            columns: ["A", "B"],
+            headers: { A: "Item", B: "Cost" },
+            rows: [
+              { rowNumber: 2, cells: { A: "Compute", B: 12 } },
+              { rowNumber: 3, cells: { A: "Storage", B: 18 } },
+              {
+                rowNumber: 4,
+                cells: { A: "Total", B: "" },
+                formulas: { B: "=SUM(B2:B3)" },
+                isTotal: true,
+              },
+            ],
+          },
+        ],
+      })
+
+    useAppStore.setState({
+      liveExcelWorkbook: null,
+      activeExcelFilePath: "reports/Budget.xlsx",
+    })
+    renderWithProviders(<ExcelPane allowDemoFallback={false} />)
+
+    // Empty cached formula result ("") from write_excel must immediately evaluate to 30
+    const totalCell = await screen.findByTestId("excel-cell-B4")
+    expect(totalCell).toHaveTextContent("30")
+    expect(readExcelSpy).toHaveBeenCalledTimes(1)
+
+    useAppStore.setState({ activeWordFilePath: null, activeExcelFilePath: null })
+  })
 })

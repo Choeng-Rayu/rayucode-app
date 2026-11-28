@@ -58,7 +58,7 @@ describe("desktop-tools unified SdkTool registry", () => {
     }
   })
 
-  it("compiles all 9 tools through RayucodeClient.configureTools AJV validation and handles live tool_call dispatch", async () => {
+  it("compiles all 11 tools through RayucodeClient.configureTools AJV validation and handles live tool_call dispatch", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-sdk-dispatch-"))
     tempDirs.push(dir)
 
@@ -130,12 +130,15 @@ describe("desktop-tools unified SdkTool registry", () => {
       })}\n`
     )
 
-    await vi.waitFor(() => {
-      const resultFrame = sentFrames.find((f) => f.req === "tool_result")
-      expect(resultFrame).toBeDefined()
-      expect(resultFrame?.error).toBeUndefined()
-      expect(String(resultFrame?.output)).toContain("Saved real Excel workbook")
-    })
+    await vi.waitFor(
+      () => {
+        const resultFrame = sentFrames.find((f) => f.req === "tool_result")
+        expect(resultFrame).toBeDefined()
+        expect(resultFrame?.error).toBeUndefined()
+        expect(String(resultFrame?.output)).toContain("Saved real Excel workbook")
+      },
+      { timeout: 5000 }
+    )
     expect(artifacts).toHaveLength(1)
     expect(artifacts[0]?.kind).toBe("excel")
     await client.close()

@@ -591,6 +591,15 @@
   }
 }
 
+/* Keep syntax-highlighted editor backdrop scrollbar width identical to textarea (0px wrap drift) */
+.rayu-editor-backdrop::-webkit-scrollbar,
+.rayu-editor-backdrop::-webkit-scrollbar-track,
+.rayu-editor-backdrop::-webkit-scrollbar-thumb,
+.rayu-editor-backdrop::-webkit-scrollbar-corner {
+  background: transparent;
+  border-color: transparent;
+}
+
 /* Reusable semantic helper classes for 1:1 prototype parity */
 .rayu-effort-bar {
   background: var(--effort-grad);

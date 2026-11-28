@@ -37,27 +37,59 @@ export interface WorkspaceWriteFileResult {
 const EXT_TO_LANG: Record<string, string> = {
   ".rs": "rust",
   ".ts": "typescript",
+  ".mts": "typescript",
+  ".cts": "typescript",
   ".tsx": "tsx",
   ".js": "javascript",
   ".jsx": "jsx",
   ".mjs": "javascript",
   ".cjs": "javascript",
   ".json": "json",
+  ".jsonc": "jsonc",
   ".md": "markdown",
   ".mdx": "markdown",
   ".css": "css",
+  ".scss": "scss",
+  ".less": "css",
   ".html": "html",
+  ".htm": "html",
+  ".xml": "xml",
+  ".svg": "xml",
   ".toml": "toml",
   ".yaml": "yaml",
   ".yml": "yaml",
   ".sh": "bash",
+  ".bash": "bash",
   ".zsh": "bash",
   ".py": "python",
   ".go": "go",
   ".sql": "sql",
+  ".c": "c",
+  ".h": "c",
+  ".cpp": "cpp",
+  ".cc": "cpp",
+  ".cxx": "cpp",
+  ".hpp": "cpp",
+  ".cs": "csharp",
+  ".java": "java",
+  ".kt": "kotlin",
+  ".kts": "kotlin",
+  ".swift": "swift",
+  ".rb": "ruby",
+  ".php": "php",
+  ".graphql": "graphql",
+  ".gql": "graphql",
+  ".vue": "vue",
+  ".svelte": "svelte",
+  ".diff": "diff",
+  ".patch": "diff",
 }
 
 export function detectLanguageFromPath(filePath: string): string {
+  const base = path.basename(filePath).toLowerCase()
+  if (base === "dockerfile" || base.startsWith("dockerfile.")) {
+    return "dockerfile"
+  }
   const ext = path.extname(filePath).toLowerCase()
   return EXT_TO_LANG[ext] ?? "text"
 }

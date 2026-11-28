@@ -905,6 +905,7 @@ export function mapHistoryMessagesToTurns(
   let workNotes: string[] = []
   let toolSteps: TraceStepItem[] = []
   let timeline: TraceTimelineItem[] = []
+  let outputArtifact: ExecutionTurn["outputArtifact"] | undefined
   let lastStats: HarnessHistoryMessageLike["response_stats"]
   let attempts: TurnAttempt[] = []
   let attemptIndexById = new Map<string, number>()
@@ -1042,6 +1043,7 @@ export function mapHistoryMessagesToTurns(
             ]
           : [],
       ...(timeline.length > 0 ? { timeline } : {}),
+      ...(outputArtifact ? { outputArtifact } : {}),
       answerIntro,
       answerBullets: [],
       diffCard: EMPTY_DIFF,
@@ -1068,6 +1070,7 @@ export function mapHistoryMessagesToTurns(
     workNotes = []
     toolSteps = []
     timeline = []
+    outputArtifact = undefined
     lastStats = undefined
     attempts = []
     attemptIndexById = new Map()
@@ -1185,6 +1188,66 @@ export function mapHistoryMessagesToTurns(
         attemptIndexById = new Map()
       }
       const summary = summarizeHistoryToolCall(msg.tool)
+      const toolNameLower = (msg.tool?.name ?? "").toLowerCase()
+      const toolInput =
+        msg.tool?.input &&
+        typeof msg.tool.input === "object" &&
+        !Array.isArray(msg.tool.input)
+          ? (msg.tool.input as Record<string, unknown>)
+          : null
+      if (toolNameLower === "write_word" && toolInput) {
+        const docTitle =
+          typeof toolInput.title === "string" && toolInput.title.trim()
+            ? toolInput.title.trim()
+            : ""
+        const rawPath =
+          typeof toolInput.file_path === "string"
+            ? toolInput.file_path
+            : typeof toolInput.path === "string"
+              ? toolInput.path
+              : ""
+        const fileName = rawPath
+          ? basenameOf(rawPath)
+          : docTitle
+            ? `${docTitle}.docx`
+            : "document.docx"
+        outputArtifact = {
+          kind: "word",
+          title: docTitle || fileName,
+          subtitle: rawPath || "Word document (.docx)",
+          pillLabel: fileName,
+          filePath: rawPath || undefined,
+        }
+      } else if (toolNameLower === "write_excel" && toolInput) {
+        const rawPath =
+          typeof toolInput.file_path === "string"
+            ? toolInput.file_path
+            : typeof toolInput.path === "string"
+              ? toolInput.path
+              : "workbook.xlsx"
+        const fileName = basenameOf(rawPath)
+        outputArtifact = {
+          kind: "excel",
+          title: fileName,
+          subtitle: rawPath || "Excel workbook (.xlsx)",
+          pillLabel: fileName,
+          filePath: rawPath || undefined,
+        }
+      } else if (toolNameLower === "create_powerpoint" && toolInput) {
+        const deckTitle =
+          typeof toolInput.title === "string" && toolInput.title.trim()
+            ? toolInput.title.trim()
+            : "Presentation"
+        const rawPath =
+          typeof toolInput.file_path === "string" ? toolInput.file_path : ""
+        outputArtifact = {
+          kind: "slide",
+          title: deckTitle,
+          subtitle: rawPath ? basenameOf(rawPath) : "PowerPoint deck (.pptx)",
+          pillLabel: deckTitle || "Slide",
+          filePath: rawPath || undefined,
+        }
+      }
       const step: ShellCommandStep = {
         id: `tool_${turns.length}_${toolSteps.length}`,
         kind: "command",
@@ -2060,6 +2123,7 @@ export function mapHarnessFrameToLiveEvents(
               badge: ".xlsx",
               label: fileName,
               pillLabel: fileName,
+              filePath: rawPath || undefined,
             },
           ],
         }
@@ -2121,6 +2185,7 @@ export function mapHarnessFrameToLiveEvents(
               badge: ".docx",
               label: docTitle || fileName,
               pillLabel: fileName,
+              filePath: rawPath || undefined,
             },
           ],
         }

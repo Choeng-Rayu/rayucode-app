@@ -34,6 +34,7 @@ export {
   evaluateExcelFormula,
   fetchPreviewsState,
   formatExcelCellValue,
+  hydrateExcelSheetFormulas,
   openExcelInNativeApp,
   openMarkdownInVSCode,
   openUrlInSystemBrowser,

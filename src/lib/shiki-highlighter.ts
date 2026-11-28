@@ -20,14 +20,29 @@ const LANG_LOADERS = {
   rust: () => import("shiki/langs/rust.mjs"),
   python: () => import("shiki/langs/python.mjs"),
   json: () => import("shiki/langs/json.mjs"),
+  jsonc: () => import("shiki/langs/jsonc.mjs"),
   bash: () => import("shiki/langs/bash.mjs"),
   css: () => import("shiki/langs/css.mjs"),
+  scss: () => import("shiki/langs/scss.mjs"),
   html: () => import("shiki/langs/html.mjs"),
+  xml: () => import("shiki/langs/xml.mjs"),
   markdown: () => import("shiki/langs/markdown.mjs"),
   yaml: () => import("shiki/langs/yaml.mjs"),
   toml: () => import("shiki/langs/toml.mjs"),
   sql: () => import("shiki/langs/sql.mjs"),
   go: () => import("shiki/langs/go.mjs"),
+  c: () => import("shiki/langs/c.mjs"),
+  cpp: () => import("shiki/langs/cpp.mjs"),
+  csharp: () => import("shiki/langs/csharp.mjs"),
+  java: () => import("shiki/langs/java.mjs"),
+  kotlin: () => import("shiki/langs/kotlin.mjs"),
+  swift: () => import("shiki/langs/swift.mjs"),
+  ruby: () => import("shiki/langs/ruby.mjs"),
+  php: () => import("shiki/langs/php.mjs"),
+  dockerfile: () => import("shiki/langs/dockerfile.mjs"),
+  graphql: () => import("shiki/langs/graphql.mjs"),
+  vue: () => import("shiki/langs/vue.mjs"),
+  svelte: () => import("shiki/langs/svelte.mjs"),
   diff: () => import("shiki/langs/diff.mjs"),
 } as const
 
@@ -35,6 +50,8 @@ type SupportedLang = keyof typeof LANG_LOADERS
 
 const LANG_ALIASES: Record<string, SupportedLang> = {
   ts: "typescript",
+  mts: "typescript",
+  cts: "typescript",
   typescript: "typescript",
   tsx: "tsx",
   js: "javascript",
@@ -47,16 +64,18 @@ const LANG_ALIASES: Record<string, SupportedLang> = {
   py: "python",
   python: "python",
   json: "json",
-  jsonc: "json",
+  jsonc: "jsonc",
   sh: "bash",
   zsh: "bash",
   shell: "bash",
   bash: "bash",
   css: "css",
-  scss: "css",
+  scss: "scss",
+  less: "css",
   html: "html",
-  xml: "html",
-  svg: "html",
+  htm: "html",
+  xml: "xml",
+  svg: "xml",
   md: "markdown",
   mdx: "markdown",
   markdown: "markdown",
@@ -65,6 +84,27 @@ const LANG_ALIASES: Record<string, SupportedLang> = {
   toml: "toml",
   sql: "sql",
   go: "go",
+  c: "c",
+  h: "c",
+  cpp: "cpp",
+  cc: "cpp",
+  cxx: "cpp",
+  hpp: "cpp",
+  cs: "csharp",
+  csharp: "csharp",
+  java: "java",
+  kt: "kotlin",
+  kts: "kotlin",
+  kotlin: "kotlin",
+  swift: "swift",
+  rb: "ruby",
+  ruby: "ruby",
+  php: "php",
+  dockerfile: "dockerfile",
+  graphql: "graphql",
+  gql: "graphql",
+  vue: "vue",
+  svelte: "svelte",
   diff: "diff",
 }
 
@@ -104,8 +144,14 @@ export async function highlightCodeLines(
   language: string,
   theme: ThemeMode
 ): Promise<HighlightedToken[][]> {
+  const lowerLang = language.toLowerCase().trim()
+  if (lowerLang === "text" || lowerLang === "txt" || lowerLang === "plaintext") {
+    return lines.map((line) => [
+      { content: line || " ", tokenClass: "text-[var(--code-plain)]" },
+    ])
+  }
   const normalizedLang: SupportedLang =
-    LANG_ALIASES[language.toLowerCase().trim()] ?? "typescript"
+    LANG_ALIASES[lowerLang] ?? "typescript"
   const shikiTheme = theme === "light" ? "vitesse-light" : "vitesse-dark"
   const source = lines.join("\n")
   const cacheKey = `${normalizedLang}::${shikiTheme}::${source}`

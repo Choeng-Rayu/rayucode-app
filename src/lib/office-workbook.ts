@@ -1,7 +1,11 @@
 // Pure converters between Electron office-bridge workbook payloads and the
 // renderer's Excel pane state. Shared by AppShell (cache hydration) and ExcelPane.
 
-import type { ExcelSheetData, ExcelWorkbookState } from "@/features/previews"
+import {
+  hydrateExcelSheetFormulas,
+  type ExcelSheetData,
+  type ExcelWorkbookState,
+} from "@/features/previews"
 
 import type {
   OfficeExcelSheetPayload,
@@ -11,30 +15,32 @@ import type {
 export function officeSheetsToExcelSheets(
   list: OfficeExcelSheetPayload[]
 ): ExcelSheetData[] {
-  return list.map((sheet) => ({
-    id: sheet.id,
-    name: sheet.name,
-    columns: sheet.columns,
-    ...(sheet.truncated ? { truncated: true } : {}),
-    ...(sheet.totalRows !== undefined ? { totalRows: sheet.totalRows } : {}),
-    ...(sheet.totalColumns !== undefined
-      ? { totalColumns: sheet.totalColumns }
-      : {}),
-    rows: [
-      {
-        rowNumber: 1,
-        isHeader: true,
-        cells: sheet.headers,
-      },
-      ...sheet.rows.map((r) => ({
-        rowNumber: r.rowNumber,
-        cells: r.cells,
-        formulas: r.formulas,
-        formats: r.formats,
-        isTotal: r.isTotal,
-      })),
-    ],
-  }))
+  return list.map((sheet) =>
+    hydrateExcelSheetFormulas({
+      id: sheet.id,
+      name: sheet.name,
+      columns: sheet.columns,
+      ...(sheet.truncated ? { truncated: true } : {}),
+      ...(sheet.totalRows !== undefined ? { totalRows: sheet.totalRows } : {}),
+      ...(sheet.totalColumns !== undefined
+        ? { totalColumns: sheet.totalColumns }
+        : {}),
+      rows: [
+        {
+          rowNumber: 1,
+          isHeader: true,
+          cells: sheet.headers,
+        },
+        ...sheet.rows.map((r) => ({
+          rowNumber: r.rowNumber,
+          cells: r.cells,
+          formulas: r.formulas,
+          formats: r.formats,
+          isTotal: r.isTotal,
+        })),
+      ],
+    })
+  )
 }
 
 export function officeWorkbookToPreviewState(

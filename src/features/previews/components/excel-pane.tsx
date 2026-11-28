@@ -152,6 +152,9 @@ export function ExcelPane({
   const [chatMinimized, setChatMinimized] = React.useState(false)
   const [appliedLiveVersion, setAppliedLiveVersion] = React.useState(0)
   const [isDirty, setIsDirty] = React.useState(false)
+  const [lastLoadedRequestPath, setLastLoadedRequestPath] = React.useState<
+    string | null
+  >(null)
   const [failedExcelPath, setFailedExcelPath] = React.useState<string | null>(
     null
   )
@@ -172,6 +175,8 @@ export function ExcelPane({
       setSheetsState(converted)
       setLoadedFileName(liveWorkbook.fileName)
       setLoadedFilePath(liveWorkbook.filePath)
+      setLastLoadedRequestPath(liveWorkbook.filePath)
+      setFailedExcelPath(null)
       setActiveSheetId(converted[0]?.id ?? null)
       setSelectedCellRef(null)
       setFormulaBarValue(null)
@@ -183,6 +188,8 @@ export function ExcelPane({
       setSheetsState(null)
       setLoadedFileName(null)
       setLoadedFilePath(null)
+      setLastLoadedRequestPath(null)
+      setFailedExcelPath(null)
       setActiveSheetId(null)
       setSelectedCellRef(null)
       setFormulaBarValue(null)
@@ -191,16 +198,21 @@ export function ExcelPane({
   }
 
   // Auto-load real .xlsx from workspace/disk when opened via Files tab, CiteLink, or WorkTrace
+  const trimmedExcelPath = activeExcelFilePath?.trim() ?? ""
+  const isExcelAlreadyLoaded = Boolean(
+    trimmedExcelPath &&
+      (lastLoadedRequestPath === trimmedExcelPath ||
+        loadedFilePath === trimmedExcelPath)
+  )
   const isLoadingFile = Boolean(
-    activeExcelFilePath?.trim() &&
-      loadedFilePath !== activeExcelFilePath.trim() &&
-      failedExcelPath !== activeExcelFilePath.trim()
+    trimmedExcelPath &&
+      !isExcelAlreadyLoaded &&
+      failedExcelPath !== trimmedExcelPath
   )
 
   React.useEffect(() => {
-    const targetPath = activeExcelFilePath?.trim()
-    if (!targetPath) return
-    if (loadedFilePath === targetPath) return
+    const targetPath = trimmedExcelPath
+    if (!targetPath || isExcelAlreadyLoaded) return
 
     let cancelled = false
     void ipcClient.office
@@ -215,6 +227,7 @@ export function ExcelPane({
         setSheetsState(converted)
         setLoadedFileName(wb.fileName)
         setLoadedFilePath(wb.filePath)
+        setLastLoadedRequestPath(targetPath)
         setFailedExcelPath(null)
         setActiveSheetId(converted[0]?.id ?? null)
         setSelectedCellRef(null)
@@ -235,7 +248,7 @@ export function ExcelPane({
     return () => {
       cancelled = true
     }
-  }, [activeExcelFilePath, loadedFilePath])
+  }, [isExcelAlreadyLoaded, trimmedExcelPath])
 
   const sheets = sheetsState ?? serverWorkbook?.sheets ?? []
   const fileName =
@@ -381,7 +394,9 @@ export function ExcelPane({
               /([A-Z]+)(\d+):([A-Z]+)(\d+)/gi,
               (_m, c1: string, r1: string, c2: string, r2: string) => {
                 const endRow = Number.parseInt(r2, 10)
-                return `${c1}${r1}:${c2}${endRow + 1}`
+                return endRow >= insertAt
+                  ? `${c1}${r1}:${c2}${endRow + 1}`
+                  : `${c1}${r1}:${c2}${r2}`
               }
             )
           }
@@ -446,6 +461,9 @@ export function ExcelPane({
       ],
     }
     setSheetsState([...baseSheets, recalculateExcelSheet(newSheet)])
+    if (!loadedFileName && !serverWorkbook) {
+      setLoadedFileName("Untitled-Workbook.xlsx")
+    }
     setActiveSheetId(newId)
     setSelectedCellRef("A2")
     setFormulaBarValue("")

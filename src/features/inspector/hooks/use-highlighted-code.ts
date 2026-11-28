@@ -30,6 +30,8 @@ export interface UseHighlightedCodeOptions {
  * and `highlightCodeLines` (Shiki with LRU cache). Used by `SourceCodeEditor`,
  * `CodeViewer`, and `FilesTabPanel` so preview and edit modes share identical coloring.
  */
+const PLAIN_TEXT_LANGS = new Set(["text", "txt", "plaintext", "plain"])
+
 export function useHighlightedCodeLines(
   lines: string[],
   language: string,
@@ -37,13 +39,19 @@ export function useHighlightedCodeLines(
   options: UseHighlightedCodeOptions = {}
 ): HighlightedToken[][] {
   const { debounceMs = 0, disabled = false } = options
+  const isPlainText = PLAIN_TEXT_LANGS.has(language.toLowerCase().trim())
 
   const source = React.useMemo(() => lines.join("\n"), [lines])
   const highlightKey = `${language}::${theme}::${source}`
 
   const fallbackTokens = React.useMemo<HighlightedToken[][]>(
-    () => lines.map(tokenizeLineFallback),
-    [lines]
+    () =>
+      isPlainText
+        ? lines.map((line) => [
+            { content: line || " ", tokenClass: "text-[var(--code-plain)]" },
+          ])
+        : lines.map(tokenizeLineFallback),
+    [isPlainText, lines]
   )
 
   const [shikiResult, setShikiResult] = React.useState<{
@@ -52,7 +60,7 @@ export function useHighlightedCodeLines(
   } | null>(null)
 
   React.useEffect(() => {
-    if (disabled || lines.length === 0) return
+    if (disabled || isPlainText || lines.length === 0) return
     let cancelled = false
 
     const runHighlight = () => {
@@ -79,10 +87,11 @@ export function useHighlightedCodeLines(
     return () => {
       cancelled = true
     }
-  }, [debounceMs, disabled, highlightKey, language, lines, theme])
+  }, [debounceMs, disabled, highlightKey, isPlainText, language, lines, theme])
 
   if (
     !disabled &&
+    !isPlainText &&
     shikiResult &&
     shikiResult.key === highlightKey &&
     shikiResult.tokens.length === lines.length

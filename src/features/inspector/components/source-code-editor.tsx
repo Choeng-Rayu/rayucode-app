@@ -625,7 +625,7 @@ function SourceCodeEditorInner({
             <div
               ref={gutterRef}
               aria-hidden="true"
-              className="w-[46px] shrink-0 overflow-hidden border-r border-hairline-soft bg-canvas py-2.5 pr-2.5 pl-1 text-right font-mono text-[12.5px] leading-[1.68] text-faint select-none tabular-nums"
+              className="w-[46px] shrink-0 overflow-hidden border-r border-hairline-soft bg-canvas py-2.5 pr-2.5 pl-1 text-right font-mono text-[11.5px] leading-[21px] text-faint select-none tabular-nums"
             >
               {editorLines.map((_, idx) => {
                 const lineNum = file.startLine + idx
@@ -635,7 +635,7 @@ function SourceCodeEditorInner({
                     key={lineNum}
                     onClick={() => jumpToLine(lineNum)}
                     className={cn(
-                      "cursor-pointer text-[11.5px] leading-[21px]",
+                      "h-[21px] cursor-pointer leading-[21px]",
                       isActiveLine
                         ? "font-semibold text-brand-text"
                         : "hover:text-body"
@@ -655,7 +655,7 @@ function SourceCodeEditorInner({
                 aria-hidden="true"
                 style={{ tabSize: 2 }}
                 className={cn(
-                  "pointer-events-none absolute inset-0 m-0 overflow-hidden px-3 py-2.5 font-mono text-[12.5px] leading-[1.68] text-[var(--code-plain)] select-none",
+                  "rayu-editor-backdrop pointer-events-none absolute inset-0 m-0 overflow-x-hidden overflow-y-scroll px-3 py-2.5 font-mono text-[12.5px] leading-[21px] text-[var(--code-plain)] select-none",
                   wordWrap
                     ? "whitespace-pre-wrap break-words"
                     : "whitespace-pre"
@@ -671,7 +671,7 @@ function SourceCodeEditorInner({
                       key={idx}
                       data-editor-line={lineNum}
                       className={cn(
-                        "-mx-3 px-3",
+                        "-mx-3 px-3 leading-[21px]",
                         isActiveLine && "bg-brand-softer"
                       )}
                     >
@@ -720,7 +720,7 @@ function SourceCodeEditorInner({
                   WebkitTextFillColor: "transparent",
                 }}
                 className={cn(
-                  "relative z-10 h-full w-full resize-none overflow-auto bg-transparent px-3 py-2.5 font-mono text-[12.5px] leading-[1.68] text-transparent outline-none selection:bg-brand-soft",
+                  "relative z-10 h-full w-full resize-none overflow-x-auto overflow-y-scroll bg-transparent px-3 py-2.5 font-mono text-[12.5px] leading-[21px] text-transparent outline-none selection:bg-brand-soft",
                   wordWrap
                     ? "whitespace-pre-wrap break-words"
                     : "whitespace-pre"

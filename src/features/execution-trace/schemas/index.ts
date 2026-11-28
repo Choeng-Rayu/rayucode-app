@@ -32,6 +32,7 @@ export const previewThumbSchema = z.object({
   badge: z.string(),
   label: z.string(),
   pillLabel: z.string(),
+  filePath: z.string().optional(),
 })
 
 export const listStepSchema = z.object({

@@ -217,6 +217,9 @@ export function WordPane({ className }: WordPaneProps) {
   const [isEditing, setIsEditing] = React.useState(false)
   const [isDirty, setIsDirty] = React.useState(false)
   const [isSaving, setIsSaving] = React.useState(false)
+  const [lastLoadedRequestPath, setLastLoadedRequestPath] = React.useState<
+    string | null
+  >(null)
   const [loadErrorState, setLoadErrorState] = React.useState<{
     path: string
     message: string
@@ -230,11 +233,17 @@ export function WordPane({ className }: WordPaneProps) {
   if (liveWordDocumentVersion !== appliedVersion) {
     setAppliedVersion(liveWordDocumentVersion)
     setDocState(liveWordDocument)
+    setLastLoadedRequestPath(liveWordDocument?.filePath ?? null)
     setIsDirty(false)
     setLoadErrorState(null)
   }
 
   const trimmedWordPath = activeWordFilePath?.trim() ?? ""
+  const isAlreadyLoaded = Boolean(
+    trimmedWordPath &&
+      (lastLoadedRequestPath === trimmedWordPath ||
+        docState?.filePath === trimmedWordPath)
+  )
   const loadError =
     loadErrorState &&
     (!trimmedWordPath || loadErrorState.path === trimmedWordPath)
@@ -242,15 +251,14 @@ export function WordPane({ className }: WordPaneProps) {
       : null
   const isLoadingFile = Boolean(
     trimmedWordPath &&
-      docState?.filePath !== trimmedWordPath &&
+      !isAlreadyLoaded &&
       loadErrorState?.path !== trimmedWordPath
   )
 
   // Load real .docx from workspace/disk when opened via Files tab, CiteLink, or WorkTrace
   React.useEffect(() => {
     const targetPath = trimmedWordPath
-    if (!targetPath) return
-    if (docState?.filePath === targetPath) return
+    if (!targetPath || isAlreadyLoaded) return
 
     let cancelled = false
 
@@ -260,6 +268,7 @@ export function WordPane({ className }: WordPaneProps) {
         if (cancelled) return
         if (loaded) {
           setDocState(loaded)
+          setLastLoadedRequestPath(targetPath)
           setIsDirty(false)
           setLoadErrorState(null)
         } else {
@@ -281,7 +290,7 @@ export function WordPane({ className }: WordPaneProps) {
     return () => {
       cancelled = true
     }
-  }, [docState?.filePath, trimmedWordPath])
+  }, [isAlreadyLoaded, trimmedWordPath])
 
   const stats = React.useMemo(
     () => (docState ? computeLiveStats(docState) : null),
