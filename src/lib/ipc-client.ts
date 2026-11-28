@@ -3382,6 +3382,30 @@ export interface RayuBridgeApi {
       language: string
       startLine: number
       lines: string[]
+      truncated?: boolean
+      isBinary?: boolean
+      revision?: string
+    }>
+    writeFile?: (input: {
+      filePath: string
+      content: string
+      expectedRevision?: string
+      force?: boolean
+    }) => Promise<{
+      ok: boolean
+      file?: {
+        pill: string
+        path: string
+        language: string
+        startLine: number
+        lines: string[]
+        truncated?: boolean
+        isBinary?: boolean
+        revision?: string
+      }
+      conflict?: boolean
+      currentRevision?: string
+      error?: string
     }>
     listFiles?: () => Promise<
       Array<{ path: string; name: string; sizeBytes: number; language: string }>
@@ -5203,7 +5227,16 @@ export const ipcClient = {
       }
       return state
     },
-    async getCodeFile(fileKey: string) {
+    async getCodeFile(fileKey: string): Promise<{
+      pill: string
+      path: string
+      language: string
+      startLine: number
+      lines: string[]
+      truncated?: boolean
+      isBinary?: boolean
+      revision?: string
+    }> {
       const bridge = getBridge()
       if (bridge?.workspace?.readFile && fileKey) {
         try {
@@ -5216,10 +5249,12 @@ export const ipcClient = {
         }
       }
       if (IS_TEST_ENV) {
-        return (
-          MOCK_INSPECTOR.codeFiles[fileKey] ??
-          MOCK_INSPECTOR.codeFiles["lookup.rs"]
+        const direct = MOCK_INSPECTOR.codeFiles[fileKey]
+        if (direct) return direct
+        const byPath = Object.values(MOCK_INSPECTOR.codeFiles).find(
+          (entry) => entry.path === fileKey
         )
+        return byPath ?? MOCK_INSPECTOR.codeFiles["lookup.rs"]
       }
       const displayPill = fileKey || "Code"
       return {
@@ -5228,6 +5263,73 @@ export const ipcClient = {
         language: "typescript",
         startLine: 1,
         lines: ["// Select a workspace file from Files or Diff to inspect."],
+      }
+    },
+    async saveCodeFile(
+      filePath: string,
+      content: string,
+      options?: { expectedRevision?: string; force?: boolean }
+    ): Promise<{
+      ok: boolean
+      file?: {
+        pill: string
+        path: string
+        language: string
+        startLine: number
+        lines: string[]
+        truncated?: boolean
+        isBinary?: boolean
+        revision?: string
+      }
+      conflict?: boolean
+      currentRevision?: string
+      error?: string
+    }> {
+      const bridge = getBridge()
+      if (bridge?.workspace?.writeFile && filePath) {
+        try {
+          return await bridge.workspace.writeFile({
+            filePath,
+            content,
+            ...(options?.expectedRevision
+              ? { expectedRevision: options.expectedRevision }
+              : {}),
+            ...(options?.force ? { force: true } : {}),
+          })
+        } catch (err) {
+          return {
+            ok: false,
+            error:
+              err instanceof Error
+                ? err.message
+                : "Failed to write workspace file.",
+          }
+        }
+      }
+      if (IS_TEST_ENV) {
+        const lines = content.split("\n")
+        const existingKey =
+          Object.keys(MOCK_INSPECTOR.codeFiles).find(
+            (key) =>
+              key === filePath || MOCK_INSPECTOR.codeFiles[key]?.path === filePath
+          ) ?? filePath
+        const existing = MOCK_INSPECTOR.codeFiles[existingKey]
+        const updated = {
+          pill: existing?.pill ?? (filePath.split("/").pop() || filePath),
+          path: existing?.path ?? filePath,
+          language: existing?.language ?? "text",
+          startLine: 1,
+          lines,
+          truncated: false,
+          isBinary: false,
+          revision: `mock-${Date.now()}`,
+        }
+        MOCK_INSPECTOR.codeFiles[existingKey] = updated
+        return { ok: true, file: updated }
+      }
+      return {
+        ok: false,
+        error: "Workspace file editing requires the desktop Electron bridge.",
       }
     },
     async runTerminalCommand(command: string): Promise<{

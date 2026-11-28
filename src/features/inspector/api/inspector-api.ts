@@ -18,6 +18,7 @@ import type {
   InspectorTaskItem,
   InspectorTerminalLine,
   InspectorViewModel,
+  SaveCodeFileResult,
 } from "../types"
 
 interface ExtendedInspectorBridge {
@@ -380,7 +381,43 @@ export async function fetchCodeFile(
     startLine: raw.startLine,
     defaultLine: DEFAULT_CODE_LINE_BY_FILE[fileKey] ?? raw.startLine,
     lines: raw.lines,
+    ...(raw.truncated !== undefined ? { truncated: raw.truncated } : {}),
+    ...(raw.isBinary !== undefined ? { isBinary: raw.isBinary } : {}),
+    ...(raw.revision !== undefined ? { revision: raw.revision } : {}),
   })
+}
+
+export async function saveCodeFile(
+  filePath: string,
+  content: string,
+  options?: { expectedRevision?: string; force?: boolean }
+): Promise<SaveCodeFileResult> {
+  const res = await ipcClient.inspector.saveCodeFile(filePath, content, options)
+  if (!res.ok || !res.file) {
+    return {
+      ok: false,
+      conflict: res.conflict,
+      currentRevision: res.currentRevision,
+      error: res.error ?? "Failed to save file.",
+    }
+  }
+  const parsed = inspectorCodeFileSchema.parse({
+    pill: res.file.pill,
+    path: normalizeCodePath(res.file.path),
+    language: res.file.language,
+    startLine: res.file.startLine,
+    defaultLine: DEFAULT_CODE_LINE_BY_FILE[filePath] ?? res.file.startLine,
+    lines: res.file.lines,
+    ...(res.file.truncated !== undefined
+      ? { truncated: res.file.truncated }
+      : {}),
+    ...(res.file.isBinary !== undefined ? { isBinary: res.file.isBinary } : {}),
+    ...(res.file.revision !== undefined ? { revision: res.file.revision } : {}),
+  })
+  return {
+    ok: true,
+    file: parsed,
+  }
 }
 
 export async function fetchInspectorChanges(): Promise<InspectorChangesState> {

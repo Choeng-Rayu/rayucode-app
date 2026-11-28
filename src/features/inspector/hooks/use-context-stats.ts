@@ -10,11 +10,13 @@ import {
   inspectorKeys,
   inspectorStateQueryOptions,
   rejectInspectorDiff,
+  saveCodeFile,
 } from "../api/inspector-api"
 import type {
   ContextBreakdownRow,
   InspectorChangesState,
   InspectorViewModel,
+  SaveCodeFileResult,
 } from "../types"
 
 function formatCompactTokens(tokens: number): string {
@@ -139,6 +141,44 @@ export function useDiffDecisionMutation() {
         : rejectInspectorDiff(fileId),
     onSuccess: (nextState) => {
       queryClient.setQueryData(inspectorKeys.changes(), nextState)
+    },
+  })
+}
+
+export function useSaveCodeFile() {
+  const queryClient = useQueryClient()
+
+  return useMutation<
+    SaveCodeFileResult,
+    Error,
+    {
+      fileKey: string
+      filePath: string
+      content: string
+      expectedRevision?: string
+      force?: boolean
+    }
+  >({
+    mutationFn: ({ filePath, content, expectedRevision, force }) =>
+      saveCodeFile(filePath, content, { expectedRevision, force }),
+    onSuccess: (result, variables) => {
+      if (!result.ok || !result.file) return
+      queryClient.setQueryData(
+        inspectorKeys.codeFile(variables.fileKey),
+        result.file
+      )
+      queryClient.setQueryData(
+        inspectorKeys.codeFile(result.file.path),
+        result.file
+      )
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: inspectorKeys.changes() }),
+        queryClient.invalidateQueries({ queryKey: inspectorKeys.state() }),
+        queryClient.invalidateQueries({
+          queryKey: inspectorKeys.workspaceFiles(),
+        }),
+        queryClient.invalidateQueries({ queryKey: ["changes"] }),
+      ])
     },
   })
 }

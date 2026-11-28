@@ -12,9 +12,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
+import { ipcClient } from "@/lib/ipc-client"
 import { createQueryClient } from "@/lib/query-client"
 
 import { CodeViewer } from "../components/code-viewer"
+import { FilesTabPanel } from "../components/files-tab-panel"
 import { TerminalPanel } from "../components/terminal-panel"
 import { ContextPanel, InspectorSidebar } from "../index"
 
@@ -290,5 +292,140 @@ describe("Inspector feature (ContextPanel, CodeViewer, TerminalPanel, InspectorS
 
     await screen.findByText("23% used")
     expect(screen.getByText("45K / 200K")).toBeInTheDocument()
+  })
+
+  it("allows editing and saving source files directly in FilesTabPanel and handles conflict recovery", async () => {
+    const rev1 = "rev_initial_111"
+    const rev2 = "rev_saved_222"
+    vi.spyOn(ipcClient.inspector, "getCodeFile").mockResolvedValue({
+      pill: "app.ts",
+      path: "src/app.ts",
+      language: "typescript",
+      startLine: 1,
+      lines: ["export const greeting = 'hello'"],
+      isBinary: false,
+      truncated: false,
+      revision: rev1,
+    })
+    const saveSpy = vi
+      .spyOn(ipcClient.inspector, "saveCodeFile")
+      .mockResolvedValueOnce({
+        ok: false,
+        conflict: true,
+        currentRevision: "rev_external",
+        error: "File changed on disk since you opened it.",
+      })
+      .mockResolvedValueOnce({
+        ok: true,
+        file: {
+          pill: "app.ts",
+          path: "src/app.ts",
+          language: "typescript",
+          startLine: 1,
+          lines: ["export const greeting = 'updated'"],
+          isBinary: false,
+          truncated: false,
+          revision: rev2,
+        },
+      })
+
+    useAppStore.setState({ openFilesActiveFile: "src/app.ts" })
+    renderWithProviders(<FilesTabPanel />)
+
+    const editBtn = await screen.findByTestId("code-editor-edit-btn")
+    fireEvent.click(editBtn)
+
+    const editor = await screen.findByTestId("source-code-editor-textarea")
+    fireEvent.change(editor, {
+      target: { value: "export const greeting = 'updated'" },
+    })
+    expect(screen.getByTestId("code-editor-unsaved-badge")).toBeInTheDocument()
+
+    // First save hits conflict -> shows conflict banner with Overwrite/Reload
+    fireEvent.keyDown(editor, { key: "s", ctrlKey: true })
+    await screen.findByTestId("code-editor-conflict-banner")
+    expect(saveSpy).toHaveBeenCalledWith(
+      "src/app.ts",
+      "export const greeting = 'updated'",
+      { expectedRevision: rev1, force: false }
+    )
+
+    // Clicking Overwrite forces save and clears both conflict and unsaved badges
+    fireEvent.click(screen.getByTestId("code-editor-overwrite-btn"))
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("code-editor-conflict-banner")
+      ).not.toBeInTheDocument()
+      expect(
+        screen.queryByTestId("code-editor-unsaved-badge")
+      ).not.toBeInTheDocument()
+    })
+    expect(saveSpy).toHaveBeenLastCalledWith(
+      "src/app.ts",
+      "export const greeting = 'updated'",
+      { expectedRevision: undefined, force: true }
+    )
+  })
+
+  it("supports direct editing in CodeViewer and disables editing on binary or truncated files", async () => {
+    vi.spyOn(ipcClient.inspector, "getCodeFile").mockResolvedValueOnce({
+      pill: "image.bin",
+      path: "assets/image.bin",
+      language: "text",
+      startLine: 1,
+      lines: ["[Binary file — preview unavailable]"],
+      isBinary: true,
+      truncated: false,
+    })
+
+    useAppStore.setState({ activeCodeFile: "assets/image.bin" })
+    const { unmount } = renderWithProviders(<CodeViewer />)
+    const binaryEditBtn = await screen.findByTestId("code-editor-edit-btn")
+    expect(binaryEditBtn).toBeDisabled()
+    unmount()
+
+    vi.spyOn(ipcClient.inspector, "getCodeFile").mockResolvedValueOnce({
+      pill: "lookup.rs",
+      path: "crates/rayucode-core/src/session/lookup.rs",
+      language: "rust",
+      startLine: 1,
+      lines: ["pub fn find() -> bool { true }"],
+      isBinary: false,
+      truncated: false,
+      revision: "rev_rs_1",
+    })
+    const saveSpy = vi
+      .spyOn(ipcClient.inspector, "saveCodeFile")
+      .mockResolvedValueOnce({
+        ok: true,
+        file: {
+          pill: "lookup.rs",
+          path: "crates/rayucode-core/src/session/lookup.rs",
+          language: "rust",
+          startLine: 1,
+          lines: ["pub fn find() -> bool { false }"],
+          isBinary: false,
+          truncated: false,
+          revision: "rev_rs_2",
+        },
+      })
+
+    useAppStore.setState({ activeCodeFile: "lookup.rs", activeCodeLine: 1 })
+    renderWithProviders(<CodeViewer />)
+
+    fireEvent.click(await screen.findByTestId("code-editor-edit-btn"))
+    const textarea = await screen.findByTestId("source-code-editor-textarea")
+    fireEvent.change(textarea, {
+      target: { value: "pub fn find() -> bool { false }" },
+    })
+    fireEvent.click(screen.getByTestId("code-editor-save-btn"))
+
+    await waitFor(() => {
+      expect(saveSpy).toHaveBeenCalledWith(
+        "crates/rayucode-core/src/session/lookup.rs",
+        "pub fn find() -> bool { false }",
+        { expectedRevision: "rev_rs_1", force: false }
+      )
+    })
   })
 })

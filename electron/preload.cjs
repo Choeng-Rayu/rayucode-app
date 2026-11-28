@@ -175,6 +175,8 @@ const rayuApi = {
     captureAppshot: () => ipcRenderer.invoke("rayu:workspace:capture-appshot"),
     readFile: (filePath) =>
       ipcRenderer.invoke("rayu:workspace:read-file", { filePath }),
+    writeFile: (input) =>
+      ipcRenderer.invoke("rayu:workspace:write-file", input),
     listFiles: () => ipcRenderer.invoke("rayu:workspace:list-files"),
     listRecent: () => ipcRenderer.invoke("rayu:workspace:list-recent"),
   },

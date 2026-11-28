@@ -73,6 +73,17 @@ export interface InspectorCodeFile {
   startLine: number
   defaultLine: number
   lines: string[]
+  truncated?: boolean
+  isBinary?: boolean
+  revision?: string
+}
+
+export interface SaveCodeFileResult {
+  ok: boolean
+  file?: InspectorCodeFile
+  conflict?: boolean
+  currentRevision?: string
+  error?: string
 }
 
 export interface InspectorTerminalLine {

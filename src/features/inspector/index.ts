@@ -25,6 +25,7 @@ export {
   useInspectorChanges,
   useInspectorState,
   usePrefetchCodeFile,
+  useSaveCodeFile,
   type ContextBarSegment,
 } from "./hooks/use-context-stats"
 
@@ -40,6 +41,7 @@ export {
   openFileInVSCode,
   rejectInspectorDiff,
   runInspectorTerminalCommand,
+  saveCodeFile,
 } from "./api/inspector-api"
 
 export {
@@ -76,4 +78,5 @@ export type {
   InspectorTerminalLine,
   InspectorViewModel,
   PreviewDocumentTab,
+  SaveCodeFileResult,
 } from "./types"

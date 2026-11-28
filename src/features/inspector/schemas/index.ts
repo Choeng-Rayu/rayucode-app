@@ -58,6 +58,9 @@ export const inspectorCodeFileSchema = z.object({
   startLine: z.number().int().positive(),
   defaultLine: z.number().int().positive(),
   lines: z.array(z.string()),
+  truncated: z.boolean().optional(),
+  isBinary: z.boolean().optional(),
+  revision: z.string().optional(),
 })
 
 export const inspectorTerminalLineSchema = z.object({

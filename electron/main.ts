@@ -117,6 +117,7 @@ import {
   WorkspaceImportProjectGroupPayloadSchema,
   WorkspaceReadFilePayloadSchema,
   WorkspaceSetPayloadSchema,
+  WorkspaceWriteFilePayloadSchema,
 } from "./ipc-schemas.js"
 import {
   openExternal,
@@ -170,6 +171,7 @@ import {
   pickWorkspaceFiles,
   pickWorkspaceFolder,
   readWorkspaceFile,
+  writeWorkspaceFile,
 } from "./workspace-bridge.js"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -656,6 +658,22 @@ function registerIpcHandlers(): void {
     async (_event, rawPayload: unknown) => {
       const parsed = WorkspaceReadFilePayloadSchema.parse(rawPayload)
       return readWorkspaceFile(activeWorkspaceDir, parsed.filePath)
+    }
+  )
+
+  handleTrusted(
+    "rayu:workspace:write-file",
+    async (_event, rawPayload: unknown) => {
+      const parsed = WorkspaceWriteFilePayloadSchema.parse(rawPayload)
+      return writeWorkspaceFile(
+        activeWorkspaceDir,
+        parsed.filePath,
+        parsed.content,
+        {
+          expectedRevision: parsed.expectedRevision,
+          force: parsed.force,
+        }
+      )
     }
   )
 

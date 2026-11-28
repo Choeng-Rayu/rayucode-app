@@ -105,6 +105,13 @@ export const WorkspaceReadFilePayloadSchema = z.object({
   filePath: z.string().min(1),
 })
 
+export const WorkspaceWriteFilePayloadSchema = z.object({
+  filePath: z.string().min(1).max(4096),
+  content: z.string().max(2 * 1024 * 1024),
+  expectedRevision: z.string().trim().max(128).optional(),
+  force: z.boolean().optional(),
+})
+
 export const TerminalRunPayloadSchema = z.object({
   command: z.string().trim().min(1).max(4000),
 })

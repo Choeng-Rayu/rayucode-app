@@ -58,6 +58,8 @@ describe("Electron 45 sandboxed preload script", () => {
     expect(typeof rayu.workspace?.pickFiles).toBe("function")
     expect(typeof rayu.storage?.onSidebarStateChange).toBe("function")
     expect(typeof rayu.workspace?.captureAppshot).toBe("function")
+    expect(typeof rayu.workspace?.readFile).toBe("function")
+    expect(typeof rayu.workspace?.writeFile).toBe("function")
     expect(typeof rayu.workspace?.listFiles).toBe("function")
     expect(typeof rayu.workspace?.listRecent).toBe("function")
     expect(typeof rayu.storage?.getPreferences).toBe("function")

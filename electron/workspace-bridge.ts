@@ -1,3 +1,4 @@
+import crypto from "node:crypto"
 import fsSync from "node:fs"
 import fs from "node:fs/promises"
 import os from "node:os"
@@ -22,6 +23,15 @@ export interface WorkspaceCodeFile {
   lines: string[]
   truncated?: boolean
   isBinary?: boolean
+  revision?: string
+}
+
+export interface WorkspaceWriteFileResult {
+  ok: boolean
+  file?: WorkspaceCodeFile
+  conflict?: boolean
+  currentRevision?: string
+  error?: string
 }
 
 const EXT_TO_LANG: Record<string, string> = {
@@ -155,6 +165,9 @@ export async function readWorkspaceFile(
 
     const decoder = new StringDecoder("utf8")
     const content = truncated ? decoder.write(active) : decoder.end(active)
+    const revision = truncated
+      ? undefined
+      : crypto.createHash("sha256").update(active).digest("hex")
     return {
       pill: path.basename(resolved),
       path: relPath,
@@ -163,9 +176,117 @@ export async function readWorkspaceFile(
       lines: content.split("\n"),
       truncated,
       isBinary: false,
+      ...(revision ? { revision } : {}),
     }
   } finally {
     await handle.close()
+  }
+}
+
+const DEFAULT_MAX_WRITE_BYTES = 2 * 1024 * 1024
+
+export async function writeWorkspaceFile(
+  rootDir: string,
+  filePath: string,
+  content: string,
+  options?: {
+    expectedRevision?: string
+    force?: boolean
+    maxBytes?: number
+  }
+): Promise<WorkspaceWriteFileResult> {
+  const maxBytes = options?.maxBytes ?? DEFAULT_MAX_WRITE_BYTES
+  const nextBytes = Buffer.from(content, "utf8")
+  if (nextBytes.byteLength > maxBytes) {
+    return {
+      ok: false,
+      error: `File exceeds maximum editable size (${Math.round(maxBytes / (1024 * 1024))} MB).`,
+    }
+  }
+
+  const resolved = resolveSafeWorkspacePath(rootDir, filePath)
+  const realRoot = resolveRealpathWithFallback(rootDir)
+
+  let existingMode: number | undefined
+  try {
+    const stat = await fs.stat(resolved)
+    if (!stat.isFile()) {
+      return {
+        ok: false,
+        error: `Target path is not a file: ${filePath}`,
+      }
+    }
+    existingMode = stat.mode & 0o777
+    const existingBytes = await fs.readFile(resolved)
+    const probeLen = Math.min(existingBytes.byteLength, 8192)
+    if (existingBytes.subarray(0, probeLen).includes(0)) {
+      return {
+        ok: false,
+        error: "Binary files cannot be modified in the code editor.",
+      }
+    }
+    if (options?.expectedRevision && !options?.force) {
+      const currentRevision = crypto
+        .createHash("sha256")
+        .update(existingBytes)
+        .digest("hex")
+      if (currentRevision !== options.expectedRevision) {
+        return {
+          ok: false,
+          conflict: true,
+          currentRevision,
+          error:
+            "File changed on disk since you opened it. Reload or force save to overwrite.",
+        }
+      }
+    }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code
+    if (code !== "ENOENT") {
+      throw err
+    }
+  }
+
+  const parentDir = path.dirname(resolved)
+  await fs.mkdir(parentDir, { recursive: true })
+  // Re-verify parent containment after mkdir in case an intermediate path changed
+  resolveSafeWorkspacePath(rootDir, resolved)
+
+  const nonce = crypto.randomBytes(6).toString("hex")
+  const tmpPath = path.join(
+    parentDir,
+    `.${path.basename(resolved)}.rayu-tmp-${process.pid}-${nonce}`
+  )
+  try {
+    await fs.writeFile(
+      tmpPath,
+      nextBytes,
+      existingMode !== undefined ? { mode: existingMode } : undefined
+    )
+    await fs.rename(tmpPath, resolved)
+  } catch (err) {
+    await fs.rm(tmpPath, { force: true }).catch(() => {})
+    throw err
+  }
+
+  const relPath =
+    path.relative(realRoot, resolved) ||
+    path.relative(path.resolve(rootDir), resolved) ||
+    path.basename(resolved)
+  const revision = crypto.createHash("sha256").update(nextBytes).digest("hex")
+
+  return {
+    ok: true,
+    file: {
+      pill: path.basename(resolved),
+      path: relPath,
+      language: detectLanguageFromPath(resolved),
+      startLine: 1,
+      lines: content.split("\n"),
+      truncated: false,
+      isBinary: false,
+      revision,
+    },
   }
 }
 

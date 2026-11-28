@@ -1,17 +1,9 @@
 import * as React from "react"
-import { Check, Copy, ExternalLink } from "lucide-react"
-import { toast } from "sonner"
 
-import { Button } from "@/components/ui/button"
 import { ErrorState } from "@/components/ui/error-state"
 import { ContextSkeleton } from "@/components/ui/page-skeletons"
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { TechFileBadge } from "@/components/ui/tech-file-badge"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
 import { tokenizeCodeLine } from "@/lib/file-icon-theme"
 import {
@@ -20,12 +12,12 @@ import {
 } from "@/lib/shiki-highlighter"
 import { cn } from "@/lib/utils"
 
-import { openFileInVSCode } from "../api/inspector-api"
 import {
   useCodeFile,
   useInspectorState,
   usePrefetchCodeFile,
 } from "../hooks/use-context-stats"
+import { SourceCodeEditor } from "./source-code-editor"
 
 function tokenizeLineFallback(line: string): HighlightedToken[] {
   return tokenizeCodeLine(line).map((tok) => ({
@@ -55,7 +47,6 @@ export function CodeViewer({ className }: CodeViewerProps) {
   } = useCodeFile(activeCodeFile)
   const prefetchCodeFile = usePrefetchCodeFile()
 
-  const [copiedPath, setCopiedPath] = React.useState(false)
   const [shikiResult, setShikiResult] = React.useState<{
     key: string
     tokens: HighlightedToken[][]
@@ -77,7 +68,7 @@ export function CodeViewer({ className }: CodeViewerProps) {
   )
 
   const highlightKey = codeSpec
-    ? `${codeSpec.pill}::${codeSpec.language}::${theme}::${codeSpec.lines.length}`
+    ? `${codeSpec.pill}::${codeSpec.language}::${theme}::${codeSpec.revision ?? ""}::${codeSpec.lines.length}::${codeSpec.lines[0] ?? ""}`
     : ""
 
   React.useEffect(() => {
@@ -143,26 +134,6 @@ export function CodeViewer({ className }: CodeViewerProps) {
       ? shikiResult.tokens
       : fallbackTokens
 
-  const handleCopyPath = async () => {
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(codeSpec.path)
-      }
-      setCopiedPath(true)
-      toast(`Copied path: ${codeSpec.path}`)
-      window.setTimeout(() => setCopiedPath(false), 1400)
-    } catch {
-      toast(`Path: ${codeSpec.path}`)
-    }
-  }
-
-  const handleOpenInVSCode = () => {
-    void openFileInVSCode(codeSpec.path, activeCodeLine ?? codeSpec.defaultLine)
-    toast(
-      `Opened ${codeSpec.pill}${activeCodeLine ? `:${activeCodeLine}` : ""} in Visual Studio Code`
-    )
-  }
-
   return (
     <div
       data-testid="inspector-code-viewer"
@@ -179,123 +150,97 @@ export function CodeViewer({ className }: CodeViewerProps) {
           const targetDefaultLine =
             inspector?.codeFiles[fileKey]?.defaultLine ?? 1
           return (
-              <button
-                key={fileKey}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onMouseEnter={() => prefetchCodeFile(fileKey)}
-                onFocus={() => prefetchCodeFile(fileKey)}
-                onClick={() => openCodeFile(fileKey, targetDefaultLine)}
-                className={cn(
-                  "inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] border px-2 py-1 font-mono text-[11px] whitespace-nowrap transition-colors",
-                  isActive
-                    ? "border-premium bg-active text-ink"
-                    : "border-transparent text-muted-ink hover:bg-hover hover:text-ink"
-                )}
-              >
-                <TechFileBadge path={fileKey} className="size-3.5" />
-                <span>{fileKey}</span>
-              </button>
+            <button
+              key={fileKey}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onMouseEnter={() => prefetchCodeFile(fileKey)}
+              onFocus={() => prefetchCodeFile(fileKey)}
+              onClick={() => openCodeFile(fileKey, targetDefaultLine)}
+              className={cn(
+                "inline-flex cursor-pointer items-center gap-1.5 rounded-[7px] border px-2 py-1 font-mono text-[11px] whitespace-nowrap transition-colors",
+                isActive
+                  ? "border-premium bg-active text-ink"
+                  : "border-transparent text-muted-ink hover:bg-hover hover:text-ink"
+              )}
+            >
+              <TechFileBadge path={fileKey} className="size-3.5" />
+              <span>{fileKey}</span>
+            </button>
           )
         })}
       </div>
 
-      {/* File path bar & VS Code handoff */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-hairline bg-canvas px-3.5 py-2 text-xs text-muted-ink">
-        <TechFileBadge path={codeSpec.path} />
-        <span
-          data-testid="code-viewer-path"
-          title={codeSpec.path}
-          className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-body"
-        >
-          {codeSpec.path}
-        </span>
-
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label="Copy file path"
-              onClick={() => {
-                void handleCopyPath()
-              }}
-              className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-sm text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+      {/* Shared File Header, Direct Editor & Shiki Read-Only View */}
+      <SourceCodeEditor
+        fileKey={activeCodeFile}
+        file={codeSpec}
+        onReload={refetch}
+        vsCodeLine={activeCodeLine ?? codeSpec.defaultLine}
+        vsCodeLabel="VS Code"
+        pathTestId="code-viewer-path"
+        headerClassName="border-hairline"
+        renderReadOnlyView={({ wordWrap, canEdit, onStartEditing }) => (
+          <ScrollArea className="min-h-0 flex-1">
+            <div
+              role="region"
+              aria-label={`Source code for ${codeSpec.pill}`}
+              className="py-2.5 pb-4 font-mono text-xs leading-[1.62]"
             >
-              {copiedPath ? (
-                <Check className="size-3 text-brand-text" strokeWidth={1.75} aria-hidden="true" />
-              ) : (
-                <Copy className="size-3" strokeWidth={1.65} aria-hidden="true" />
-              )}
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">Copy path</TooltipContent>
-        </Tooltip>
+              {codeSpec.lines.map((_, index) => {
+                const lineNumber = codeSpec.startLine + index
+                const isHighlighted = activeCodeLine === lineNumber
+                const tokens = renderedLines[index] ?? []
 
-        <Button
-          type="button"
-          variant="ghost"
-          size="xs"
-          onClick={handleOpenInVSCode}
-          className="h-6 px-2 text-xs text-body hover:text-ink"
-        >
-          <ExternalLink className="size-3" strokeWidth={1.65} aria-hidden="true" />
-          <span>VS Code</span>
-        </Button>
-      </div>
-
-      {/* Code viewport */}
-      <ScrollArea className="min-h-0 flex-1">
-        <div
-          role="region"
-          aria-label={`Source code for ${codeSpec.pill}`}
-          className="py-2.5 pb-4 font-mono text-xs leading-[1.62]"
-        >
-          {codeSpec.lines.map((_, index) => {
-            const lineNumber = codeSpec.startLine + index
-            const isHighlighted = activeCodeLine === lineNumber
-            const tokens = renderedLines[index] ?? []
-
-            return (
-              <div
-                key={`${codeSpec.pill}-${lineNumber}`}
-                ref={isHighlighted ? highlightedLineRef : undefined}
-                data-line-number={lineNumber}
-                data-highlighted={isHighlighted ? "true" : "false"}
-                onClick={() => openCodeFile(codeSpec.pill, lineNumber)}
-                className={cn(
-                  "grid cursor-pointer grid-cols-[42px_minmax(0,1fr)] border-l-2 pr-3.5 whitespace-pre transition-colors",
-                  isHighlighted
-                    ? "border-l-brand bg-brand-softer"
-                    : "border-l-transparent hover:bg-hover"
-                )}
-              >
-                <span
-                  className={cn(
-                    "pr-3 pl-2 text-right select-none tabular-nums",
-                    isHighlighted
-                      ? "font-semibold text-brand-text"
-                      : "text-faint"
-                  )}
-                >
-                  {lineNumber}
-                </span>
-                <span className="overflow-x-visible text-[var(--code-plain)]">
-                  {tokens.map((tok, tokenIdx) => (
+                return (
+                  <div
+                    key={`${codeSpec.pill}-${lineNumber}`}
+                    ref={isHighlighted ? highlightedLineRef : undefined}
+                    data-line-number={lineNumber}
+                    data-highlighted={isHighlighted ? "true" : "false"}
+                    onClick={() => openCodeFile(codeSpec.pill, lineNumber)}
+                    onDoubleClick={() => {
+                      if (canEdit) onStartEditing(lineNumber)
+                    }}
+                    className={cn(
+                      "grid cursor-pointer grid-cols-[42px_minmax(0,1fr)] border-l-2 pr-3.5 transition-colors",
+                      wordWrap
+                        ? "break-all whitespace-pre-wrap"
+                        : "whitespace-pre",
+                      isHighlighted
+                        ? "border-l-brand bg-brand-softer"
+                        : "border-l-transparent hover:bg-hover"
+                    )}
+                  >
                     <span
-                      key={tokenIdx}
-                      className={tok.tokenClass}
-                      style={tok.color ? { color: tok.color } : undefined}
+                      className={cn(
+                        "pr-3 pl-2 text-right select-none tabular-nums",
+                        isHighlighted
+                          ? "font-semibold text-brand-text"
+                          : "text-faint"
+                      )}
                     >
-                      {tok.content}
+                      {lineNumber}
                     </span>
-                  ))}
-                </span>
-              </div>
-            )
-          })}
-        </div>
-      </ScrollArea>
+                    <span className="overflow-x-visible text-[var(--code-plain)]">
+                      {tokens.map((tok, tokenIdx) => (
+                        <span
+                          key={tokenIdx}
+                          className={tok.tokenClass}
+                          style={tok.color ? { color: tok.color } : undefined}
+                        >
+                          {tok.content}
+                        </span>
+                      ))}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
+          </ScrollArea>
+        )}
+      />
     </div>
   )
 }

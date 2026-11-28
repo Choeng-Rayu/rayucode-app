@@ -1,10 +1,7 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import {
-  Check,
   ChevronRight,
-  Copy,
-  ExternalLink,
   FileText,
   Folder,
   ListCollapse,
@@ -16,7 +13,6 @@ import {
   Plus,
   Search,
   Send,
-  WrapText,
   X,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -42,16 +38,13 @@ import { useAppStore } from "@/lib/app-store"
 import { tokenizeCodeLine } from "@/lib/file-icon-theme"
 import { cn } from "@/lib/utils"
 
-import {
-  fetchWorkspaceFiles,
-  inspectorKeys,
-  openFileInVSCode,
-} from "../api/inspector-api"
+import { fetchWorkspaceFiles, inspectorKeys } from "../api/inspector-api"
 import {
   useCodeFile,
   useInspectorChanges,
   useInspectorState,
 } from "../hooks/use-context-stats"
+import { SourceCodeEditor } from "./source-code-editor"
 
 interface TreeNode {
   name: string
@@ -141,12 +134,16 @@ function buildFileTree(
   return root
 }
 
-function InlineFilePreview({ filePath }: { filePath: string }) {
-  const { data: fileData, isLoading, isError } = useCodeFile(filePath)
+function InlineFilePreview({
+  filePath,
+  onDirtyChange,
+}: {
+  filePath: string
+  onDirtyChange?: (dirty: boolean) => void
+}) {
+  const { data: fileData, isLoading, isError, refetch } = useCodeFile(filePath)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
   const setPendingStreamPrompt = useAppStore((s) => s.setPendingStreamPrompt)
-  const [copiedPath, setCopiedPath] = React.useState(false)
-  const [wordWrap, setWordWrap] = React.useState(false)
   const [commentLine, setCommentLine] = React.useState<{
     lineNum: number
     lineText: string
@@ -169,19 +166,6 @@ function InlineFilePreview({ filePath }: { filePath: string }) {
     )
   }
 
-  const handleCopyPath = async () => {
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(fileData.path)
-      }
-      setCopiedPath(true)
-      toast(`Copied path: ${fileData.path}`)
-      window.setTimeout(() => setCopiedPath(false), 1400)
-    } catch {
-      toast(`Path: ${fileData.path}`)
-    }
-  }
-
   const handleSendLineComment = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!commentLine || !commentDraft.trim()) return
@@ -202,154 +186,123 @@ function InlineFilePreview({ filePath }: { filePath: string }) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-canvas">
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-hairline-soft bg-canvas px-3.5 text-[12px] text-muted-ink">
-        <TechFileBadge path={fileData.path} />
-        <span className="min-w-0 flex-1 truncate font-mono text-body">
-          {fileData.path}
-        </span>
-        <button
-          type="button"
-          aria-label="Toggle word wrap"
-          aria-pressed={wordWrap}
-          onClick={() => setWordWrap((prev) => !prev)}
-          className={cn(
-            "grid size-6 cursor-pointer place-items-center rounded transition-colors",
-            wordWrap
-              ? "bg-active text-ink"
-              : "text-muted-ink hover:bg-hover hover:text-ink"
-          )}
-        >
-          <WrapText className="size-3.5" />
-        </button>
-        <button
-          type="button"
-          aria-label="Copy file path"
-          onClick={() => void handleCopyPath()}
-          className="grid size-6 cursor-pointer place-items-center rounded text-muted-ink hover:bg-hover hover:text-ink"
-        >
-          {copiedPath ? (
-            <Check className="size-3 text-brand-text" />
-          ) : (
-            <Copy className="size-3" />
-          )}
-        </button>
-        <button
-          type="button"
-          aria-label="Open in VS Code"
-          onClick={() => {
-            void openFileInVSCode(fileData.path, 1)
-            toast(`Opened ${fileData.pill} in Visual Studio Code`)
-          }}
-          className="grid size-6 cursor-pointer place-items-center rounded text-muted-ink hover:bg-hover hover:text-ink"
-        >
-          <ExternalLink className="size-3" />
-        </button>
-      </div>
-
-      <ScrollArea className="min-h-0 flex-1">
-        <div className="py-2 pb-8 font-mono text-[12.5px] leading-[1.68]">
-          {fileData.lines.map((line, index) => {
-            const lineNum = fileData.startLine + index
-            const tokens = tokenizeCodeLine(line)
-            const isCommentOpen = commentLine?.lineNum === lineNum
-            return (
-              <React.Fragment key={`${fileData.path}-${lineNum}`}>
-                <div className="group relative grid grid-cols-[44px_minmax(0,1fr)] transition-colors hover:bg-hover/60">
-                  <div className="relative flex items-start justify-end pr-3 pl-1 select-none">
-                    <span className="text-[11.5px] text-faint tabular-nums">
-                      {lineNum}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label={`Ask about line ${lineNum}`}
-                      onClick={() =>
-                        setCommentLine({ lineNum, lineText: line })
-                      }
-                      className="absolute top-0.5 right-1 grid size-[18px] cursor-pointer place-items-center rounded-[4px] bg-ink text-canvas opacity-0 shadow-rayu-1 transition-opacity group-hover:opacity-100 focus:opacity-100"
-                    >
-                      <Plus className="size-3" strokeWidth={2.5} />
-                    </button>
-                  </div>
+    <SourceCodeEditor
+      fileKey={filePath}
+      file={fileData}
+      onReload={refetch}
+      onDirtyChange={onDirtyChange}
+      renderReadOnlyView={({ wordWrap, canEdit, onStartEditing }) => (
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="py-2 pb-8 font-mono text-[12.5px] leading-[1.68]">
+            {fileData.lines.map((line, index) => {
+              const lineNum = fileData.startLine + index
+              const tokens = tokenizeCodeLine(line)
+              const isCommentOpen = commentLine?.lineNum === lineNum
+              return (
+                <React.Fragment key={`${fileData.path}-${lineNum}`}>
                   <div
-                    className={cn(
-                      "pr-4 pl-2",
-                      wordWrap ? "break-all whitespace-pre-wrap" : "whitespace-pre"
-                    )}
+                    onDoubleClick={() => {
+                      if (canEdit) onStartEditing(lineNum)
+                    }}
+                    className="group relative grid grid-cols-[44px_minmax(0,1fr)] transition-colors hover:bg-hover/60"
                   >
-                    {tokens.map((tok, tIdx) => (
-                      <span key={tIdx} className={tok.className}>
-                        {tok.text}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-
-                {isCommentOpen && (
-                  <form
-                    onSubmit={handleSendLineComment}
-                    className="mx-3 my-2 flex flex-col gap-2 rounded-xl border border-premium bg-raised p-3 font-sans shadow-rayu-1"
-                  >
-                    <div className="flex items-center justify-between text-[11.5px] text-muted-ink">
-                      <span className="inline-flex items-center gap-1.5">
-                        <MessageSquarePlus className="size-3.5 text-brand-text" />
-                        <span>
-                          Ask about{" "}
-                          <span className="font-mono text-ink">
-                            {fileData.pill}:{lineNum}
-                          </span>
-                        </span>
+                    <div className="relative flex items-start justify-end pr-3 pl-1 select-none">
+                      <span className="text-[11.5px] text-faint tabular-nums">
+                        {lineNum}
                       </span>
                       <button
                         type="button"
-                        aria-label="Cancel line note"
-                        onClick={() => {
-                          setCommentLine(null)
-                          setCommentDraft("")
-                        }}
-                        className="cursor-pointer text-muted-ink hover:text-ink"
+                        aria-label={`Ask about line ${lineNum}`}
+                        onClick={() =>
+                          setCommentLine({ lineNum, lineText: line })
+                        }
+                        className="absolute top-0.5 right-1 grid size-[18px] cursor-pointer place-items-center rounded-[4px] bg-ink text-canvas opacity-0 shadow-rayu-1 transition-opacity group-hover:opacity-100 focus:opacity-100"
                       >
-                        <X className="size-3.5" />
+                        <Plus className="size-3" strokeWidth={2.5} />
                       </button>
                     </div>
-                    <input
-                      type="text"
-                      autoFocus
-                      value={commentDraft}
-                      onChange={(e) => setCommentDraft(e.target.value)}
-                      placeholder="Ask RayuCode about this line..."
-                      className="h-8 rounded-lg border border-hairline bg-inset px-2.5 text-xs text-ink outline-none placeholder:text-faint focus:border-hairline-strong"
-                    />
-                    <div className="flex justify-end gap-1.5">
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="xs"
-                        onClick={() => {
-                          setCommentLine(null)
-                          setCommentDraft("")
-                        }}
-                      >
-                        Cancel
-                      </Button>
-                      <Button
-                        type="submit"
-                        variant="primary"
-                        size="xs"
-                        disabled={!commentDraft.trim()}
-                      >
-                        <Send className="size-3" />
-                        <span>Send to chat</span>
-                      </Button>
+                    <div
+                      className={cn(
+                        "pr-4 pl-2",
+                        wordWrap
+                          ? "break-all whitespace-pre-wrap"
+                          : "whitespace-pre"
+                      )}
+                    >
+                      {tokens.map((tok, tIdx) => (
+                        <span key={tIdx} className={tok.className}>
+                          {tok.text}
+                        </span>
+                      ))}
                     </div>
-                  </form>
-                )}
-              </React.Fragment>
-            )
-          })}
-        </div>
-      </ScrollArea>
-    </div>
+                  </div>
+
+                  {isCommentOpen && (
+                    <form
+                      onSubmit={handleSendLineComment}
+                      className="mx-3 my-2 flex flex-col gap-2 rounded-xl border border-premium bg-raised p-3 font-sans shadow-rayu-1"
+                    >
+                      <div className="flex items-center justify-between text-[11.5px] text-muted-ink">
+                        <span className="inline-flex items-center gap-1.5">
+                          <MessageSquarePlus className="size-3.5 text-brand-text" />
+                          <span>
+                            Ask about{" "}
+                            <span className="font-mono text-ink">
+                              {fileData.pill}:{lineNum}
+                            </span>
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          aria-label="Cancel line note"
+                          onClick={() => {
+                            setCommentLine(null)
+                            setCommentDraft("")
+                          }}
+                          className="cursor-pointer text-muted-ink hover:text-ink"
+                        >
+                          <X className="size-3.5" />
+                        </button>
+                      </div>
+                      <input
+                        type="text"
+                        autoFocus
+                        value={commentDraft}
+                        onChange={(e) => setCommentDraft(e.target.value)}
+                        placeholder="Ask RayuCode about this line..."
+                        className="h-8 rounded-lg border border-hairline bg-inset px-2.5 text-xs text-ink outline-none placeholder:text-faint focus:border-hairline-strong"
+                      />
+                      <div className="flex justify-end gap-1.5">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          onClick={() => {
+                            setCommentLine(null)
+                            setCommentDraft("")
+                          }}
+                        >
+                          Cancel
+                        </Button>
+                        <Button
+                          type="submit"
+                          variant="primary"
+                          size="xs"
+                          disabled={!commentDraft.trim()}
+                        >
+                          <Send className="size-3" />
+                          <span>Send to chat</span>
+                        </Button>
+                      </div>
+                    </form>
+                  )}
+                </React.Fragment>
+              )
+            })}
+          </div>
+        </ScrollArea>
+      )}
+    />
   )
 }
 
@@ -370,6 +323,7 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
 
   const [fileFilter, setFileFilter] = React.useState("")
   const [showTree, setShowTree] = React.useState(true)
+  const [activeFileDirty, setActiveFileDirty] = React.useState(false)
   const [expandedDirs, setExpandedDirs] = React.useState<Record<string, boolean>>(
     {}
   )
@@ -556,10 +510,19 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
             <span className="truncate">
               {openFilesActiveFile.split("/").pop()}
             </span>
+            {activeFileDirty && (
+              <span
+                aria-label="Unsaved changes"
+                className="size-1.5 shrink-0 rounded-full bg-warn"
+              />
+            )}
             <button
               type="button"
               aria-label="Close open file"
-              onClick={() => setOpenFilesActiveFile(null)}
+              onClick={() => {
+                setActiveFileDirty(false)
+                setOpenFilesActiveFile(null)
+              }}
               className="grid size-4 cursor-pointer place-items-center rounded text-muted-ink hover:bg-hover hover:text-ink"
             >
               <X className="size-3" />
@@ -694,7 +657,10 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
           {openFilesActiveFile ? (
-            <InlineFilePreview filePath={openFilesActiveFile} />
+            <InlineFilePreview
+              filePath={openFilesActiveFile}
+              onDirtyChange={setActiveFileDirty}
+            />
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-6 text-center">
               <Folder
