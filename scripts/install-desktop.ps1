@@ -1,10 +1,10 @@
-﻿<#
+<#
 .SYNOPSIS
     Install RayuCode Desktop on Windows.
 .DESCRIPTION
     Downloads the verified RayuCode Desktop NSIS installer (.exe) from GitHub
-    Releases, verifies its SHA-256 checksum against SHA256SUMS, unblocks the
-    downloaded executable, and launches the installer.
+    Releases with a live progress UI, verifies its SHA-256 checksum against
+    SHA256SUMS, unblocks the downloaded executable, and launches the installer.
 
     PowerShell one-liner:
       irm https://rayucode.com/install-desktop.ps1 | iex
@@ -15,7 +15,7 @@
     Run with options in PowerShell:
       & ([scriptblock]::Create((irm https://rayucode.com/install-desktop.ps1))) -Preview
 .PARAMETER Version
-    Install a specific release tag (for example v0.1.0 or v0.1.0-preview.6).
+    Install a specific release tag (for example v0.1.1 or v0.1.0-preview.6).
 .PARAMETER Preview
     Prefer the newest prerelease / preview build.
 .PARAMETER Portable
@@ -62,7 +62,7 @@ RayuCode Desktop installer (Windows)
     powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://rayucode.com/install-desktop.ps1 | iex"
 
 Options (when run via scriptblock/file):
-  -Version <tag>     Install a specific release tag (e.g. v0.1.0 or v0.1.0-preview.6)
+  -Version <tag>     Install a specific release tag (e.g. v0.1.1 or v0.1.0-preview.6)
   -Preview           Prefer the newest prerelease / preview build
   -Portable          Install compiled portable .zip to %LOCALAPPDATA%\RayuCode
   -InstallDir <dir>  Target folder for -Portable (default: %LOCALAPPDATA%\RayuCode)
@@ -85,6 +85,183 @@ try {
     }
     [Net.ServicePointManager]::SecurityProtocol = $protocols
 } catch {
+}
+
+# Console capability detection (safe across Windows Terminal, conhost/cmd, and CI pipes).
+$script:IsInteractive = $false
+try {
+    $script:IsInteractive = -not [Console]::IsOutputRedirected
+} catch {
+    $script:IsInteractive = $false
+}
+
+$script:UseUnicode = $false
+try {
+    if ($script:IsInteractive -and ([Console]::OutputEncoding.CodePage -eq 65001)) {
+        $script:UseUnicode = $true
+    }
+} catch {
+    $script:UseUnicode = $false
+}
+
+$script:Invariant = [System.Globalization.CultureInfo]::InvariantCulture
+$script:BarFill = if ($script:UseUnicode) { [string][char]0x2588 } else { '#' }
+$script:BarEmpty = if ($script:UseUnicode) { [string][char]0x2591 } else { '-' }
+$script:OkMark = if ($script:UseUnicode) { [string][char]0x2713 } else { 'ok' }
+$script:ArrowMark = if ($script:UseUnicode) { [string][char]0x2192 } else { '->' }
+$script:RuleChar = if ($script:UseUnicode) { [string][char]0x2500 } else { '-' }
+$script:SpinFrames = @('|', '/', '-', '\')
+
+function Get-ConsoleWidth {
+    try {
+        if ($script:IsInteractive) {
+            $w = [Console]::WindowWidth
+            if ($w -ge 40) { return $w }
+        }
+    } catch {
+    }
+    return 80
+}
+
+function Write-InlineStatus {
+    param(
+        [string]$Text,
+        [string]$Color = 'Cyan'
+    )
+    if (-not $script:IsInteractive) { return }
+    $maxLen = (Get-ConsoleWidth) - 1
+    if ($maxLen -lt 20) { $maxLen = 79 }
+    $line = if ($Text.Length -gt $maxLen) {
+        $Text.Substring(0, $maxLen)
+    } else {
+        $Text.PadRight($maxLen)
+    }
+    Write-Host -NoNewline ("`r" + $line) -ForegroundColor $Color
+}
+
+function Clear-InlineStatus {
+    if (-not $script:IsInteractive) { return }
+    $maxLen = (Get-ConsoleWidth) - 1
+    if ($maxLen -lt 20) { $maxLen = 79 }
+    Write-Host -NoNewline ("`r" + (' ' * $maxLen) + "`r")
+}
+
+function Format-ByteSize {
+    param([long]$Bytes)
+    if ($Bytes -ge 1073741824) {
+        return [string]::Format($script:Invariant, "{0:0.00} GB", ($Bytes / 1073741824.0))
+    }
+    if ($Bytes -ge 1048576) {
+        return [string]::Format($script:Invariant, "{0:0.0} MB", ($Bytes / 1048576.0))
+    }
+    if ($Bytes -ge 1024) {
+        return [string]::Format($script:Invariant, "{0:0.0} KB", ($Bytes / 1024.0))
+    }
+    return "$Bytes B"
+}
+
+function Format-Duration {
+    param([double]$Seconds)
+    if ($Seconds -lt 0) { $Seconds = 0 }
+    $totalSec = [int][Math]::Floor($Seconds)
+    $mins = [int][Math]::Floor($totalSec / 60)
+    $secs = $totalSec % 60
+    return [string]::Format($script:Invariant, "{0:00}:{1:00}", $mins, $secs)
+}
+
+function Write-Banner {
+    param(
+        [string]$Arch,
+        [string]$ModeLabel
+    )
+    Write-Host ""
+    Write-Host "RayuCode Desktop Installer" -ForegroundColor Cyan -NoNewline
+    Write-Host "  (Windows $Arch - $ModeLabel)" -ForegroundColor DarkGray
+    Write-Host ($script:RuleChar * 54) -ForegroundColor DarkGray
+}
+
+function Write-Step {
+    param(
+        [int]$Index,
+        [int]$Total,
+        [string]$Message
+    )
+    Write-Host ("[{0}/{1}] " -f $Index, $Total) -ForegroundColor Cyan -NoNewline
+    Write-Host $Message -ForegroundColor White
+}
+
+function Write-StepInfo {
+    param([string]$Message)
+    Write-Host ("      " + $Message) -ForegroundColor DarkGray
+}
+
+function Write-StepOk {
+    param([string]$Message)
+    Write-Host ("  [{0}] " -f $script:OkMark) -ForegroundColor Green -NoNewline
+    Write-Host $Message -ForegroundColor Green
+}
+
+function Write-StepWarn {
+    param([string]$Message)
+    Write-Host ("  [!] " + $Message) -ForegroundColor Yellow
+}
+
+function Write-ProgressBar {
+    param(
+        [long]$Current,
+        [long]$Total,
+        [double]$BytesPerSec = 0,
+        [string]$UnitMode = 'bytes',
+        [switch]$Done
+    )
+    if (-not $script:IsInteractive) { return }
+    $width = Get-ConsoleWidth
+    $barWidth = if ($width -ge 92) { 28 } elseif ($width -ge 72) { 22 } else { 14 }
+
+    if ($Total -gt 0) {
+        $ratio = [double]$Current / [double]$Total
+        if ($ratio -lt 0.0) { $ratio = 0.0 }
+        if ($ratio -gt 1.0) { $ratio = 1.0 }
+        $filled = [int][Math]::Round($ratio * $barWidth)
+        if ($filled -lt 0) { $filled = 0 }
+        if ($filled -gt $barWidth) { $filled = $barWidth }
+        $empty = $barWidth - $filled
+        $bar = ($script:BarFill * $filled) + ($script:BarEmpty * $empty)
+        $pctText = [string]::Format($script:Invariant, "{0,5:0.0}%", ($ratio * 100.0))
+
+        if ($UnitMode -eq 'count') {
+            $detail = [string]::Format($script:Invariant, "{0}/{1} files", $Current, $Total)
+        } else {
+            $curFmt = Format-ByteSize -Bytes $Current
+            $totFmt = Format-ByteSize -Bytes $Total
+            $detail = "$curFmt / $totFmt"
+            if ($BytesPerSec -gt 0) {
+                $speedFmt = Format-ByteSize -Bytes ([long]$BytesPerSec)
+                $detail = "$detail  $speedFmt/s"
+                if (-not $Done -and $Current -lt $Total) {
+                    $etaSec = ([double]($Total - $Current)) / $BytesPerSec
+                    if ($etaSec -lt 36000) {
+                        $detail = "$detail  ETA $(Format-Duration -Seconds $etaSec)"
+                    }
+                }
+            }
+        }
+        $line = "  [$bar] $pctText  $detail"
+    } else {
+        $curFmt = if ($UnitMode -eq 'count') { "$Current files" } else { Format-ByteSize -Bytes $Current }
+        $speedPart = if ($BytesPerSec -gt 0 -and $UnitMode -ne 'count') {
+            "  $(Format-ByteSize -Bytes ([long]$BytesPerSec))/s"
+        } else {
+            ""
+        }
+        $line = "  Downloading: $curFmt$speedPart"
+    }
+
+    $color = if ($Done) { 'Green' } else { 'Cyan' }
+    Write-InlineStatus -Text $line -Color $color
+    if ($Done) {
+        Write-Host ""
+    }
 }
 
 function ConvertFrom-WebContent {
@@ -233,28 +410,229 @@ function Resolve-NewestReleaseTag {
     return $null
 }
 
+function Save-WithProgressStream {
+    param(
+        [string]$Uri,
+        [string]$OutFile
+    )
+    $response = $null
+    $respStream = $null
+    $fileStream = $null
+    try {
+        [System.Net.HttpWebRequest]$req = [System.Net.WebRequest]::Create($Uri)
+        $req.Method = 'GET'
+        $req.UserAgent = 'rayucode-desktop-installer'
+        $req.AllowAutoRedirect = $true
+        $req.MaximumAutomaticRedirections = 10
+        $req.Timeout = 30000
+        $req.ReadWriteTimeout = 60000
+        if ($req.Proxy) {
+            try {
+                $req.Proxy.Credentials = [System.Net.CredentialCache]::DefaultNetworkCredentials
+            } catch {
+            }
+        }
+
+        $response = $req.GetResponse()
+        $totalBytes = [long]$response.ContentLength
+        $respStream = $response.GetResponseStream()
+        $fileStream = New-Object System.IO.FileStream(
+            $OutFile,
+            [System.IO.FileMode]::Create,
+            [System.IO.FileAccess]::Write,
+            [System.IO.FileShare]::None
+        )
+
+        $buffer = New-Object byte[] 65536
+        [long]$downloaded = 0
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        [long]$lastDrawMs = -200
+        $nextMilestone = 25
+
+        while (($read = $respStream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            $fileStream.Write($buffer, 0, $read)
+            $downloaded += $read
+            $elapsedMs = $sw.ElapsedMilliseconds
+
+            if ($script:IsInteractive) {
+                if (($elapsedMs - $lastDrawMs) -ge 100) {
+                    $speed = if ($sw.Elapsed.TotalSeconds -gt 0.05) { $downloaded / $sw.Elapsed.TotalSeconds } else { 0 }
+                    Write-ProgressBar -Current $downloaded -Total $totalBytes -BytesPerSec $speed
+                    $lastDrawMs = $elapsedMs
+                }
+            } elseif ($totalBytes -gt 0) {
+                $pct = [int][Math]::Floor(($downloaded * 100.0) / $totalBytes)
+                while ($nextMilestone -le 100 -and $pct -ge $nextMilestone) {
+                    Write-StepInfo ("Download progress: {0}% ({1} / {2})" -f $nextMilestone, (Format-ByteSize -Bytes $downloaded), (Format-ByteSize -Bytes $totalBytes))
+                    $nextMilestone += 25
+                }
+            }
+        }
+
+        $fileStream.Flush()
+        if ($totalBytes -gt 0 -and $downloaded -ne $totalBytes) {
+            throw "Incomplete download ($downloaded of $totalBytes bytes received)."
+        }
+
+        $finalSpeed = if ($sw.Elapsed.TotalSeconds -gt 0.05) { $downloaded / $sw.Elapsed.TotalSeconds } else { 0 }
+        if ($script:IsInteractive) {
+            $finalTotal = if ($totalBytes -gt 0) { $totalBytes } else { $downloaded }
+            Write-ProgressBar -Current $downloaded -Total $finalTotal -BytesPerSec $finalSpeed -Done
+        } elseif ($totalBytes -le 0) {
+            Write-StepInfo ("Downloaded {0}" -f (Format-ByteSize -Bytes $downloaded))
+        }
+    } finally {
+        if ($fileStream) { $fileStream.Dispose() }
+        if ($respStream) { $respStream.Dispose() }
+        if ($response) { $response.Dispose() }
+    }
+}
+
 function Save-WithRetry {
     param(
         [string]$Uri,
         [string]$OutFile,
-        [int]$Attempts = 3
+        [int]$Attempts = 3,
+        [switch]$ShowProgress
     )
     $headers = @{ 'User-Agent' = 'rayucode-desktop-installer' }
     for ($i = 1; $i -le $Attempts; $i++) {
         $prevProgress = $ProgressPreference
         try {
-            $ProgressPreference = 'SilentlyContinue'
-            Invoke-WebRequest -Uri $Uri -OutFile $OutFile -Headers $headers -UseBasicParsing
-            return
+            if ($ShowProgress) {
+                try {
+                    Save-WithProgressStream -Uri $Uri -OutFile $OutFile
+                    return
+                } catch {
+                    if ($script:IsInteractive) {
+                        Clear-InlineStatus
+                    }
+                    Remove-Item -Path $OutFile -Force -ErrorAction SilentlyContinue
+                    if ($i -eq $Attempts) {
+                        # Final safety fallback to Invoke-WebRequest before giving up.
+                        $ProgressPreference = 'SilentlyContinue'
+                        Invoke-WebRequest -Uri $Uri -OutFile $OutFile -Headers $headers -UseBasicParsing
+                        return
+                    }
+                    throw
+                }
+            } else {
+                $ProgressPreference = 'SilentlyContinue'
+                Invoke-WebRequest -Uri $Uri -OutFile $OutFile -Headers $headers -UseBasicParsing
+                return
+            }
         } catch {
+            Remove-Item -Path $OutFile -Force -ErrorAction SilentlyContinue
             if ($i -eq $Attempts) {
                 throw
             }
-            Write-Host "Download attempt $i/$Attempts failed, retrying..." -ForegroundColor Yellow
+            Write-StepWarn "Download attempt $i/$Attempts failed, retrying in $($i * 2)s..."
             Start-Sleep -Seconds ($i * 2)
         } finally {
             $ProgressPreference = $prevProgress
         }
+    }
+}
+
+function Get-FileSha256WithProgress {
+    param([string]$FilePath)
+    $fs = $null
+    $sha = $null
+    try {
+        $info = Get-Item -Path $FilePath
+        $totalBytes = [long]$info.Length
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $fs = [System.IO.File]::OpenRead($FilePath)
+        $buffer = New-Object byte[] 1048576
+        [long]$processed = 0
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        [long]$lastDrawMs = -200
+
+        while (($read = $fs.Read($buffer, 0, $buffer.Length)) -gt 0) {
+            [void]$sha.TransformBlock($buffer, 0, $read, $null, 0)
+            $processed += $read
+            $elapsedMs = $sw.ElapsedMilliseconds
+            if ($script:IsInteractive -and (($elapsedMs - $lastDrawMs) -ge 80)) {
+                $speed = if ($sw.Elapsed.TotalSeconds -gt 0.05) { $processed / $sw.Elapsed.TotalSeconds } else { 0 }
+                Write-ProgressBar -Current $processed -Total $totalBytes -BytesPerSec $speed
+                $lastDrawMs = $elapsedMs
+            }
+        }
+
+        $empty = New-Object byte[] 0
+        [void]$sha.TransformFinalBlock($empty, 0, 0)
+        if ($script:IsInteractive) {
+            $finalSpeed = if ($sw.Elapsed.TotalSeconds -gt 0.05) { $processed / $sw.Elapsed.TotalSeconds } else { 0 }
+            Write-ProgressBar -Current $totalBytes -Total $totalBytes -BytesPerSec $finalSpeed -Done
+        }
+        return ([BitConverter]::ToString($sha.Hash).Replace('-', '').ToLowerInvariant())
+    } catch {
+        if ($script:IsInteractive) {
+            Clear-InlineStatus
+        }
+        return ((Get-FileHash -Path $FilePath -Algorithm SHA256).Hash.ToLowerInvariant())
+    } finally {
+        if ($fs) { $fs.Dispose() }
+        if ($sha) { $sha.Dispose() }
+    }
+}
+
+function Expand-ZipWithProgress {
+    param(
+        [string]$ZipPath,
+        [string]$DestinationPath
+    )
+    $zip = $null
+    try {
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $dirSep = [string][System.IO.Path]::DirectorySeparatorChar
+        $extractRootFull = [System.IO.Path]::GetFullPath($DestinationPath)
+        if (-not $extractRootFull.EndsWith($dirSep)) {
+            $extractRootFull += $dirSep
+        }
+        $zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+        $entries = $zip.Entries
+        $totalEntries = [long]$entries.Count
+        [long]$doneEntries = 0
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        [long]$lastDrawMs = -200
+
+        foreach ($entry in $entries) {
+            $destPath = [System.IO.Path]::GetFullPath((Join-Path $extractRootFull $entry.FullName))
+            if (-not $destPath.StartsWith($extractRootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Refusing to extract archive entry outside target directory: $($entry.FullName)"
+            }
+            if ([string]::IsNullOrEmpty($entry.Name) -or $entry.FullName.EndsWith('/') -or $entry.FullName.EndsWith('\')) {
+                if (-not (Test-Path $destPath)) {
+                    New-Item -ItemType Directory -Path $destPath -Force | Out-Null
+                }
+            } else {
+                $parentDir = [System.IO.Path]::GetDirectoryName($destPath)
+                if ($parentDir -and -not (Test-Path $parentDir)) {
+                    New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
+                }
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destPath, $true)
+            }
+            $doneEntries++
+            $elapsedMs = $sw.ElapsedMilliseconds
+            if ($script:IsInteractive -and (($elapsedMs - $lastDrawMs) -ge 80)) {
+                Write-ProgressBar -Current $doneEntries -Total $totalEntries -UnitMode 'count'
+                $lastDrawMs = $elapsedMs
+            }
+        }
+        if ($script:IsInteractive) {
+            Write-ProgressBar -Current $totalEntries -Total $totalEntries -UnitMode 'count' -Done
+        }
+    } catch {
+        if ($script:IsInteractive) {
+            Clear-InlineStatus
+        }
+        if ($_.Exception.Message -like 'Refusing to extract*') {
+            throw
+        }
+        Expand-Archive -Path $ZipPath -DestinationPath $DestinationPath -Force
+    } finally {
+        if ($zip) { $zip.Dispose() }
     }
 }
 
@@ -265,6 +643,11 @@ if (-not $Version -and $env:RAYU_DESKTOP_VERSION) {
 
 $TargetArch = Get-TargetArch
 $ApiBase = "https://api.github.com/repos/$Repo/releases"
+$ModeLabel = if ($DownloadOnly) { 'Download Only' } elseif ($Portable) { 'Portable Archive' } elseif ($Silent) { 'Silent Setup' } else { 'Setup Installer' }
+$TotalSteps = if ($DownloadOnly) { 4 } else { 5 }
+
+Write-Banner -Arch $TargetArch -ModeLabel $ModeLabel
+Write-Step -Index 1 -Total $TotalSteps -Message "Resolving release version..."
 
 if (-not $Version) {
     if ($Preview) {
@@ -274,7 +657,7 @@ if (-not $Version) {
         if (-not $Version) {
             $Version = Resolve-NewestReleaseTag -RepoName $Repo -ApiBaseUrl $ApiBase
             if ($Version) {
-                Write-Host "No stable release found yet; installing latest preview build $Version..." -ForegroundColor Cyan
+                Write-StepInfo "No stable release found yet; selecting latest preview build $Version."
             }
         }
     }
@@ -283,6 +666,8 @@ if (-not $Version) {
 if (-not $Version) {
     throw "Could not resolve a published RayuCode Desktop release from https://github.com/$Repo/releases."
 }
+
+Write-StepOk "Target release: $Version (Windows $TargetArch)"
 
 # Report existing install version when upgrading in place.
 try {
@@ -300,9 +685,9 @@ try {
             if ($verInfo) {
                 $cleanVer = ($verInfo -split '\+')[0].Trim()
                 if ($cleanVer -eq $Version.TrimStart('v')) {
-                    Write-Host "RayuCode Desktop $Version is already installed — reinstalling verified build..." -ForegroundColor Cyan
+                    Write-StepInfo "RayuCode Desktop $Version is already installed - reinstalling verified build."
                 } else {
-                    Write-Host "Upgrading RayuCode Desktop (v$cleanVer -> $Version)..." -ForegroundColor Cyan
+                    Write-StepInfo ("Upgrading existing installation: v{0} {1} {2}" -f $cleanVer, $script:ArrowMark, $Version)
                 }
                 break
             }
@@ -331,6 +716,7 @@ try {
         $DestDir = $DownloadDir
     }
 
+    Write-Step -Index 2 -Total $TotalSteps -Message "Fetching release manifest (SHA256SUMS)..."
     $SumsPath = Join-Path $TempDir 'SHA256SUMS'
     $DownloadBase = "https://github.com/$Repo/releases/download/$Version"
     $SumsLoaded = $false
@@ -412,21 +798,25 @@ try {
         throw "SHA256SUMS does not contain a checksum entry for $InstallerName."
     }
 
-    $InstallerPath = Join-Path $DestDir $InstallerName
-    Write-Host "Downloading $InstallerName ($Version)..." -ForegroundColor Cyan
-    Save-WithRetry -Uri $InstallerUrl -OutFile $InstallerPath
+    Write-StepOk "Matched package: $InstallerName"
 
-    $ActualSha = (Get-FileHash -Path $InstallerPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $InstallerPath = Join-Path $DestDir $InstallerName
+    Write-Step -Index 3 -Total $TotalSteps -Message "Downloading $InstallerName..."
+    Save-WithRetry -Uri $InstallerUrl -OutFile $InstallerPath -ShowProgress
+
+    Write-Step -Index 4 -Total $TotalSteps -Message "Verifying SHA-256 checksum..."
+    $ActualSha = Get-FileSha256WithProgress -FilePath $InstallerPath
     if ($ActualSha -ne $ExpectedSha) {
         Remove-Item -Path $InstallerPath -Force -ErrorAction SilentlyContinue
         throw "SHA-256 verification failed for $InstallerName (expected $ExpectedSha, got $ActualSha)."
     }
 
-    Write-Host "SHA-256 verified ($ActualSha)." -ForegroundColor Green
+    Write-StepOk "SHA-256 verified ($ActualSha)"
     Unblock-File -Path $InstallerPath -ErrorAction SilentlyContinue
 
     if ($DownloadOnly) {
-        Write-Host "Saved verified package to $InstallerPath" -ForegroundColor Green
+        Write-Host ""
+        Write-StepOk "Saved verified package to $InstallerPath"
         return
     }
 
@@ -443,10 +833,10 @@ try {
             $InstallDir = Join-Path $localAppData 'RayuCode'
         }
 
+        Write-Step -Index 5 -Total $TotalSteps -Message "Extracting portable archive to $InstallDir..."
         $ExtractDir = Join-Path $TempDir 'extract'
         New-Item -ItemType Directory -Path $ExtractDir -Force | Out-Null
-        Write-Host "Extracting portable binary archive to $InstallDir..." -ForegroundColor Cyan
-        Expand-Archive -Path $InstallerPath -DestinationPath $ExtractDir -Force
+        Expand-ZipWithProgress -ZipPath $InstallerPath -DestinationPath $ExtractDir
 
         $FoundExe = Get-ChildItem -Path $ExtractDir -Filter 'RayuCode.exe' -File -Recurse | Select-Object -First 1
         if (-not $FoundExe) {
@@ -454,6 +844,7 @@ try {
         }
         $SourceDir = $FoundExe.Directory.FullName
 
+        Write-StepInfo "Installing extracted files into $InstallDir..."
         if (Test-Path $InstallDir) {
             Remove-Item -Path $InstallDir -Recurse -Force
         }
@@ -477,7 +868,10 @@ try {
         } catch {
         }
 
-        Write-Host "Installed RayuCode Desktop portable ($Version, $TargetArch) -> $InstalledExe" -ForegroundColor Green
+        Write-Host ""
+        Write-StepOk "Installed RayuCode Desktop portable ($Version, Windows $TargetArch)"
+        Write-StepInfo "Executable: $InstalledExe"
+        Write-StepInfo "Launch from the Start Menu or run: `"$InstalledExe`""
         return
     }
 
@@ -486,18 +880,40 @@ try {
         $InstallArgs += '/S'
     }
 
-    Write-Host "Launching RayuCode Desktop setup ($Version, $TargetArch)..." -ForegroundColor Cyan
+    Write-Step -Index 5 -Total $TotalSteps -Message "Installing RayuCode Desktop ($Version)..."
     if ($InstallArgs.Count -gt 0) {
-        $proc = Start-Process -FilePath $InstallerPath -ArgumentList $InstallArgs -Wait -PassThru
+        $proc = Start-Process -FilePath $InstallerPath -ArgumentList $InstallArgs -PassThru
     } else {
-        $proc = Start-Process -FilePath $InstallerPath -Wait -PassThru
+        $proc = Start-Process -FilePath $InstallerPath -PassThru
+    }
+
+    $waitWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $spinIdx = 0
+    $waitLabel = if ($Silent) { 'Running silent setup installer' } else { 'Waiting for setup wizard to complete' }
+    if (-not $script:IsInteractive) {
+        Write-StepInfo "$waitLabel..."
+    }
+    while (-not $proc.HasExited) {
+        if ($script:IsInteractive) {
+            $frame = $script:SpinFrames[$spinIdx % $script:SpinFrames.Length]
+            $elapsed = Format-Duration -Seconds $waitWatch.Elapsed.TotalSeconds
+            Write-InlineStatus -Text ("  [{0}] {1}... ({2})" -f $frame, $waitLabel, $elapsed) -Color 'Cyan'
+            $spinIdx++
+        }
+        Start-Sleep -Milliseconds 180
+    }
+    $proc.WaitForExit()
+    if ($script:IsInteractive) {
+        Clear-InlineStatus
     }
 
     if ($proc.ExitCode -ne 0) {
         throw "Installer exited with code $($proc.ExitCode)."
     }
 
-    Write-Host "RayuCode Desktop setup completed ($Version)." -ForegroundColor Green
+    Write-Host ""
+    Write-StepOk "RayuCode Desktop $Version installed successfully!"
+    Write-StepInfo "Launch RayuCode from the Start Menu or Desktop shortcut."
 } finally {
     if (Test-Path $TempDir) {
         Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue
