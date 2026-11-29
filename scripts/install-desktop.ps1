@@ -43,6 +43,7 @@ param(
     [switch]$Help
 )
 
+$script:PrevErrorActionPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Stop'
 
 if ($Help) {
@@ -71,6 +72,7 @@ Options (when run via scriptblock/file):
   -DownloadDir <dir> Target directory for -DownloadOnly
 "@
     }
+    $ErrorActionPreference = $script:PrevErrorActionPreference
     return
 }
 
@@ -97,7 +99,7 @@ try {
 
 $script:UseUnicode = $false
 try {
-    if ($script:IsInteractive -and ([Console]::OutputEncoding.CodePage -eq 65001)) {
+    if ($script:IsInteractive -and (([Console]::OutputEncoding.CodePage -eq 65001) -or $env:WT_SESSION -or ($env:TERM_PROGRAM -eq 'vscode'))) {
         $script:UseUnicode = $true
     }
 } catch {
@@ -482,9 +484,9 @@ function Save-WithProgressStream {
             Write-StepInfo ("Downloaded {0}" -f (Format-ByteSize -Bytes $downloaded))
         }
     } finally {
-        if ($fileStream) { $fileStream.Dispose() }
-        if ($respStream) { $respStream.Dispose() }
-        if ($response) { $response.Dispose() }
+        if ($fileStream) { try { $fileStream.Dispose() } catch {} }
+        if ($respStream) { try { $respStream.Dispose() } catch {} }
+        if ($response) { try { $response.Close() } catch {} }
     }
 }
 
@@ -510,6 +512,7 @@ function Save-WithRetry {
                     Remove-Item -Path $OutFile -Force -ErrorAction SilentlyContinue
                     if ($i -eq $Attempts) {
                         # Final safety fallback to Invoke-WebRequest before giving up.
+                        Write-StepWarn "Streaming download unavailable; falling back to standard download..."
                         $ProgressPreference = 'SilentlyContinue'
                         Invoke-WebRequest -Uri $Uri -OutFile $OutFile -Headers $headers -UseBasicParsing
                         return
@@ -886,6 +889,8 @@ try {
     } else {
         $proc = Start-Process -FilePath $InstallerPath -PassThru
     }
+    # Cache process handle before WaitForExit so PowerShell 5.1 populates ExitCode reliably.
+    try { $null = $proc.Handle } catch {}
 
     $waitWatch = [System.Diagnostics.Stopwatch]::StartNew()
     $spinIdx = 0
@@ -907,7 +912,7 @@ try {
         Clear-InlineStatus
     }
 
-    if ($proc.ExitCode -ne 0) {
+    if ($null -ne $proc.ExitCode -and $proc.ExitCode -ne 0) {
         throw "Installer exited with code $($proc.ExitCode)."
     }
 
@@ -915,6 +920,7 @@ try {
     Write-StepOk "RayuCode Desktop $Version installed successfully!"
     Write-StepInfo "Launch RayuCode from the Start Menu or Desktop shortcut."
 } finally {
+    $ErrorActionPreference = $script:PrevErrorActionPreference
     if (Test-Path $TempDir) {
         Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue
     }

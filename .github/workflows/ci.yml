@@ -124,14 +124,21 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "ScriptBlock -Help failed under $exe" }
           }
 
-      - name: Live -DownloadOnly smoke test via CMD -> Windows PowerShell 5.1
+      - name: Live -DownloadOnly and -Portable smoke test via CMD -> Windows PowerShell 5.1
         shell: cmd
         env:
           SMOKE_DIR: ${{ runner.temp }}\rayu-win-smoke
+          PORTABLE_DIR: ${{ runner.temp }}\rayu-portable-smoke
         run: |
           if exist "%SMOKE_DIR%" rmdir /s /q "%SMOKE_DIR%"
+          if exist "%PORTABLE_DIR%" rmdir /s /q "%PORTABLE_DIR%"
           powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-desktop.ps1 -DownloadOnly -DownloadDir "%SMOKE_DIR%"
           if errorlevel 1 exit /b %errorlevel%
           powershell -NoProfile -Command "$f = Get-ChildItem -Path $env:SMOKE_DIR -Filter 'RayuCode-*-win-*.exe' | Select-Object -First 1; if (-not $f -or $f.Length -lt 10485760) { throw 'Expected verified setup .exe in smoke dir' }; Write-Host ('Verified downloaded asset: ' + $f.Name + ' (' + $f.Length + ' bytes)')"
           if errorlevel 1 exit /b %errorlevel%
+          powershell -NoProfile -ExecutionPolicy Bypass -File scripts\install-desktop.ps1 -Portable -InstallDir "%PORTABLE_DIR%"
+          if errorlevel 1 exit /b %errorlevel%
+          powershell -NoProfile -Command "if (-not (Test-Path (Join-Path $env:PORTABLE_DIR 'RayuCode.exe'))) { throw 'Expected RayuCode.exe after portable extraction' }; Write-Host 'Verified portable extraction and RayuCode.exe'"
+          if errorlevel 1 exit /b %errorlevel%
           rmdir /s /q "%SMOKE_DIR%"
+          rmdir /s /q "%PORTABLE_DIR%"
