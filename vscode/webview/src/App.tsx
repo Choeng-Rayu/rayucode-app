@@ -465,6 +465,7 @@ export function App() {
 
   const isDaemonOffline =
     (daemonStatus.state === "disconnected" || daemonStatus.state === "error") &&
+    !daemonStatus.reconnect &&
     !authBypassed;
   const isSignedOutGate =
     isVsCodeWebview() &&

@@ -1,3 +1,15 @@
+import { useAttachmentTasks } from "../../../../../../src/lib/use-attachment-tasks.js";
+import {
+  handleComposerDrag,
+  droppedFileUris,
+  inferImageMediaType,
+  MAX_ATTACHED_IMAGES,
+  MAX_ATTACHMENT_BYTES,
+  MAX_DROPPED_FILES,
+  readComposerImage,
+  readFileDataUrl,
+} from "../../../../../../src/lib/composer-drop.js";
+import { activeMention, formatWorkspaceMention, matchWorkspaceMentions, type WorkspaceMention } from "../../../../../../electron/shared/composer-context.js";
 import * as React from "react";
 import { toast } from "sonner";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -11,6 +23,7 @@ import {
   Image as ImageIcon,
   Lightbulb,
   ListPlus,
+  Paperclip,
   Loader2,
   Plug,
   Plus,
@@ -75,58 +88,6 @@ import { MentionMenu } from "./MentionMenu";
 import { ModelEffortPopover } from "./ModelEffortPopover";
 import { PermissionPopover } from "./PermissionPopover";
 import { SlashCommandMenu } from "./SlashCommandMenu";
-
-const SUPPORTED_IMAGE_MEDIA_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/gif",
-]);
-const MAX_IMAGE_FILE_BYTES = 10 * 1024 * 1024;
-const MAX_ATTACHED_IMAGES = 10;
-
-function inferImageMediaType(
-  file: File,
-): ImageAttachmentView["mediaType"] | null {
-  const rawType = file.type.toLowerCase().trim();
-  if (rawType === "image/jpg") return "image/jpeg";
-  if (SUPPORTED_IMAGE_MEDIA_TYPES.has(rawType)) {
-    return rawType as ImageAttachmentView["mediaType"];
-  }
-  const lowerName = file.name.toLowerCase();
-  if (lowerName.endsWith(".png")) return "image/png";
-  if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) {
-    return "image/jpeg";
-  }
-  if (lowerName.endsWith(".webp")) return "image/webp";
-  if (lowerName.endsWith(".gif")) return "image/gif";
-  return null;
-}
-
-function readImageFile(file: File): Promise<ImageAttachmentView | null> {
-  const mediaType = inferImageMediaType(file);
-  if (!mediaType || file.size > MAX_IMAGE_FILE_BYTES) {
-    return Promise.resolve(null);
-  }
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === "string" ? reader.result : "";
-      if (!dataUrl.startsWith("data:image/")) {
-        resolve(null);
-        return;
-      }
-      resolve({
-        name: file.name || `image-${Date.now()}.png`,
-        mediaType,
-        data: dataUrl,
-        sizeBytes: file.size,
-      });
-    };
-    reader.onerror = () => resolve(null);
-    reader.readAsDataURL(file);
-  });
-}
 
 export interface ActiveSlashTrigger {
   slashIndex: number;
@@ -393,6 +354,9 @@ export function SessionComposer({
   );
   const [selectionIncluded, setSelectionIncluded] = React.useState(true);
   const [plusMenuOpen, setPlusMenuOpen] = React.useState(false);
+  const [draggingOver, setDraggingOver] = React.useState(false);
+  const dragDepth = React.useRef(0);
+  const { isAttaching, runAttachmentTask } = useAttachmentTasks(draftKey, activeWorkspace?.path);
   const [mentionIndex, setMentionIndex] = React.useState(0);
   const [slashIndex, setSlashIndex] = React.useState(0);
   const [cursorPos, setCursorPos] = React.useState<number | null>(null);
@@ -633,18 +597,8 @@ export function SessionComposer({
   const effectiveCursor =
     cursorPos === null ? textValue.length : clampCursor(textValue, cursorPos);
 
-  // Detect `@query` file mention trigger
-  const mentionTrigger = React.useMemo(() => {
-    if (popupDismissedForText === textValue) return null;
-    const beforeCursor = textValue.slice(0, effectiveCursor);
-    const match = /(?:^|\s)@([^\s@]*)$/.exec(beforeCursor);
-    if (!match) return null;
-    return {
-      query: match[1] ?? "",
-      tokenStart: beforeCursor.lastIndexOf("@"),
-      tokenEnd: effectiveCursor,
-    };
-  }, [effectiveCursor, popupDismissedForText, textValue]);
+  const mentionTrigger =
+    popupDismissedForText === textValue ? null : activeMention(textValue, effectiveCursor);
 
   // Detect `/query` slash command or skill trigger at start or mid-sentence before caret
   const slashTrigger = React.useMemo(() => {
@@ -656,6 +610,7 @@ export function SessionComposer({
     mentionTrigger?.query ?? "",
     Boolean(mentionTrigger),
     effectiveSessionId,
+    activeWorkspace?.path,
   );
   const slashCatalog = useSlashCommandsCatalog(
     slashTrigger?.query ?? "",
@@ -663,18 +618,18 @@ export function SessionComposer({
     effectiveSessionId,
   );
 
-  const mentionFiles = React.useMemo(() => {
-    const raw = filesSearchQuery.data?.files ?? [
-      "vscode/webview/src/styles/globals.css",
-      "vscode/webview/src/lib/rpc-client.ts",
-      "vscode/webview/src/lib/app-store.ts",
-      "vscode/webview/src/features/shell/components/AppShell.tsx",
-      "crates/rayu-harness/src/lib.rs",
-    ];
-    const q = (mentionTrigger?.query ?? "").trim().toLowerCase();
-    if (!q) return raw.slice(0, 12);
-    return raw.filter((f) => f.toLowerCase().includes(q)).slice(0, 12);
-  }, [filesSearchQuery.data?.files, mentionTrigger?.query]);
+  const mentionEntries = React.useMemo(() => {
+    const { files = [], folders = [] } = filesSearchQuery.data ?? {};
+    const entry = (path: string, isDirectory: boolean): WorkspaceMention => ({
+      path,
+      name: path.split(/[\\/]/).pop() ?? path,
+      isDirectory,
+    });
+    return matchWorkspaceMentions([
+      ...files.map((path) => entry(path, false)),
+      ...folders.map((path) => entry(path, true)),
+    ], mentionTrigger?.query ?? "", 12);
+  }, [filesSearchQuery.data, mentionTrigger?.query]);
 
   React.useEffect(() => {
     setMentionIndex(0);
@@ -684,19 +639,16 @@ export function SessionComposer({
     setSlashIndex(0);
   }, [slashTrigger?.query]);
 
-  const handleSelectMentionFile = React.useCallback(
-    (filePath: string) => {
-      if (!mentionTrigger) return;
-      const prefix = textValue.slice(0, mentionTrigger.tokenStart);
-      const suffix = textValue.slice(mentionTrigger.tokenEnd);
-      const inserted = `@${filePath} `;
-      const next = `${prefix}${inserted}${suffix}`;
-      const nextCaret = prefix.length + inserted.length;
-      setTextValue(next);
-      setPendingCaret((prev) => ({ pos: nextCaret, seq: (prev?.seq ?? 0) + 1 }));
-    },
-    [mentionTrigger, setTextValue, textValue],
-  );
+  const handleSelectMention = (entry: WorkspaceMention) => {
+    if (!mentionTrigger) return;
+    const prefix = textValue.slice(0, mentionTrigger.tokenStart);
+    const suffix = textValue.slice(mentionTrigger.tokenEnd);
+    const inserted = formatWorkspaceMention(entry.path, entry.isDirectory);
+    const next = `${prefix}${inserted}${/^\s/.test(suffix) ? "" : " "}${suffix}`;
+    const nextCaret = prefix.length + inserted.length + 1;
+    setTextValue(next);
+    setPendingCaret((prev) => ({ pos: nextCaret, seq: (prev?.seq ?? 0) + 1 }));
+  };
 
   const executeSlashCommand = React.useCallback(
     async (rawInput: string): Promise<boolean> => {
@@ -1184,19 +1136,81 @@ export function SessionComposer({
     ],
   );
 
-  const handlePaste = async (
-    event: React.ClipboardEvent<HTMLTextAreaElement>,
-  ) => {
-    const fileList = Array.from(event.clipboardData?.files ?? []);
-    const imageFiles = fileList.filter((f) => inferImageMediaType(f) !== null);
-    if (imageFiles.length === 0) return;
-    event.preventDefault();
+  const attachImages = (files: File[]) => runAttachmentTask(async (isCurrent) => {
     const loaded = (
-      await Promise.all(imageFiles.map((f) => readImageFile(f)))
-    ).filter((img): img is ImageAttachmentView => img !== null);
+      await Promise.all(files.slice(0, MAX_ATTACHED_IMAGES).map(readComposerImage))
+    ).filter((image): image is NonNullable<typeof image> => image !== null);
+    if (!isCurrent()) return;
+    if (loaded.length < files.length || imagesRef.current.length + loaded.length > MAX_ATTACHED_IMAGES) {
+      toast.error("Some images could not be attached. Use up to 10 images, 10 MB each.");
+    }
     if (loaded.length > 0) {
       setImages((prev) => [...prev, ...loaded].slice(0, MAX_ATTACHED_IMAGES));
     }
+  });
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const imageFiles = Array.from(event.clipboardData.files).filter(inferImageMediaType);
+    if (imageFiles.length === 0) return;
+    if (!event.clipboardData.getData?.("text/plain")) event.preventDefault();
+    void attachImages(imageFiles);
+  };
+
+  const attachDrop = (data: DataTransfer) => runAttachmentTask(async (isCurrent) => {
+    const files = Array.from(data.files ?? []);
+    const nativePaths = droppedFileUris(data);
+    const imageFiles = files.filter(inferImageMediaType);
+    if (imageFiles.length) void attachImages(imageFiles);
+
+    try {
+      const references = nativePaths.length
+        ? await callRpc("workspace.resolveDroppedReferences", { paths: nativePaths.slice(0, 100) })
+        : [];
+      const imports: Array<{ name: string; base64: string }> = [];
+      let remainingBytes = MAX_ATTACHMENT_BYTES;
+      let skipped = 0;
+      for (const file of files) {
+        if (inferImageMediaType(file)) continue;
+        if (file.size > remainingBytes || imports.length >= MAX_DROPPED_FILES) {
+          skipped++;
+          continue;
+        }
+        const url = await readFileDataUrl(file);
+        if (url === null) {
+          skipped++;
+          continue;
+        }
+        imports.push({ name: file.name, base64: url.slice(url.indexOf(",") + 1) });
+        remainingBytes -= file.size;
+      }
+      if (!isCurrent()) return;
+      const result = imports.length
+        ? await callRpc("workspace.importDroppedFiles", { files: imports })
+        : { paths: [], failed: [] };
+      if (!isCurrent()) return;
+      if (skipped || result.failed.length || (nativePaths.length > 0 && references.length === 0)) {
+        toast.error("Some dropped files could not be attached. File imports accept up to 10 files and 10 MB total.");
+      }
+      const mentions = [
+        ...references.map(({ path, isDirectory }) => formatWorkspaceMention(path, isDirectory)),
+        ...result.paths.map((path) => formatWorkspaceMention(path)),
+      ];
+      const textarea = textareaRef.current;
+      if (mentions.length && textarea) {
+        const next = mergeComposerInjection(textarea.value, { id: "file-drop", mentions });
+        setTextValue(next);
+        setPendingCaret((prev) => ({ pos: next.length, seq: (prev?.seq ?? 0) + 1 }));
+      }
+    } catch (error) {
+      if (isCurrent()) {
+        toast.error(error instanceof Error ? error.message : "Could not attach dropped files.");
+      }
+    }
+  });
+  const handleDrag = (event: React.DragEvent<HTMLDivElement>) => {
+    handleComposerDrag(event, dragDepth, setDraggingOver, (data) => {
+      void attachDrop(data);
+    }, true);
   };
 
   const submitWithText = React.useCallback(
@@ -1209,7 +1223,7 @@ export function SessionComposer({
       },
     ) => {
       const trimmed = rawText.trim();
-      if (disabled) return;
+      if (disabled || isAttaching) return;
       if (!trimmed && images.length === 0) return;
 
       const resolvedSelection =
@@ -1365,6 +1379,7 @@ export function SessionComposer({
       effectiveSessionId,
       executeSlashCommand,
       images,
+      isAttaching,
       isSubmitting,
       midTurnSendMode,
       onSubmit,
@@ -1386,7 +1401,7 @@ export function SessionComposer({
 
   // Atomically consume pending host composer injections across both controlled (HomePage) and uncontrolled (Workspace) composers.
   React.useEffect(() => {
-    if (!pendingComposerInjection) return;
+    if (!pendingComposerInjection || (pendingComposerInjection.autoSubmit && isAttaching)) return;
     if (lastConsumedInjectionIdRef.current === pendingComposerInjection.id) {
       return;
     }
@@ -1438,6 +1453,7 @@ export function SessionComposer({
     activeSelection,
     consumeComposerInjection,
     disabled,
+    isAttaching,
     isSubmitting,
     pendingComposerInjection,
     selectionIncluded,
@@ -1447,30 +1463,30 @@ export function SessionComposer({
   ]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (mentionTrigger && mentionFiles.length > 0) {
+    if (mentionTrigger && mentionEntries.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
-        setMentionIndex((prev) => (prev + 1) % mentionFiles.length);
+        setMentionIndex((prev) => (prev + 1) % mentionEntries.length);
         return;
       }
       if (event.key === "ArrowUp") {
         event.preventDefault();
         setMentionIndex(
-          (prev) => (prev - 1 + mentionFiles.length) % mentionFiles.length,
+          (prev) => (prev - 1 + mentionEntries.length) % mentionEntries.length,
         );
         return;
       }
       if (event.key === "Enter" || event.key === "Tab") {
         event.preventDefault();
-        const target = mentionFiles[mentionIndex] ?? mentionFiles[0];
-        if (target) handleSelectMentionFile(target);
+        const target = mentionEntries[mentionIndex] ?? mentionEntries[0];
+        if (target) handleSelectMention(target);
         return;
       }
-      if (event.key === "Escape") {
-        event.preventDefault();
-        setPopupDismissedForText(textValue);
-        return;
-      }
+    }
+    if (mentionTrigger && event.key === "Escape") {
+      event.preventDefault();
+      setPopupDismissedForText(textValue);
+      return;
     }
 
     if (slashTrigger && slashCatalog.commands.length > 0) {
@@ -1515,19 +1531,10 @@ export function SessionComposer({
     }
   };
 
-  const handleImageFileSelect = async (
-    event: React.ChangeEvent<HTMLInputElement>,
-  ) => {
-    const fileList = Array.from(event.target.files ?? []);
+  const handleImageFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
     event.target.value = "";
-    const imageFiles = fileList.filter((f) => inferImageMediaType(f) !== null);
-    if (imageFiles.length === 0) return;
-    const loaded = (
-      await Promise.all(imageFiles.map((f) => readImageFile(f)))
-    ).filter((img): img is ImageAttachmentView => img !== null);
-    if (loaded.length > 0) {
-      setImages((prev) => [...prev, ...loaded].slice(0, MAX_ATTACHED_IMAGES));
-    }
+    void attachImages(files);
   };
 
   const insertComposerPrefix = React.useCallback(
@@ -1552,9 +1559,9 @@ export function SessionComposer({
         : "Queue follow-up for after response... (Enter to queue, Alt+Enter to steer)";
     }
     if (activePermissionMode === "plan") {
-      return "Describe your task to generate a plan... (@ files, / commands)";
+      return "Describe your task to generate a plan... (@ mentions, / commands)";
     }
-    return "Message RayuCode... (@ files, / commands)";
+    return "Message RayuCode... (@ mentions, / commands)";
   }, [activePermissionMode, isSubmitting, midTurnSendMode, placeholder]);
 
   const hasPromptContent = textValue.trim().length > 0 || images.length > 0;
@@ -1568,18 +1575,17 @@ export function SessionComposer({
         className,
       )}
     >
-        {/* Floating @file Mention Menu */}
+        {/* Floating workspace mention menu */}
         {mentionTrigger ? (
           <div className="mb-2">
             <MentionMenu
               open={Boolean(mentionTrigger)}
               query={mentionTrigger.query}
-              sessionId={effectiveSessionId}
-              files={mentionFiles}
+              entries={mentionEntries}
+              loading={filesSearchQuery.isFetching}
               activeIndex={mentionIndex}
               onActiveIndexChange={setMentionIndex}
-              onSelectFile={handleSelectMentionFile}
-              onClose={() => setPopupDismissedForText(textValue)}
+              onSelect={handleSelectMention}
             />
           </div>
         ) : null}
@@ -1662,8 +1668,27 @@ export function SessionComposer({
           {/* Inner Surface (.composer-inner: bg-raised border-hairline rounded-[14px], ZERO focus glow ring) */}
           <div
             data-testid="composer-inner-surface"
-            className="flex flex-col rounded-[14px] border border-hairline bg-raised transition-colors focus-within:border-premium-hi"
+            title="Hold Shift while dragging files into this composer"
+            onDragEnter={handleDrag}
+            onDragOver={handleDrag}
+            onDragLeave={handleDrag}
+            onDrop={handleDrag}
+            className={cn(
+              "relative flex flex-col rounded-[14px] border border-hairline bg-raised transition-colors focus-within:border-premium-hi",
+              draggingOver && "border-brand",
+            )}
           >
+            {draggingOver && (
+              <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-[14px] bg-raised/90">
+                <span className="inline-flex items-center gap-2 text-xs font-medium text-brand-text">
+                  <Paperclip className="size-3.5" aria-hidden="true" />
+                  Drop images or files to attach
+                </span>
+              </div>
+            )}
+            {isAttaching && (
+              <div role="status" className="px-3 pt-2 text-xs text-muted-ink">Attaching files…</div>
+            )}
             {/* Mid-Turn Steer / Queue Mode Bar (shown while AI is actively responding) */}
             {isSubmitting ? (
               <div
@@ -1860,7 +1885,7 @@ export function SessionComposer({
                         className="size-4 shrink-0 text-muted-ink"
                         aria-hidden="true"
                       />
-                      <span className="font-medium">Mention file</span>
+                      <span className="font-medium">Mention file or folder</span>
                     </span>
                     <kbd className="rounded bg-active px-1.5 py-0.5 font-mono text-[10px] text-muted-ink">
                       @
@@ -2030,11 +2055,11 @@ export function SessionComposer({
                           type="button"
                           data-testid="composer-steer-btn"
                           aria-label="Steer active turn without interrupting"
-                          disabled={disabled || !hasPromptContent}
+                          disabled={disabled || isAttaching || !hasPromptContent}
                           onClick={() => triggerSubmit(false)}
                           className={cn(
                             "grid size-8 shrink-0 place-items-center rounded-full transition-all focus:outline-none",
-                            hasPromptContent && !disabled
+                            hasPromptContent && !disabled && !isAttaching
                               ? "rayu-primary-bevel cursor-pointer bg-brand text-brand-ink hover:scale-[1.04] hover:bg-brand-bright active:scale-[0.98]"
                               : "cursor-not-allowed border border-hairline bg-control text-faint opacity-60",
                           )}
@@ -2057,11 +2082,11 @@ export function SessionComposer({
                           type="button"
                           data-testid="composer-queue-btn"
                           aria-label="Queue message for after response"
-                          disabled={disabled || !hasPromptContent}
+                          disabled={disabled || isAttaching || !hasPromptContent}
                           onClick={() => triggerSubmit(false)}
                           className={cn(
                             "grid size-8 shrink-0 place-items-center rounded-full transition-all focus:outline-none",
-                            hasPromptContent && !disabled
+                            hasPromptContent && !disabled && !isAttaching
                               ? "cursor-pointer border border-premium bg-active text-ink shadow-bevel-surface hover:border-brand hover:bg-brand-soft hover:text-brand-text active:scale-95"
                               : "cursor-not-allowed border border-hairline bg-control text-faint opacity-60",
                           )}
@@ -2086,11 +2111,11 @@ export function SessionComposer({
                       type="button"
                       data-testid="composer-submit-btn"
                       aria-label="Send message"
-                      disabled={disabled || !hasPromptContent}
+                      disabled={disabled || isAttaching || !hasPromptContent}
                       onClick={() => triggerSubmit(false)}
                       className={cn(
                         "ml-0.5 grid size-8 shrink-0 place-items-center rounded-full transition-all outline-none focus:outline-none",
-                        hasPromptContent && !disabled
+                        hasPromptContent && !disabled && !isAttaching
                           ? "rayu-primary-bevel cursor-pointer bg-brand text-brand-ink hover:scale-[1.04] hover:bg-brand-bright active:scale-[0.98]"
                           : "cursor-not-allowed border border-hairline bg-control text-faint opacity-60",
                       )}

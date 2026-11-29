@@ -30,6 +30,7 @@ import {
 } from "../host/runtime/featureRouters.js";
 
 interface TestRouterOptions {
+  composerTestRoot?: string;
   authManager?: FeatureRouterAuthManager;
   runtimeHandler?: (
     command: RuntimeCommand,
@@ -357,8 +358,9 @@ function createTestFeatureRouter(options: TestRouterOptions = {}) {
       pickFiles: async () => ["/workspace/file.ts"],
       findWorkspaceFiles: async () => ["src/fallback.ts"],
     },
+    composerDropDir: options.composerTestRoot ? path.join(options.composerTestRoot, "imports") : undefined,
     getWorkspaceFolders: async () => [
-      { name: "rayucode-v2", path: "/workspace", branch: "main", isPrimary: true },
+      { name: "rayucode-v2", path: options.composerTestRoot ?? "/workspace", branch: "main", isPrimary: true },
     ],
     setProjectIcon: async () => {},
     getGlobalState: <T>(key: string, defaultValue: T): T =>
@@ -383,6 +385,35 @@ function createTestFeatureRouter(options: TestRouterOptions = {}) {
     apiKeyCalls,
   };
 }
+
+test("finds empty workspace folders and stores pathless drops with their exact bytes", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-composer-test-"));
+  try {
+    fs.mkdirSync(path.join(root, "src", "Empty Folder"), { recursive: true });
+    const { router } = createTestFeatureRouter({ composerTestRoot: root });
+    const mentions = await router.call("workspace.findFiles", { query: "src/empty", includeFolders: true });
+    assert.deepEqual(mentions.folders, ["src/Empty Folder"]);
+    const content = Buffer.from([0, 1, 7, 255]);
+    const imported = await router.call("workspace.importDroppedFiles", {
+      files: [
+        { name: "example.bin", base64: content.toString("base64") },
+        { name: "invalid.bin", base64: "not-base64!" },
+      ],
+    });
+    assert.deepEqual(imported.failed, ["invalid.bin"]);
+    assert.equal(path.basename(imported.paths[0]), "example.bin");
+    assert.deepEqual(fs.readFileSync(imported.paths[0]), content);
+    const references = await router.call("workspace.resolveDroppedReferences", {
+      paths: [imported.paths[0], path.join(root, "src"), path.join(root, "absent"), "relative.txt"],
+    });
+    assert.deepEqual(references, [
+      { path: imported.paths[0], isDirectory: false },
+      { path: path.join(root, "src"), isDirectory: true },
+    ]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("featureRouters validates and dispatches RPC calls across all 11 domains", async () => {
   const { router, runtimeCommandsCalled } = createTestFeatureRouter();

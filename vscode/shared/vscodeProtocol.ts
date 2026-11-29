@@ -1,3 +1,4 @@
+import { MAX_ATTACHMENT_BYTES, MAX_DROPPED_FILES } from "../../src/lib/composer-drop.js";
 /**
  * RayuCode for VS Code — Frozen Host <-> Webview RPC & State Contract.
  *
@@ -205,6 +206,7 @@ export type DaemonConnectionState = z.infer<typeof DaemonConnectionStateSchema>;
 
 export const DaemonStatusViewSchema = z.object({
   state: DaemonConnectionStateSchema,
+  reconnect: z.object({ attempt: z.number().int().positive(), exhausted: z.boolean() }).optional(),
   version: z.string().optional(),
   bridgeVersion: z.string().optional(),
   protocolVersion: z.string().optional(),
@@ -1573,10 +1575,34 @@ export const RpcContractSchemas = {
   "workspace.findFiles": {
     params: z.object({
       sessionId: z.string().optional(),
+      workspacePath: z.string().optional(),
       query: z.string(),
       limit: z.number().int().positive().max(200).optional(),
+      includeFolders: z.boolean().optional(),
     }),
-    result: z.object({ files: z.array(z.string()) }),
+    result: z.object({ files: z.array(z.string()), folders: z.array(z.string()).optional() }),
+  },
+  "workspace.resolveDroppedReferences": {
+    params: z.object({ paths: z.array(z.string().max(4096)).max(100) }),
+    result: z.array(z.object({ path: z.string(), isDirectory: z.boolean().optional() })),
+  },
+  "workspace.importDroppedFiles": {
+    params: z.object({
+      files: z.array(z.object({
+        name: z.string().min(1).max(255),
+        base64: z.string().max(4 * Math.ceil(MAX_ATTACHMENT_BYTES / 3)),
+      })).max(MAX_DROPPED_FILES).refine(
+        (files) => files.reduce((sum, { base64 }) => {
+          const padding = base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0;
+          return sum + base64.length * 3 / 4 - padding;
+        }, 0) <= MAX_ATTACHMENT_BYTES,
+        "Dropped files exceed the 10 MB import limit."
+      ),
+    }),
+    result: z.object({
+      paths: z.array(z.string()),
+      failed: z.array(z.string()),
+    }),
   },
   "workspace.contextSnapshot": {
     params: z.object({ sessionId: z.string() }),

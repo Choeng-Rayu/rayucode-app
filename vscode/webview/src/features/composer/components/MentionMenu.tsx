@@ -1,60 +1,30 @@
-import * as React from "react";
-import { FileCode2 } from "lucide-react";
+import { FileCode2, Folder } from "lucide-react";
+import type { WorkspaceMention } from "../../../../../../electron/shared/composer-context.js";
 
 import { ScrollArea, TechFileBadge } from "@/components/ui";
-import { basenameOf, cn } from "@/lib";
-
-import { useWorkspaceFilesSearch } from "../hooks/useComposerData";
+import { cn } from "@/lib";
 
 export interface MentionMenuProps {
   open: boolean;
   query: string;
-  sessionId?: string | null;
-  files?: readonly string[];
+  entries: readonly WorkspaceMention[];
+  loading: boolean;
   activeIndex: number;
   onActiveIndexChange: (index: number) => void;
-  onSelectFile: (filePath: string) => void;
-  onClose: () => void;
+  onSelect: (entry: WorkspaceMention) => void;
   className?: string;
 }
-
-const FALLBACK_WORKSPACE_FILES: readonly string[] = [
-  "vscode/webview/src/styles/globals.css",
-  "vscode/webview/src/lib/rpc-client.ts",
-  "vscode/webview/src/lib/app-store.ts",
-  "vscode/webview/src/features/shell/components/AppShell.tsx",
-  "crates/rayu-harness/src/lib.rs",
-];
 
 export function MentionMenu({
   open,
   query,
-  sessionId,
-  files: controlledFiles,
+  entries: items,
+  loading,
   activeIndex,
   onActiveIndexChange,
-  onSelectFile,
+  onSelect,
   className,
 }: MentionMenuProps) {
-  const filesQuery = useWorkspaceFilesSearch(
-    query,
-    open && !controlledFiles,
-    sessionId,
-  );
-
-  const items = React.useMemo(() => {
-    const source =
-      controlledFiles ??
-      (filesQuery.data?.files && filesQuery.data.files.length > 0
-        ? filesQuery.data.files
-        : FALLBACK_WORKSPACE_FILES);
-    const q = query.trim().toLowerCase();
-    if (!q) return source.slice(0, 12);
-    return source
-      .filter((filePath) => filePath.toLowerCase().includes(q))
-      .slice(0, 12);
-  }, [controlledFiles, filesQuery.data?.files, query]);
-
   if (!open) {
     return null;
   }
@@ -68,7 +38,7 @@ export function MentionMenu({
     <div
       data-testid="mention-menu"
       role="listbox"
-      aria-label="Workspace file mentions"
+      aria-label="Workspace mentions"
       className={cn(
         "rayu-card-bevel rayu-animate-pop z-40 w-full max-w-[460px] overflow-hidden rounded-xl border border-premium-hi bg-popover-solid p-1.5 shadow-popover",
         className,
@@ -79,8 +49,8 @@ export function MentionMenu({
           <FileCode2 className="size-3.5 text-brand-text" aria-hidden="true" />
           <span>
             {query.trim()
-              ? `Files matching "@${query.trim()}"`
-              : "Mention workspace file"}
+              ? `Files and folders matching "@${query.trim()}"`
+              : "Mention a file or folder"}
           </span>
         </span>
         <span className="font-mono text-[10px] text-faint">
@@ -93,14 +63,14 @@ export function MentionMenu({
           data-testid="mention-menu-empty"
           className="px-3 py-4 text-center text-xs text-muted-ink"
         >
-          No matching workspace files for &ldquo;@{query}&rdquo;
+          {loading ? "Searching workspace…" : "No matching workspace files or folders."}
         </div>
       ) : (
         <ScrollArea className="max-h-[232px]">
           <div className="flex flex-col gap-0.5 py-1">
-            {items.map((filePath, idx) => {
+            {items.map((entry, idx) => {
+              const { path: filePath, name, isDirectory } = entry;
               const isSelected = idx === clampedIndex;
-              const name = basenameOf(filePath);
               const dir =
                 filePath.length > name.length
                   ? filePath.slice(0, filePath.length - name.length - 1)
@@ -114,12 +84,8 @@ export function MentionMenu({
                   data-testid="mention-item"
                   data-file-path={filePath}
                   onMouseEnter={() => onActiveIndexChange(idx)}
-                  onMouseDown={(event) => {
-                    // Prevent textarea blur before selection completes
-                    event.preventDefault();
-                    onSelectFile(filePath);
-                  }}
-                  onClick={() => onSelectFile(filePath)}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => onSelect(entry)}
                   className={cn(
                     "flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg border border-transparent px-2.5 py-1.5 text-left text-xs transition-colors",
                     isSelected
@@ -128,7 +94,9 @@ export function MentionMenu({
                   )}
                 >
                   <span className="flex min-w-0 items-center gap-2">
-                    <TechFileBadge path={filePath} className="shrink-0" />
+                    {isDirectory
+                      ? <Folder className="size-4 shrink-0 text-folder" aria-label="Folder" />
+                      : <TechFileBadge path={filePath} className="shrink-0" />}
                     <span className="truncate font-medium text-ink">
                       {name}
                     </span>

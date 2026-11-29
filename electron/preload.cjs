@@ -3,7 +3,7 @@
 // `process`, and `global`. Do NOT use ESM `import` or CommonJS `exports`/`module`.
 "use strict"
 
-const { contextBridge, ipcRenderer } = require("electron")
+const { contextBridge, ipcRenderer, webUtils } = require("electron")
 
 const rayuApi = {
   app: {
@@ -175,6 +175,9 @@ const rayuApi = {
       }),
     pickFolder: () => ipcRenderer.invoke("rayu:workspace:pick-folder"),
     pickFiles: () => ipcRenderer.invoke("rayu:workspace:pick-files"),
+    getDroppedFilePath: (file) => webUtils.getPathForFile(file),
+    findMentions: (query, sessionId) =>
+      ipcRenderer.invoke("rayu:workspace:list-files", { query, sessionId }),
     captureAppshot: () => ipcRenderer.invoke("rayu:workspace:capture-appshot"),
     readFile: (filePath) =>
       ipcRenderer.invoke("rayu:workspace:read-file", { filePath }),

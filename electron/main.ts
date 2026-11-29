@@ -1,3 +1,5 @@
+import { findWorkspaceFolders } from "./shared/workspace-folders.js"
+import { matchWorkspaceMentions } from "./shared/composer-context.js"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -122,6 +124,7 @@ import {
   TerminalPtyWritePayloadSchema,
   TerminalRunPayloadSchema,
   WorkspaceEnsurePayloadSchema,
+  WorkspaceFindMentionsPayloadSchema,
   WorkspaceImportProjectGroupPayloadSchema,
   WorkspaceReadFilePayloadSchema,
   WorkspaceSetPayloadSchema,
@@ -320,7 +323,7 @@ function registerIpcHandlers(): void {
   })
 
   handleTrusted("rayu:daemon:launch", async () => {
-    return daemonClient.launchAndConnect(activeWorkspaceDir)
+    return daemonClient.launchOrRetry(activeWorkspaceDir)
   })
 
   handleTrusted("rayu:daemon:invoke", async (_event, rawPayload: unknown) => {
@@ -742,8 +745,15 @@ function registerIpcHandlers(): void {
     }
   )
 
-  handleTrusted("rayu:workspace:list-files", async () => {
-    return listWorkspaceFiles(activeWorkspaceDir)
+  handleTrusted("rayu:workspace:list-files", async (_event, payload?: unknown) => {
+    if (payload === undefined) return listWorkspaceFiles(activeWorkspaceDir)
+    const { query, sessionId } = WorkspaceFindMentionsPayloadSchema.parse(payload)
+    const root = sessionId
+      ? daemonClient.getWorkingDirForSession(sessionId)
+      : activeWorkspaceDir
+    const folders = await findWorkspaceFolders(root, query, 8)
+    const files = matchWorkspaceMentions(listWorkspaceFiles(root), query, 8)
+    return matchWorkspaceMentions([...folders, ...files.map(({ path, name }) => ({ path, name, isDirectory: false }))], query, 8)
   })
 
   handleTrusted("rayu:workspace:list-recent", async () => {

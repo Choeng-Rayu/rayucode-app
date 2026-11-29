@@ -6,10 +6,12 @@ import os from "node:os";
 import path from "node:path";
 import * as vscode from "vscode";
 import {
+  HarnessError,
   RayucodeClient,
   apiSocketPath as defaultSdkApiSocketPath,
   bundledRayuBinary,
 } from "@rayu-dev/rayucode-sdk";
+import { ReconnectLoop, reconnectMessage } from "../../../electron/shared/reconnect.js";
 import type { DaemonStatusView } from "../../shared/vscodeProtocol.js";
 import {
   checkAndUpdateManagedBinary,
@@ -305,10 +307,11 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
   private activeUpdatePromise: Promise<DaemonStatusView> | null = null;
   private backgroundUpdatePromise: Promise<void> | null = null;
   private isUpdatingBinary = false;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private readonly reconnectLoop = new ReconnectLoop(() => {
+    this.emit("statusChanged", this.getStatus());
+  });
   private initialUpdateTimer: ReturnType<typeof setTimeout> | null = null;
   private periodicUpdateTimer: ReturnType<typeof setInterval> | null = null;
-  private reconnectAttempts = 0;
   private fatalCooldownUntil = 0;
   private lastFatalError: Error | null = null;
   private preferManagedBinary = false;
@@ -397,8 +400,13 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
   }
 
   getStatus(): DaemonStatusView {
+    const reconnect = this.reconnectLoop.progress;
     return {
       ...this.status,
+      ...(reconnect ? { reconnect } : {}),
+      ...(reconnect && !reconnect.exhausted && this.status.state !== "downloading"
+        ? { state: "reconnecting" as const }
+        : {}),
       capabilities: [...this.status.capabilities],
       isRayuRepo: detectIsRayuRepo(this.getWorkspacePaths()),
     };
@@ -589,7 +597,8 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
    * Ensure the primary control client is connected, auto-downloading and auto-spawning
    * `rayu --no-update api-bridge` when needed.
    */
-  async ensureConnected(options?: { manual?: boolean }): Promise<RayucodeClient> {
+  async ensureConnected(options?: { manual?: boolean; recoveryAttempt?: boolean }): Promise<RayucodeClient> {
+    if (this.disposed) throw new Error("RayuCode is shutting down.");
     if (this.client) return this.client;
     if (this.connectingPromise) return this.connectingPromise;
 
@@ -601,6 +610,11 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
       if (this.connectingPromise) return this.connectingPromise;
     }
 
+    const recovery = this.reconnectLoop.progress;
+    if (recovery && !options?.recoveryAttempt) {
+      throw new HarnessError("disconnected", reconnectMessage(recovery));
+    }
+
     if (
       !options?.manual &&
       Date.now() < this.fatalCooldownUntil &&
@@ -609,10 +623,9 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
       throw this.lastFatalError;
     }
 
-    this.clearReconnectTimer();
     const socketPath = this.getConfiguredSocketPath();
     this.updateStatus({
-      state: this.reconnectAttempts > 0 ? "reconnecting" : "connecting",
+      state: "connecting",
       socketPath,
       error: undefined,
       downloadProgress: undefined,
@@ -757,6 +770,10 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
   private async connectAndAttach(socketPath: string): Promise<RayucodeClient> {
     const startedAt = Date.now();
     const client = await this.dialClient(socketPath);
+    if (this.disposed) {
+      await client.close();
+      throw new Error("RayuCode is shutting down.");
+    }
     const latencyMs = Math.max(1, Date.now() - startedAt);
     this.attachPrimaryClient(client, socketPath, latencyMs);
     return client;
@@ -772,7 +789,7 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
     if (previous && previous !== client) {
       void previous.close();
     }
-    this.reconnectAttempts = 0;
+    this.reconnectLoop.reset();
     this.clearFatalCooldown();
 
     client.on("event", (frame) => {
@@ -784,6 +801,8 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
       this.client = null;
       const reason = err?.message ?? "Bridge connection closed";
       this.log(`Disconnected from ${socketPath}: ${reason}`);
+      this.emit("disconnected", reason);
+      this.startReconnect();
       this.updateStatus({
         state: "disconnected",
         error: reason,
@@ -794,8 +813,6 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
         totalBytes: undefined,
         statusMessage: undefined,
       });
-      this.emit("disconnected", reason);
-      this.scheduleReconnect();
     };
 
     client.once("close", onDisconnect);
@@ -1045,33 +1062,11 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
       : new Error(`Timed out waiting for Rayu api-bridge at ${socketPath}`);
   }
 
-  private scheduleReconnect(): void {
-    if (
-      this.disposed ||
-      this.reconnectTimer ||
-      !this.isAutoStartEnabled() ||
-      Date.now() < this.fatalCooldownUntil
-    ) {
-      return;
-    }
-    this.reconnectAttempts += 1;
-    const delayMs = Math.min(15_000, 1_000 * Math.pow(2, Math.min(4, this.reconnectAttempts - 1)));
-    this.updateStatus({ state: "reconnecting" });
-    this.reconnectTimer = setTimeout(() => {
-      this.reconnectTimer = null;
-      if (this.disposed) return;
-      void this.ensureConnected().catch(() => {
-        this.scheduleReconnect();
-      });
-    }, delayMs);
-    this.reconnectTimer.unref?.();
-  }
-
-  private clearReconnectTimer(): void {
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+  private startReconnect(): void {
+    if (this.disposed) return;
+    // autoStartBridge still controls spawning. A configured external socket
+    // also needs recovery, and fatal startup cooldown must not skip attempts.
+    this.reconnectLoop.start(() => this.ensureConnected({ manual: true, recoveryAttempt: true }));
   }
 
   async ping(): Promise<{ ok: boolean; latencyMs: number; version?: string }> {
@@ -1079,6 +1074,7 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
     try {
       const client = await this.ensureConnected();
       await client.ping();
+      if (this.client !== client) return { ok: false, latencyMs: 0 };
       const latencyMs = Math.max(1, Date.now() - startedAt);
       this.updateStatus({
         state: "connected",
@@ -1102,9 +1098,16 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
   }
 
   async reconnect(): Promise<DaemonStatusView> {
-    this.clearReconnectTimer();
+    if (this.reconnectLoop.progress) {
+      if (this.reconnectLoop.progress.exhausted) {
+        this.reconnectLoop.reset();
+        this.clearFatalCooldown();
+        this.startReconnect();
+      }
+      return this.getStatus();
+    }
     this.clearFatalCooldown();
-    this.reconnectAttempts = 0;
+    this.reconnectLoop.reset();
     const current = this.client;
     this.client = null;
     this.emit("disconnected", "Reconnecting to Rayu bridge");
@@ -1156,9 +1159,8 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
   }
 
   async restart(): Promise<DaemonStatusView> {
-    this.clearReconnectTimer();
     this.clearFatalCooldown();
-    this.reconnectAttempts = 0;
+    this.reconnectLoop.reset();
     this.pendingRestartVersion = undefined;
     this.pendingRestartBinaryPath = undefined;
     const current = this.client;
@@ -1563,7 +1565,7 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
 
   dispose(): void {
     this.disposed = true;
-    this.clearReconnectTimer();
+    this.reconnectLoop.reset();
     this.finishNotificationProgress();
     if (this.initialUpdateTimer) {
       clearTimeout(this.initialUpdateTimer);

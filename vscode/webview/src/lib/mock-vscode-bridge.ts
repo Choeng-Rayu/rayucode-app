@@ -1650,6 +1650,10 @@ export async function handleMockRpcCall<M extends RpcMethod>(
         files: sample.filter((f) => !q || f.toLowerCase().includes(q)),
       } as RpcResult<M>;
     }
+    case "workspace.resolveDroppedReferences":
+      return [] as RpcResult<M>;
+    case "workspace.importDroppedFiles":
+      throw new Error("File imports are available in the VS Code extension.");
     case "workspace.contextSnapshot": {
       const sessionId = String(params.sessionId ?? mockState.activeSessionId ?? "ses_vscode_shell");
       const snapshot: ContextSnapshotView = {

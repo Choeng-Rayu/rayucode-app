@@ -102,6 +102,41 @@ describe("SessionComposer v1.16 live slash commands & skills", () => {
     expect(screen.queryByTestId("composer-slash-menu")).not.toBeInTheDocument()
   })
 
+  it("attaches a whole nested folder by keyboard and a dropped file by native path", async () => {
+    const findMentions = vi.spyOn(ipcClient.workspace, "findMentions").mockResolvedValue([
+      { path: "src/Empty Folder", name: "Empty Folder", isDirectory: true },
+    ])
+    vi.spyOn(ipcClient.workspace, "getDroppedFilePath").mockReturnValue("/tmp/other project/notes.txt")
+    const onSubmit = vi.fn()
+    renderComposer({ onSubmit })
+
+    const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })
+    input.focus()
+    fireEvent.change(input, { target: { value: "Review @src/Em" } })
+    expect(await screen.findByRole("button", { name: /src\/Empty Folder/ })).toBeInTheDocument()
+    expect(findMentions).toHaveBeenCalledWith("src/em", "sess_live_42")
+    fireEvent.keyDown(input, { key: "Tab" })
+
+    const surface = screen.getByTestId("composer-inner")
+    const dataTransfer = {
+      types: ["Files"],
+      files: [new File(["test"], "notes.txt", { type: "text/plain" })],
+    }
+    fireEvent.dragEnter(surface, { dataTransfer })
+    expect(screen.getByTestId("composer-drop-overlay")).toBeInTheDocument()
+    fireEvent.drop(surface, { dataTransfer })
+    expect(screen.getByText("Attaching files…")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled()
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(await screen.findByText("notes.txt")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Send message" })).toBeEnabled()
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      prompt: "[Attached folder: src/Empty Folder]\n[Attached file: /tmp/other project/notes.txt]\n\nReview",
+    }))
+  })
+
   it("renders two-group slash popover (Engine Commands + Skills) with arg_hint", async () => {
     renderComposer()
     const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })

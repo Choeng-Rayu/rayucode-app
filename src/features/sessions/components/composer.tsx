@@ -55,6 +55,7 @@ import { toast } from "sonner"
 import { Badge } from "@/components/ui/badge"
 import {
   Popover,
+  PopoverAnchor,
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
@@ -81,6 +82,9 @@ import {
   parseImageDataUrl,
   type CommandDescriptor,
 } from "@/lib/ipc-client"
+import { handleComposerDrag, inferImageMediaType, MAX_ATTACHED_IMAGES, readComposerImage } from "@/lib/composer-drop"
+import { activeMention, matchWorkspaceMentions, type WorkspaceMention } from "../../../../electron/shared/composer-context.js"
+import { useAttachmentTasks } from "@/lib/use-attachment-tasks"
 import { cn } from "@/lib/utils"
 
 import {
@@ -118,65 +122,29 @@ interface ComposerAttachment {
   sessionId?: string
 }
 
-const SUPPORTED_IMAGE_MEDIA_TYPES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/webp",
-  "image/gif",
-])
-const MAX_IMAGE_FILE_BYTES = 10 * 1024 * 1024
-const MAX_ATTACHED_IMAGES = 10
-
-function inferImageMediaType(file: File): string | null {
-  const rawType = file.type.toLowerCase().trim()
-  if (rawType === "image/jpg") return "image/jpeg"
-  if (SUPPORTED_IMAGE_MEDIA_TYPES.has(rawType)) return rawType
-  const lowerName = file.name.toLowerCase()
-  if (lowerName.endsWith(".png")) return "image/png"
-  if (lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) {
-    return "image/jpeg"
-  }
-  if (lowerName.endsWith(".webp")) return "image/webp"
-  if (lowerName.endsWith(".gif")) return "image/gif"
-  return null
-}
-
-function readImageFileAsAttachment(
-  file: File
-): Promise<ComposerAttachment | null> {
-  const mediaType = inferImageMediaType(file)
-  if (!mediaType) return Promise.resolve(null)
-  if (file.size > MAX_IMAGE_FILE_BYTES) {
-    toast.error(`"${file.name || "Image"}" exceeds the 10 MB image limit`)
-    return Promise.resolve(null)
-  }
-
-  return new Promise((resolve) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === "string" ? reader.result : ""
-      if (!dataUrl.startsWith("data:image/")) {
-        resolve(null)
-        return
-      }
-      const ext = mediaType.split("/")[1] || "png"
-      const fallbackName = `screenshot-${Date.now()}.${ext}`
-      const filePath = (file as File & { path?: string }).path
-      resolve({
-        id: `img_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        kind: "image",
-        name: file.name || fallbackName,
-        ...(filePath ? { path: filePath } : {}),
-        dataUrl,
-        mediaType,
-      })
-    }
-    reader.onerror = () => {
-      toast.error(`Could not read image "${file.name || "attachment"}"`)
-      resolve(null)
-    }
-    reader.readAsDataURL(file)
-  })
+function WorkspaceMentionRow({ entry, active, onSelect }: {
+  entry: WorkspaceMention
+  active?: boolean
+  onSelect: () => void
+}) {
+  const Icon = entry.isDirectory ? Folder : FileText
+  return (
+    <button
+      type="button"
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={onSelect}
+      className={cn(
+        "flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs text-ink hover:bg-hover",
+        active && "bg-active",
+      )}
+    >
+      <span className="inline-flex min-w-0 items-center gap-2.5">
+        <Icon className={cn("size-4 shrink-0", entry.isDirectory ? "text-folder" : "text-muted-ink")} aria-hidden="true" />
+        <span className="truncate font-mono">{entry.path}</span>
+      </span>
+      <span className="shrink-0 text-muted-ink">{entry.isDirectory ? "Folder" : "File"}</span>
+    </button>
+  )
 }
 
 type SkillTokenIconId =
@@ -590,6 +558,7 @@ export function SessionComposer({
     pos: number
     seq: number
   } | null>(null)
+  const [mentionIndex, setMentionIndex] = React.useState(0)
   const [slashHighlightIndex, setSlashHighlightIndex] = React.useState(0)
   const [plusMenuView, setPlusMenuView] = React.useState<"add" | "slash" | "mention">("add")
   const [slashTipOpen, setSlashTipOpen] = React.useState(false)
@@ -600,6 +569,10 @@ export function SessionComposer({
   const [skillTokens, setSkillTokens] = React.useState<ActiveSkillToken[]>([])
   const [isDraggingOver, setIsDraggingOver] = React.useState(false)
   const dragDepthRef = React.useRef(0)
+  const { isAttaching, runAttachmentTask } = useAttachmentTasks(
+    mode === "home" ? "home" : activeSessionId ?? "workspace",
+    activeWorkspacePath
+  )
 
   // Template carousel, creator dialog, and clarifying question card
   const [activeTemplateKind, setActiveTemplateKind] =
@@ -623,13 +596,6 @@ export function SessionComposer({
     queryFn: () => ipcClient.sessions.list(),
     enabled: slashOpen,
     staleTime: 15_000,
-  })
-
-  const workspaceFilesQuery = useQuery({
-    queryKey: ["workspace", "files", activeWorkspacePath ?? "default"],
-    queryFn: () => ipcClient.workspace.listFiles(),
-    enabled: slashOpen,
-    staleTime: 30_000,
   })
 
   const customTemplatesQuery = useQuery({
@@ -824,38 +790,26 @@ export function SessionComposer({
       ? Math.min(slashHighlightIndex, slashMenuItems.length - 1)
       : 0
 
-  // Derive active `@query` from either composer textarea or popup search box
-  const activeMentionQuery = React.useMemo(() => {
-    if (plusMenuView === "mention") {
-      const m = /(?:^|\s)@([^\s]*)$/.exec(textValue)
-      return (m?.[1] ?? "").trim().toLowerCase()
-    }
-    return filesAndChatsSearch.trim().toLowerCase()
-  }, [filesAndChatsSearch, plusMenuView, textValue])
+  const mentionTrigger = activeMention(textValue, effectiveCursor)
+  const activeMentionQuery = (plusMenuView === "mention"
+    ? mentionTrigger?.query ?? ""
+    : filesAndChatsSearch).trim().toLowerCase()
+  const mentionSessionId = mode === "workspace" ? activeSessionId ?? undefined : undefined
+  const workspaceFilesQuery = useQuery({
+    queryKey: ["workspace", "files", activeWorkspacePath, mentionSessionId, activeMentionQuery],
+    queryFn: () => ipcClient.workspace.findMentions(activeMentionQuery, mentionSessionId),
+    enabled: slashOpen && (plusMenuView === "mention" || activeMentionQuery.length > 0),
+    staleTime: 15_000,
+  })
+  const filteredWorkspaceFiles = matchWorkspaceMentions(workspaceFilesQuery.data ?? [], activeMentionQuery, 8)
 
-  const filteredWorkspaceFiles = React.useMemo(() => {
-    const files = workspaceFilesQuery.data ?? []
-    if (!activeMentionQuery) return files.slice(0, 6)
-    return files
-      .filter(
-        (f) =>
-          f.path.toLowerCase().includes(activeMentionQuery) ||
-          f.name.toLowerCase().includes(activeMentionQuery)
-      )
-      .slice(0, 8)
-  }, [activeMentionQuery, workspaceFilesQuery.data])
-
-  const filteredConversations = React.useMemo(() => {
-    const sessions = sessionsQuery.data ?? []
-    if (!activeMentionQuery) return sessions.slice(0, 5)
-    return sessions
-      .filter(
-        (s) =>
-          s.title.toLowerCase().includes(activeMentionQuery) ||
-          s.project.toLowerCase().includes(activeMentionQuery)
-      )
-      .slice(0, 6)
-  }, [activeMentionQuery, sessionsQuery.data])
+  const conversations = sessionsQuery.data ?? []
+  const filteredConversations = activeMentionQuery
+    ? conversations.filter((session) =>
+        session.title.toLowerCase().includes(activeMentionQuery) ||
+        session.project.toLowerCase().includes(activeMentionQuery)
+      ).slice(0, 6)
+    : conversations.slice(0, 5)
 
   const setTextValue = React.useCallback(
     (next: string) => {
@@ -925,72 +879,42 @@ export function SessionComposer({
     toast(nextProject ? `Project: ${nextProject}` : "Cleared project selection")
   }
 
-  const attachDroppedOrPastedFiles = React.useCallback(async (files: File[]) => {
-    if (files.length === 0) return
-    const imageCandidates: File[] = []
-    const otherFiles: File[] = []
-    for (const file of files) {
-      if (inferImageMediaType(file) !== null) {
-        imageCandidates.push(file)
-      } else {
-        otherFiles.push(file)
+  const attachDroppedOrPastedFiles = React.useCallback((files: File[]) => runAttachmentTask(async (isCurrent) => {
+    const entries = await Promise.all(files.map(async (file): Promise<ComposerAttachment | null> => {
+      const path = ipcClient.workspace.getDroppedFilePath(file)
+      if (inferImageMediaType(file)) {
+        const image = await readComposerImage(file)
+        if (image) {
+          return {
+            id: crypto.randomUUID(),
+            kind: "image",
+            name: image.name,
+            path,
+            dataUrl: image.data,
+            mediaType: image.mediaType,
+          }
+        }
+        if (!path) return null
       }
+      if (!path) return null
+      return { id: crypto.randomUUID(), kind: "file", name: file.name, path }
+    }))
+    if (!isCurrent()) return
+    if (entries.includes(null)) {
+      toast.error("Some dropped or pasted files could not be attached.")
     }
-
-    const readImages = (
-      await Promise.all(imageCandidates.map((file) => readImageFileAsAttachment(file)))
-    ).filter((att): att is ComposerAttachment => att !== null)
-
-    let addedImageCount = 0
-    let addedFileCount = 0
-    let skippedLimit = false
-
     setAttachments((prev) => {
       const next = [...prev]
-      let currentImages = next.filter((a) => a.kind === "image").length
-
-      for (const img of readImages) {
-        if (currentImages >= MAX_ATTACHED_IMAGES) {
-          skippedLimit = true
-          break
-        }
-        next.push(img)
-        currentImages += 1
-        addedImageCount += 1
+      let imageCount = next.filter((item) => item.kind === "image").length
+      for (const entry of entries) {
+        if (!entry || (entry.path && next.some((item) => item.path === entry.path))) continue
+        if (entry.kind === "image" && imageCount >= MAX_ATTACHED_IMAGES) continue
+        if (entry.kind === "image") imageCount++
+        next.push(entry)
       }
-
-      for (const file of otherFiles) {
-        const filePath = (file as File & { path?: string }).path ?? file.name
-        if (next.some((a) => a.path === filePath)) continue
-        next.push({
-          id: `drop_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          kind: "file",
-          name: file.name || "file",
-          path: filePath,
-        })
-        addedFileCount += 1
-      }
-
       return next
     })
-
-    if (skippedLimit) {
-      toast.error(`You can attach up to ${MAX_ATTACHED_IMAGES} images per turn`)
-    }
-    const totalAdded = addedImageCount + addedFileCount
-    if (totalAdded > 0) {
-      if (addedImageCount > 0 && addedFileCount === 0) {
-        toast(
-          addedImageCount === 1
-            ? `Attached image (${readImages[0]?.name ?? "image"})`
-            : `Attached ${addedImageCount} images`
-        )
-      } else {
-        toast(`Attached ${totalAdded} item${totalAdded === 1 ? "" : "s"}`)
-      }
-      localTextareaRef.current?.focus()
-    }
-  }, [])
+  }), [runAttachmentTask])
 
   const handlePaste = React.useCallback(
     (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -1025,47 +949,12 @@ export function SessionComposer({
     [attachDroppedOrPastedFiles]
   )
 
-  const handleDragEnter = React.useCallback(
-    (event: React.DragEvent<HTMLDivElement>) => {
-      if (!event.dataTransfer?.types?.includes("Files")) return
-      event.preventDefault()
-      dragDepthRef.current += 1
-      setIsDraggingOver(true)
-    },
-    []
-  )
-
-  const handleDragOver = React.useCallback(
-    (event: React.DragEvent<HTMLDivElement>) => {
-      if (!event.dataTransfer?.types?.includes("Files")) return
-      event.preventDefault()
-      event.dataTransfer.dropEffect = "copy"
-    },
-    []
-  )
-
-  const handleDragLeave = React.useCallback(
-    (event: React.DragEvent<HTMLDivElement>) => {
-      if (!event.dataTransfer?.types?.includes("Files")) return
-      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
-      if (dragDepthRef.current === 0) {
-        setIsDraggingOver(false)
-      }
-    },
-    []
-  )
-
-  const handleDrop = React.useCallback(
-    (event: React.DragEvent<HTMLDivElement>) => {
-      const files = Array.from(event.dataTransfer?.files ?? [])
-      dragDepthRef.current = 0
-      setIsDraggingOver(false)
-      if (files.length === 0) return
-      event.preventDefault()
-      void attachDroppedOrPastedFiles(files)
-    },
-    [attachDroppedOrPastedFiles]
-  )
+  const handleDrag = (event: React.DragEvent<HTMLDivElement>) => {
+    handleComposerDrag(event, dragDepthRef, setIsDraggingOver, (data) => {
+      void attachDroppedOrPastedFiles(Array.from(data.files))
+      localTextareaRef.current?.focus()
+    })
+  }
 
   const handleAttachFiles = async () => {
     setSlashOpen(false)
@@ -1099,25 +988,28 @@ export function SessionComposer({
     localTextareaRef.current?.focus()
   }
 
-  const handleAttachWorkspaceFile = (filePath: string, name: string) => {
-    setAttachments((prev) => {
-      if (prev.some((a) => a.path === filePath)) return prev
-      return [
-        ...prev,
-        {
-          id: `file_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          kind: "file",
-          name,
-          path: filePath,
-        },
-      ]
-    })
-    if (plusMenuView === "mention") {
-      setTextValue(textValue.replace(/(?:^|\s)@[^\s]*$/, "").trimStart())
+  const closeMentionMenu = () => {
+    if (plusMenuView === "mention" && mentionTrigger) {
+      const { tokenStart, tokenEnd } = mentionTrigger
+      setTextValue(textValue.slice(0, tokenStart) + textValue.slice(tokenEnd))
+      restoreCaret(tokenStart)
     }
     setFilesAndChatsSearch("")
     setSlashOpen(false)
     localTextareaRef.current?.focus()
+  }
+
+  const handleAttachWorkspaceFile = (entry: WorkspaceMention) => {
+    setAttachments((prev) => {
+      if (prev.some((item) => item.path === entry.path)) return prev
+      return [...prev, {
+        id: crypto.randomUUID(),
+        kind: entry.isDirectory ? "folder" : "file",
+        name: entry.name,
+        path: entry.path,
+      }]
+    })
+    closeMentionMenu()
   }
 
   const handleAttachConversation = (sessionId: string, title: string) => {
@@ -1133,11 +1025,7 @@ export function SessionComposer({
         },
       ]
     })
-    if (plusMenuView === "mention") {
-      setTextValue(textValue.replace(/(?:^|\s)@[^\s]*$/, "").trimStart())
-    }
-    setFilesAndChatsSearch("")
-    setSlashOpen(false)
+    closeMentionMenu()
     toast(`Attached conversation: ${title}`)
     localTextareaRef.current?.focus()
   }
@@ -1186,7 +1074,7 @@ export function SessionComposer({
         setActiveTemplateKind(null)
       }
     },
-    [activePermissionMode, activeTemplateKind, handlePermissionSelect]
+    [activePermissionMode, activeTemplateKind, handlePermissionSelect, setActiveTemplateKind]
   )
 
   const toggleSkillToken = React.useCallback((token: ActiveSkillToken) => {
@@ -1509,7 +1397,7 @@ export function SessionComposer({
     overridePrompt?: string,
     midTurnOverride?: "steer" | "queue"
   ) => {
-    if (disabled || (mode === "home" && isSubmitting)) return
+    if (disabled || isAttaching || (mode === "home" && isSubmitting)) return
     const rawCandidate = overridePrompt ?? textValue
     const trimmed = rawCandidate.trim()
     if (!trimmed && attachments.length === 0 && skillTokens.length === 0) {
@@ -1769,12 +1657,13 @@ export function SessionComposer({
     setTextValue(next)
     setCursorPos(cursor)
 
-    if (getActiveSlashTrigger(next, cursor)) {
+    if (activeMention(next, cursor)) {
+      setPlusMenuView("mention")
+      setMentionIndex(0)
+      setSlashOpen(true)
+    } else if (getActiveSlashTrigger(next, cursor)) {
       setPlusMenuView("slash")
       setSlashHighlightIndex(0)
-      setSlashOpen(true)
-    } else if (/(?:^|\s)@[^\s]*$/.test(next.slice(0, cursor))) {
-      setPlusMenuView("mention")
       setSlashOpen(true)
     } else if (plusMenuView === "slash" || plusMenuView === "mention") {
       setSlashOpen(false)
@@ -1800,6 +1689,19 @@ export function SessionComposer({
       event.preventDefault()
       setSlashOpen(false)
       return
+    }
+    if (slashOpen && plusMenuView === "mention" && filteredWorkspaceFiles.length > 0) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        event.preventDefault()
+        const offset = event.key === "ArrowDown" ? 1 : -1
+        setMentionIndex((index) => (index + offset + filteredWorkspaceFiles.length) % filteredWorkspaceFiles.length)
+        return
+      }
+      if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+        event.preventDefault()
+        handleAttachWorkspaceFile(filteredWorkspaceFiles[mentionIndex] ?? filteredWorkspaceFiles[0])
+        return
+      }
     }
     if (slashOpen && plusMenuView === "slash" && slashMenuItems.length > 0) {
       if (event.key === "ArrowDown") {
@@ -2175,10 +2077,10 @@ export function SessionComposer({
           <div
             data-testid="composer-inner"
             data-dragging={isDraggingOver ? "true" : "false"}
-            onDragEnter={handleDragEnter}
-            onDragOver={handleDragOver}
-            onDragLeave={handleDragLeave}
-            onDrop={handleDrop}
+            onDragEnter={handleDrag}
+            onDragOver={handleDrag}
+            onDragLeave={handleDrag}
+            onDrop={handleDrag}
             className={cn(
               "relative flex flex-col rounded-[17px] border border-premium-hi bg-raised shadow-rayu-1 transition-colors focus-within:ring-0 focus-within:outline-none",
               isDraggingOver && "border-brand bg-brand-softer/25"
@@ -2195,6 +2097,10 @@ export function SessionComposer({
                 </span>
               </div>
             ) : null}
+
+            {isAttaching && (
+              <div role="status" className="px-3 pt-2 text-xs text-muted-ink">Attaching files…</div>
+            )}
 
             {/* Mid-Turn Steer / Queue Mode Bar (shown in workspace while AI responds) */}
             {isWorkspaceMidTurn ? (
@@ -2369,12 +2275,10 @@ export function SessionComposer({
                 open={slashOpen}
                 onOpenChange={(open) => {
                   if (open) {
-                    if (getActiveSlashTrigger(textValue, effectiveCursor)) {
-                      setPlusMenuView("slash")
-                    } else if (
-                      /(?:^|\s)@[^\s]*$/.test(textValue.slice(0, effectiveCursor))
-                    ) {
+                    if (mentionTrigger) {
                       setPlusMenuView("mention")
+                    } else if (getActiveSlashTrigger(textValue, effectiveCursor)) {
+                      setPlusMenuView("slash")
                     } else {
                       setPlusMenuView("add")
                     }
@@ -2384,6 +2288,11 @@ export function SessionComposer({
                   setSlashOpen(open)
                 }}
               >
+                {plusMenuView === "mention" && (
+                  <PopoverAnchor asChild>
+                    <span className="pointer-events-none absolute top-0 left-0 size-px" aria-hidden="true" />
+                  </PopoverAnchor>
+                )}
                 <Tooltip
                   open={!slashOpen && slashTipOpen}
                   onOpenChange={setSlashTipOpen}
@@ -2420,8 +2329,8 @@ export function SessionComposer({
                 <PopoverContent
                   side="top"
                   align="start"
-                  alignOffset={-16}
-                  sideOffset={14}
+                  alignOffset={plusMenuView === "mention" ? 0 : -16}
+                  sideOffset={plusMenuView === "mention" ? 8 : 14}
                   onOpenAutoFocus={(event) => event.preventDefault()}
                   onFocusOutside={(event) => {
                     if (
@@ -2605,31 +2514,15 @@ export function SessionComposer({
                       className="flex max-h-[360px] flex-col gap-0.5 overflow-y-auto"
                     >
                       <div className="px-3 pt-1.5 pb-1 text-xs font-medium text-muted-ink">
-                        Files and chats
+                        Files, folders and chats
                       </div>
-                      {filteredWorkspaceFiles.map((file) => (
-                        <button
+                      {filteredWorkspaceFiles.map((file, index) => (
+                        <WorkspaceMentionRow
                           key={file.path}
-                          type="button"
-                          onClick={() =>
-                            handleAttachWorkspaceFile(file.path, file.name)
-                          }
-                          className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-[10px] px-3 py-2 text-left text-[13px] text-ink transition-colors hover:bg-hover"
-                        >
-                          <span className="inline-flex min-w-0 items-center gap-2.5">
-                            <FileText
-                              className="size-4 shrink-0 text-muted-ink"
-                              strokeWidth={1.7}
-                              aria-hidden="true"
-                            />
-                            <span className="truncate font-mono text-xs">
-                              {file.path}
-                            </span>
-                          </span>
-                          <span className="shrink-0 text-xs text-muted-ink">
-                            File
-                          </span>
-                        </button>
+                          entry={file}
+                          active={index === mentionIndex}
+                          onSelect={() => handleAttachWorkspaceFile(file)}
+                        />
                       ))}
                       {filteredConversations.map((conv) => (
                         <button
@@ -2656,7 +2549,7 @@ export function SessionComposer({
                       {filteredWorkspaceFiles.length === 0 &&
                       filteredConversations.length === 0 ? (
                         <div className="px-3 py-4 text-xs text-muted-ink">
-                          No matching workspace files or RayuCode conversations.
+                          No matching workspace files, folders or RayuCode conversations.
                         </div>
                       ) : null}
                     </div>
@@ -3015,9 +2908,9 @@ export function SessionComposer({
                         </div>
                       )}
 
-                      {/* Files and chats Section (Image 3 — Real live workspace file & chat search) */}
+                      {/* Files, folders and chats Section (Image 3 — Real live workspace file & chat search) */}
                       <div className="mt-1 px-3 pt-2 pb-1 text-xs font-medium text-muted-ink">
-                        Files and chats
+                        Files, folders and chats
                       </div>
 
                       <div className="px-2 pb-1">
@@ -3033,7 +2926,7 @@ export function SessionComposer({
                             onChange={(e) =>
                               setFilesAndChatsSearch(e.target.value)
                             }
-                            placeholder="Type to search files or chats"
+                            placeholder="Type to search files, folders or chats"
                             className="w-full bg-transparent text-[13px] text-ink placeholder:text-muted-ink focus:outline-none"
                           />
                         </div>
@@ -3041,30 +2934,11 @@ export function SessionComposer({
                         {filesAndChatsSearch.trim().length > 0 ? (
                           <div className="mt-1 flex flex-col gap-0.5">
                             {filteredWorkspaceFiles.map((file) => (
-                              <button
+                              <WorkspaceMentionRow
                                 key={file.path}
-                                type="button"
-                                onClick={() =>
-                                  handleAttachWorkspaceFile(
-                                    file.path,
-                                    file.name
-                                  )
-                                }
-                                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-hover"
-                              >
-                                <span className="inline-flex min-w-0 items-center gap-2">
-                                  <FileText
-                                    className="size-3.5 shrink-0 text-muted-ink"
-                                    aria-hidden="true"
-                                  />
-                                  <span className="truncate font-mono">
-                                    {file.path}
-                                  </span>
-                                </span>
-                                <span className="shrink-0 text-[11px] text-muted-ink">
-                                  File
-                                </span>
-                              </button>
+                                entry={file}
+                                onSelect={() => handleAttachWorkspaceFile(file)}
+                              />
                             ))}
                             {filteredConversations.map((conv) => (
                               <button
@@ -3090,7 +2964,7 @@ export function SessionComposer({
                             {filteredWorkspaceFiles.length === 0 &&
                             filteredConversations.length === 0 ? (
                               <div className="px-2.5 py-2 text-xs text-muted-ink">
-                                No matching files or conversations.
+                                No matching files, folders or conversations.
                               </div>
                             ) : null}
                           </div>
@@ -3167,11 +3041,11 @@ export function SessionComposer({
                           type="button"
                           data-testid="composer-steer-btn"
                           aria-label="Steer active turn without interrupting"
-                          disabled={disabled || !hasPromptContent}
+                          disabled={disabled || isAttaching || !hasPromptContent}
                           onClick={() => void handleSend("steer")}
                           className={cn(
                             "grid size-8 shrink-0 place-items-center rounded-full transition-all focus:outline-none",
-                            hasPromptContent && !disabled
+                            hasPromptContent && !disabled && !isAttaching
                               ? "rayu-primary-bevel cursor-pointer bg-brand text-brand-ink hover:scale-[1.04] hover:bg-brand-bright active:scale-[0.98]"
                               : "cursor-not-allowed border border-hairline bg-inset text-faint opacity-60"
                           )}
@@ -3194,11 +3068,11 @@ export function SessionComposer({
                           type="button"
                           data-testid="composer-queue-btn"
                           aria-label="Queue message for after response"
-                          disabled={disabled || !hasPromptContent}
+                          disabled={disabled || isAttaching || !hasPromptContent}
                           onClick={() => void handleSend("queue")}
                           className={cn(
                             "grid size-8 shrink-0 place-items-center rounded-full transition-all focus:outline-none",
-                            hasPromptContent && !disabled
+                            hasPromptContent && !disabled && !isAttaching
                               ? "cursor-pointer border border-premium bg-active text-ink shadow-bevel-surface hover:border-brand hover:bg-brand-soft hover:text-brand-text active:scale-95"
                               : "cursor-not-allowed border border-hairline bg-inset text-faint opacity-60"
                           )}
@@ -3242,7 +3116,7 @@ export function SessionComposer({
                   <TooltipTrigger asChild>
                     <button
                       type="button"
-                      disabled={disabled}
+                      disabled={disabled || isAttaching}
                       aria-label="Send message"
                       data-testid="composer-send-btn"
                       onClick={() => void handleSend()}

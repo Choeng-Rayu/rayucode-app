@@ -1,3 +1,5 @@
+import { findWorkspaceFolders } from "../../../electron/shared/workspace-folders.js";
+import { resolveDroppedReferences, saveDroppedFile } from "../bridges/composerDrop.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -1789,7 +1791,7 @@ export interface FeatureRouterEditor {
     canSelectMany?: boolean;
     filters?: Record<string, string[]>;
   }): Promise<string[]>;
-  findWorkspaceFiles(query: string, limit?: number): Promise<string[]>;
+  findWorkspaceFiles(query: string, limit?: number, root?: string): Promise<string[]>;
 }
 
 export interface FeatureRouterDeps {
@@ -1798,6 +1800,7 @@ export interface FeatureRouterDeps {
   gitBridge: FeatureRouterGit;
   editorBridge: FeatureRouterEditor;
   authManager?: FeatureRouterAuthManager;
+  composerDropDir?: string;
   getWorkspaceFolders: () => Promise<WorkspaceFolderView[]>;
   setProjectIcon: (
     workspacePath: string,
@@ -2854,18 +2857,39 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     },
     "workspace.findFiles": async (params) => {
       const limit = params.limit ?? 50;
-      const sid = params.sessionId ?? deps.sessionHub.getActiveSessionId();
-      if (sid) {
-        try {
-          const client = await getSessionClient(sid);
-          const files = await client.findFiles(sid, params.query, limit);
-          return { files };
-        } catch {
-          // fall back to local VS Code workspace search
+      const sid = params.sessionId ?? (params.includeFolders ? undefined : deps.sessionHub.getActiveSessionId());
+      const root = sid
+        ? deps.sessionHub.getSessionWorkingDirForSession?.(sid) ?? deps.sessionHub.getSessionWorkingDir?.(sid)
+        : (params.workspacePath
+            ? (await deps.getWorkspaceFolders()).find((folder) => folder.path === params.workspacePath)?.path
+            : undefined) ?? await getPrimaryWorkspaceDir();
+      const folderSearch = params.includeFolders && root
+        ? findWorkspaceFolders(root, params.query, limit)
+        : Promise.resolve([]);
+      const fileSearch = async () => {
+        if (sid) {
+          try {
+            const client = await getSessionClient(sid);
+            return await client.findFiles(sid, params.query, limit);
+          } catch {
+            if (params.includeFolders && !root) return [];
+            // Continue searching the session workspace if the engine is offline.
+          }
         }
-      }
-      const files = await deps.editorBridge.findWorkspaceFiles(params.query, limit);
-      return { files };
+        return deps.editorBridge.findWorkspaceFiles(params.query, limit, params.includeFolders ? root : undefined);
+      };
+      const [files, folders] = await Promise.all([fileSearch(), folderSearch]);
+      return { files, ...(params.includeFolders ? { folders: folders.map((folder) => folder.path) } : {}) };
+    },
+    "workspace.resolveDroppedReferences": ({ paths }) => resolveDroppedReferences(paths),
+    "workspace.importDroppedFiles": async ({ files }) => {
+      const root = deps.composerDropDir;
+      if (!root) throw new HarnessError("unsupported", "File drop imports are unavailable.");
+      const saved = await Promise.allSettled(files.map(({ name, base64 }) => saveDroppedFile(root, name, base64)));
+      return {
+        paths: saved.flatMap((entry) => entry.status === "fulfilled" ? [entry.value.path] : []),
+        failed: files.filter((_, index) => saved[index].status === "rejected").map((file) => file.name),
+      };
     },
     "workspace.contextSnapshot": async (params) => {
       const { data } = await requireRuntimeCmd("context", [], params.sessionId);

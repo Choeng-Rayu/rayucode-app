@@ -1043,15 +1043,15 @@ export class EditorBridge implements vscode.Disposable {
     return (uris ?? []).map((u) => u.fsPath);
   }
 
-  async findWorkspaceFiles(query: string, limit = 50): Promise<string[]> {
+  async findWorkspaceFiles(query: string, limit = 50, root?: string): Promise<string[]> {
     const vscodeApi = getVscode();
     const uris = await vscodeApi.workspace.findFiles(
-      "**/*",
+      root ? new vscodeApi.RelativePattern(root, "**/*") : "**/*",
       "**/{node_modules,.git,dist,target,.next,build,coverage,.turbo}/**",
       1500,
     );
     const relativePaths = uris.map((u) =>
-      vscodeApi.workspace.asRelativePath(u, false),
+      root ? path.relative(root, u.fsPath).split(path.sep).join("/") : vscodeApi.workspace.asRelativePath(u, false),
     );
     const q = query.trim().toLowerCase();
     if (!q) {

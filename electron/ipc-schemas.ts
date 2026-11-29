@@ -80,6 +80,11 @@ export const KeepAwakePayloadSchema = z.object({
   enabled: z.boolean(),
 })
 
+export const WorkspaceFindMentionsPayloadSchema = z.object({
+  query: z.string().max(4096),
+  sessionId: z.string().optional(),
+})
+
 export const WorkspaceSetPayloadSchema = z.object({
   path: z.string().min(1),
 })

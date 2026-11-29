@@ -45,6 +45,8 @@ import {
   type DesktopToolDeps,
 } from "./desktop-tools.js"
 
+import { ReconnectLoop, reconnectMessage, type ReconnectProgress } from "./shared/reconnect.js"
+
 export type PermissionModeId =
   | "default"
   | "acceptEdits"
@@ -291,6 +293,7 @@ function resolveLocalRayuBinary(): string | undefined {
 export interface DaemonConnectionStatus {
   connected: boolean
   reconnecting: boolean
+  reconnect?: ReconnectProgress
   socketPath: string
   version: string
   latencyMs: number
@@ -380,6 +383,11 @@ export class RayuDaemonClient extends EventEmitter {
   private connecting: Promise<RayucodeClient> | null = null
   private launching: Promise<DaemonConnectionStatus> | null = null
   private checking: Promise<DaemonConnectionStatus> | null = null
+  private shuttingDown = false
+  private recoverySessionId: string | null = null
+  private readonly reconnectLoop = new ReconnectLoop(() => {
+    this.emit("status", this.getStatus())
+  })
   private hasConnectedOnce = false
   private hasProbedOnce = false
   private desktopRuntime: DesktopToolDeps | null = null
@@ -529,7 +537,11 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   getStatus(): DaemonConnectionStatus {
-    return { ...this.status }
+    const reconnect = this.reconnectLoop.progress
+    return {
+      ...this.status,
+      ...(reconnect ? { reconnect, reconnecting: !reconnect.exhausted } : {}),
+    }
   }
 
   /**
@@ -600,6 +612,7 @@ export class RayuDaemonClient extends EventEmitter {
       this.pool.setFocusedSession(fallbackSid)
       return
     }
+    this.recoverySessionId = this.attachedSessionId ?? this.recoverySessionId
     this.client = null
     this.attachedSessionId = null
     this.configuredToolSessions.clear()
@@ -612,6 +625,22 @@ export class RayuDaemonClient extends EventEmitter {
       mode: "demo",
       lastError: "Daemon socket closed",
     })
+    this.startReconnect()
+  }
+
+  private startReconnect(workingDir = this.activeWorkingDir ?? undefined): void {
+    if (this.shuttingDown) return
+    this.reconnectLoop.start(() => this.connect(workingDir, { recoveryAttempt: true }))
+  }
+
+  async launchOrRetry(workingDir?: string): Promise<DaemonConnectionStatus> {
+    if (this.reconnectLoop.progress?.exhausted) {
+      this.reconnectLoop.reset()
+      this.startReconnect(workingDir)
+      return this.getStatus()
+    }
+    if (this.reconnectLoop.progress) return this.getStatus()
+    return this.launchAndConnect(workingDir)
   }
 
   private registerSessionClient(sessionId: string, client: RayucodeClient): void {
@@ -635,6 +664,7 @@ export class RayuDaemonClient extends EventEmitter {
     ) {
       this.client.close()
     }
+    this.reconnectLoop.reset()
     this.client = client
     this.attachedSessionId = null
     this.configuredToolSessions.clear()
@@ -656,6 +686,16 @@ export class RayuDaemonClient extends EventEmitter {
       mode: "live",
       lastError: null,
     })
+    const resumeSessionId = this.recoverySessionId
+    if (resumeSessionId) {
+      void this.runSerialized(async () => {
+        if (this.shuttingDown || this.client !== client) return
+        this.recoverySessionId = null
+        if (this.attachedSessionId === null) {
+          await this.ensureAttached(client, resumeSessionId, { deferPostAttachSync: true })
+        }
+      }).catch(() => {})
+    }
   }
 
   private async connectRawSocket(targetSocket: string): Promise<RayucodeClient> {
@@ -685,6 +725,10 @@ export class RayuDaemonClient extends EventEmitter {
   private async dialSocket(targetSocket: string): Promise<RayucodeClient> {
     const startedAt = Date.now()
     const client = await this.connectRawSocket(targetSocket)
+    if (this.shuttingDown) {
+      await client.close()
+      throw new Error("RayuCode is shutting down.")
+    }
     const latencyMs = Math.max(1, Date.now() - startedAt)
     this.attachClient(client, latencyMs, targetSocket)
     return client
@@ -696,7 +740,7 @@ export class RayuDaemonClient extends EventEmitter {
 
   async connect(
     workingDir?: string,
-    options?: { autoLaunch?: boolean }
+    options?: { autoLaunch?: boolean; recoveryAttempt?: boolean }
   ): Promise<RayucodeClient> {
     if (this.client) return this.client
     if (this.launching) {
@@ -704,8 +748,16 @@ export class RayuDaemonClient extends EventEmitter {
       if (this.client) return this.client
     }
     if (this.connecting) return this.connecting
+    const recovery = this.reconnectLoop.progress
+    if (recovery && !options?.recoveryAttempt) {
+      throw new HarnessError("disconnected", reconnectMessage(recovery))
+    }
 
-    const allowAutoLaunch = options?.autoLaunch ?? true
+    if (this.shuttingDown) throw new Error("RayuCode is shutting down.")
+    // A lost external connection must recover on its original socket. A
+    // private fallback could appear online while serving a different session store.
+    const allowFallback = !options?.recoveryAttempt || this.ownsLaunchedDaemon
+    const allowAutoLaunch = allowFallback && (options?.autoLaunch ?? true)
 
     if (this.hasConnectedOnce) {
       this.updateStatus({
@@ -723,6 +775,7 @@ export class RayuDaemonClient extends EventEmitter {
       // Fast-path: if the Desktop daemon socket is already alive and the default
       // socket path is absent, dial the live instance socket immediately.
       if (
+        allowFallback &&
         this.socketPath !== instanceSocket &&
         !isUnixSocketPath(this.socketPath) &&
         isUnixSocketPath(instanceSocket)
@@ -738,7 +791,7 @@ export class RayuDaemonClient extends EventEmitter {
       } catch (firstErr) {
         const instanceCanExist =
           process.platform === "win32" || fs.existsSync(instanceSocket)
-        if (this.socketPath !== instanceSocket && instanceCanExist) {
+        if (allowFallback && this.socketPath !== instanceSocket && instanceCanExist) {
           try {
             return await this.dialSocket(instanceSocket)
           } catch {
@@ -773,7 +826,7 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   async launchAndConnect(workingDir?: string): Promise<DaemonConnectionStatus> {
-    if (this.client) {
+    if (this.shuttingDown || this.client) {
       return this.getStatus()
     }
     if (this.launching) {
@@ -794,11 +847,17 @@ export class RayuDaemonClient extends EventEmitter {
       })
     }
 
-    this.launching = (async () => {
+    const launch = (async () => {
       try {
         const binary = this.resolveBinary()
         if (!binary) {
           throw new Error("Local rayu binary not found.")
+        }
+        const previousLauncher = this.launchedClient
+        if (previousLauncher && this.ownsLaunchedDaemon) {
+          this.launchedClient = null
+          await previousLauncher.close()
+          if (this.shuttingDown) return this.getStatus()
         }
         syncRayuCredentialsToInstanceHome(instanceHome)
 
@@ -824,6 +883,10 @@ export class RayuDaemonClient extends EventEmitter {
         } as Parameters<typeof RayucodeClient.launch>[0] & {
           supportsPermissions?: boolean
         })
+        if (this.shuttingDown) {
+          await launched.close()
+          return this.getStatus()
+        }
         this.launchedClient = launched
         this.ownsLaunchedDaemon = true
         this.pool.pinClient(launched)
@@ -842,15 +905,19 @@ export class RayuDaemonClient extends EventEmitter {
           mode: "demo",
           lastError: reason,
         })
-      } finally {
-        this.launching = null
       }
     })()
 
-    return this.launching
+    this.launching = launch
+    try {
+      return await launch
+    } finally {
+      this.launching = null
+    }
   }
 
   async checkConnection(workingDir?: string): Promise<DaemonConnectionStatus> {
+    if (this.reconnectLoop.progress) return this.getStatus()
     if (this.launching) {
       return this.launching
     }
@@ -863,13 +930,15 @@ export class RayuDaemonClient extends EventEmitter {
 
     this.checking = (async () => {
       try {
-        if (this.client) {
-          await this.client.ping()
+        const current = this.client
+        if (current) {
+          await current.ping()
+          if (this.client !== current) return this.getStatus()
           return this.updateStatus({
             connected: true,
             reconnecting: false,
             socketPath: this.socketPath,
-            version: this.client.server || "rayu-harness-v1",
+            version: current.server || "rayu-harness-v1",
             latencyMs: Math.max(1, Date.now() - startedAt),
             mode: "live",
             lastError: null,
@@ -881,6 +950,7 @@ export class RayuDaemonClient extends EventEmitter {
           autoLaunch: canAutoLaunch,
         })
         await client.ping()
+        if (this.client !== client) return this.getStatus()
         return this.updateStatus({
           connected: true,
           reconnecting: false,
@@ -891,6 +961,7 @@ export class RayuDaemonClient extends EventEmitter {
           lastError: null,
         })
       } catch (connectErr) {
+        if (this.reconnectLoop.progress) return this.getStatus()
         // Auto-launch a private local rayu engine even before sign-in so
         // signed-out inspection routes work against real Rust metadata.
         if (this.resolveBinary()) {
@@ -2138,6 +2209,8 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   async shutdown(): Promise<void> {
+    this.shuttingDown = true
+    this.reconnectLoop.reset()
     const extraClients = new Set<RayucodeClient>()
     if (this.client && !this.pool.isClientBound(this.client)) {
       extraClients.add(this.client)

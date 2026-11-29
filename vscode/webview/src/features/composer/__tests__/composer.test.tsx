@@ -245,13 +245,57 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
       expect(screen.getByTestId("mention-menu")).toBeTruthy();
     });
 
-    const items = screen.getAllByTestId("mention-item");
+    const items = await screen.findAllByTestId("mention-item");
     expect(items.length).toBeGreaterThan(0);
     fireEvent.click(items[0]);
 
     expect(textarea.value).toContain(
       "Inspect @vscode/webview/src/styles/globals.css ",
     );
+  });
+
+  it("keeps same-named drop paths and blocks submission until the drop is attached", async () => {
+    const realCall = rpcClient.callRpc;
+    const rpc = vi.spyOn(rpcClient, "callRpc").mockImplementation(async (method, params) => {
+      if (method === "workspace.findFiles") return { files: [], folders: ["src/Empty Folder"] };
+      if (method === "workspace.resolveDroppedReferences") return [{ path: "/tmp/from explorer/notes.txt" }];
+      if (method === "workspace.importDroppedFiles") return {
+        paths: ["/tmp/imported notes.txt"],
+        failed: [],
+      };
+      return realCall(method, params as never);
+    });
+    const submit = vi.fn();
+    renderWithQuery(<SessionComposer mode="workspace" onSubmit={submit} />);
+    const textarea = screen.getByTestId("composer-textarea") as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: "Inspect @src/em" } });
+    await screen.findByText("Empty Folder");
+    fireEvent.keyDown(textarea, { key: "Tab" });
+    expect(textarea.value).toBe('Inspect @"src/Empty Folder/" ');
+
+    const surface = screen.getByTestId("composer-inner-surface");
+    const dataTransfer = {
+      types: ["resourceurls", "Files"],
+      files: [new File(["notes"], "notes.txt", { type: "text/plain" })],
+      getData: (type: string) => type === "resourceurls" ? '["file:///tmp/from%20explorer/notes.txt"]' : "",
+    };
+    fireEvent.dragEnter(surface, { dataTransfer });
+    expect(screen.getByText("Drop images or files to attach")).toBeTruthy();
+    fireEvent.drop(surface, { dataTransfer });
+    expect(screen.getByText("Attaching files…")).toBeTruthy();
+    expect((screen.getByTestId("composer-submit-btn") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(submit).not.toHaveBeenCalled();
+    await waitFor(() => expect(textarea.value).toContain('@"/tmp/imported notes.txt"'));
+    expect(textarea.value).toContain('@"/tmp/from explorer/notes.txt"');
+    expect(rpc).toHaveBeenCalledWith("workspace.importDroppedFiles", {
+      files: [{ name: "notes.txt", base64: "bm90ZXM=" }],
+    });
+    expect((screen.getByTestId("composer-submit-btn") as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({
+      prompt: 'Inspect @"src/Empty Folder/" @"/tmp/from explorer/notes.txt" @"/tmp/imported notes.txt"',
+    }));
   });
 
   it("renders ActiveSelectionPill with file:L10-L42 when editorSelection is active in useAppStore, supporting toggle and dismiss", () => {

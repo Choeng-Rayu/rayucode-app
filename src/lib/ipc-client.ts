@@ -1,3 +1,5 @@
+import type { ReconnectProgress } from "../../electron/shared/reconnect.js"
+import type { WorkspaceMention } from "../../electron/shared/composer-context.js"
 // Comprehensive typed IPC client with Live Electron + RayuCode Harness SDK wiring
 // Shared contract between Electron window.rayu.*, Vite browser preview, and Vitest
 
@@ -1224,6 +1226,7 @@ export interface SettingsState {
 }
 
 export interface DaemonStatus {
+  reconnect?: ReconnectProgress
   connected: boolean
   reconnecting: boolean
   socketPath: string
@@ -3642,6 +3645,8 @@ export interface RayuBridgeApi {
       currentRevision?: string
       error?: string
     }>
+    getDroppedFilePath?: (file: File) => string
+    findMentions?: (query: string, sessionId?: string) => Promise<WorkspaceMention[]>
     listFiles?: () => Promise<
       Array<{ path: string; name: string; sizeBytes: number; language: string }>
     >
@@ -5488,8 +5493,10 @@ export const ipcClient = {
           ]
           persistRuntimeSessions()
           return summary
-        } catch {
-          // Fall through to local offline session creation only if Rust daemon is unavailable
+        } catch (error) {
+          // Preserve the user's draft and target instead of creating an offline
+          // session while the same daemon connection is recovering.
+          if ((await ipcClient.daemon.getStatus()).reconnect) throw error
         }
       }
 
@@ -6659,6 +6666,17 @@ export const ipcClient = {
         return bridge.workspace.importProjectGroup(targetPath, sessionIds, name)
       }
       return ipcClient.workspace.ensure(targetPath, name)
+    },
+    getDroppedFilePath(file: File): string | undefined {
+      try {
+        return getBridge()?.workspace?.getDroppedFilePath?.(file) || undefined
+      } catch {
+        return undefined
+      }
+    },
+    async findMentions(query: string, sessionId?: string): Promise<WorkspaceMention[]> {
+      const workspace = getBridge()?.workspace
+      return workspace?.findMentions?.(query, sessionId) ?? ipcClient.workspace.listFiles()
     },
     async listFiles(): Promise<
       Array<{ path: string; name: string; sizeBytes: number; language: string }>

@@ -161,6 +161,7 @@ export function activate(context: vscode.ExtensionContext): void {
     gitBridge,
     editorBridge,
     authManager,
+    composerDropDir: path.join(context.globalStorageUri.fsPath, "composer-attachments"),
     getWorkspaceFolders: () => panelManager.getWorkspaceFoldersView(),
     setProjectIcon: (workspacePath, icon) =>
       panelManager.setProjectIcon(workspacePath, icon),

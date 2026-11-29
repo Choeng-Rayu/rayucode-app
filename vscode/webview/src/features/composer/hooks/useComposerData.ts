@@ -97,17 +97,20 @@ export function workspaceBranchesQueryOptions(workspacePath?: string | null) {
 export function workspaceFilesQueryOptions(
   query: string,
   sessionId?: string | null,
+  workspacePath?: string,
 ) {
   return queryOptions({
     queryKey: [
       "composer",
       "workspace-files",
-      sessionId ?? "default",
+      sessionId ?? workspacePath ?? "default",
       query,
     ] as const,
     queryFn: () =>
       callRpc("workspace.findFiles", {
         sessionId: sessionId ?? undefined,
+        workspacePath,
+        includeFolders: true,
         query,
         limit: 30,
       }),
@@ -511,9 +514,10 @@ export function useWorkspaceFilesSearch(
   query: string,
   enabled: boolean,
   sessionId?: string | null,
+  workspacePath?: string,
 ) {
   return useQuery({
-    ...workspaceFilesQueryOptions(query, sessionId),
+    ...workspaceFilesQueryOptions(query, sessionId, workspacePath),
     enabled,
   });
 }

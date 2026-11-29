@@ -1,3 +1,4 @@
+import { reconnectMessage } from "../../../../../../electron/shared/reconnect.js";
 import * as React from "react";
 import { formatDaemonVersionLabel } from "@rayu-dev/rayucode-session-core/client";
 import { Download, FileText, RefreshCw, RotateCcw } from "lucide-react";
@@ -213,7 +214,8 @@ export function DaemonBanner() {
     setBusy(true);
     try {
       const next = await callRpc(
-        daemonStatus.state === "disconnected" || daemonStatus.state === "error"
+        !daemonStatus.reconnect &&
+          (daemonStatus.state === "disconnected" || daemonStatus.state === "error")
           ? "daemon.restart"
           : "daemon.reconnect",
       );
@@ -238,7 +240,9 @@ export function DaemonBanner() {
       (daemonStatus.downloadProgress !== undefined
         ? `Downloading Rayu engine${daemonStatus.downloadVersion ? ` ${daemonStatus.downloadVersion}` : ""} (${daemonStatus.downloadProgress}%) — please wait...`
         : "Installing Rayu engine — please wait...")
-    : daemonStatus.error
+    : daemonStatus.reconnect
+      ? reconnectMessage(daemonStatus.reconnect)
+      : daemonStatus.error
       ? daemonStatus.error
       : isStarting
         ? "Connecting to Rayu daemon..."
@@ -300,7 +304,7 @@ export function DaemonBanner() {
             <span>Install / Update Engine</span>
           </Button>
         )}
-        {!isDownloading && (
+        {!isDownloading && (!daemonStatus.reconnect || daemonStatus.reconnect.exhausted) && (
           <Button
             type="button"
             variant="ghost"
@@ -311,7 +315,7 @@ export function DaemonBanner() {
             className="h-5 px-2 text-[11px]"
           >
             <RefreshCw className={cn("size-3", busy && "animate-spin")} />
-            <span>{isStarting ? "Reconnect" : "Start Bridge"}</span>
+            <span>{daemonStatus.reconnect?.exhausted ? "Retry" : isStarting ? "Reconnect" : "Start Bridge"}</span>
           </Button>
         )}
       </div>

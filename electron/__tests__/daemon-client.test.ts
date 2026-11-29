@@ -129,6 +129,70 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     await daemonSignedOut.shutdown()
   })
 
+  it("retries a lost connection exactly ten times, then allows manual retry", async () => {
+    vi.useFakeTimers()
+    const createClient = () => Object.assign(new EventEmitter(), {
+      server: "rayu",
+      close: vi.fn(),
+      attachSession: vi.fn().mockResolvedValue({ session_id: "resume_me", status: "idle" }),
+      sendMessage: vi.fn(),
+    })
+    const first = createClient()
+    const recovered = createClient()
+    const connect = vi.spyOn(RayucodeClient, "connect")
+      .mockResolvedValueOnce(first as unknown as RayucodeClient)
+      .mockRejectedValue(new Error("socket unavailable"))
+    const launch = vi.spyOn(RayucodeClient, "launch")
+    const socketPath = "/tmp/rayu-reconnect-test.sock"
+    const daemon = new RayuDaemonClient(socketPath, {
+      resolveBinary: () => "/usr/local/bin/rayu",
+    })
+    try {
+      await daemon.attachSession("resume_me")
+      first.emit("close")
+      expect(daemon.getStatus().reconnect).toEqual({ attempt: 1, exhausted: false })
+      await expect(daemon.connect()).rejects.toMatchObject({ code: "disconnected" })
+      await vi.advanceTimersByTimeAsync(180_000)
+      expect(connect).toHaveBeenCalledTimes(11)
+      expect(connect.mock.calls.every(([options]) => options.socketPath === socketPath)).toBe(true)
+      expect(launch).not.toHaveBeenCalled()
+      expect(daemon.getStatus().reconnect).toEqual({ attempt: 10, exhausted: true })
+      await expect(daemon.connect()).rejects.toMatchObject({ code: "disconnected" })
+
+      connect.mockResolvedValueOnce(recovered as unknown as RayucodeClient)
+      expect((await daemon.launchOrRetry()).reconnect?.attempt).toBe(1)
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(daemon.getStatus()).toMatchObject({ connected: true, reconnecting: false })
+      expect(daemon.getStatus().reconnect).toBeUndefined()
+      expect(recovered.attachSession).toHaveBeenCalledWith("resume_me")
+      expect(recovered.sendMessage).not.toHaveBeenCalled()
+
+      recovered.emit("close")
+      await daemon.shutdown()
+      await vi.advanceTimersByTimeAsync(180_000)
+      expect(connect).toHaveBeenCalledTimes(12)
+    } finally {
+      await daemon.shutdown()
+      vi.useRealTimers()
+    }
+  })
+
+  it("allows a later launch if the binary was unavailable when the first launch failed", async () => {
+    const resolveBinary = vi.fn<() => string | undefined>()
+      .mockReturnValueOnce(undefined)
+      .mockReturnValue("/usr/local/bin/rayu")
+    const client = Object.assign(new EventEmitter(), { server: "rayu", close: vi.fn() })
+    const launch = vi.spyOn(RayucodeClient, "launch").mockResolvedValue(client as unknown as RayucodeClient)
+    const daemon = new RayuDaemonClient({ resolveBinary })
+    try {
+      expect((await daemon.launchAndConnect()).lastError).toBe("Local rayu binary not found.")
+      expect((await daemon.launchAndConnect()).connected).toBe(true)
+      expect(launch).toHaveBeenCalledTimes(1)
+    } finally {
+      await daemon.shutdown()
+    }
+  })
+
   it("persists initial title on createSession, skips redundant attachSession on getHistory/sendMessage, and dials a fresh socket for a second session", async () => {
     const client1 = Object.assign(new EventEmitter(), {
       server: "rayu-harness-v1",
