@@ -1,6 +1,8 @@
 import {
   createOrReuseDraft,
   type ProvisionalDraftSession,
+  type SwarmActivityModel,
+  type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client";
 import { create } from "zustand";
 import type {
@@ -153,6 +155,9 @@ export interface AppStoreState {
   backgroundDrawerOpen: boolean;
   backgroundTasks: BackgroundProcessView[];
   activeSwarm: SwarmStatusView | null;
+  activeSwarmRaw: Record<string, unknown> | null;
+  sessionSwarmSnapshotBySession: Record<string, SwarmActivityModel | null>;
+  sessionSwarmPushMessagesBySession: Record<string, SwarmDialogueMessage[]>;
   fileChangesBySession: Record<string, FileChangesSnapshotView>;
   todosBySession: Record<string, TodoItemView[]>;
   turnDurationsBySession: Record<string, Record<string, string>>;
@@ -263,6 +268,14 @@ export interface AppStoreState {
   toggleBackgroundDrawer: () => void;
   setBackgroundTasks: (tasks: BackgroundProcessView[]) => void;
   setActiveSwarm: (swarm: SwarmStatusView | null) => void;
+  setSessionSwarmSnapshot: (
+    sessionId: string,
+    snapshot: SwarmActivityModel | null,
+  ) => void;
+  pushSessionSwarmMessage: (
+    sessionId: string,
+    message: SwarmDialogueMessage,
+  ) => void;
   setFileChangesSnapshot: (
     sessionId: string,
     snapshot: FileChangesSnapshotView,
@@ -533,6 +546,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   backgroundDrawerOpen: false,
   backgroundTasks: [],
   activeSwarm: null,
+  activeSwarmRaw: null,
+  sessionSwarmSnapshotBySession: {},
+  sessionSwarmPushMessagesBySession: {},
   fileChangesBySession: {},
   todosBySession: {},
   turnDurationsBySession: readInitialTurnDurations(),
@@ -1150,6 +1166,32 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setActiveSwarm: (activeSwarm) => set({ activeSwarm }),
 
+  setSessionSwarmSnapshot: (sessionId, snapshot) => {
+    if (!sessionId) return;
+    set((state) => ({
+      sessionSwarmSnapshotBySession: {
+        ...state.sessionSwarmSnapshotBySession,
+        [sessionId]: snapshot,
+      },
+    }));
+  },
+
+  pushSessionSwarmMessage: (sessionId, message) => {
+    if (!sessionId) return;
+    set((state) => {
+      const existing = state.sessionSwarmPushMessagesBySession[sessionId] ?? [];
+      if (existing.some((m) => m.id === message.id)) {
+        return state;
+      }
+      return {
+        sessionSwarmPushMessagesBySession: {
+          ...state.sessionSwarmPushMessagesBySession,
+          [sessionId]: [...existing, message].slice(-200),
+        },
+      };
+    });
+  },
+
   setFileChangesSnapshot: (sessionId, snapshot) =>
     set((state) => ({
       fileChangesBySession: {
@@ -1547,6 +1589,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             ...(msg.activeSwarm !== undefined
               ? { activeSwarm: msg.activeSwarm }
               : {}),
+            ...(msg.activeSwarmRaw !== undefined
+              ? { activeSwarmRaw: msg.activeSwarmRaw }
+              : {}),
             ...(msg.sessionId && msg.fileChanges
               ? {
                   fileChangesBySession: {
@@ -1703,7 +1748,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         });
         return;
       case "rayucode.swarm.snapshot":
-        set({ activeSwarm: msg.swarm });
+        set((state) => ({
+          activeSwarm: msg.swarm,
+          activeSwarmRaw:
+            msg.rawSnapshot !== undefined
+              ? msg.rawSnapshot
+              : msg.swarm
+                ? state.activeSwarmRaw
+                : null,
+        }));
         return;
       case "rayucode.fileChanges.updated":
         set((state) => ({

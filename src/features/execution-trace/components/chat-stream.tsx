@@ -1,10 +1,20 @@
 import * as React from "react"
 import {
   extractTodosFromHarnessFrame,
+  mergeSwarmActivityModels,
+  normalizeRawSwarmSnapshot,
   reconcileChatTurns,
   shouldClearStaleLiveTurn,
+  summarizeSwarmActivity,
   type SessionTodoItem,
+  type SwarmActivityModel,
+  type SwarmAgentNode,
+  type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client"
+import {
+  SwarmInlineActivityCard,
+  SwarmLiveDock,
+} from "@rayu-dev/rayucode-ui/swarm"
 import { TaskChecklistCard } from "@rayu-dev/rayucode-ui/tasks"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -70,6 +80,7 @@ import { WorkTrace } from "./work-trace"
 
 const EMPTY_SESSION_TODOS: SessionTodoItem[] = []
 const EMPTY_MID_TURN_MESSAGES: MidTurnMessageItem[] = []
+const EMPTY_SWARM_PUSH_MESSAGES: SwarmDialogueMessage[] = []
 
 function formatTurnResponseMarkdown(turn: ExecutionTurn): string {
   const parts: string[] = []
@@ -95,6 +106,13 @@ function formatTurnResponseMarkdown(turn: ExecutionTurn): string {
 interface TurnViewProps {
   turn: ExecutionTurn
   fileChangesSnapshot?: FileChangesSnapshot | null
+  swarmActivity?: SwarmActivityModel | null
+  canControlSwarmLifecycle?: boolean
+  isSwarmMutating?: boolean
+  onStopSwarmAgent?: (agent: SwarmAgentNode) => void
+  onResumeSwarmAgent?: (agent: SwarmAgentNode) => void
+  onOpenSwarmFile?: (filePath: string) => void
+  onOpenSwarmView?: () => void
   onForked?: (session: SessionSummary) => void
   onPinToggled?: (turnId: string, pinned: boolean) => void
   onReplayTrace?: () => void
@@ -103,6 +121,13 @@ interface TurnViewProps {
 function TurnView({
   turn,
   fileChangesSnapshot,
+  swarmActivity,
+  canControlSwarmLifecycle = false,
+  isSwarmMutating = false,
+  onStopSwarmAgent,
+  onResumeSwarmAgent,
+  onOpenSwarmFile,
+  onOpenSwarmView,
   onForked,
   onPinToggled,
   onReplayTrace,
@@ -112,6 +137,7 @@ function TurnView({
     [turn]
   )
 
+  const effectiveSwarmActivity = swarmActivity ?? turn.swarmActivity ?? null
   const hasAnswer =
     turn.answerIntro.trim().length > 0 || turn.answerBullets.length > 0
   const hasFileSummary =
@@ -138,7 +164,8 @@ function TurnView({
     !hasWorkTrace &&
     !hasFileSummary &&
     !hasDiffLines &&
-    !turn.outputArtifact
+    !turn.outputArtifact &&
+    !effectiveSwarmActivity
   ) {
     return null
   }
@@ -264,6 +291,20 @@ function TurnView({
                 ? true
                 : undefined
             }
+          />
+        )}
+
+        {effectiveSwarmActivity && (
+          <SwarmInlineActivityCard
+            sessionId={turn.sessionId}
+            model={effectiveSwarmActivity}
+            isTurnLive={Boolean(turn.isLive)}
+            canControlLifecycle={canControlSwarmLifecycle}
+            isMutating={isSwarmMutating}
+            onStopAgent={onStopSwarmAgent}
+            onResumeAgent={onResumeSwarmAgent}
+            onOpenFile={onOpenSwarmFile}
+            onOpenSwarmView={onOpenSwarmView}
           />
         )}
 
@@ -874,6 +915,20 @@ export function ChatStream({
       : EMPTY_SESSION_TODOS
   )
   const setSessionTodos = useAppStore((s) => s.setSessionTodos)
+  const sessionSwarmSnapshot = useAppStore((s) =>
+    effectiveSessionId
+      ? (s.sessionSwarmSnapshotBySession[effectiveSessionId] ?? null)
+      : null
+  )
+  const setSessionSwarmSnapshot = useAppStore((s) => s.setSessionSwarmSnapshot)
+  const sessionSwarmPushMessages = useAppStore((s) =>
+    effectiveSessionId
+      ? (s.sessionSwarmPushMessagesBySession[effectiveSessionId] ??
+        EMPTY_SWARM_PUSH_MESSAGES)
+      : EMPTY_SWARM_PUSH_MESSAGES
+  )
+  const [isSwarmMutating, setIsSwarmMutating] = React.useState(false)
+  const swarmPollInFlightRef = React.useRef(false)
 
   // Hydrate persisted/session file changes AFTER history finishes loading so
   // getFileChanges never competes ahead of getHistory on daemonClient.attachQueue.
@@ -1145,7 +1200,8 @@ export function ChatStream({
             trailing.notes.length > 0 ||
             (trailing.timeline?.length ?? 0) > 0 ||
             trailing.diffCard.lines.length > 0 ||
-            trailing.outputArtifact)
+            trailing.outputArtifact ||
+            Boolean(trailing.swarmActivity))
       )
       if (trailing && trailingHasUserInput && !trailingHasAssistantOrWork) {
         effectiveLiveTurn = {
@@ -1215,6 +1271,191 @@ export function ChatStream({
     return -1
   }, [allTurns])
 
+  const latestSwarmTurnIdx = React.useMemo(() => {
+    for (let i = allTurns.length - 1; i >= 0; i -= 1) {
+      if (allTurns[i]?.swarmActivity) return i
+    }
+    return -1
+  }, [allTurns])
+
+  const latestSwarmTurn =
+    latestSwarmTurnIdx >= 0 ? allTurns[latestSwarmTurnIdx] : null
+  const latestSwarmTurnActivity = latestSwarmTurn?.swarmActivity ?? null
+  const liveTurnSwarmActivity = liveTurn?.swarmActivity ?? null
+
+  const snapshotMatchesLatestSwarmTurn = React.useMemo(() => {
+    if (!sessionSwarmSnapshot) return false
+    if (!latestSwarmTurnActivity) return true
+    if (!latestSwarmTurnActivity.swarmId || !sessionSwarmSnapshot.swarmId) {
+      return true
+    }
+    return latestSwarmTurnActivity.swarmId === sessionSwarmSnapshot.swarmId
+  }, [latestSwarmTurnActivity, sessionSwarmSnapshot])
+
+  const mergedLatestSwarmActivity = React.useMemo(() => {
+    if (!latestSwarmTurnActivity) return null
+    if (!sessionSwarmSnapshot && sessionSwarmPushMessages.length === 0) {
+      return latestSwarmTurnActivity
+    }
+    const matchingSnapshot =
+      latestSwarmTurn?.isLive || snapshotMatchesLatestSwarmTurn
+        ? sessionSwarmSnapshot
+        : null
+    if (!matchingSnapshot && sessionSwarmPushMessages.length === 0) {
+      return latestSwarmTurnActivity
+    }
+    return mergeSwarmActivityModels(
+      latestSwarmTurnActivity,
+      matchingSnapshot,
+      sessionSwarmPushMessages
+    )
+  }, [
+    latestSwarmTurn,
+    latestSwarmTurnActivity,
+    sessionSwarmPushMessages,
+    sessionSwarmSnapshot,
+    snapshotMatchesLatestSwarmTurn,
+  ])
+
+  const liveDockSwarmModel = React.useMemo(() => {
+    if (sessionSwarmSnapshot || sessionSwarmPushMessages.length > 0) {
+      const turnBase =
+        latestSwarmTurnActivity &&
+        (latestSwarmTurn?.isLive || snapshotMatchesLatestSwarmTurn)
+          ? latestSwarmTurnActivity
+          : null
+      return mergeSwarmActivityModels(
+        turnBase,
+        sessionSwarmSnapshot,
+        sessionSwarmPushMessages
+      )
+    }
+    if (
+      liveTurnSwarmActivity &&
+      summarizeSwarmActivity(liveTurnSwarmActivity).hasActiveWork
+    ) {
+      return liveTurnSwarmActivity
+    }
+    return null
+  }, [
+    latestSwarmTurn,
+    latestSwarmTurnActivity,
+    liveTurnSwarmActivity,
+    sessionSwarmPushMessages,
+    sessionSwarmSnapshot,
+    snapshotMatchesLatestSwarmTurn,
+  ])
+
+  const hasAnySwarmContext = Boolean(
+    latestSwarmTurn?.swarmActivity ||
+      sessionSwarmSnapshot ||
+      sessionSwarmPushMessages.length > 0
+  )
+  const hasActiveSwarmWork = React.useMemo(
+    () =>
+      summarizeSwarmActivity(
+        liveDockSwarmModel ?? mergedLatestSwarmActivity
+      ).hasActiveWork,
+    [liveDockSwarmModel, mergedLatestSwarmActivity]
+  )
+
+  const refreshSwarmSnapshot = React.useCallback(async () => {
+    if (!effectiveSessionId || swarmPollInFlightRef.current) return
+    swarmPollInFlightRef.current = true
+    try {
+      const raw = await ipcClient.swarm.getRawSnapshot()
+      if (!raw) return
+      const normalized = normalizeRawSwarmSnapshot(raw)
+      if (normalized) {
+        setSessionSwarmSnapshot(effectiveSessionId, normalized)
+      }
+    } catch {
+      // Gracefully ignore when daemon does not expose swarm status
+    } finally {
+      swarmPollInFlightRef.current = false
+    }
+  }, [effectiveSessionId, setSessionSwarmSnapshot])
+
+  // Hydrate raw swarm snapshot once when the session has swarm activity, and
+  // poll lock-free every 3s ONLY while workers/subagents are actively running
+  // (backwards-compatible fallback for older daemons without swarm_live_events).
+  React.useEffect(() => {
+    if (!effectiveSessionId || isLoading || !hasAnySwarmContext) return
+    void refreshSwarmSnapshot()
+  }, [effectiveSessionId, hasAnySwarmContext, isLoading, refreshSwarmSnapshot])
+
+  React.useEffect(() => {
+    if (!effectiveSessionId || !hasActiveSwarmWork) return
+    const timer = window.setInterval(() => {
+      void refreshSwarmSnapshot()
+    }, 3_000)
+    return () => window.clearInterval(timer)
+  }, [effectiveSessionId, hasActiveSwarmWork, refreshSwarmSnapshot])
+
+  const resolveSwarmControlTarget = React.useCallback(
+    (agent: SwarmAgentNode): string => {
+      const sid = agent.sessionId?.trim() ?? ""
+      if (
+        !sid ||
+        sid.startsWith("spawn:") ||
+        sid.startsWith("worker:") ||
+        sid.startsWith("sub:")
+      ) {
+        return agent.name
+      }
+      return sid
+    },
+    []
+  )
+
+  const handleStopSwarmAgent = React.useCallback(
+    async (agent: SwarmAgentNode) => {
+      const targetId = resolveSwarmControlTarget(agent)
+      if (!targetId) return
+      setIsSwarmMutating(true)
+      try {
+        await ipcClient.swarm.toggleAgentState(targetId, "running")
+        toast(`Stopped ${agent.name}`)
+        await refreshSwarmSnapshot()
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : `Failed to stop ${agent.name}`
+        )
+      } finally {
+        setIsSwarmMutating(false)
+      }
+    },
+    [refreshSwarmSnapshot, resolveSwarmControlTarget]
+  )
+
+  const handleResumeSwarmAgent = React.useCallback(
+    async (agent: SwarmAgentNode) => {
+      const targetId = resolveSwarmControlTarget(agent)
+      if (!targetId) return
+      setIsSwarmMutating(true)
+      try {
+        await ipcClient.swarm.toggleAgentState(targetId, "stopped")
+        toast(`Resumed ${agent.name}`)
+        await refreshSwarmSnapshot()
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : `Failed to resume ${agent.name}`
+        )
+      } finally {
+        setIsSwarmMutating(false)
+      }
+    },
+    [refreshSwarmSnapshot, resolveSwarmControlTarget]
+  )
+
+  const handleOpenSwarmFile = React.useCallback((filePath: string) => {
+    useAppStore.getState().openCodeFile(filePath, 1)
+  }, [])
+
+  const handleOpenSwarmView = React.useCallback(() => {
+    useAppStore.getState().setActiveRoute("swarm")
+  }, [])
+
   const bottomComposer = composerSlot ?? children
 
   return (
@@ -1251,6 +1492,19 @@ export function ChatStream({
                       ? sessionFileChanges
                       : null
                   }
+                  swarmActivity={
+                    idx === latestSwarmTurnIdx
+                      ? mergedLatestSwarmActivity
+                      : turn.swarmActivity
+                  }
+                  canControlSwarmLifecycle={
+                    idx === latestSwarmTurnIdx || Boolean(turn.isLive)
+                  }
+                  isSwarmMutating={isSwarmMutating}
+                  onStopSwarmAgent={handleStopSwarmAgent}
+                  onResumeSwarmAgent={handleResumeSwarmAgent}
+                  onOpenSwarmFile={handleOpenSwarmFile}
+                  onOpenSwarmView={handleOpenSwarmView}
                   onForked={handleForked}
                   onPinToggled={handlePinToggled}
                 />
@@ -1386,6 +1640,25 @@ export function ChatStream({
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+      {liveDockSwarmModel &&
+        liveDockSwarmModel.agents.some((a) => a.kind !== "coordinator") && (
+          <div
+            data-slot="chat-stream-swarm-dock-slot"
+            className="mx-auto w-full max-w-[780px] shrink-0 px-6 pb-2"
+          >
+            <SwarmLiveDock
+              sessionId={effectiveSessionId}
+              model={liveDockSwarmModel}
+              canControlLifecycle
+              isMutating={isSwarmMutating}
+              onStopAgent={handleStopSwarmAgent}
+              onResumeAgent={handleResumeSwarmAgent}
+              onOpenFile={handleOpenSwarmFile}
+              onOpenSwarmView={handleOpenSwarmView}
+            />
           </div>
         )}
 

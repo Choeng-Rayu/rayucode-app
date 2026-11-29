@@ -1,9 +1,14 @@
 import { formatRayuCredits } from "@rayu-dev/rayucode-sdk/browser";
 import {
   extractActiveEditorSelectionFromPrompt,
+  extractSwarmActivityFromToolCalls,
   filterVisibleHistory,
+  isSwarmOrSubagentToolName,
   isVisibleHistoryMessage,
   settleHarnessErrorFrame,
+  type SwarmActivityModel,
+  type SwarmSyntheticNotice,
+  type SwarmToolCallRecord,
 } from "@rayu-dev/rayucode-session-core/client";
 import type {
   HistoryImageView,
@@ -147,6 +152,7 @@ export interface ExecutionTurn {
   answerBullets: string[];
   diffCard: InlineDiffCardData;
   artifacts?: TurnOutputArtifact[];
+  swarmActivity?: SwarmActivityModel;
   timestamp: string;
   credits: string;
   kvCachePct: number;
@@ -216,6 +222,7 @@ export type MappedLiveTraceEvent =
   | { type: "promote-note" }
   | { type: "tool-status"; label: string | null }
   | { type: "step"; groupId?: string; groupTitle?: string; step: TraceStepItem }
+  | { type: "swarm-activity"; activity: SwarmActivityModel }
   | { type: "artifact"; artifact: TurnOutputArtifact }
   | {
       type: "permission-request";
@@ -478,7 +485,12 @@ function summarizeNotificationLine(trimmed: string): string {
 
 function classifySyntheticUserMessage(
   content: string,
-): { groupTitle: string; command: string; output: string } | null {
+): {
+  groupTitle: string;
+  command: string;
+  output: string;
+  isSwarmNotice?: boolean;
+} | null {
   const trimmed = content.trim();
   if (!trimmed) return null;
 
@@ -520,11 +532,19 @@ function classifySyntheticUserMessage(
     };
   }
 
-  if (/^(?:\u{1F41D}\s*)?\*\*Swarm\b/iu.test(trimmed)) {
+  if (
+    /^(?:\u{1F41D}\s*)?\*\*Swarm\b/iu.test(trimmed) ||
+    trimmed.startsWith("\u200b\u200bswarm-tldr:") ||
+    /^(?:Cross-swarm\s+)?DM from [^:\n]+:/i.test(trimmed) ||
+    /^(?:Broadcast from [^:\n]+:|#[^\s:]+ from [^:\n]+:|Worker\s+[^\n]+\b(?:completed|finished|failed|stopped))/i.test(
+      trimmed,
+    )
+  ) {
     return {
       groupTitle: "Swarm update",
       command: summarizeNotificationLine(trimmed),
       output: trimmed.slice(0, 1200),
+      isSwarmNotice: true,
     };
   }
 
@@ -801,6 +821,8 @@ export function mapHistoryMessagesToTurns(
   let attemptIndexById = new Map<string, number>();
   let hasExplicitAttemptMeta = false;
   let hiddenInternalMessages: HiddenInternalMessage[] = [];
+  let turnSwarmToolCalls: SwarmToolCallRecord[] = [];
+  let turnSwarmNotices: SwarmSyntheticNotice[] = [];
 
   const flushTurn = () => {
     if (currentUserPrompt === null) return;
@@ -854,6 +876,16 @@ export function mapHistoryMessagesToTurns(
           ]
         : undefined;
 
+    const swarmActivity =
+      turnSwarmToolCalls.length > 0 || turnSwarmNotices.length > 0
+        ? (extractSwarmActivityFromToolCalls({
+            toolCalls: turnSwarmToolCalls,
+            syntheticNotices: turnSwarmNotices,
+            rootSessionId: sessionId,
+            isTurnLive: false,
+          }) ?? undefined)
+        : undefined;
+
     turns.push({
       id: `hist_${sessionId}_${turns.length + 1}`,
       sessionId,
@@ -873,6 +905,7 @@ export function mapHistoryMessagesToTurns(
       answerIntro,
       answerBullets: [],
       diffCard: EMPTY_DIFF,
+      ...(swarmActivity ? { swarmActivity } : {}),
       timestamp: "History",
       credits,
       kvCachePct,
@@ -900,6 +933,8 @@ export function mapHistoryMessagesToTurns(
     attemptIndexById = new Map();
     hasExplicitAttemptMeta = false;
     hiddenInternalMessages = [];
+    turnSwarmToolCalls = [];
+    turnSwarmNotices = [];
   };
 
   for (const msg of messages) {
@@ -926,6 +961,16 @@ export function mapHistoryMessagesToTurns(
       }
       const synthetic = classifySyntheticUserMessage(msg.content);
       if (synthetic) {
+        if (synthetic.isSwarmNotice) {
+          turnSwarmNotices.push({
+            id: `hist_notice_${turns.length}_${turnSwarmNotices.length + 1}`,
+            content: msg.content,
+          });
+          if (currentUserPrompt === null && turns.length === 0) {
+            currentUserPrompt = synthetic.groupTitle;
+          }
+          continue;
+        }
         const step: ShellCommandStep = {
           id: `tool_${turns.length}_${toolSteps.length}`,
           kind: "command",
@@ -978,6 +1023,26 @@ export function mapHistoryMessagesToTurns(
         assistantChunks = [];
         attempts = [];
         attemptIndexById = new Map();
+      }
+      const rawToolName = (msg.tool?.name ?? msg.toolName ?? "").toLowerCase();
+      const rawToolInput = msg.tool?.input ?? msg.toolInput;
+      if (isSwarmOrSubagentToolName(rawToolName)) {
+        turnSwarmToolCalls.push({
+          id:
+            msg.tool?.id ??
+            msg.toolId ??
+            `hist_swarm_${turns.length}_${turnSwarmToolCalls.length + 1}`,
+          name: rawToolName,
+          input:
+            rawToolInput &&
+            typeof rawToolInput === "object" &&
+            !Array.isArray(rawToolInput)
+              ? (rawToolInput as Record<string, unknown>)
+              : parseToolArgs(rawToolInput),
+          output: msg.content,
+          status: "done",
+        });
+        continue;
       }
       const summary = summarizeHistoryToolCall(msg);
       const step: ShellCommandStep = {
@@ -1088,6 +1153,7 @@ export function mapHistoryMessagesToTurns(
 
 export interface HarnessStreamTracker {
   toolInputs: Map<string, string>;
+  swarmToolCalls: SwarmToolCallRecord[];
   startedAtMs: number;
   turnActive: boolean;
   turnCompleted: boolean;
@@ -1107,6 +1173,7 @@ export interface HarnessStreamTracker {
 export function createHarnessStreamTracker(): HarnessStreamTracker {
   return {
     toolInputs: new Map(),
+    swarmToolCalls: [],
     startedAtMs: Date.now(),
     turnActive: false,
     turnCompleted: false,
@@ -1129,6 +1196,37 @@ function resetTrackerPhase(tracker: HarnessStreamTracker): void {
   tracker.phaseHasCommands = false;
   tracker.phaseHasSearches = false;
   tracker.phaseCommandCount = 0;
+}
+
+function upsertTrackerSwarmCall(
+  tracker: HarnessStreamTracker,
+  record: SwarmToolCallRecord,
+  rootSessionId?: string,
+): SwarmActivityModel | null {
+  const existingIdx = tracker.swarmToolCalls.findIndex(
+    (entry) => entry.id === record.id,
+  );
+  if (existingIdx >= 0) {
+    const prev = tracker.swarmToolCalls[existingIdx]!;
+    tracker.swarmToolCalls[existingIdx] = {
+      ...prev,
+      ...record,
+      input:
+        record.input &&
+        typeof record.input === "object" &&
+        !Array.isArray(record.input) &&
+        Object.keys(record.input as Record<string, unknown>).length > 0
+          ? record.input
+          : prev.input,
+    };
+  } else {
+    tracker.swarmToolCalls.push(record);
+  }
+  return extractSwarmActivityFromToolCalls({
+    toolCalls: tracker.swarmToolCalls,
+    rootSessionId,
+    isTurnLive: true,
+  });
 }
 
 function computePhaseGroupTitle(tracker: HarnessStreamTracker): string {
@@ -1427,6 +1525,7 @@ export function mapHarnessFrameToLiveEvents(
     tracker.lastKvCachePct = 0;
     resetTrackerPhase(tracker);
     tracker.toolInputs.clear();
+    tracker.swarmToolCalls = [];
     return [];
   }
 
@@ -1536,6 +1635,22 @@ export function mapHarnessFrameToLiveEvents(
         type: "tool-status",
         label: describeActiveTool(name, args, intent),
       });
+      if (isSwarmOrSubagentToolName(name) && callId) {
+        const activity = upsertTrackerSwarmCall(
+          tracker,
+          {
+            id: callId,
+            name,
+            input: args,
+            status: "running",
+            timestampMs: Date.now(),
+          },
+          typeof frame.session_id === "string" ? frame.session_id : undefined,
+        );
+        if (activity) {
+          events.push({ type: "swarm-activity", activity });
+        }
+      }
       return events;
     }
     case "connection_phase": {
@@ -1621,6 +1736,27 @@ export function mapHarnessFrameToLiveEvents(
             const subOutput = section?.output ?? (i === 0 ? output : "");
             const subError =
               error ?? (section?.isError ? section.output : undefined);
+            if (isSwarmOrSubagentToolName(subTool)) {
+              const activity = upsertTrackerSwarmCall(
+                tracker,
+                {
+                  id: `${callId}_${i + 1}`,
+                  name: subTool,
+                  input: subArgs,
+                  output: subOutput,
+                  error: subError,
+                  status: subError ? "error" : "done",
+                  timestampMs: Date.now(),
+                },
+                typeof frame.session_id === "string"
+                  ? frame.session_id
+                  : undefined,
+              );
+              if (activity) {
+                events.push({ type: "swarm-activity", activity });
+              }
+              continue;
+            }
             const step = mapSingleWorkStep(
               `${callId}_${i + 1}`,
               subTool,
@@ -1683,6 +1819,34 @@ export function mapHarnessFrameToLiveEvents(
           });
         }
         return events;
+      }
+
+      if (isSwarmOrSubagentToolName(lower)) {
+        const durationMs =
+          typeof frame.duration_ms === "number" &&
+          Number.isFinite(frame.duration_ms)
+            ? frame.duration_ms
+            : undefined;
+        const activity = upsertTrackerSwarmCall(
+          tracker,
+          {
+            id: callId,
+            name,
+            input: args,
+            output,
+            error,
+            durationMs,
+            status: error ? "error" : "done",
+            timestampMs: Date.now(),
+          },
+          typeof frame.session_id === "string" ? frame.session_id : undefined,
+        );
+        return [
+          { type: "tool-status", label: null },
+          ...(activity
+            ? [{ type: "swarm-activity" as const, activity }]
+            : []),
+        ];
       }
 
       if (lower === "create_powerpoint" && !error) {
@@ -1926,6 +2090,7 @@ export function mapHarnessFrameToLiveEvents(
         tracker.hasStreamedTextInPhase = false;
         tracker.batchEpoch = 1;
         tracker.toolInputs.clear();
+        tracker.swarmToolCalls = [];
         resetTrackerPhase(tracker);
       });
       if (!settled) {
@@ -1976,6 +2141,7 @@ export function mapHarnessFrameToLiveEvents(
       tracker.textDonePendingTool = false;
       tracker.hasStreamedTextInPhase = false;
       tracker.toolInputs.clear();
+      tracker.swarmToolCalls = [];
       resetTrackerPhase(tracker);
       const events: MappedLiveTraceEvent[] = [
         { type: "tool-status", label: null },
@@ -2045,6 +2211,7 @@ export function mapHarnessFrameToLiveEvents(
       tracker.textDonePendingTool = false;
       tracker.hasStreamedTextInPhase = false;
       tracker.toolInputs.clear();
+      tracker.swarmToolCalls = [];
       resetTrackerPhase(tracker);
       return [
         { type: "tool-status", label: null },

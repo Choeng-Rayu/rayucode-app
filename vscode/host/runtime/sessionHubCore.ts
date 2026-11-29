@@ -20,6 +20,7 @@ import {
   type WorkspaceLedger,
 } from "@rayu-dev/rayucode-session-core/host";
 import {
+  isSwarmOrSubagentToolName,
   isTodoToolEvent,
   normalizeSessionSource,
   normalizeTodoItems,
@@ -197,6 +198,7 @@ export class SessionHubCore extends EventEmitter {
   private isTurnStreaming = false;
   private backgroundPollTimer: ReturnType<typeof setInterval> | null = null;
   private activeSwarm: SwarmStatusView | null = null;
+  private activeSwarmRaw: Record<string, unknown> | null = null;
   private activeSwarmDigest = "";
   private swarmPollTimer: ReturnType<typeof setInterval> | null = null;
   private readonly pendingModelBySession = new Map<
@@ -1437,12 +1439,19 @@ export class SessionHubCore extends EventEmitter {
               : "";
         if (
           toolName &&
-          /swarm|comm_spawn|spawn_agent|agent_spawn|comm_stop|comm_message/i.test(
-            toolName,
-          )
+          (isSwarmOrSubagentToolName(toolName) ||
+            /swarm|comm_spawn|spawn_agent|agent_spawn|comm_stop|comm_message/i.test(
+              toolName,
+            ))
         ) {
           void this.refreshSwarmStatus().catch(() => {});
         }
+        break;
+      }
+      case "swarm_status": {
+        const raw = frame as Record<string, unknown>;
+        const mapped = mapRawSwarmStatus(raw);
+        this.setActiveSwarm(mapped, raw);
         break;
       }
       case "turn_done":
@@ -1786,6 +1795,15 @@ export class SessionHubCore extends EventEmitter {
           isTodoToolEvent(frame as Record<string, unknown>)
         ) {
           void this.refreshAndBroadcastTodos(resolvedSessionId);
+        }
+        const doneToolName =
+          typeof frame.tool_name === "string"
+            ? frame.tool_name
+            : typeof frame.name === "string"
+              ? frame.name
+              : "";
+        if (doneToolName && isSwarmOrSubagentToolName(doneToolName)) {
+          void this.refreshSwarmStatus().catch(() => {});
         }
         break;
       }
@@ -3060,17 +3078,32 @@ export class SessionHubCore extends EventEmitter {
     return this.activeSwarm;
   }
 
-  setActiveSwarm(swarm: SwarmStatusView | null): void {
+  getActiveSwarmRaw(): Record<string, unknown> | null {
+    return this.activeSwarmRaw;
+  }
+
+  setActiveSwarm(
+    swarm: SwarmStatusView | null,
+    rawSnapshot?: Record<string, unknown> | null,
+  ): void {
     const next = swarm && swarm.agents.length > 0 ? swarm : null;
-    const digest = next ? JSON.stringify(next) : "";
+    const nextRaw =
+      rawSnapshot !== undefined
+        ? rawSnapshot
+        : next
+          ? this.activeSwarmRaw
+          : null;
+    const digest = next || nextRaw ? JSON.stringify({ next, nextRaw }) : "";
     const changed = digest !== this.activeSwarmDigest;
     this.activeSwarm = next;
+    this.activeSwarmRaw = nextRaw;
     this.activeSwarmDigest = digest;
     this.syncSwarmPollTimer();
     if (changed) {
       this.broadcast({
         type: "rayucode.swarm.snapshot",
         swarm: next,
+        ...(nextRaw ? { rawSnapshot: nextRaw } : { rawSnapshot: null }),
       });
       this.emit("swarmChanged", next);
       this.emit("stateChanged");
@@ -3088,7 +3121,12 @@ export class SessionHubCore extends EventEmitter {
           ? (out.data as Record<string, unknown>)
           : {};
       const mapped = mapRawSwarmStatus(data, swarmId);
-      this.setActiveSwarm(mapped);
+      const hasRawSubagents =
+        Array.isArray(data.subagents) && data.subagents.length > 0;
+      this.setActiveSwarm(
+        mapped,
+        mapped || hasRawSubagents ? data : null,
+      );
       return this.activeSwarm;
     } catch {
       return this.activeSwarm;

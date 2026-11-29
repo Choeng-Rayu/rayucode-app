@@ -2945,6 +2945,7 @@ export const HostToWebviewMessageSchema = z.union([
     editorSelection: EditorSelectionViewSchema.nullable().optional(),
     backgroundTasks: z.array(BackgroundProcessViewSchema).optional(),
     activeSwarm: SwarmStatusViewSchema.nullable().optional(),
+    activeSwarmRaw: z.record(z.string(), z.unknown()).nullable().optional(),
     accountStatus: AccountStatusViewSchema.optional(),
     fileChanges: FileChangesSnapshotViewSchema.nullable().optional(),
     todos: z.array(TodoItemViewSchema).optional(),
@@ -3016,6 +3017,7 @@ export const HostToWebviewMessageSchema = z.union([
   z.object({
     type: z.literal("rayucode.swarm.snapshot"),
     swarm: SwarmStatusViewSchema.nullable(),
+    rawSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
   }),
   z.object({
     type: z.literal("rayucode.daemon.statusChanged"),

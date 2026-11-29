@@ -3,9 +3,14 @@ import {
   formatRayuCreditsExact,
 } from "@rayu-dev/rayucode-sdk/browser"
 import {
+  extractSwarmActivityFromToolCalls,
   filterVisibleHistory,
   formatDaemonVersionLabel,
+  isSwarmOrSubagentToolName,
   settleHarnessErrorFrame,
+  type SwarmActivityModel,
+  type SwarmSyntheticNotice,
+  type SwarmToolCallRecord,
 } from "@rayu-dev/rayucode-session-core/client"
 
 import type {
@@ -149,6 +154,7 @@ export type MappedLiveTraceEvent =
   | { type: "tool-status"; label: string | null }
   | { type: "step"; groupId?: string; groupTitle?: string; step: TraceStepItem }
   | { type: "artifact"; artifact: TurnOutputArtifact }
+  | { type: "swarm-activity"; activity: SwarmActivityModel }
   | {
       type: "permission-request"
       sessionId: string
@@ -615,7 +621,11 @@ function classifySyntheticUserMessage(
     }
   }
 
-  if (/^(?:\u{1F41D}\s*)?\*\*Swarm\b/iu.test(trimmed)) {
+  if (
+    /^(?:\u200b\u200bswarm-tldr:(?:collapsed|expanded)\u200b\u200b)?(?:(?:\u{1F41D}\s*)?\*\*Swarm\b|(?:Cross-swarm\s+)?DM from [^:]+:|broadcast from [^:]+:|(?:Worker|Agent)\s+`?[^\s`:]+`?\s+(?:completed|finished|failed|crashed|stopped)\b)/iu.test(
+      trimmed
+    )
+  ) {
     return {
       groupTitle: "Swarm update",
       command: summarizeNotificationLine(trimmed),
@@ -906,6 +916,8 @@ export function mapHistoryMessagesToTurns(
   let toolSteps: TraceStepItem[] = []
   let timeline: TraceTimelineItem[] = []
   let outputArtifact: ExecutionTurn["outputArtifact"] | undefined
+  let turnSwarmToolCalls: SwarmToolCallRecord[] = []
+  let turnSwarmNotices: SwarmSyntheticNotice[] = []
   let lastStats: HarnessHistoryMessageLike["response_stats"]
   let attempts: TurnAttempt[] = []
   let attemptIndexById = new Map<string, number>()
@@ -1020,6 +1032,13 @@ export function mapHistoryMessagesToTurns(
           : finalAttempt.status
       : undefined
 
+    const swarmActivity = extractSwarmActivityFromToolCalls({
+      toolCalls: turnSwarmToolCalls,
+      syntheticNotices: turnSwarmNotices,
+      rootSessionId: sessionId,
+      isTurnLive: false,
+    })
+
     turns.push({
       id: `hist_${sessionId}_${turns.length + 1}`,
       sessionId,
@@ -1044,6 +1063,7 @@ export function mapHistoryMessagesToTurns(
           : [],
       ...(timeline.length > 0 ? { timeline } : {}),
       ...(outputArtifact ? { outputArtifact } : {}),
+      ...(swarmActivity ? { swarmActivity } : {}),
       answerIntro,
       answerBullets: [],
       diffCard: EMPTY_DIFF,
@@ -1071,6 +1091,8 @@ export function mapHistoryMessagesToTurns(
     toolSteps = []
     timeline = []
     outputArtifact = undefined
+    turnSwarmToolCalls = []
+    turnSwarmNotices = []
     lastStats = undefined
     attempts = []
     attemptIndexById = new Map()
@@ -1111,6 +1133,16 @@ export function mapHistoryMessagesToTurns(
       }
       const synthetic = classifySyntheticUserMessage(msg.content)
       if (synthetic) {
+        if (synthetic.groupTitle === "Swarm update") {
+          turnSwarmNotices.push({
+            id: msg.id ?? `hist_notice_${msgIdx}`,
+            content: msg.content,
+          })
+          if (currentUserPrompt !== null) {
+            recordTurnMessageBoundary(msgIdx, msg)
+          }
+          continue
+        }
         const step: ShellCommandStep = {
           id: `tool_${turns.length}_${toolSteps.length}`,
           kind: "command",
@@ -1195,6 +1227,16 @@ export function mapHistoryMessagesToTurns(
         !Array.isArray(msg.tool.input)
           ? (msg.tool.input as Record<string, unknown>)
           : null
+      if (isSwarmOrSubagentToolName(toolNameLower)) {
+        turnSwarmToolCalls.push({
+          id: msg.tool?.id || `hist_swarm_${turns.length}_${msgIdx}`,
+          name: toolNameLower,
+          input: toolInput,
+          output: msg.content,
+          status: "done",
+        })
+        continue
+      }
       if (toolNameLower === "write_word" && toolInput) {
         const docTitle =
           typeof toolInput.title === "string" && toolInput.title.trim()
@@ -1333,6 +1375,7 @@ export function mapHistoryMessagesToTurns(
 
 export interface HarnessStreamTracker {
   toolInputs: Map<string, string>
+  swarmToolCalls: SwarmToolCallRecord[]
   startedAtMs: number
   turnActive: boolean
   turnCompleted?: boolean
@@ -1351,6 +1394,7 @@ export interface HarnessStreamTracker {
 export function createHarnessStreamTracker(): HarnessStreamTracker {
   return {
     toolInputs: new Map(),
+    swarmToolCalls: [],
     startedAtMs: Date.now(),
     turnActive: false,
     turnCompleted: false,
@@ -1361,6 +1405,32 @@ export function createHarnessStreamTracker(): HarnessStreamTracker {
     phaseHasSearches: false,
     phaseCommandCount: 0,
   }
+}
+
+function upsertTrackerSwarmCall(
+  tracker: HarnessStreamTracker,
+  record: SwarmToolCallRecord,
+  rootSessionId?: string
+): SwarmActivityModel | null {
+  const idx = tracker.swarmToolCalls.findIndex((c) => c.id === record.id)
+  if (idx >= 0) {
+    const prev = tracker.swarmToolCalls[idx]!
+    tracker.swarmToolCalls[idx] = {
+      ...prev,
+      ...record,
+      input:
+        record.input && Object.keys(record.input).length > 0
+          ? record.input
+          : prev.input,
+    }
+  } else {
+    tracker.swarmToolCalls.push(record)
+  }
+  return extractSwarmActivityFromToolCalls({
+    toolCalls: tracker.swarmToolCalls,
+    rootSessionId,
+    isTurnLive: true,
+  })
 }
 
 function resetTrackerPhase(tracker: HarnessStreamTracker): void {
@@ -1891,6 +1961,22 @@ export function mapHarnessFrameToLiveEvents(
         type: "tool-status",
         label: describeActiveTool(name, args),
       })
+      if (isSwarmOrSubagentToolName(name) && callId) {
+        const activity = upsertTrackerSwarmCall(
+          tracker,
+          {
+            id: callId,
+            name,
+            input: args,
+            status: "running",
+            timestampMs: Date.now(),
+          },
+          typeof frame.session_id === "string" ? frame.session_id : undefined
+        )
+        if (activity) {
+          events.push({ type: "swarm-activity", activity })
+        }
+      }
       return events
     }
     case "tool_input_delta": {
@@ -1922,6 +2008,22 @@ export function mapHarnessFrameToLiveEvents(
         type: "tool-status",
         label: describeActiveTool(name, args),
       })
+      if (isSwarmOrSubagentToolName(name) && callId) {
+        const activity = upsertTrackerSwarmCall(
+          tracker,
+          {
+            id: callId,
+            name,
+            input: args,
+            status: "running",
+            timestampMs: Date.now(),
+          },
+          typeof frame.session_id === "string" ? frame.session_id : undefined
+        )
+        if (activity) {
+          events.push({ type: "swarm-activity", activity })
+        }
+      }
       return events
     }
     case "tool_call": {
@@ -1960,6 +2062,31 @@ export function mapHarnessFrameToLiveEvents(
       const epoch = tracker.batchEpoch
       const workGroupId = `codex_work_${epoch}`
 
+      // Surface Swarm & Subagent tool calls as first-class visual orchestration cards
+      if (isSwarmOrSubagentToolName(lower)) {
+        const durationMs =
+          typeof frame.duration_ms === "number" ? frame.duration_ms : undefined
+        const activity = upsertTrackerSwarmCall(
+          tracker,
+          {
+            id: callId,
+            name: lower,
+            input: args,
+            output,
+            error,
+            status: error ? "error" : "done",
+            durationMs,
+            timestampMs: Date.now(),
+          },
+          typeof frame.session_id === "string" ? frame.session_id : undefined
+        )
+        const events: MappedLiveTraceEvent[] = [{ type: "tool-status", label: null }]
+        if (activity) {
+          events.push({ type: "swarm-activity", activity })
+        }
+        return events
+      }
+
       // Unpack Rust daemon `batch` calls into individual Codex-style steps under one clean group
       if (lower === "batch") {
         const rawCalls = Array.isArray(args.tool_calls)
@@ -1972,6 +2099,7 @@ export function mapHarnessFrameToLiveEvents(
         const events: MappedLiveTraceEvent[] = [{ type: "tool-status", label: null }]
 
         if (rawCalls.length > 0) {
+          let latestSwarmActivity: SwarmActivityModel | null = null
           for (let i = 0; i < rawCalls.length; i += 1) {
             const { tool: subTool, args: subArgs } = extractBatchSubcallArgs(
               rawCalls[i]
@@ -1980,6 +2108,22 @@ export function mapHarnessFrameToLiveEvents(
             const subOutput = section?.output ?? (i === 0 ? output : "")
             const subError =
               error ?? (section?.isError ? section.output : undefined)
+            if (isSwarmOrSubagentToolName(subTool)) {
+              latestSwarmActivity = upsertTrackerSwarmCall(
+                tracker,
+                {
+                  id: `${callId}_${i + 1}`,
+                  name: subTool,
+                  input: subArgs,
+                  output: subOutput,
+                  error: subError,
+                  status: subError ? "error" : "done",
+                  timestampMs: Date.now(),
+                },
+                typeof frame.session_id === "string" ? frame.session_id : undefined
+              )
+              continue
+            }
             const step = mapSingleWorkStep(
               `${callId}_${i + 1}`,
               subTool,
@@ -1994,6 +2138,9 @@ export function mapHarnessFrameToLiveEvents(
               groupTitle: computePhaseGroupTitle(tracker),
               step,
             })
+          }
+          if (latestSwarmActivity) {
+            events.push({ type: "swarm-activity", activity: latestSwarmActivity })
           }
           return events
         }

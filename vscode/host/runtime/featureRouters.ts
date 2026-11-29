@@ -1645,7 +1645,10 @@ export interface FeatureRouterHub {
   refreshBackgroundProcesses(sessionId?: string): Promise<BackgroundProcessView[]>;
   removeCompletedBackgroundTasks(sessionId?: string): number;
   getActiveSwarm?(): SwarmStatusView | null;
-  setActiveSwarm?(swarm: SwarmStatusView | null): void;
+  setActiveSwarm?(
+    swarm: SwarmStatusView | null,
+    rawSnapshot?: Record<string, unknown> | null,
+  ): void;
   getSidePanelState(sessionId: string): {
     pages: SidePanelPageView[];
     activePageId?: string;
@@ -3322,7 +3325,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       // Rust `swarm` accepts at most 1 arg (`status` / `list` / `board`)
       const { data } = await requireRuntimeCmd("swarm", ["status"]);
       const swarm = mapRawSwarmStatus(data, params?.swarmId);
-      deps.sessionHub.setActiveSwarm?.(swarm);
+      deps.sessionHub.setActiveSwarm?.(swarm, data);
       return { swarm };
     },
     "swarm.list": async () => {
@@ -3396,7 +3399,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         JSON.stringify(payload),
       ]);
       const swarm = mapRawSwarmStatus(data, params.swarmId);
-      deps.sessionHub.setActiveSwarm?.(swarm);
+      deps.sessionHub.setActiveSwarm?.(swarm, data);
       const spawnedId =
         typeof data.spawned_session_id === "string"
           ? data.spawned_session_id
@@ -3430,7 +3433,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           ];
       const { data, message } = await requireRuntimeCmd("swarm", args);
       const swarm = mapRawSwarmStatus(data, params.swarmId);
-      deps.sessionHub.setActiveSwarm?.(swarm);
+      deps.sessionHub.setActiveSwarm?.(swarm, data);
       return {
         ok: true,
         message:
@@ -3454,7 +3457,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       }
       const { data, message } = await requireRuntimeCmd("swarm", ["stop", "all"]);
       const swarm = mapRawSwarmStatus(data, params?.swarmId);
-      deps.sessionHub.setActiveSwarm?.(swarm);
+      deps.sessionHub.setActiveSwarm?.(swarm, data);
       return {
         ok: true,
         message: message || "Stopped active swarm workers.",
@@ -3473,7 +3476,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         params.message,
       ]);
       const swarm = mapRawSwarmStatus(data, params.swarmId);
-      deps.sessionHub.setActiveSwarm?.(swarm);
+      deps.sessionHub.setActiveSwarm?.(swarm, data);
       const lastSeq = swarm?.board[swarm.board.length - 1]?.seq;
       return {
         ok: true,
@@ -3523,7 +3526,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         params.message,
       ]);
       const swarm = mapRawSwarmStatus(data, params.swarmId);
-      deps.sessionHub.setActiveSwarm?.(swarm);
+      deps.sessionHub.setActiveSwarm?.(swarm, data);
       const lastSeq = swarm?.board[swarm.board.length - 1]?.seq;
       return {
         ok: true,

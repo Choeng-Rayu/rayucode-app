@@ -4,6 +4,7 @@
 import {
   normalizeTodoItems,
   type SessionTodoItem,
+  type SwarmActivityModel,
 } from "@rayu-dev/rayucode-session-core/client"
 
 import { useAppStore } from "./app-store"
@@ -446,6 +447,7 @@ export interface ExecutionTurn {
   activeToolStatus?: string | null
   connectionPhaseLabel?: string | null
   outputArtifact?: TurnOutputArtifact
+  swarmActivity?: SwarmActivityModel
   answerIntro: string
   answerSummaryTitle?: string
   answerBullets: Array<{
@@ -6844,6 +6846,25 @@ export const ipcClient = {
   },
 
   swarm: {
+    async getRawSnapshot(): Promise<Record<string, unknown> | null> {
+      if (IS_TEST_ENV) {
+        return null
+      }
+      const bridge = getBridge()
+      if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+        try {
+          const res = await bridge.harness.globalRuntimeCommand("swarm", [
+            "status",
+          ])
+          if (res?.data && typeof res.data === "object" && !Array.isArray(res.data)) {
+            return res.data as Record<string, unknown>
+          }
+        } catch {
+          // Capability unavailable in current daemon build
+        }
+      }
+      return null
+    },
     async getState(): Promise<SwarmState> {
       if (IS_TEST_ENV) {
         return structuredClone(mockSwarm)

@@ -132,6 +132,10 @@ export function applyTraceEvents(
         next.outputArtifact = event.artifact
         break
       }
+      case "swarm-activity": {
+        next.swarmActivity = event.activity
+        break
+      }
       case "file-changes": {
         // Authoritative session snapshot is synchronized via useAppStore.setSessionFileChanges
         break

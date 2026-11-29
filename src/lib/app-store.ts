@@ -2,6 +2,8 @@ import {
   createOrReuseDraft,
   type ProvisionalDraftSession,
   type SessionTodoItem,
+  type SwarmActivityModel,
+  type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client"
 import { create } from "zustand"
 
@@ -227,6 +229,8 @@ export interface AppStoreState {
   activeDiagram: ActiveDiagramState
   sessionFileChangesBySession: Record<string, FileChangesSnapshot>
   sessionTodosBySession: Record<string, SessionTodoItem[]>
+  sessionSwarmSnapshotBySession: Record<string, SwarmActivityModel | null>
+  sessionSwarmPushMessagesBySession: Record<string, SwarmDialogueMessage[]>
   sessionTokenUsageBySession: Record<string, SessionTokenUsageSnapshot>
   sessionModelInfoBySession: Record<string, SessionModelInfoSnapshot>
   selectedDiffFilePath: string | null
@@ -289,6 +293,14 @@ export interface AppStoreState {
     snapshot: FileChangesSnapshot
   ) => void
   setSessionTodos: (sessionId: string, todos: SessionTodoItem[]) => void
+  setSessionSwarmSnapshot: (
+    sessionId: string,
+    snapshot: SwarmActivityModel | null
+  ) => void
+  pushSessionSwarmMessage: (
+    sessionId: string,
+    message: SwarmDialogueMessage
+  ) => void
   setSessionTokenUsage: (
     sessionId: string,
     usage: SessionTokenUsageSnapshot
@@ -576,6 +588,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   activeDiagram: DEFAULT_DIAGRAM_STATE,
   sessionFileChangesBySession: {},
   sessionTodosBySession: {},
+  sessionSwarmSnapshotBySession: {},
+  sessionSwarmPushMessagesBySession: {},
   sessionTokenUsageBySession: {},
   sessionModelInfoBySession: {},
   selectedDiffFilePath: null,
@@ -1216,6 +1230,32 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         [sessionId]: todos,
       },
     }))
+  },
+
+  setSessionSwarmSnapshot: (sessionId, snapshot) => {
+    if (!sessionId) return
+    set((state) => ({
+      sessionSwarmSnapshotBySession: {
+        ...state.sessionSwarmSnapshotBySession,
+        [sessionId]: snapshot,
+      },
+    }))
+  },
+
+  pushSessionSwarmMessage: (sessionId, message) => {
+    if (!sessionId) return
+    set((state) => {
+      const existing = state.sessionSwarmPushMessagesBySession[sessionId] ?? []
+      if (existing.some((item) => item.id === message.id)) {
+        return state
+      }
+      return {
+        sessionSwarmPushMessagesBySession: {
+          ...state.sessionSwarmPushMessagesBySession,
+          [sessionId]: [...existing, message].slice(-80),
+        },
+      }
+    })
   },
 
   setSessionTokenUsage: (sessionId, usage) => {

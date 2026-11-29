@@ -1,4 +1,9 @@
 import * as React from "react";
+import type {
+  SwarmActivityModel,
+  SwarmAgentNode,
+} from "@rayu-dev/rayucode-session-core/client";
+import { SwarmInlineActivityCard } from "@rayu-dev/rayucode-ui/swarm";
 import {
   ArrowDown,
   ExternalLink,
@@ -71,6 +76,13 @@ function formatTurnResponseMarkdown(turn: ChatTurnView): string {
 interface TurnViewProps {
   turn: ChatTurnView;
   fileChangesSnapshot?: FileChangesSnapshotView | null;
+  swarmActivity?: SwarmActivityModel | null;
+  canControlSwarmLifecycle?: boolean;
+  isSwarmMutating?: boolean;
+  onStopSwarmAgent?: (agent: SwarmAgentNode) => void;
+  onResumeSwarmAgent?: (agent: SwarmAgentNode) => void;
+  onOpenSwarmFile?: (filePath: string) => void;
+  onOpenSwarmView?: () => void;
   onFileChangesUpdated?: (snapshot: FileChangesSnapshotView) => void;
   onForked?: (session: SessionSummaryView) => void;
   onPinToggled?: (turnId: string, pinned: boolean) => void;
@@ -82,6 +94,13 @@ interface TurnViewProps {
 function TurnView({
   turn,
   fileChangesSnapshot,
+  swarmActivity,
+  canControlSwarmLifecycle = false,
+  isSwarmMutating = false,
+  onStopSwarmAgent,
+  onResumeSwarmAgent,
+  onOpenSwarmFile,
+  onOpenSwarmView,
   onFileChangesUpdated,
   onForked,
   onPinToggled,
@@ -93,6 +112,8 @@ function TurnView({
     () => formatTurnResponseMarkdown(turn),
     [turn],
   );
+
+  const effectiveSwarmActivity = swarmActivity ?? turn.swarmActivity ?? null;
 
   const hasAnswer =
     turn.answerIntro.trim().length > 0 || turn.answerBullets.length > 0;
@@ -260,6 +281,20 @@ function TurnView({
               !turn.isLive && !hasAnswer && hasTraceContent ? true : undefined
             }
             onBackgroundTool={onBackgroundTool}
+          />
+        )}
+
+        {effectiveSwarmActivity && (
+          <SwarmInlineActivityCard
+            sessionId={turn.sessionId}
+            model={effectiveSwarmActivity}
+            isTurnLive={Boolean(turn.isLive)}
+            canControlLifecycle={canControlSwarmLifecycle}
+            isMutating={isSwarmMutating}
+            onStopAgent={onStopSwarmAgent}
+            onResumeAgent={onResumeSwarmAgent}
+            onOpenFile={onOpenSwarmFile}
+            onOpenSwarmView={onOpenSwarmView}
           />
         )}
 
@@ -475,6 +510,13 @@ export interface ChatStreamProps {
   turns: ChatTurnView[];
   isStreaming?: boolean;
   fileChangesSnapshot?: FileChangesSnapshotView | null;
+  latestSwarmActivityOverride?: SwarmActivityModel | null;
+  canControlSwarmLifecycle?: boolean;
+  isSwarmMutating?: boolean;
+  onStopSwarmAgent?: (agent: SwarmAgentNode) => void;
+  onResumeSwarmAgent?: (agent: SwarmAgentNode) => void;
+  onOpenSwarmFile?: (filePath: string) => void;
+  onOpenSwarmView?: () => void;
   onFileChangesUpdated?: (snapshot: FileChangesSnapshotView) => void;
   pendingPermission?: ApprovalCardRequest | null;
   pendingPermissionQueueCount?: number;
@@ -514,6 +556,13 @@ export function ChatStream({
   turns,
   isStreaming = false,
   fileChangesSnapshot,
+  latestSwarmActivityOverride,
+  canControlSwarmLifecycle = false,
+  isSwarmMutating = false,
+  onStopSwarmAgent,
+  onResumeSwarmAgent,
+  onOpenSwarmFile,
+  onOpenSwarmView,
   onFileChangesUpdated,
   pendingPermission,
   pendingPermissionQueueCount = 1,
@@ -697,11 +746,18 @@ export function ChatStream({
   ]);
 
   const hasFileChanges = Boolean(
-    fileChangesSnapshot && fileChangesSnapshot.files.length > 0,
+    Array.isArray(fileChangesSnapshot?.files) &&
+      fileChangesSnapshot.files.length > 0,
   );
   const lastFinishedTurnIndex = React.useMemo(() => {
     for (let i = turns.length - 1; i >= 0; i -= 1) {
       if (!turns[i]?.isLive) return i;
+    }
+    return -1;
+  }, [turns]);
+  const latestSwarmTurnIndex = React.useMemo(() => {
+    for (let i = turns.length - 1; i >= 0; i -= 1) {
+      if (turns[i]?.swarmActivity) return i;
     }
     return -1;
   }, [turns]);
@@ -760,6 +816,20 @@ export function ChatStream({
               fileChangesSnapshot={
                 idx === anchorSummaryInTurnIndex ? fileChangesSnapshot : null
               }
+              swarmActivity={
+                idx === latestSwarmTurnIndex && latestSwarmActivityOverride
+                  ? latestSwarmActivityOverride
+                  : turn.swarmActivity
+              }
+              canControlSwarmLifecycle={
+                canControlSwarmLifecycle &&
+                (idx === latestSwarmTurnIndex || Boolean(turn.isLive))
+              }
+              isSwarmMutating={isSwarmMutating}
+              onStopSwarmAgent={onStopSwarmAgent}
+              onResumeSwarmAgent={onResumeSwarmAgent}
+              onOpenSwarmFile={onOpenSwarmFile}
+              onOpenSwarmView={onOpenSwarmView}
               onFileChangesUpdated={onFileChangesUpdated}
               onForked={onForked}
               onPinToggled={onPinToggled}

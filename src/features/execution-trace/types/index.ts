@@ -1,3 +1,4 @@
+import type { SwarmActivityModel } from "@rayu-dev/rayucode-session-core/client"
 import type {
   ExecutionTurn,
   FileChangeActionKind,
@@ -80,6 +81,7 @@ export type LiveTraceEvent =
       step: TraceStepItem
     }
   | { type: "artifact"; artifact: TurnOutputArtifact }
+  | { type: "swarm-activity"; activity: SwarmActivityModel }
   | { type: "file-changes"; snapshot: FileChangesSnapshot }
   | { type: "answer-delta"; delta: string }
   | { type: "answer-replace"; text: string }

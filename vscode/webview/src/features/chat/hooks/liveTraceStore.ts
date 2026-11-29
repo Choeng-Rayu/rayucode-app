@@ -1,6 +1,8 @@
 import * as React from "react";
 import {
   extractTodosFromHarnessFrame,
+  normalizeLiveSwarmPushMessage,
+  normalizeRawSwarmSnapshot,
   shouldClearStaleLiveTurn,
 } from "@rayu-dev/rayucode-session-core/client";
 import { fromHarnessPermissionMode } from "@shared/vscodeProtocol";
@@ -252,6 +254,9 @@ export function applyTraceEvents(
         next.activeToolStatus = null;
         next.connectionPhaseLabel = null;
         break;
+      case "swarm-activity":
+        next.swarmActivity = ev.activity;
+        break;
       case "step": {
         const gId =
           ev.groupId ?? next.groups[next.groups.length - 1]?.id ?? "wg_live";
@@ -455,6 +460,7 @@ export function clearSessionLiveTurn(sessionId: string): void {
   if (tracker) {
     tracker.turnActive = false;
     tracker.toolInputs.clear();
+    tracker.swarmToolCalls = [];
   }
   useLiveTraceStore.setState((state) => {
     const hasLive = sessionId in state.liveTurnsBySession;
@@ -655,6 +661,37 @@ export function processHarnessFrame(
   const todoUpdate = extractTodosFromHarnessFrame(frame, targetSessionId);
   if (todoUpdate) {
     useAppStore.getState().setSessionTodos(todoUpdate.sessionId, todoUpdate.todos);
+    return;
+  }
+
+  if (frame.ev === "swarm_status") {
+    const normalized = normalizeRawSwarmSnapshot(frame, targetSessionId);
+    useAppStore.getState().setSessionSwarmSnapshot(targetSessionId, normalized);
+    return;
+  }
+
+  if (frame.ev === "swarm_message") {
+    const msg = normalizeLiveSwarmPushMessage({
+      session_id: targetSessionId,
+      swarm_id: typeof frame.swarm_id === "string" ? frame.swarm_id : undefined,
+      seq: typeof frame.seq === "number" ? frame.seq : undefined,
+      kind: typeof frame.kind === "string" ? frame.kind : "dm",
+      from_session:
+        typeof frame.from_session === "string" ? frame.from_session : "",
+      from_name:
+        typeof frame.from_name === "string" ? frame.from_name : undefined,
+      to_session:
+        typeof frame.to_session === "string" ? frame.to_session : undefined,
+      to_name: typeof frame.to_name === "string" ? frame.to_name : undefined,
+      channel: typeof frame.channel === "string" ? frame.channel : undefined,
+      tldr: typeof frame.tldr === "string" ? frame.tldr : undefined,
+      message: typeof frame.message === "string" ? frame.message : "",
+      timestamp_ms:
+        typeof frame.timestamp_ms === "number"
+          ? frame.timestamp_ms
+          : Date.now(),
+    });
+    useAppStore.getState().pushSessionSwarmMessage(targetSessionId, msg);
     return;
   }
 

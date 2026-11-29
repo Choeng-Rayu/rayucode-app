@@ -136,6 +136,7 @@ export const executionTurnSchema = z.object({
       filePath: z.string().optional(),
     })
     .optional(),
+  swarmActivity: z.any().optional(),
   answerIntro: z.string(),
   answerSummaryTitle: z.string().optional(),
   answerBullets: z.array(answerBulletSchema),

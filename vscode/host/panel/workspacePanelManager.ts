@@ -803,6 +803,7 @@ export class WorkspacePanelManager
           ? this.sessionHub.getBackgroundTasks(sessionId)
           : [],
         activeSwarm: this.sessionHub.getActiveSwarm(),
+        activeSwarmRaw: this.sessionHub.getActiveSwarmRaw(),
         ...(accountStatus ? { accountStatus } : {}),
         fileChanges,
         todos: sessionId ? this.sessionHub.getCachedTodos(sessionId) : [],
