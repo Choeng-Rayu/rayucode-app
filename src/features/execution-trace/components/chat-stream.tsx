@@ -37,6 +37,10 @@ import {
   type MidTurnMessageItem,
   type PendingQuestion,
 } from "@/lib/app-store"
+import {
+  extractPlainTextFileSegments,
+  openFileInPreview,
+} from "@/lib/file-preview-router"
 import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
@@ -157,15 +161,27 @@ function TurnView({
 
       <div className="flex max-w-[82%] flex-col items-end gap-1.5 self-end">
         {turn.userRefFiles && (
-          <div
-            data-slot="user-ref-pill"
-            className="inline-flex max-w-[320px] items-center gap-1.5 rounded-[9px] border border-hairline bg-pane px-[11px] py-[5px] text-xs text-body"
-          >
-            <FileText
-              className="size-[13px] shrink-0 text-muted-ink"
-              aria-hidden="true"
-            />
-            <span className="truncate">{turn.userRefFiles}</span>
+          <div className="flex flex-wrap justify-end gap-1.5">
+            {turn.userRefFiles
+              .split(",")
+              .map((part) => part.trim())
+              .filter(Boolean)
+              .map((refItem, idx) => (
+                <button
+                  key={`${refItem}_${idx}`}
+                  type="button"
+                  data-slot="user-ref-pill"
+                  title={`Open ${refItem} in right sidebar`}
+                  onClick={() => openFileInPreview(refItem)}
+                  className="inline-flex max-w-[320px] cursor-pointer items-center gap-1.5 rounded-[9px] border border-hairline bg-pane px-[11px] py-[5px] text-xs text-body transition-colors hover:border-brand/50 hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <FileText
+                    className="size-[13px] shrink-0 text-muted-ink"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate">{refItem}</span>
+                </button>
+              ))}
           </div>
         )}
 
@@ -175,12 +191,23 @@ function TurnView({
             className="flex flex-wrap justify-end gap-2"
           >
             {turn.userImages.map((img, idx) => (
-              <img
+              <button
                 key={`${img.name}_${idx}`}
-                src={img.dataUrl}
-                alt={img.name}
-                className="h-24 max-w-[180px] rounded-xl border border-hairline bg-inset object-cover shadow-bevel-surface"
-              />
+                type="button"
+                title={`Inspect ${img.name} in image viewer`}
+                onClick={() =>
+                  useAppStore
+                    .getState()
+                    .openImageDataUrl(img.dataUrl, img.name)
+                }
+                className="cursor-pointer overflow-hidden rounded-xl border border-hairline bg-inset shadow-bevel-surface transition-transform hover:scale-[1.01] hover:border-brand/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <img
+                  src={img.dataUrl}
+                  alt={img.name}
+                  className="block h-24 max-w-[180px] object-cover"
+                />
+              </button>
             ))}
           </div>
         )}
@@ -190,7 +217,23 @@ function TurnView({
             data-slot="msg-user"
             className="max-w-full rounded-2xl bg-active/85 px-4 py-2.5 text-[14.5px] leading-[1.6] text-ink whitespace-pre-wrap"
           >
-            {turn.userPrompt}
+            {extractPlainTextFileSegments(turn.userPrompt).map((seg, idx) =>
+              seg.type === "file" ? (
+                <button
+                  key={`up-${idx}`}
+                  type="button"
+                  data-slot="user-inline-file"
+                  data-preview-kind={seg.category}
+                  title={`Open ${seg.value} in right sidebar`}
+                  onClick={() => openFileInPreview(seg.value)}
+                  className="inline cursor-pointer rounded px-0.5 font-mono text-[0.9em] font-medium text-brand-text underline decoration-brand/45 underline-offset-3 transition-colors hover:bg-brand-soft/60 hover:text-brand-bright hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {seg.value}
+                </button>
+              ) : (
+                <React.Fragment key={`ut-${idx}`}>{seg.value}</React.Fragment>
+              )
+            )}
             {turn.userMeta && (
               <div className="mt-1.5 font-mono text-[10px] text-muted-ink">
                 {turn.userMeta}
@@ -297,6 +340,8 @@ function TurnView({
                   store.openWordFile(artifact.filePath, artifact.pillLabel)
                 } else if (artifact.kind === "excel" && artifact.filePath) {
                   store.openExcelFile(artifact.filePath, artifact.pillLabel)
+                } else if (artifact.kind === "slide" && artifact.filePath) {
+                  store.openSlideFile(artifact.filePath, artifact.pillLabel)
                 } else {
                   store.openDocPreview(artifact.kind, artifact.pillLabel)
                 }
@@ -356,6 +401,8 @@ function TurnView({
                       store.openWordFile(artifact.filePath, artifact.pillLabel)
                     } else if (artifact.kind === "excel" && artifact.filePath) {
                       store.openExcelFile(artifact.filePath, artifact.pillLabel)
+                    } else if (artifact.kind === "slide" && artifact.filePath) {
+                      store.openSlideFile(artifact.filePath, artifact.pillLabel)
                     } else {
                       store.openDocPreview(artifact.kind, artifact.pillLabel)
                     }

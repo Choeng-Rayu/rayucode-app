@@ -95,6 +95,8 @@ function computeLiveStats(doc: OfficeWordDocumentPayload) {
       for (const row of b.rows) {
         for (const c of row) count(c)
       }
+    } else if (b.type === "image") {
+      count(b.alt)
     }
   }
   return {
@@ -124,6 +126,8 @@ function docToMarkdown(doc: OfficeWordDocumentPayload): string {
     } else if (b.type === "callout") {
       if (b.title) lines.push(`> **${b.title}**`)
       lines.push(`> ${b.text}`, "")
+    } else if (b.type === "image") {
+      lines.push(`![${b.alt ?? "Embedded image"}](${b.dataUrl})`, "")
     } else if (b.type === "divider") {
       lines.push("---", "")
     } else if (b.type === "table") {
@@ -156,6 +160,23 @@ function renderFormattedRuns(
         >
           {run.text}
         </code>
+      )
+    }
+    if (run.href) {
+      return (
+        <button
+          key={idx}
+          type="button"
+          title={run.href}
+          onClick={() => void ipcClient.native.openExternal(run.href!)}
+          className={cn(
+            "inline cursor-pointer text-office-word underline underline-offset-2 transition-colors hover:text-brand-text",
+            run.bold && "font-semibold",
+            run.italic && "italic"
+          )}
+        >
+          {run.text}
+        </button>
       )
     }
     return (
@@ -195,6 +216,16 @@ function blocksToInputs(blocks: OfficeWordBlock[]): OfficeWordBlockInput[] {
     }
     if (b.type === "callout") {
       return { id: b.id, type: "callout", title: b.title, text: b.text }
+    }
+    if (b.type === "image") {
+      return {
+        id: b.id,
+        type: "image",
+        dataUrl: b.dataUrl,
+        alt: b.alt,
+        widthPx: b.widthPx,
+        heightPx: b.heightPx,
+      }
     }
     return { id: b.id, type: "divider" }
   })
@@ -322,9 +353,11 @@ export function WordPane({ className }: WordPaneProps) {
       const loaded = await ipcClient.office.pickWordFile()
       if (!loaded) return
       setDocState(loaded)
+      setLastLoadedRequestPath(loaded.filePath)
       setLiveWordDocument(loaded)
       setIsDirty(false)
       setLoadErrorState(null)
+      useAppStore.getState().openWordFile(loaded.filePath, loaded.fileName)
       toast(`Opened Word document: ${loaded.fileName}`)
     } catch (err) {
       toast.error(
@@ -375,8 +408,12 @@ export function WordPane({ className }: WordPaneProps) {
           stats: computeLiveStats(docState),
         }
         setDocState(nextDoc)
+        setLastLoadedRequestPath(nextDoc.filePath)
         setLiveWordDocument(nextDoc)
         setIsDirty(false)
+        if (nextDoc.filePath) {
+          useAppStore.getState().openWordFile(nextDoc.filePath, nextDoc.fileName)
+        }
         toast.success(`Saved ${nextDoc.fileName} (${res.wordCount} words)`)
         return nextDoc.filePath
       }
@@ -1172,6 +1209,24 @@ export function WordPane({ className }: WordPaneProps) {
                         </div>
                       </div>
                     ))}
+
+                  {block.type === "image" && (
+                    <figure
+                      data-testid="word-embedded-image"
+                      className="my-1 flex flex-col items-center gap-2 rounded-lg border border-hairline bg-inset/60 p-3"
+                    >
+                      <img
+                        src={block.dataUrl}
+                        alt={block.alt ?? "Embedded document image"}
+                        className="max-h-[420px] max-w-full rounded object-contain"
+                      />
+                      {block.alt ? (
+                        <figcaption className="text-[11px] text-muted-ink">
+                          {block.alt}
+                        </figcaption>
+                      ) : null}
+                    </figure>
+                  )}
 
                   {block.type === "divider" && (
                     <hr className="my-1 border-t border-hairline" />

@@ -8,6 +8,8 @@ import { create } from "zustand"
 import type {
   FileChangesSnapshot,
   OfficeExcelWorkbookData,
+  OfficePowerPointImage,
+  OfficePowerPointTable,
   OfficeWordDocumentPayload,
   PromptImageAttachment,
   RayuAuthState,
@@ -39,6 +41,11 @@ export type RightTabId =
   | "markdown"
   | "slide"
   | "diagram"
+  | "video"
+  | "audio"
+  | "image"
+  | "pdf"
+  | "data"
 
 export type DocPreviewKind =
   | "code"
@@ -51,6 +58,11 @@ export type DocPreviewKind =
   | "files"
   | "slide"
   | "diagram"
+  | "video"
+  | "audio"
+  | "image"
+  | "pdf"
+  | "data"
 
 export interface ActiveDiagramState {
   title: string
@@ -66,6 +78,8 @@ export interface SlideItem {
   body: string
   bullets?: string[]
   metrics?: Array<{ label: string; value: string; note: string }>
+  tables?: OfficePowerPointTable[]
+  images?: OfficePowerPointImage[]
   notes?: string
   layout?: "cover" | "scorecard" | "two-col" | "decisions" | "bullets"
 }
@@ -74,6 +88,8 @@ export interface SlideDeckState {
   title: string
   templateName: string
   filePath?: string
+  author?: string
+  aspectRatio?: number
   activeSlideIndex: number
   slides: SlideItem[]
 }
@@ -81,6 +97,7 @@ export interface SlideDeckState {
 export interface OpenDocTabItem {
   tab: RightTabId
   pill: string
+  filePath?: string
 }
 
 export interface NavHistoryEntry {
@@ -196,12 +213,17 @@ export interface AppStoreState {
   openFilesActiveFile: string | null
   openDocTabs: OpenDocTabItem[]
   slideDeck: SlideDeckState | null
+  activeSlideFilePath: string | null
   liveExcelWorkbook: OfficeExcelWorkbookData | null
   liveExcelWorkbookVersion: number
   activeExcelFilePath: string | null
   liveWordDocument: OfficeWordDocumentPayload | null
   liveWordDocumentVersion: number
   activeWordFilePath: string | null
+  activeMarkdownFilePath: string | null
+  activeMediaFilePath: string | null
+  activeImageDataUrl: string | null
+  activeDataFilePath: string | null
   activeDiagram: ActiveDiagramState
   sessionFileChangesBySession: Record<string, FileChangesSnapshot>
   sessionTodosBySession: Record<string, SessionTodoItem[]>
@@ -255,7 +277,11 @@ export interface AppStoreState {
   setLeftCollapsed: (collapsed: boolean) => void
   toggleRightSidebar: () => void
   setRightCollapsed: (collapsed: boolean) => void
-  openRightTab: (tab: RightTabId, pillLabel?: string | null) => void
+  openRightTab: (
+    tab: RightTabId,
+    pillLabel?: string | null,
+    filePath?: string
+  ) => void
   openCodeFile: (file: string, line?: number | null) => void
   openDiffFile: (filePath: string, sessionId?: string) => void
   setSessionFileChanges: (
@@ -272,7 +298,11 @@ export interface AppStoreState {
     info: SessionModelInfoSnapshot
   ) => void
   setSelectedDiffFilePath: (filePath: string | null) => void
-  openDocPreview: (kind: DocPreviewKind, pillLabel: string) => void
+  openDocPreview: (
+    kind: DocPreviewKind,
+    pillLabel: string,
+    filePath?: string
+  ) => void
   closeDocTab: (pill: string) => void
   closeDocumentToContext: () => void
   setFullView: (fullView: boolean) => void
@@ -284,12 +314,21 @@ export interface AppStoreState {
   setGettingStartedHidden: (hidden: boolean) => void
   setOpenFilesActiveFile: (file: string | null) => void
   setSlideDeck: (deck: SlideDeckState | null) => void
+  setActiveSlideFilePath: (filePath: string | null) => void
+  openSlideFile: (filePath: string, pillLabel?: string) => void
   setLiveExcelWorkbook: (workbook: OfficeExcelWorkbookData | null) => void
   setActiveExcelFilePath: (filePath: string | null) => void
   openExcelFile: (filePath: string, pillLabel?: string) => void
   setLiveWordDocument: (doc: OfficeWordDocumentPayload | null) => void
   setActiveWordFilePath: (filePath: string | null) => void
   openWordFile: (filePath: string, pillLabel?: string) => void
+  openMarkdownFile: (filePath: string, pillLabel?: string) => void
+  openVideoFile: (filePath: string, pillLabel?: string) => void
+  openAudioFile: (filePath: string, pillLabel?: string) => void
+  openImageFile: (filePath: string, pillLabel?: string) => void
+  openImageDataUrl: (dataUrl: string, pillLabel?: string) => void
+  openPdfFile: (filePath: string, pillLabel?: string) => void
+  openDataFile: (filePath: string, pillLabel?: string) => void
   setActiveSlideIndex: (index: number) => void
   updateSlide: (slideId: string, patch: Partial<SlideItem>) => void
   addSlide: (slide?: Partial<SlideItem>) => void
@@ -383,6 +422,11 @@ const DEFAULT_TAB_PILLS: Record<RightTabId, string | null> = {
   markdown: "Markdown",
   slide: "Slide",
   diagram: "Flowchart",
+  video: "Video",
+  audio: "Audio",
+  image: "Image",
+  pdf: "PDF",
+  data: "Data",
 }
 
 const DEFAULT_DIAGRAM_STATE: ActiveDiagramState = {
@@ -518,12 +562,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       ]
     : [],
   slideDeck: IS_TEST_ENV ? DEFAULT_SLIDE_DECK : null,
+  activeSlideFilePath: null,
   liveExcelWorkbook: null,
   liveExcelWorkbookVersion: 0,
   activeExcelFilePath: null,
   liveWordDocument: null,
   liveWordDocumentVersion: 0,
   activeWordFilePath: null,
+  activeMarkdownFilePath: null,
+  activeMediaFilePath: null,
+  activeImageDataUrl: null,
+  activeDataFilePath: null,
   activeDiagram: DEFAULT_DIAGRAM_STATE,
   sessionFileChangesBySession: {},
   sessionTodosBySession: {},
@@ -1043,7 +1092,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }))
   },
 
-  openRightTab: (tab, pillLabel) => {
+  openRightTab: (tab, pillLabel, filePath) => {
     if (tab === "overview") {
       set({
         rightCollapsed: false,
@@ -1057,12 +1106,50 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const resolvedPill =
       pillLabel !== undefined ? pillLabel : DEFAULT_TAB_PILLS[tab]
     set((state) => {
+      const matchedTab = resolvedPill
+        ? state.openDocTabs.find(
+            (t) => t.tab === tab && t.pill === resolvedPill
+          ) ?? state.openDocTabs.find((t) => t.pill === resolvedPill)
+        : undefined
+      const effectiveFilePath = filePath ?? matchedTab?.filePath
+      const pathPatch: Partial<AppStoreState> = {}
+      if (effectiveFilePath) {
+        if (tab === "excel") pathPatch.activeExcelFilePath = effectiveFilePath
+        else if (tab === "word") pathPatch.activeWordFilePath = effectiveFilePath
+        else if (tab === "slide")
+          pathPatch.activeSlideFilePath = effectiveFilePath
+        else if (tab === "markdown")
+          pathPatch.activeMarkdownFilePath = effectiveFilePath
+        else if (
+          tab === "video" ||
+          tab === "audio" ||
+          tab === "image" ||
+          tab === "pdf"
+        ) {
+          pathPatch.activeMediaFilePath = effectiveFilePath
+          if (tab === "image") pathPatch.activeImageDataUrl = null
+        } else if (tab === "data")
+          pathPatch.activeDataFilePath = effectiveFilePath
+        else if (tab === "code") pathPatch.activeCodeFile = effectiveFilePath
+      }
       const nextTabs = resolvedPill
-        ? state.openDocTabs.some((t) => t.pill === resolvedPill)
-          ? state.openDocTabs
-          : [...state.openDocTabs, { tab, pill: resolvedPill }].slice(-5)
+        ? state.openDocTabs.some((t) => t.pill === resolvedPill && t.tab === tab)
+          ? state.openDocTabs.map((t) =>
+              t.pill === resolvedPill && t.tab === tab && effectiveFilePath
+                ? { ...t, filePath: effectiveFilePath }
+                : t
+            )
+          : [
+              ...state.openDocTabs,
+              {
+                tab,
+                pill: resolvedPill,
+                ...(effectiveFilePath ? { filePath: effectiveFilePath } : {}),
+              },
+            ].slice(-5)
         : state.openDocTabs
       return {
+        ...pathPatch,
         rightCollapsed: false,
         rightMode: "document",
         activeRightTab: tab,
@@ -1081,10 +1168,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       activeCodeFile: file,
       activeCodeLine: line,
       openDocTabs: state.openDocTabs.some((t) => t.pill === file)
-        ? state.openDocTabs
+        ? state.openDocTabs.map((t) =>
+            t.pill === file ? { ...t, filePath: file } : t
+          )
         : [
             ...state.openDocTabs,
-            { tab: "code" as RightTabId, pill: file },
+            { tab: "code" as RightTabId, pill: file, filePath: file },
           ].slice(-5),
     }))
   },
@@ -1153,7 +1242,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ selectedDiffFilePath })
   },
 
-  openDocPreview: (kind, pillLabel) => {
+  openDocPreview: (kind, pillLabel, filePath) => {
     const tabMap: Record<DocPreviewKind, RightTabId> = {
       code: "code",
       excel: "excel",
@@ -1165,6 +1254,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       files: "files",
       slide: "slide",
       diagram: "diagram",
+      video: "video",
+      audio: "audio",
+      image: "image",
+      pdf: "pdf",
+      data: "data",
     }
     const targetTab = tabMap[kind]
     set((state) => ({
@@ -1172,10 +1266,23 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       rightMode: "document",
       activeRightTab: targetTab,
       activeDocPill: pillLabel,
-      activeCodeFile: kind === "code" ? pillLabel : state.activeCodeFile,
-      openDocTabs: state.openDocTabs.some((t) => t.pill === pillLabel)
-        ? state.openDocTabs
-        : [...state.openDocTabs, { tab: targetTab, pill: pillLabel }].slice(-5),
+      activeCodeFile: kind === "code" ? (filePath ?? pillLabel) : state.activeCodeFile,
+      openDocTabs: state.openDocTabs.some(
+        (t) => t.pill === pillLabel && t.tab === targetTab
+      )
+        ? state.openDocTabs.map((t) =>
+            t.pill === pillLabel && t.tab === targetTab && filePath
+              ? { ...t, filePath }
+              : t
+          )
+        : [
+            ...state.openDocTabs,
+            {
+              tab: targetTab,
+              pill: pillLabel,
+              ...(filePath ? { filePath } : {}),
+            },
+          ].slice(-5),
     }))
   },
 
@@ -1193,7 +1300,31 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             fullView: false,
           }
         }
+        const pathPatch: Partial<AppStoreState> = {}
+        if (fallback.filePath) {
+          if (fallback.tab === "excel")
+            pathPatch.activeExcelFilePath = fallback.filePath
+          else if (fallback.tab === "word")
+            pathPatch.activeWordFilePath = fallback.filePath
+          else if (fallback.tab === "slide")
+            pathPatch.activeSlideFilePath = fallback.filePath
+          else if (fallback.tab === "markdown")
+            pathPatch.activeMarkdownFilePath = fallback.filePath
+          else if (
+            fallback.tab === "video" ||
+            fallback.tab === "audio" ||
+            fallback.tab === "image" ||
+            fallback.tab === "pdf"
+          ) {
+            pathPatch.activeMediaFilePath = fallback.filePath
+            if (fallback.tab === "image") pathPatch.activeImageDataUrl = null
+          } else if (fallback.tab === "data")
+            pathPatch.activeDataFilePath = fallback.filePath
+          else if (fallback.tab === "code")
+            pathPatch.activeCodeFile = fallback.filePath
+        }
         return {
+          ...pathPatch,
           openDocTabs: remaining,
           activeRightTab: fallback.tab,
           activeDocPill: fallback.pill,
@@ -1259,7 +1390,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   setSlideDeck: (slideDeck) => {
-    set({ slideDeck })
+    set({
+      slideDeck,
+      activeSlideFilePath: slideDeck?.filePath ?? null,
+    })
+  },
+
+  setActiveSlideFilePath: (activeSlideFilePath) => {
+    set({ activeSlideFilePath })
+  },
+
+  openSlideFile: (filePath, pillLabel) => {
+    const clean = filePath.trim()
+    const base = pillLabel?.trim() || clean.split(/[\\/]/).pop() || "Slide"
+    set({ activeSlideFilePath: clean || null })
+    get().openDocPreview("slide", base, clean || undefined)
   },
 
   setLiveExcelWorkbook: (liveExcelWorkbook) => {
@@ -1278,7 +1423,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const clean = filePath.trim()
     const base = pillLabel?.trim() || clean.split(/[\\/]/).pop() || "Excel"
     set({ activeExcelFilePath: clean || null })
-    get().openDocPreview("excel", base)
+    get().openDocPreview("excel", base, clean || undefined)
   },
 
   setLiveWordDocument: (liveWordDocument) => {
@@ -1297,7 +1442,55 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const clean = filePath.trim()
     const base = pillLabel?.trim() || clean.split(/[\\/]/).pop() || "Document"
     set({ activeWordFilePath: clean || null })
-    get().openDocPreview("word", base)
+    get().openDocPreview("word", base, clean || undefined)
+  },
+
+  openMarkdownFile: (filePath, pillLabel) => {
+    const clean = filePath.trim()
+    const base = pillLabel?.trim() || clean.split(/[\\/]/).pop() || "Markdown"
+    set({ activeMarkdownFilePath: clean || null })
+    get().openDocPreview("markdown", base, clean || undefined)
+  },
+
+  openVideoFile: (filePath, pillLabel) => {
+    const clean = filePath.trim()
+    const base = pillLabel?.trim() || clean.split(/[\\/]/).pop() || "Video"
+    set({ activeMediaFilePath: clean || null })
+    get().openDocPreview("video", base, clean || undefined)
+  },
+
+  openAudioFile: (filePath, pillLabel) => {
+    const clean = filePath.trim()
+    const base = pillLabel?.trim() || clean.split(/[\\/]/).pop() || "Audio"
+    set({ activeMediaFilePath: clean || null })
+    get().openDocPreview("audio", base, clean || undefined)
+  },
+
+  openImageFile: (filePath, pillLabel) => {
+    const clean = filePath.trim()
+    const base = pillLabel?.trim() || clean.split(/[\\/]/).pop() || "Image"
+    set({ activeMediaFilePath: clean || null, activeImageDataUrl: null })
+    get().openDocPreview("image", base, clean || undefined)
+  },
+
+  openImageDataUrl: (dataUrl, pillLabel) => {
+    const base = pillLabel?.trim() || "Attached image"
+    set({ activeMediaFilePath: null, activeImageDataUrl: dataUrl })
+    get().openDocPreview("image", base)
+  },
+
+  openPdfFile: (filePath, pillLabel) => {
+    const clean = filePath.trim()
+    const base = pillLabel?.trim() || clean.split(/[\\/]/).pop() || "PDF"
+    set({ activeMediaFilePath: clean || null })
+    get().openDocPreview("pdf", base, clean || undefined)
+  },
+
+  openDataFile: (filePath, pillLabel) => {
+    const clean = filePath.trim()
+    const base = pillLabel?.trim() || clean.split(/[\\/]/).pop() || "Data"
+    set({ activeDataFilePath: clean || null })
+    get().openDocPreview("data", base, clean || undefined)
   },
 
   setActiveSlideIndex: (activeSlideIndex) => {
@@ -1416,6 +1609,11 @@ const VALID_TABS = new Set<RightTabId>([
   "markdown",
   "slide",
   "diagram",
+  "video",
+  "audio",
+  "image",
+  "pdf",
+  "data",
 ])
 
 export function applyUrlQueryParamsToStore(search?: string): void {

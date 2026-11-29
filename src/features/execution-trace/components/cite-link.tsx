@@ -1,13 +1,17 @@
 import * as React from "react"
 import {
+  Braces,
   Check,
   Code2,
   Copy,
   Eye,
   FileSpreadsheet,
   FileText,
+  Film,
   Folder,
   Globe,
+  Image as ImageIcon,
+  Music,
   Network,
   PanelRightOpen,
   Presentation,
@@ -24,6 +28,13 @@ import {
   tokenizeCodeLine,
   type InlineCodeCategory,
 } from "@/lib/file-icon-theme"
+import {
+  classifyFilePreviewCategory,
+  extractPlainTextFileSegments,
+  isLocalFileLinkUrl,
+  openFileInPreview,
+  type FilePreviewCategory,
+} from "@/lib/file-preview-router"
 import { layoutMermaidFlowchart } from "@/lib/mermaid-flowchart"
 import { cn } from "@/lib/utils"
 
@@ -33,6 +44,7 @@ interface MdastNode {
   type: string
   value?: string
   url?: string
+  alt?: string
   depth?: number
   ordered?: boolean
   lang?: string | null
@@ -49,6 +61,7 @@ function getInlineCodeClasses(category: InlineCodeCategory): string {
     case "file-rust":
     case "file-doc":
     case "file-data":
+    case "file-media":
       // Single clean theme accent (Rayu Green or Ocean Blue based on user theme)
       return "text-brand-text hover:bg-brand-soft/60"
     case "command":
@@ -56,6 +69,39 @@ function getInlineCodeClasses(category: InlineCodeCategory): string {
     case "symbol":
     default:
       return "bg-hover/55 text-ink"
+  }
+}
+
+function FileCategoryInlineIcon({
+  category,
+  className = "size-3 shrink-0",
+}: {
+  category: FilePreviewCategory
+  className?: string
+}) {
+  switch (category) {
+    case "folder":
+      return <Folder className={className} aria-hidden="true" />
+    case "excel":
+      return <FileSpreadsheet className={className} aria-hidden="true" />
+    case "slide":
+      return <Presentation className={className} aria-hidden="true" />
+    case "video":
+      return <Film className={className} aria-hidden="true" />
+    case "audio":
+      return <Music className={className} aria-hidden="true" />
+    case "image":
+      return <ImageIcon className={className} aria-hidden="true" />
+    case "data":
+      return <Braces className={className} aria-hidden="true" />
+    case "diagram":
+      return <Network className={className} aria-hidden="true" />
+    case "word":
+    case "pdf":
+    case "markdown":
+    case "code":
+    default:
+      return <FileText className={className} aria-hidden="true" />
   }
 }
 
@@ -162,35 +208,7 @@ function isDiagramInlineToken(raw: string): boolean {
 }
 
 function openInlineFileTarget(raw: string): void {
-  const trimmed = raw.trim()
-  const store = useAppStore.getState()
-  const lineMatch = trimmed.match(/^(.+?):(\d+)$/)
-  const cleanPath = lineMatch ? lineMatch[1] : trimmed
-  const lineNum = lineMatch ? Number.parseInt(lineMatch[2], 10) : null
-  const basename = cleanPath.split("/").filter(Boolean).pop() ?? cleanPath
-  const lower = cleanPath.toLowerCase()
-
-  if (lower.endsWith(".xlsx") || lower.endsWith(".xlsm") || lower.endsWith(".csv")) {
-    store.openExcelFile(cleanPath, basename)
-    return
-  }
-  if (lower.endsWith(".docx") || lower.endsWith(".doc")) {
-    store.openWordFile(cleanPath, basename)
-    return
-  }
-  if (lower.endsWith(".pptx")) {
-    store.openDocPreview("slide", "Slide")
-    return
-  }
-  if (lower.endsWith(".md") || lower.endsWith(".mdx")) {
-    store.openDocPreview("markdown", basename)
-    return
-  }
-  if (lower.endsWith(".mmd") || lower.endsWith(".mermaid")) {
-    store.openDocPreview("diagram", basename)
-    return
-  }
-  store.openCodeFile(cleanPath, lineNum)
+  openFileInPreview(raw)
 }
 
 function findFirstMermaidInTree(node: MdastNode): string | null {
@@ -352,30 +370,47 @@ function MermaidCodeBlockCard({ value }: { value: string }) {
 function renderMdastChildren(
   nodes: MdastNode[] | undefined,
   keyPrefix: string,
-  contextDiagramSource: string | null
+  contextDiagramSource: string | null,
+  insideInteractive = false
 ): React.ReactNode {
   if (!nodes || nodes.length === 0) return null
   return nodes.map((node, index) =>
-    renderMdastNode(node, `${keyPrefix}-${index}`, contextDiagramSource)
+    renderMdastNode(
+      node,
+      `${keyPrefix}-${index}`,
+      contextDiagramSource,
+      insideInteractive
+    )
   )
 }
 
 function renderMdastNode(
   node: MdastNode,
   key: string,
-  contextDiagramSource: string | null
+  contextDiagramSource: string | null,
+  insideInteractive = false
 ): React.ReactNode {
   switch (node.type) {
     case "root":
       return (
         <React.Fragment key={key}>
-          {renderMdastChildren(node.children, key, contextDiagramSource)}
+          {renderMdastChildren(
+            node.children,
+            key,
+            contextDiagramSource,
+            insideInteractive
+          )}
         </React.Fragment>
       )
     case "paragraph":
       return (
         <p key={key} className="m-0 max-w-[72ch] text-body">
-          {renderMdastChildren(node.children, key, contextDiagramSource)}
+          {renderMdastChildren(
+            node.children,
+            key,
+            contextDiagramSource,
+            insideInteractive
+          )}
         </p>
       )
     case "heading": {
@@ -385,7 +420,12 @@ function renderMdastNode(
             key={key}
             className="mt-4 mb-0.5 text-[15.5px] font-semibold tracking-tight text-ink"
           >
-            {renderMdastChildren(node.children, key, contextDiagramSource)}
+            {renderMdastChildren(
+              node.children,
+              key,
+              contextDiagramSource,
+              insideInteractive
+            )}
           </h3>
         )
       }
@@ -394,32 +434,53 @@ function renderMdastNode(
           key={key}
           className="mt-2.5 -mb-0.5 text-[14.5px] font-semibold tracking-tight text-ink"
         >
-          {renderMdastChildren(node.children, key, contextDiagramSource)}
+          {renderMdastChildren(
+            node.children,
+            key,
+            contextDiagramSource,
+            insideInteractive
+          )}
         </h4>
       )
     }
     case "strong":
       return (
         <strong key={key} className="font-semibold text-ink">
-          {renderMdastChildren(node.children, key, contextDiagramSource)}
+          {renderMdastChildren(
+            node.children,
+            key,
+            contextDiagramSource,
+            insideInteractive
+          )}
         </strong>
       )
     case "emphasis":
       return (
         <em key={key} className="italic">
-          {renderMdastChildren(node.children, key, contextDiagramSource)}
+          {renderMdastChildren(
+            node.children,
+            key,
+            contextDiagramSource,
+            insideInteractive
+          )}
         </em>
       )
     case "delete":
       return (
         <del key={key} className="text-muted-ink line-through">
-          {renderMdastChildren(node.children, key, contextDiagramSource)}
+          {renderMdastChildren(
+            node.children,
+            key,
+            contextDiagramSource,
+            insideInteractive
+          )}
         </del>
       )
     case "inlineCode": {
       const value = node.value ?? ""
       const isExplicitMermaidFile = /\.(?:mmd|mermaid)$/i.test(value.trim())
       if (
+        !insideInteractive &&
         isDiagramInlineToken(value) &&
         (Boolean(contextDiagramSource) || isExplicitMermaidFile)
       ) {
@@ -447,40 +508,34 @@ function renderMdastNode(
 
       const category = classifyInlineCode(value)
       const isClickableFileOrFolder =
-        category === "folder" ||
-        category === "file-ts" ||
-        category === "file-rust" ||
-        category === "file-doc" ||
-        category === "file-data"
+        !insideInteractive &&
+        (category === "folder" ||
+          category === "file-ts" ||
+          category === "file-rust" ||
+          category === "file-doc" ||
+          category === "file-data" ||
+          category === "file-media")
 
       if (isClickableFileOrFolder) {
+        const previewCat = classifyFilePreviewCategory(value)
         return (
           <button
             key={key}
             type="button"
             data-code-kind={category}
+            data-preview-kind={previewCat}
             title={
               category === "folder"
                 ? `Open folder ${value} in right sidebar`
                 : `Open ${value} in right sidebar`
             }
-            onClick={() => {
-              if (category === "folder") {
-                useAppStore.getState().openRightTab("files", value)
-              } else {
-                openInlineFileTarget(value)
-              }
-            }}
+            onClick={() => openInlineFileTarget(value)}
             className={cn(
               "inline-flex max-w-full cursor-pointer items-center gap-1 rounded px-1 py-[0.5px] text-left align-baseline font-mono text-[0.88em] font-medium break-all transition-colors hover:underline hover:underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               getInlineCodeClasses(category)
             )}
           >
-            {category === "folder" ? (
-              <Folder className="size-3 shrink-0" aria-hidden="true" />
-            ) : (
-              <FileText className="size-3 shrink-0" aria-hidden="true" />
-            )}
+            <FileCategoryInlineIcon category={previewCat} />
             <span className="min-w-0 break-all">{value}</span>
           </button>
         )
@@ -621,24 +676,120 @@ function renderMdastNode(
           {renderMdastChildren(node.children, key, contextDiagramSource)}
         </blockquote>
       )
-    case "link":
+    case "image": {
+      const src = (node.url ?? "").trim()
+      const label =
+        node.alt?.trim() ||
+        src.split(/[\\/]/).filter(Boolean).pop() ||
+        "Image"
+      if (!src) {
+        return <React.Fragment key={key}>{label}</React.Fragment>
+      }
+      if (!insideInteractive && isLocalFileLinkUrl(src)) {
+        const previewCat = classifyFilePreviewCategory(src)
+        return (
+          <button
+            key={key}
+            type="button"
+            data-slot="markdown-file-image"
+            data-preview-kind={previewCat}
+            title={`Open ${src} in right sidebar`}
+            onClick={() => openInlineFileTarget(src)}
+            className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-hairline bg-inset/70 px-2 py-0.5 align-baseline text-[12px] font-medium text-brand-text transition-colors hover:border-hairline-hi hover:bg-brand-soft/60 hover:text-brand-bright focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <FileCategoryInlineIcon category={previewCat} />
+            <span className="min-w-0 truncate">{label}</span>
+          </button>
+        )
+      }
       return (
         <a
           key={key}
-          href={node.url ?? "#"}
+          href={src}
+          target="_blank"
+          rel="noreferrer"
+          className="inline-flex items-center gap-1 font-medium text-brand-text underline-offset-3 hover:text-brand-bright hover:underline"
+        >
+          <ImageIcon className="size-3 shrink-0" aria-hidden="true" />
+          <span>{label}</span>
+        </a>
+      )
+    }
+    case "link": {
+      const href = node.url ?? "#"
+      if (!insideInteractive && isLocalFileLinkUrl(href)) {
+        const previewCat = classifyFilePreviewCategory(href)
+        return (
+          <button
+            key={key}
+            type="button"
+            data-slot="markdown-file-link"
+            data-preview-kind={previewCat}
+            title={`Open ${href} in right sidebar`}
+            onClick={() => openInlineFileTarget(href)}
+            className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded px-0.5 text-left align-baseline font-medium text-brand-text underline-offset-3 transition-colors hover:bg-brand-soft/60 hover:text-brand-bright hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <FileCategoryInlineIcon category={previewCat} />
+            <span className="min-w-0 break-words">
+              {renderMdastChildren(
+                node.children,
+                key,
+                contextDiagramSource,
+                true
+              )}
+            </span>
+          </button>
+        )
+      }
+      return (
+        <a
+          key={key}
+          href={href}
           target="_blank"
           rel="noreferrer"
           className="font-medium text-brand-text underline-offset-3 hover:text-brand-bright hover:underline"
         >
-          {renderMdastChildren(node.children, key, contextDiagramSource)}
+          {renderMdastChildren(node.children, key, contextDiagramSource, true)}
         </a>
       )
+    }
     case "break":
       return <br key={key} />
     case "thematicBreak":
       return <hr key={key} className="my-2 border-hairline" />
-    case "text":
-      return <React.Fragment key={key}>{node.value ?? ""}</React.Fragment>
+    case "text": {
+      const rawText = node.value ?? ""
+      if (insideInteractive || !rawText.includes(".")) {
+        return <React.Fragment key={key}>{rawText}</React.Fragment>
+      }
+      const segments = extractPlainTextFileSegments(rawText)
+      if (segments.length === 1 && segments[0].type === "text") {
+        return <React.Fragment key={key}>{rawText}</React.Fragment>
+      }
+      return (
+        <React.Fragment key={key}>
+          {segments.map((seg, idx) =>
+            seg.type === "file" ? (
+              <button
+                key={`${key}-file-${idx}`}
+                type="button"
+                data-slot="inline-file-path"
+                data-preview-kind={seg.category}
+                title={`Open ${seg.value} in right sidebar`}
+                onClick={() => openInlineFileTarget(seg.value)}
+                className="inline cursor-pointer rounded px-0.5 font-mono text-[0.9em] font-medium text-brand-text underline decoration-brand/40 underline-offset-3 transition-colors hover:bg-brand-soft/60 hover:text-brand-bright hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {seg.value}
+              </button>
+            ) : (
+              <React.Fragment key={`${key}-txt-${idx}`}>
+                {seg.value}
+              </React.Fragment>
+            )
+          )}
+        </React.Fragment>
+      )
+    }
     default:
       if (node.children) {
         return (
@@ -712,6 +863,14 @@ export function CiteLink({ citation, onNavigate, className }: CiteLinkProps) {
       store.openExcelFile(citation.file)
     } else if (citation.kind === "word") {
       store.openWordFile(citation.file)
+    } else if (citation.kind === "slide") {
+      if (citation.file.toLowerCase().endsWith(".pptx")) {
+        store.openSlideFile(citation.file)
+      } else {
+        store.openDocPreview("slide", citation.file)
+      }
+    } else if (citation.kind === "markdown") {
+      store.openMarkdownFile(citation.file)
     } else {
       store.openDocPreview(citation.kind, citation.file)
     }

@@ -59,13 +59,14 @@ export function MarkdownPane({ className }: MarkdownPaneProps) {
   const fullView = useAppStore((s) => s.fullView)
   const activeRightTab = useAppStore((s) => s.activeRightTab)
   const activeDocPill = useAppStore((s) => s.activeDocPill)
+  const activeMarkdownFilePath = useAppStore((s) => s.activeMarkdownFilePath)
   const { data } = useQuery({
     ...previewsQueryOptions(),
     enabled: IS_TEST_ENV,
   })
   const requestedPath =
-    activeRightTab === "markdown" && activeDocPill?.trim()
-      ? activeDocPill.trim()
+    activeRightTab === "markdown"
+      ? (activeMarkdownFilePath?.trim() || activeDocPill?.trim() || "")
       : ""
   const liveFileQuery = useQuery({
     queryKey: ["markdown-pane", "file", requestedPath],

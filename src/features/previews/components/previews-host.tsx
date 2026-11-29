@@ -25,6 +25,21 @@ const MarkdownPane = React.lazy(() =>
 const SlidePane = React.lazy(() =>
   import("./slide-pane").then((m) => ({ default: m.SlidePane }))
 )
+const VideoPane = React.lazy(() =>
+  import("./video-pane").then((m) => ({ default: m.VideoPane }))
+)
+const AudioPane = React.lazy(() =>
+  import("./audio-pane").then((m) => ({ default: m.AudioPane }))
+)
+const ImagePane = React.lazy(() =>
+  import("./image-pane").then((m) => ({ default: m.ImagePane }))
+)
+const PdfPane = React.lazy(() =>
+  import("./pdf-pane").then((m) => ({ default: m.PdfPane }))
+)
+const DataTreePane = React.lazy(() =>
+  import("./data-tree-pane").then((m) => ({ default: m.DataTreePane }))
+)
 
 export interface PreviewsHostProps {
   /** Optional explicit preview tab override; defaults to `useAppStore((s) => s.activeRightTab)`. */
@@ -70,6 +85,16 @@ export function PreviewsHost({ tab, className }: PreviewsHostProps) {
         return <SlidePane />
       case "diagram":
         return <DiagramPane />
+      case "video":
+        return <VideoPane />
+      case "audio":
+        return <AudioPane />
+      case "image":
+        return <ImagePane />
+      case "pdf":
+        return <PdfPane />
+      case "data":
+        return <DataTreePane />
       default:
         return null
     }

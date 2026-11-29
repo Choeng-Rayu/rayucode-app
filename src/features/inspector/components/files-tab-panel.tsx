@@ -35,6 +35,10 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
+import {
+  classifyFilePreviewCategory,
+  openFileInPreview,
+} from "@/lib/file-preview-router"
 import { cn } from "@/lib/utils"
 
 import { fetchWorkspaceFiles, inspectorKeys } from "../api/inspector-api"
@@ -330,8 +334,6 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
   const openFilesActiveFile = useAppStore((s) => s.openFilesActiveFile)
   const setOpenFilesActiveFile = useAppStore((s) => s.setOpenFilesActiveFile)
   const openDocPreview = useAppStore((s) => s.openDocPreview)
-  const openExcelFile = useAppStore((s) => s.openExcelFile)
-  const openWordFile = useAppStore((s) => s.openWordFile)
   const fullView = useAppStore((s) => s.fullView)
   const setFullView = useAppStore((s) => s.setFullView)
   const toggleRightSidebar = useAppStore((s) => s.toggleRightSidebar)
@@ -398,18 +400,18 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
   }
 
   const handleSelectFile = (filePath: string) => {
-    const lower = filePath.toLowerCase()
-    const baseName = filePath.split(/[\\/]/).pop() ?? filePath
-    if (lower.endsWith(".xlsx") || lower.endsWith(".xlsm")) {
-      openExcelFile(filePath, baseName)
-      return
-    }
-    if (lower.endsWith(".docx") || lower.endsWith(".doc")) {
-      openWordFile(filePath, baseName)
-      return
-    }
-    if (lower.endsWith(".pptx")) {
-      openDocPreview("slide", "Slide")
+    const category = classifyFilePreviewCategory(filePath)
+    if (
+      category === "excel" ||
+      category === "word" ||
+      category === "slide" ||
+      category === "video" ||
+      category === "audio" ||
+      category === "image" ||
+      category === "pdf" ||
+      category === "data"
+    ) {
+      openFileInPreview(filePath)
       return
     }
     setOpenFilesActiveFile(filePath)

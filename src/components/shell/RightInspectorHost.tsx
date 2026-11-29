@@ -55,6 +55,11 @@ function getDefaultWidthClass(
     case "word":
     case "markdown":
     case "diagram":
+    case "video":
+    case "audio":
+    case "image":
+    case "pdf":
+    case "data":
     case "code":
       return "w-[54%] min-w-[380px] max-w-[calc(100%-320px)]"
     default:

@@ -22,6 +22,10 @@ import {
 } from "@/components/ui/collapsible"
 import { RayuProcessingMark } from "@/components/ui/rayu-processing-mark"
 import { useAppStore } from "@/lib/app-store"
+import {
+  classifyFilePreviewCategory,
+  openFileInPreview,
+} from "@/lib/file-preview-router"
 import { cn } from "@/lib/utils"
 
 import type {
@@ -121,30 +125,32 @@ function renderFileReadStep(
       <span>
         {step.label}{" "}
         {step.files.map((target, idx) => {
-          const lower = target.file.toLowerCase()
-          const isMarkdown = lower.endsWith(".md")
-          const isExcel = lower.endsWith(".xlsx") || lower.endsWith(".xlsm")
-          const isWord = lower.endsWith(".docx") || lower.endsWith(".doc")
-          const isSlide =
-            lower.endsWith(".pptx") || lower.includes("slide")
+          const targetPath = target.path || target.file
+          const category = classifyFilePreviewCategory(targetPath)
+          const isExplicitSlideLabel = target.file.toLowerCase().includes("slide")
           return (
             <React.Fragment key={`${step.id}-${target.path}-${target.line}`}>
               {idx > 0 && ", "}
               <button
                 type="button"
                 onClick={() => {
-                  if (isSlide) {
+                  if (category === "slide" && targetPath.toLowerCase().endsWith(".pptx")) {
+                    useAppStore.getState().openSlideFile(targetPath, target.file)
+                  } else if (category === "slide" || isExplicitSlideLabel) {
                     onOpenDocPreview("slide", "Slide")
-                  } else if (isMarkdown) {
+                  } else if (category === "markdown") {
+                    useAppStore.getState().openMarkdownFile(targetPath, target.file)
                     onOpenDocPreview("markdown", target.file)
-                  } else if (isExcel) {
-                    useAppStore
-                      .getState()
-                      .openExcelFile(target.path || target.file, target.file)
-                  } else if (isWord) {
-                    useAppStore
-                      .getState()
-                      .openWordFile(target.path || target.file, target.file)
+                  } else if (
+                    category === "excel" ||
+                    category === "word" ||
+                    category === "video" ||
+                    category === "audio" ||
+                    category === "image" ||
+                    category === "pdf" ||
+                    category === "data"
+                  ) {
+                    openFileInPreview(targetPath, target.file)
                   } else {
                     onOpenCodeFile(target.file, target.line)
                   }
@@ -190,7 +196,15 @@ function renderListOrPreviewStep(
                     key={thumb.id}
                     type="button"
                     data-testid={`work-slide-thumb-${thumb.id}`}
-                    onClick={() => onOpenDocPreview("slide", thumb.pillLabel)}
+                    onClick={() => {
+                      if (thumb.filePath) {
+                        useAppStore
+                          .getState()
+                          .openSlideFile(thumb.filePath, thumb.pillLabel)
+                      } else {
+                        onOpenDocPreview("slide", thumb.pillLabel)
+                      }
+                    }}
                     style={{
                       backgroundColor: "rgb(255, 255, 255)",
                       color: "rgb(30, 41, 59)",

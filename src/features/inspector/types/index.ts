@@ -16,6 +16,11 @@ export type PreviewDocumentTab =
   | "markdown"
   | "slide"
   | "diagram"
+  | "video"
+  | "audio"
+  | "image"
+  | "pdf"
+  | "data"
 
 export interface ContextBreakdownSubItem {
   key: string

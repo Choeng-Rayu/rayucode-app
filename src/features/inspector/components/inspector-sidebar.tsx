@@ -1,9 +1,13 @@
 import * as React from "react"
 import {
   ArrowLeft,
+  Braces,
   FileSpreadsheet,
   FileText,
+  Film,
   Globe,
+  Image as ImageIcon,
+  Music,
   Network,
   Presentation,
 } from "lucide-react"
@@ -82,6 +86,31 @@ function DefaultPreviewPlaceholder({ tab }: { tab: PreviewDocumentTab }) {
       description: "Interactive Mermaid diagram preview & source code editor.",
       Icon: Network,
     },
+    video: {
+      label: activeDocPill ?? "Video",
+      description: "Inline video player with seek controls and frame capture.",
+      Icon: Film,
+    },
+    audio: {
+      label: activeDocPill ?? "Audio",
+      description: "Inline audio player with scrubber and playback controls.",
+      Icon: Music,
+    },
+    image: {
+      label: activeDocPill ?? "Image",
+      description: "Image & SVG studio with zoom, pan, and source inspection.",
+      Icon: ImageIcon,
+    },
+    pdf: {
+      label: activeDocPill ?? "PDF",
+      description: "Inline PDF document viewer with zoom and page navigation.",
+      Icon: FileText,
+    },
+    data: {
+      label: activeDocPill ?? "Data",
+      description: "Interactive JSON / YAML structured tree inspector.",
+      Icon: Braces,
+    },
   }
 
   const { label, description, Icon } = meta[tab]
@@ -149,7 +178,12 @@ export function InspectorSidebar({
       case "word":
       case "markdown":
       case "slide":
-      case "diagram": {
+      case "diagram":
+      case "video":
+      case "audio":
+      case "image":
+      case "pdf":
+      case "data": {
         if (typeof previewFallback === "function") {
           return previewFallback(activeRightTab)
         }

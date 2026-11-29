@@ -160,3 +160,32 @@ export async function revealInFinder(
     return { ok: false }
   }
 }
+
+export async function openPathInDefaultApp(
+  filePath: string,
+  workspaceDir = process.cwd()
+): Promise<{ ok: boolean; filePath?: string; error?: string }> {
+  try {
+    const trimmed = filePath.trim()
+    const target = trimmed.startsWith("~/")
+      ? path.join(os.homedir(), trimmed.slice(2))
+      : path.isAbsolute(trimmed)
+        ? path.resolve(trimmed)
+        : path.resolve(workspaceDir, trimmed)
+
+    if (!fs.existsSync(target)) {
+      return { ok: false, error: `File not found: ${target}` }
+    }
+
+    const errMsg = await shell.openPath(target)
+    if (errMsg) {
+      return { ok: false, filePath: target, error: errMsg }
+    }
+    return { ok: true, filePath: target }
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    }
+  }
+}

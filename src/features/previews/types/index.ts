@@ -5,6 +5,11 @@ export type PreviewTabKind =
   | "markdown"
   | "slide"
   | "diagram"
+  | "video"
+  | "audio"
+  | "image"
+  | "pdf"
+  | "data"
 
 export type BrowserDeviceMode = "desktop" | "mobile"
 

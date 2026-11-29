@@ -35,6 +35,26 @@ export const OpenInPowerPointPayloadSchema = z.object({
             })
           )
           .optional(),
+        tables: z
+          .array(
+            z.object({
+              headers: z.array(z.string()),
+              rows: z.array(z.array(z.string())),
+            })
+          )
+          .max(10)
+          .optional(),
+        images: z
+          .array(
+            z.object({
+              dataUrl: z.string(),
+              alt: z.string().max(500).optional(),
+              widthPx: z.number().int().positive().max(10_000).optional(),
+              heightPx: z.number().int().positive().max(10_000).optional(),
+            })
+          )
+          .max(6)
+          .optional(),
         notes: z.string().optional(),
         layout: z.enum(["cover", "scorecard", "bullets"]).optional(),
       })
@@ -530,6 +550,26 @@ export const OfficeCreatePptxPayloadSchema = z.object({
             })
           )
           .optional(),
+        tables: z
+          .array(
+            z.object({
+              headers: z.array(z.string()),
+              rows: z.array(z.array(z.string())),
+            })
+          )
+          .max(10)
+          .optional(),
+        images: z
+          .array(
+            z.object({
+              dataUrl: z.string(),
+              alt: z.string().max(500).optional(),
+              widthPx: z.number().int().positive().max(10_000).optional(),
+              heightPx: z.number().int().positive().max(10_000).optional(),
+            })
+          )
+          .max(6)
+          .optional(),
         notes: z.string().optional(),
         layout: z.enum(["cover", "scorecard", "bullets"]).optional(),
       })
@@ -544,6 +584,7 @@ const OfficeWordTextRunSchema = z.object({
   italic: z.boolean().optional(),
   underline: z.boolean().optional(),
   code: z.boolean().optional(),
+  href: z.string().max(2048).optional(),
 })
 
 const OfficeWordBlockInputSchema = z.object({
@@ -554,6 +595,7 @@ const OfficeWordBlockInputSchema = z.object({
     "list",
     "table",
     "callout",
+    "image",
     "divider",
   ]),
   level: z.union([z.literal(1), z.literal(2), z.literal(3)]).optional(),
@@ -565,6 +607,14 @@ const OfficeWordBlockInputSchema = z.object({
   headers: z.array(z.string()).optional(),
   rows: z.array(z.array(z.string())).optional(),
   title: z.string().optional(),
+  dataUrl: z.string().optional(),
+  alt: z.string().max(500).optional(),
+  widthPx: z.number().int().positive().max(10_000).optional(),
+  heightPx: z.number().int().positive().max(10_000).optional(),
+})
+
+export const OfficeReadPptxPayloadSchema = z.object({
+  filePath: z.string().trim().min(1).max(2048),
 })
 
 export const OfficeReadWordPayloadSchema = z.object({
@@ -578,6 +628,20 @@ export const OfficeWriteWordPayloadSchema = z.object({
   subtitle: z.string().max(500).optional(),
   author: z.string().max(120).optional(),
   blocks: z.array(OfficeWordBlockInputSchema).max(500),
+})
+
+export const MediaInspectPayloadSchema = z.object({
+  filePath: z.string().trim().min(1).max(2048),
+})
+
+export const MediaPickPayloadSchema = z
+  .object({
+    category: z.enum(["video", "audio", "image", "pdf", "any"]).optional(),
+  })
+  .optional()
+
+export const OpenPathPayloadSchema = z.object({
+  filePath: z.string().trim().min(1).max(2048),
 })
 
 export const BrowserCdpNavigateSchema = z.object({

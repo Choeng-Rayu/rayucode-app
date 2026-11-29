@@ -9,6 +9,7 @@ import {
   Menu,
   nativeImage,
   powerSaveBlocker,
+  protocol,
   screen,
 } from "electron"
 import type { RuntimeCommand, ServerFrame } from "@rayu-dev/rayucode-sdk"
@@ -80,8 +81,11 @@ import {
   HarnessSoftInterruptSchema,
   HarnessCancelSoftInterruptsSchema,
   KeepAwakePayloadSchema,
+  MediaInspectPayloadSchema,
+  MediaPickPayloadSchema,
   OfficeCreatePptxPayloadSchema,
   OfficeReadExcelPayloadSchema,
+  OfficeReadPptxPayloadSchema,
   OfficeReadWordPayloadSchema,
   OfficeWriteExcelPayloadSchema,
   OfficeWriteWordPayloadSchema,
@@ -90,6 +94,7 @@ import {
   OpenInPowerPointPayloadSchema,
   OpenInVSCodePayloadSchema,
   OpenInWordPayloadSchema,
+  OpenPathPayloadSchema,
   RevealInFinderPayloadSchema,
   StorageDeleteTemplateSchema,
   StoragePreferencesPatchSchema,
@@ -128,11 +133,19 @@ import {
   openInPowerPoint,
   openInVSCode,
   openInWord,
+  openPathInDefaultApp,
   revealInFinder,
 } from "./native-bridge.js"
 import {
+  handleMediaProtocolRequest,
+  inspectMediaFile,
+  MEDIA_PICKER_FILTERS,
+  RAYU_MEDIA_SCHEME,
+} from "./media-bridge.js"
+import {
   createRealPowerPointDeck,
   readRealExcelWorkbook,
+  readRealPowerPointDeck,
   readRealWordDocument,
   writeRealExcelWorkbook,
   writeRealWordDocument,
@@ -228,6 +241,19 @@ app.setName("RayuCode")
 if (process.platform === "win32") {
   app.setAppUserModelId("dev.rayu.rayucode")
 }
+
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: RAYU_MEDIA_SCHEME,
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      stream: true,
+      corsEnabled: true,
+    },
+  },
+])
 
 let activeWorkspaceDir =
   process.env.RAYU_WORKSPACE_DIR ?? path.resolve(__dirname, "..", "..")
@@ -1138,6 +1164,14 @@ function registerIpcHandlers(): void {
   )
 
   handleTrusted(
+    "rayu:native:open-path",
+    async (_event, rawPayload: unknown) => {
+      const parsed = OpenPathPayloadSchema.parse(rawPayload)
+      return openPathInDefaultApp(parsed.filePath, activeWorkspaceDir)
+    }
+  )
+
+  handleTrusted(
     "rayu:native:keep-awake",
     async (_event, rawPayload: unknown) => {
       const parsed = KeepAwakePayloadSchema.parse(rawPayload)
@@ -1161,19 +1195,29 @@ function registerIpcHandlers(): void {
     }
   )
 
-  // Real Microsoft Office (.xlsx / .pptx) Engine
+  // Real Microsoft Office (.xlsx / .csv / .tsv / .pptx / .docx) Engine
   handleTrusted("rayu:office:pick-excel", async () => {
     const win = mainWindow ?? undefined
     const result = win
       ? await dialog.showOpenDialog(win, {
-          title: "Open Excel Workbook",
+          title: "Open Spreadsheet",
           properties: ["openFile"],
-          filters: [{ name: "Excel Workbooks", extensions: ["xlsx", "xlsm"] }],
+          filters: [
+            {
+              name: "Spreadsheets & Delimited Data",
+              extensions: ["xlsx", "xlsm", "csv", "tsv"],
+            },
+          ],
         })
       : await dialog.showOpenDialog({
-          title: "Open Excel Workbook",
+          title: "Open Spreadsheet",
           properties: ["openFile"],
-          filters: [{ name: "Excel Workbooks", extensions: ["xlsx", "xlsm"] }],
+          filters: [
+            {
+              name: "Spreadsheets & Delimited Data",
+              extensions: ["xlsx", "xlsm", "csv", "tsv"],
+            },
+          ],
         })
     if (result.canceled || result.filePaths.length === 0) {
       return null
@@ -1194,6 +1238,33 @@ function registerIpcHandlers(): void {
     async (_event, rawPayload: unknown) => {
       const parsed = OfficeWriteExcelPayloadSchema.parse(rawPayload)
       return writeRealExcelWorkbook(activeWorkspaceDir, parsed)
+    }
+  )
+
+  handleTrusted("rayu:office:pick-pptx", async () => {
+    const win = mainWindow ?? undefined
+    const result = win
+      ? await dialog.showOpenDialog(win, {
+          title: "Open PowerPoint Presentation",
+          properties: ["openFile"],
+          filters: [{ name: "PowerPoint Decks", extensions: ["pptx"] }],
+        })
+      : await dialog.showOpenDialog({
+          title: "Open PowerPoint Presentation",
+          properties: ["openFile"],
+          filters: [{ name: "PowerPoint Decks", extensions: ["pptx"] }],
+        })
+    if (result.canceled || result.filePaths.length === 0) {
+      return null
+    }
+    return readRealPowerPointDeck(activeWorkspaceDir, result.filePaths[0])
+  })
+
+  handleTrusted(
+    "rayu:office:read-pptx",
+    async (_event, rawPayload: unknown) => {
+      const parsed = OfficeReadPptxPayloadSchema.parse(rawPayload)
+      return readRealPowerPointDeck(activeWorkspaceDir, parsed.filePath)
     }
   )
 
@@ -1237,6 +1308,47 @@ function registerIpcHandlers(): void {
     async (_event, rawPayload: unknown) => {
       const parsed = OfficeWriteWordPayloadSchema.parse(rawPayload)
       return writeRealWordDocument(activeWorkspaceDir, parsed)
+    }
+  )
+
+  // Local Media & PDF Streaming Bridge (rayu-media://)
+  handleTrusted(
+    "rayu:media:inspect",
+    async (_event, rawPayload: unknown) => {
+      const parsed = MediaInspectPayloadSchema.parse(rawPayload)
+      return inspectMediaFile(activeWorkspaceDir, parsed.filePath)
+    }
+  )
+
+  handleTrusted(
+    "rayu:media:pick",
+    async (_event, rawPayload: unknown) => {
+      const parsed = MediaPickPayloadSchema.parse(rawPayload)
+      const category = parsed?.category ?? "any"
+      const filters = MEDIA_PICKER_FILTERS[category] ?? MEDIA_PICKER_FILTERS.any
+      const titleMap: Record<string, string> = {
+        video: "Open Video File",
+        audio: "Open Audio File",
+        image: "Open Image File",
+        pdf: "Open PDF Document",
+        any: "Open Media or Document",
+      }
+      const win = mainWindow ?? undefined
+      const result = win
+        ? await dialog.showOpenDialog(win, {
+            title: titleMap[category] ?? "Open File",
+            properties: ["openFile"],
+            filters,
+          })
+        : await dialog.showOpenDialog({
+            title: titleMap[category] ?? "Open File",
+            properties: ["openFile"],
+            filters,
+          })
+      if (result.canceled || result.filePaths.length === 0) {
+        return null
+      }
+      return inspectMediaFile(activeWorkspaceDir, result.filePaths[0])
     }
   )
 
@@ -1649,6 +1761,7 @@ app.whenReady().then(async () => {
     })
   })
 
+  protocol.handle(RAYU_MEDIA_SCHEME, handleMediaProtocolRequest)
   registerIpcHandlers()
   await createMainWindow()
   // Probe local rayu api-bridge, refresh Rayu Cloud session, and check desktop updates in background

@@ -251,7 +251,12 @@ export function SixIconStrip({ className }: { className?: string }) {
         activeRightTab === "word" ||
         activeRightTab === "markdown" ||
         activeRightTab === "slide" ||
-        activeRightTab === "diagram")
+        activeRightTab === "diagram" ||
+        activeRightTab === "video" ||
+        activeRightTab === "audio" ||
+        activeRightTab === "image" ||
+        activeRightTab === "pdf" ||
+        activeRightTab === "data")
     ) {
       return true
     }
@@ -575,9 +580,9 @@ export function RightSidebarTopBar() {
 
           {backgroundTabs.map((bgTab, idx) => (
             <button
-              key={bgTab.pill}
+              key={`${bgTab.tab}-${bgTab.pill}`}
               type="button"
-              onClick={() => openRightTab(bgTab.tab, bgTab.pill)}
+              onClick={() => openRightTab(bgTab.tab, bgTab.pill, bgTab.filePath)}
               className="inline-flex h-7 max-w-[180px] cursor-pointer items-center gap-2 rounded-[7px] px-2 text-xs text-muted-ink transition-colors hover:bg-hover hover:text-ink"
             >
               <span className="truncate">{bgTab.pill}</span>

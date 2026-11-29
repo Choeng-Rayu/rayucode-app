@@ -23,6 +23,14 @@ export {
   DiagramPane,
   type DiagramPaneProps,
 } from "./components/diagram-pane"
+export { VideoPane, type VideoPaneProps } from "./components/video-pane"
+export { AudioPane, type AudioPaneProps } from "./components/audio-pane"
+export { ImagePane, type ImagePaneProps } from "./components/image-pane"
+export { PdfPane, type PdfPaneProps } from "./components/pdf-pane"
+export {
+  DataTreePane,
+  type DataTreePaneProps,
+} from "./components/data-tree-pane"
 
 export {
   useBrowserBounds,

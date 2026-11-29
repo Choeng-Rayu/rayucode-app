@@ -1,11 +1,14 @@
 // Semantic chromatic helpers backed strictly by globals.css tokens (zero raw hex).
 
+import { isRecognizedFilePath } from "./file-preview-router"
+
 export type InlineCodeCategory =
   | "folder"
   | "file-ts"
   | "file-rust"
   | "file-doc"
   | "file-data"
+  | "file-media"
   | "component"
   | "command"
   | "symbol"
@@ -15,14 +18,20 @@ export function getFileColorClass(filenameOrPath: string): string {
   const lower = filenameOrPath.trim().toLowerCase()
   if (lower.endsWith("/")) return "text-folder"
   if (/\.(tsx?|jsx?|mjs|cjs)$/.test(lower)) return "text-code-fn"
-  if (/\.(rs|toml|c|cpp|h|go|py)$/.test(lower)) return "text-code-num"
-  if (/\.(json|ya?ml|env|lock)$/.test(lower)) return "text-code-str"
-  if (/\.(md|mdx|txt)$/.test(lower)) return "text-code-type"
-  if (/\.(xlsx|xlsm|xls|csv)$/.test(lower)) return "text-office-excel"
+  if (/\.(rs|toml|c|cpp|h|hpp|go|py|java|kt|swift|rb|php)$/.test(lower))
+    return "text-code-num"
+  if (/\.(json|jsonc|ya?ml|env|lock)$/.test(lower)) return "text-code-str"
+  if (/\.(md|mdx|txt|log)$/.test(lower)) return "text-code-type"
+  if (/\.(xlsx|xlsm|xls|csv|tsv)$/.test(lower)) return "text-office-excel"
   if (/\.(docx?|rtf)$/.test(lower)) return "text-office-word"
   if (/\.(pptx|ppt|key)$/.test(lower)) return "text-office-ppt"
-  if (/\.(css|scss|html|svg)$/.test(lower)) return "text-info"
-  if (/\.(sh|zsh|bash)$/.test(lower)) return "text-code-kw"
+  if (/\.(pdf)$/.test(lower)) return "text-danger"
+  if (/\.(mp4|m4v|webm|mov|mkv|ogv|avi)$/.test(lower)) return "text-code-type"
+  if (/\.(mp3|wav|m4a|ogg|flac|aac|opus)$/.test(lower)) return "text-code-kw"
+  if (/\.(png|jpg|jpeg|gif|webp|avif|bmp|ico|svg)$/.test(lower))
+    return "text-office-excel"
+  if (/\.(css|scss|html|htm|xml)$/.test(lower)) return "text-info"
+  if (/\.(sh|zsh|bash|ps1)$/.test(lower)) return "text-code-kw"
   return "text-code-fn"
 }
 
@@ -38,18 +47,32 @@ export function classifyInlineCode(raw: string): InlineCodeCategory {
   }
 
   // Known single-token file paths (never match multi-word shell commands like `markitdown file.xlsx`)
-  if (!hasWhitespace && !val.startsWith(".")) {
-    if (/\.(tsx?|jsx?|mjs|cjs|css|html|svg)(:\d+(-\d+)?)?$/i.test(val)) {
+  if (!hasWhitespace && !/^\.[a-z0-9]+$/i.test(val)) {
+    if (
+      /\.(mp4|m4v|webm|mov|mkv|ogv|avi|mp3|wav|m4a|ogg|flac|aac|opus|png|jpe?g|gif|webp|avif|bmp|ico|svg|pdf)$/i.test(
+        val
+      )
+    ) {
+      return "file-media"
+    }
+    if (/\.(tsx?|jsx?|mjs|cjs|css|scss|less|html?|vue|svelte)(:\d+(-\d+)?)?$/i.test(val)) {
       return "file-ts"
     }
-    if (/\.(rs|toml|go|py|sh|zsh)(:\d+(-\d+)?)?$/i.test(val)) {
+    if (
+      /\.(rs|toml|go|py|sh|bash|zsh|ps1|c|h|cpp|cc|cxx|hpp|java|kt|swift|rb|php|sql)(:\d+(-\d+)?)?$/i.test(
+        val
+      )
+    ) {
       return "file-rust"
     }
-    if (/\.(md|mdx|docx?|rtf|pptx|ppt)(:\d+(-\d+)?)?$/i.test(val)) {
+    if (/\.(md|mdx|docx?|rtf|pptx|ppt|txt|log)(:\d+(-\d+)?)?$/i.test(val)) {
       return "file-doc"
     }
-    if (/\.(json|ya?ml|env|xlsx|xlsm|csv)(:\d+(-\d+)?)?$/i.test(val)) {
+    if (/\.(json|jsonc|ya?ml|env|xlsx|xlsm|xls|csv|tsv|xml|ini|conf)(:\d+(-\d+)?)?$/i.test(val)) {
       return "file-data"
+    }
+    if (isRecognizedFilePath(val)) {
+      return "file-ts"
     }
   }
 

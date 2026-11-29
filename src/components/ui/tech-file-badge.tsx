@@ -2,7 +2,9 @@ import {
   FileCode2,
   FileSpreadsheet,
   FileText,
+  Film,
   Image as ImageIcon,
+  Music,
   Presentation,
 } from "lucide-react"
 
@@ -149,7 +151,49 @@ export interface TechFileBadgeProps {
 export function TechFileBadge({ path, className }: TechFileBadgeProps) {
   const lower = path.trim().toLowerCase()
 
-  if (/\.(png|jpg|jpeg|gif|webp|svg|ico)$/.test(lower)) {
+  if (/\.(mp4|m4v|webm|mov|mkv|ogv|avi)$/.test(lower)) {
+    return (
+      <span
+        aria-hidden="true"
+        className={cn(
+          "grid size-[16px] shrink-0 place-items-center rounded-[3.5px] bg-tech-md-bg text-tech-md-fg",
+          className
+        )}
+      >
+        <Film className="size-2.5" strokeWidth={2} />
+      </span>
+    )
+  }
+
+  if (/\.(mp3|wav|m4a|ogg|flac|aac|opus)$/.test(lower)) {
+    return (
+      <span
+        aria-hidden="true"
+        className={cn(
+          "grid size-[16px] shrink-0 place-items-center rounded-[3.5px] bg-tech-sh-bg text-tech-sh-fg",
+          className
+        )}
+      >
+        <Music className="size-2.5" strokeWidth={2} />
+      </span>
+    )
+  }
+
+  if (/\.pdf$/.test(lower)) {
+    return (
+      <span
+        aria-hidden="true"
+        className={cn(
+          "grid size-[16px] shrink-0 place-items-center rounded-[3.5px] bg-danger-soft font-mono text-[7.5px] leading-none font-bold tracking-[-0.04em] text-danger select-none",
+          className
+        )}
+      >
+        PDF
+      </span>
+    )
+  }
+
+  if (/\.(png|jpg|jpeg|gif|webp|avif|bmp|svg|ico)$/.test(lower)) {
     return (
       <span
         aria-hidden="true"
@@ -163,7 +207,7 @@ export function TechFileBadge({ path, className }: TechFileBadgeProps) {
     )
   }
 
-  if (/\.(xlsx|xlsm|xls|csv)$/.test(lower)) {
+  if (/\.(xlsx|xlsm|xls|csv|tsv)$/.test(lower)) {
     return (
       <span
         aria-hidden="true"

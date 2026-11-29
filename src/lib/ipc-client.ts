@@ -578,12 +578,65 @@ export interface OfficeExcelWorkbookData {
 
 export type OfficeExcelWorkbookPayload = OfficeExcelWorkbookData
 
+export type MediaAssetCategory = "video" | "audio" | "image" | "pdf"
+
+export interface MediaAssetDescriptor {
+  token: string
+  mediaUrl: string
+  filePath: string
+  fileName: string
+  ext: string
+  mime: string
+  category: MediaAssetCategory
+  sizeBytes: number
+  modifiedAt: string
+  textContent?: string
+}
+
+export interface OfficePowerPointTable {
+  headers: string[]
+  rows: string[][]
+}
+
+export interface OfficePowerPointImage {
+  dataUrl: string
+  alt?: string
+  widthPx?: number
+  heightPx?: number
+}
+
+export interface OfficePowerPointSlideSpec {
+  id?: string
+  kicker?: string
+  title: string
+  subtitle?: string
+  body: string
+  bullets?: string[]
+  metrics?: Array<{ label: string; value: string; note?: string }>
+  tables?: OfficePowerPointTable[]
+  images?: OfficePowerPointImage[]
+  notes?: string
+  layout?: "cover" | "scorecard" | "bullets"
+}
+
+export interface OfficePowerPointDeckPayload {
+  fileName: string
+  filePath: string
+  title: string
+  author?: string
+  updatedAt?: string
+  slideCount: number
+  aspectRatio?: number
+  slides: OfficePowerPointSlideSpec[]
+}
+
 export interface OfficeWordTextRun {
   text: string
   bold?: boolean
   italic?: boolean
   underline?: boolean
   code?: boolean
+  href?: string
 }
 
 export type OfficeWordBlock =
@@ -621,6 +674,14 @@ export type OfficeWordBlock =
     }
   | {
       id: string
+      type: "image"
+      dataUrl: string
+      alt?: string
+      widthPx?: number
+      heightPx?: number
+    }
+  | {
+      id: string
       type: "divider"
     }
 
@@ -630,6 +691,7 @@ export interface OfficeWordDocumentStats {
   headings: number
   tables: number
   pages: number
+  images?: number
 }
 
 export interface OfficeWordDocumentPayload {
@@ -645,7 +707,7 @@ export interface OfficeWordDocumentPayload {
 
 export interface OfficeWordBlockInput {
   id?: string
-  type: "heading" | "paragraph" | "list" | "table" | "callout" | "divider"
+  type: "heading" | "paragraph" | "list" | "table" | "callout" | "image" | "divider"
   level?: 1 | 2 | 3
   text?: string
   runs?: OfficeWordTextRun[]
@@ -655,6 +717,10 @@ export interface OfficeWordBlockInput {
   headers?: string[]
   rows?: string[][]
   title?: string
+  dataUrl?: string
+  alt?: string
+  widthPx?: number
+  heightPx?: number
 }
 
 export type DesktopArtifactEvent =
@@ -3744,6 +3810,9 @@ export interface RayuBridgeApi {
     openInVSCode?: (targetPath: string, line?: number) => Promise<{ ok: boolean }>
     openExternal?: (url: string) => Promise<{ ok: boolean }>
     revealInFinder?: (targetPath: string) => Promise<{ ok: boolean }>
+    openPath?: (
+      filePath: string
+    ) => Promise<{ ok: boolean; filePath?: string; error?: string }>
     setKeepAwake?: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean }>
   }
   office?: {
@@ -3759,6 +3828,8 @@ export interface RayuBridgeApi {
       rowCount: number
       workbook?: OfficeExcelWorkbookPayload
     }>
+    pickPowerPointFile?: () => Promise<OfficePowerPointDeckPayload | null>
+    readPowerPoint?: (filePath: string) => Promise<OfficePowerPointDeckPayload>
     pickWordFile?: () => Promise<OfficeWordDocumentPayload | null>
     readWord?: (filePath: string) => Promise<OfficeWordDocumentPayload>
     writeWord?: (input: {
@@ -3787,6 +3858,8 @@ export interface RayuBridgeApi {
         body: string
         bullets?: string[]
         metrics?: Array<{ label: string; value: string; note?: string }>
+        tables?: OfficePowerPointTable[]
+        images?: OfficePowerPointImage[]
         notes?: string
         layout?: "cover" | "scorecard" | "bullets"
       }>
@@ -3810,6 +3883,12 @@ export interface RayuBridgeApi {
   }
   desktop?: {
     onArtifact?: (cb: (artifact: DesktopArtifactEvent) => void) => () => void
+  }
+  media?: {
+    inspect?: (filePath: string) => Promise<MediaAssetDescriptor>
+    pick?: (
+      category?: MediaAssetCategory | "any"
+    ) => Promise<MediaAssetDescriptor | null>
   }
   browser?: {
     navigate?: (url: string) => Promise<{ ok: boolean; url: string; title: string; error?: string }>
@@ -9002,6 +9081,15 @@ export const ipcClient = {
       }
       return { ok: true }
     },
+    async openPath(
+      filePath: string
+    ): Promise<{ ok: boolean; filePath?: string; error?: string }> {
+      const bridge = getBridge()
+      if (bridge?.native?.openPath) {
+        return bridge.native.openPath(filePath)
+      }
+      return { ok: false, error: "Desktop native bridge unavailable" }
+    },
     async setKeepAwake(
       enabled: boolean
     ): Promise<{ ok: boolean; enabled: boolean }> {
@@ -9273,6 +9361,22 @@ export const ipcClient = {
         rowCount: input.sheets.reduce((sum, s) => sum + s.rows.length, 0),
       }
     },
+    async pickPowerPointFile(): Promise<OfficePowerPointDeckPayload | null> {
+      const bridge = getBridge()
+      if (bridge?.office?.pickPowerPointFile) {
+        return bridge.office.pickPowerPointFile()
+      }
+      return null
+    },
+    async readPowerPoint(
+      filePath: string
+    ): Promise<OfficePowerPointDeckPayload | null> {
+      const bridge = getBridge()
+      if (bridge?.office?.readPowerPoint) {
+        return bridge.office.readPowerPoint(filePath)
+      }
+      return null
+    },
     async createPowerPoint(input: {
       filePath?: string
       fileName?: string
@@ -9285,6 +9389,8 @@ export const ipcClient = {
         body: string
         bullets?: string[]
         metrics?: Array<{ label: string; value: string; note?: string }>
+        tables?: OfficePowerPointTable[]
+        images?: OfficePowerPointImage[]
         notes?: string
         layout?: "cover" | "scorecard" | "bullets"
       }>
@@ -9345,6 +9451,25 @@ export const ipcClient = {
           0
         ),
       }
+    },
+  },
+
+  media: {
+    async inspect(filePath: string): Promise<MediaAssetDescriptor | null> {
+      const bridge = getBridge()
+      if (bridge?.media?.inspect) {
+        return bridge.media.inspect(filePath)
+      }
+      return null
+    },
+    async pick(
+      category?: MediaAssetCategory | "any"
+    ): Promise<MediaAssetDescriptor | null> {
+      const bridge = getBridge()
+      if (bridge?.media?.pick) {
+        return bridge.media.pick(category)
+      }
+      return null
     },
   },
 

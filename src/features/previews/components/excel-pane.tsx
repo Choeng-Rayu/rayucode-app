@@ -589,6 +589,8 @@ export function ExcelPane({
     const converted = fromOfficeSheetPayloads(wb.sheets)
     setLoadedFileName(wb.fileName)
     setLoadedFilePath(wb.filePath)
+    setLastLoadedRequestPath(wb.filePath)
+    setFailedExcelPath(null)
     setSheetsState(converted)
     setActiveSheetId(converted[0].id)
     setSelectedCellRef(null)
@@ -597,6 +599,7 @@ export function ExcelPane({
     setIsDirty(false)
     setFilterQuery("")
     setSortState(null)
+    useAppStore.getState().openExcelFile(wb.filePath, wb.fileName)
     toast(`Opened real workbook: ${wb.fileName}`)
   }
 
@@ -608,9 +611,14 @@ export function ExcelPane({
       sheets: toOfficeSheetPayloads(sheets),
     })
     if (res.ok) {
+      const savedName = res.filePath.split(/[\\/]/).pop() || fileName
+      setLoadedFileName(savedName)
       setLoadedFilePath(res.filePath)
+      setLastLoadedRequestPath(res.filePath)
+      setFailedExcelPath(null)
       setIsDirty(false)
-      toast(`Saved ${fileName} (${res.sheetCount} sheets)`)
+      useAppStore.getState().openExcelFile(res.filePath, savedName)
+      toast(`Saved ${savedName} (${res.sheetCount} sheets)`)
     } else {
       toast.error("Failed to save Excel workbook")
     }
@@ -759,6 +767,14 @@ export function ExcelPane({
     }
   }, [activeSheet, selectedCellRef])
 
+  const fileExtLabel = React.useMemo(() => {
+    const lower = (loadedFilePath || fileName).toLowerCase()
+    if (lower.endsWith(".csv")) return ".csv"
+    if (lower.endsWith(".tsv")) return ".tsv"
+    if (lower.endsWith(".xlsm")) return ".xlsm"
+    return ".xlsx"
+  }, [fileName, loadedFilePath])
+
   return (
     <div
       data-testid="excel-pane"
@@ -784,7 +800,7 @@ export function ExcelPane({
           aria-hidden="true"
           className="grid size-5 shrink-0 place-items-center rounded-[5px] font-mono text-[11px] font-bold"
         >
-          X
+          {fileExtLabel === ".csv" || fileExtLabel === ".tsv" ? "C" : "X"}
         </span>
         <span
           style={{ color: "var(--office-excel)" }}
@@ -802,7 +818,9 @@ export function ExcelPane({
           </span>
         ) : (
           <span className="rounded-full border border-brand/25 bg-brand-soft px-2 py-0.5 text-[10px] font-medium text-brand-text">
-            Saved
+            {fileExtLabel === ".csv" || fileExtLabel === ".tsv"
+              ? `${fileExtLabel.slice(1).toUpperCase()} · Saved`
+              : "Saved"}
           </span>
         )}
 
@@ -828,7 +846,7 @@ export function ExcelPane({
             className="h-6 px-2 text-[11px]"
           >
             <Save className="size-3" strokeWidth={1.65} aria-hidden="true" />
-            <span>Save .xlsx</span>
+            <span>Save {fileExtLabel}</span>
           </Button>
 
           <Button

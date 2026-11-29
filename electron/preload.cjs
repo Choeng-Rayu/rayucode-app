@@ -307,6 +307,8 @@ const rayuApi = {
       ipcRenderer.invoke("rayu:native:open-external", { url }),
     revealInFinder: (targetPath) =>
       ipcRenderer.invoke("rayu:native:reveal-in-finder", { targetPath }),
+    openPath: (filePath) =>
+      ipcRenderer.invoke("rayu:native:open-path", { filePath }),
     setKeepAwake: (enabled) =>
       ipcRenderer.invoke("rayu:native:keep-awake", { enabled }),
   },
@@ -315,12 +317,21 @@ const rayuApi = {
     readExcel: (filePath) =>
       ipcRenderer.invoke("rayu:office:read-excel", { filePath }),
     writeExcel: (input) => ipcRenderer.invoke("rayu:office:write-excel", input),
+    pickPowerPointFile: () => ipcRenderer.invoke("rayu:office:pick-pptx"),
+    readPowerPoint: (filePath) =>
+      ipcRenderer.invoke("rayu:office:read-pptx", { filePath }),
     createPowerPoint: (input) =>
       ipcRenderer.invoke("rayu:office:create-pptx", input),
     pickWordFile: () => ipcRenderer.invoke("rayu:office:pick-word"),
     readWord: (filePath) =>
       ipcRenderer.invoke("rayu:office:read-word", { filePath }),
     writeWord: (input) => ipcRenderer.invoke("rayu:office:write-word", input),
+  },
+  media: {
+    inspect: (filePath) =>
+      ipcRenderer.invoke("rayu:media:inspect", { filePath }),
+    pick: (category) =>
+      ipcRenderer.invoke("rayu:media:pick", category ? { category } : undefined),
   },
   desktop: {
     onArtifact: (callback) => {

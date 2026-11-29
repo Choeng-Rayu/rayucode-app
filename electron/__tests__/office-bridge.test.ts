@@ -8,6 +8,7 @@ import {
   formatExcelSummaryForAi,
   formatWordSummaryForAi,
   readRealExcelWorkbook,
+  readRealPowerPointDeck,
   readRealWordDocument,
   writeRealExcelWorkbook,
   writeRealWordDocument,
@@ -270,5 +271,196 @@ describe("office-bridge (real .xlsx & .pptx generation and reading)", () => {
     const summary = formatWordSummaryForAi(loaded)
     expect(summary).toContain("RayuCode Engine Architecture")
     expect(summary).toContain("| Component | Format | Status |")
+  })
+
+  it("reads back a real OOXML .pptx PowerPoint deck with slide titles, bullets, and speaker notes", async () => {
+    const outPath = path.join(tmpDir, "Board-Deck.pptx")
+    await createRealPowerPointDeck(tmpDir, {
+      filePath: outPath,
+      title: "Q4 Board Deck",
+      slides: [
+        {
+          kicker: "Executive Brief",
+          title: "Q4 Board Deck",
+          subtitle: "Growth & Reliability",
+          body: "Strong adoption across desktop and VS Code workspaces.",
+          notes: "Open with adoption numbers.",
+          layout: "cover",
+        },
+        {
+          kicker: "Delivery",
+          title: "Key Shipping Milestones",
+          body: "Major upgrades shipped this quarter.",
+          bullets: [
+            "Real OOXML PowerPoint & Word readers",
+            "HTTP 206 streaming local video player",
+            "Interactive JSON/YAML & CSV inspection",
+          ],
+          notes: "Highlight zero external binary dependencies.",
+          layout: "bullets",
+        },
+      ],
+    })
+
+    const deck = await readRealPowerPointDeck(tmpDir, outPath)
+    expect(deck.fileName).toBe("Board-Deck.pptx")
+    expect(deck.title).toBe("Q4 Board Deck")
+    expect(deck.slideCount).toBe(2)
+    expect(deck.slides).toHaveLength(2)
+    expect(deck.slides[0].title).toBe("Q4 Board Deck")
+    expect(deck.slides[0].notes).toContain("Open with adoption numbers.")
+    expect(deck.slides[1].title).toBe("Key Shipping Milestones")
+    expect(deck.slides[1].bullets).toEqual([
+      "Real OOXML PowerPoint & Word readers",
+      "HTTP 206 streaming local video player",
+      "Interactive JSON/YAML & CSV inspection",
+    ])
+    expect(deck.slides[1].notes).toContain("zero external binary")
+  })
+
+  it("parses and writes real .csv and .tsv files through the Excel workbook engine", async () => {
+    const csvPath = path.join(tmpDir, "metrics.csv")
+    fs.writeFileSync(
+      csvPath,
+      [
+        'Route,"Cost, USD",Cache Hit',
+        'Chat,"$68.20",94.5%',
+        'Swarm,"$29.40",91.3%',
+        'Total,"$97.60",92.9%',
+      ].join("\n"),
+      "utf8"
+    )
+
+    const loaded = await readRealExcelWorkbook(tmpDir, csvPath)
+    expect(loaded.fileName).toBe("metrics.csv")
+    expect(loaded.sheets).toHaveLength(1)
+    expect(loaded.sheets[0].headers).toEqual({
+      A: "Route",
+      B: "Cost, USD",
+      C: "Cache Hit",
+    })
+    expect(loaded.sheets[0].rows).toHaveLength(3)
+    expect(loaded.sheets[0].rows[0].cells.B).toBe(68.2)
+    expect(loaded.sheets[0].rows[0].formats?.B).toBe("currency")
+    expect(loaded.sheets[0].rows[0].formats?.C).toBe("percent")
+    expect(loaded.sheets[0].rows[2].isTotal).toBe(true)
+
+    const tsvPath = path.join(tmpDir, "summary.tsv")
+    const saved = await writeRealExcelWorkbook(tmpDir, {
+      filePath: tsvPath,
+      sheets: [
+        {
+          name: "Summary",
+          columns: ["A", "B"],
+          headers: { A: "Metric", B: "Value" },
+          rows: [{ rowNumber: 2, cells: { A: "p99", B: 144 } }],
+        },
+      ],
+    })
+    expect(saved.ok).toBe(true)
+    expect(fs.readFileSync(tsvPath, "utf8")).toContain("Metric\tValue\np99\t144")
+
+    const reloadedTsv = await readRealExcelWorkbook(tmpDir, tsvPath)
+    expect(reloadedTsv.sheets[0].rows[0].cells.B).toBe(144)
+  })
+
+  it("round-trips embedded PNG images and hyperlinks in Word .docx and tables/images in PowerPoint .pptx", async () => {
+    // Valid 1x1 transparent PNG
+    const tinyPngDataUrl =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+
+    const docxPath = path.join(tmpDir, "Rich-Media.docx")
+    const docRes = await writeRealWordDocument(tmpDir, {
+      filePath: docxPath,
+      title: "Rich Media Spec",
+      blocks: [
+        {
+          type: "paragraph",
+          text: "See RayuCode Docs for details.",
+          runs: [
+            { text: "See " },
+            {
+              text: "RayuCode Docs",
+              href: "https://rayucode.com/docs",
+              bold: true,
+            },
+            { text: " for details." },
+          ],
+        },
+        {
+          type: "image",
+          dataUrl: tinyPngDataUrl,
+          alt: "Architecture Diagram",
+          widthPx: 320,
+          heightPx: 180,
+        },
+      ],
+    })
+    expect(docRes.ok).toBe(true)
+
+    const reloadedDoc = await readRealWordDocument(tmpDir, docxPath)
+    const linkPara = reloadedDoc.blocks.find((b) => b.type === "paragraph")
+    expect(
+      linkPara?.type === "paragraph" &&
+        linkPara.runs?.some(
+          (r) =>
+            r.text === "RayuCode Docs" && r.href === "https://rayucode.com/docs"
+        )
+    ).toBe(true)
+    const imgBlock = reloadedDoc.blocks.find((b) => b.type === "image")
+    expect(imgBlock?.type).toBe("image")
+    if (imgBlock?.type === "image") {
+      expect(imgBlock.dataUrl.startsWith("data:image/png;base64,")).toBe(true)
+      expect(imgBlock.alt).toBe("Architecture Diagram")
+    }
+
+    const pptxPath = path.join(tmpDir, "Rich-Deck.pptx")
+    const pptRes = await createRealPowerPointDeck(tmpDir, {
+      filePath: pptxPath,
+      title: "Rich Deck",
+      slides: [
+        {
+          title: "Metrics & Visuals",
+          body: "Deck with embedded table and image.",
+          tables: [
+            {
+              headers: ["Channel", "Latency"],
+              rows: [
+                ["Desktop", "12ms"],
+                ["VS Code", "18ms"],
+              ],
+            },
+          ],
+          images: [
+            {
+              dataUrl: tinyPngDataUrl,
+              alt: "Latency chart",
+              widthPx: 300,
+              heightPx: 200,
+            },
+          ],
+          notes: "Table and image should round-trip cleanly.",
+        },
+      ],
+    })
+    expect(pptRes.ok).toBe(true)
+
+    const reloadedDeck = await readRealPowerPointDeck(tmpDir, pptxPath)
+    expect(reloadedDeck.slides).toHaveLength(1)
+    expect(reloadedDeck.slides[0].tables).toHaveLength(1)
+    expect(reloadedDeck.slides[0].tables?.[0].headers).toEqual([
+      "Channel",
+      "Latency",
+    ])
+    expect(reloadedDeck.slides[0].tables?.[0].rows).toEqual([
+      ["Desktop", "12ms"],
+      ["VS Code", "18ms"],
+    ])
+    expect(reloadedDeck.slides[0].images).toHaveLength(1)
+    expect(
+      reloadedDeck.slides[0].images?.[0].dataUrl.startsWith(
+        "data:image/png;base64,"
+      )
+    ).toBe(true)
   })
 })

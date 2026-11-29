@@ -4,15 +4,20 @@ import {
   ChevronLeft,
   ChevronRight,
   ExternalLink,
+  FolderOpen,
+  LayoutGrid,
+  Loader2,
   Maximize2,
   MessageSquare,
   Plus,
   Presentation,
+  Save,
   Sparkles,
   X,
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -25,8 +30,15 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover"
-import { useAppStore, type SlideItem } from "@/lib/app-store"
-import { ipcClient } from "@/lib/ipc-client"
+import {
+  useAppStore,
+  type SlideDeckState,
+  type SlideItem,
+} from "@/lib/app-store"
+import {
+  ipcClient,
+  type OfficePowerPointDeckPayload,
+} from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
 export interface SlidePaneProps {
@@ -35,8 +47,44 @@ export interface SlidePaneProps {
 
 type SlideZoomOption = "fit" | "75" | "100" | "125"
 
+function payloadToSlideDeck(payload: OfficePowerPointDeckPayload): SlideDeckState {
+  const slides: SlideItem[] = payload.slides.map((s, idx) => ({
+    id: s.id ?? `pptx_slide_${idx + 1}`,
+    kicker: s.kicker ?? `Slide ${idx + 1}`,
+    title: s.title,
+    subtitle: s.subtitle ?? "",
+    body: s.body ?? "",
+    ...(s.bullets && s.bullets.length > 0 ? { bullets: s.bullets } : {}),
+    ...(s.metrics && s.metrics.length > 0
+      ? {
+          metrics: s.metrics.map((m) => ({
+            label: m.label,
+            value: m.value,
+            note: m.note ?? "",
+          })),
+        }
+      : {}),
+    ...(s.tables && s.tables.length > 0 ? { tables: s.tables } : {}),
+    ...(s.images && s.images.length > 0 ? { images: s.images } : {}),
+    ...(s.notes ? { notes: s.notes } : {}),
+    layout: s.layout ?? (idx === 0 ? "cover" : "bullets"),
+  }))
+
+  return {
+    title: payload.title,
+    templateName: payload.fileName,
+    filePath: payload.filePath,
+    ...(payload.author ? { author: payload.author } : {}),
+    ...(payload.aspectRatio ? { aspectRatio: payload.aspectRatio } : {}),
+    activeSlideIndex: 0,
+    slides,
+  }
+}
+
 export function SlidePane({ className }: SlidePaneProps) {
   const slideDeck = useAppStore((s) => s.slideDeck)
+  const activeSlideFilePath = useAppStore((s) => s.activeSlideFilePath)
+  const setSlideDeck = useAppStore((s) => s.setSlideDeck)
   const setActiveSlideIndex = useAppStore((s) => s.setActiveSlideIndex)
   const updateSlide = useAppStore((s) => s.updateSlide)
   const addSlide = useAppStore((s) => s.addSlide)
@@ -45,17 +93,80 @@ export function SlidePane({ className }: SlidePaneProps) {
 
   const [zoomMode, setZoomMode] = React.useState<SlideZoomOption>("fit")
   const [showNotes, setShowNotes] = React.useState(false)
+  const [showThumbnails, setShowThumbnails] = React.useState(false)
   const [isPresenting, setIsPresenting] = React.useState(false)
   const [requestEditsOpen, setRequestEditsOpen] = React.useState(false)
   const [editPrompt, setEditPrompt] = React.useState("")
+  const [isSaving, setIsSaving] = React.useState(false)
   const [editingField, setEditingField] = React.useState<
     "title" | "subtitle" | "body" | null
   >(null)
+  const [lastLoadedRequestPath, setLastLoadedRequestPath] = React.useState<
+    string | null
+  >(null)
+  const [loadErrorState, setLoadErrorState] = React.useState<{
+    path: string
+    message: string
+  } | null>(null)
+
+  const trimmedSlidePath = activeSlideFilePath?.trim() ?? ""
+  const isAlreadyLoaded = Boolean(
+    trimmedSlidePath &&
+      (lastLoadedRequestPath === trimmedSlidePath ||
+        slideDeck?.filePath === trimmedSlidePath)
+  )
+  const loadError =
+    loadErrorState &&
+    (!trimmedSlidePath || loadErrorState.path === trimmedSlidePath)
+      ? loadErrorState.message
+      : null
+  const isLoadingFile = Boolean(
+    trimmedSlidePath &&
+      !isAlreadyLoaded &&
+      loadErrorState?.path !== trimmedSlidePath
+  )
+
+  // Load real .pptx from disk whenever activeSlideFilePath points to a workspace/local presentation
+  React.useEffect(() => {
+    const targetPath = trimmedSlidePath
+    if (!targetPath || isAlreadyLoaded) return
+
+    let cancelled = false
+    void ipcClient.office
+      .readPowerPoint(targetPath)
+      .then((loaded) => {
+        if (cancelled) return
+        if (loaded && loaded.slides.length > 0) {
+          setSlideDeck(payloadToSlideDeck(loaded))
+          setLastLoadedRequestPath(targetPath)
+          setLoadErrorState(null)
+        } else {
+          setLoadErrorState({
+            path: targetPath,
+            message: `Could not read presentation slides from ${targetPath}`,
+          })
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setLoadErrorState({
+          path: targetPath,
+          message:
+            err instanceof Error
+              ? err.message
+              : `Failed to open ${targetPath}`,
+        })
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [isAlreadyLoaded, setSlideDeck, trimmedSlidePath])
 
   const slides = React.useMemo(() => slideDeck?.slides ?? [], [slideDeck])
   const activeIndex = Math.max(
     0,
-    Math.min(slideDeck?.activeSlideIndex ?? 0, slides.length - 1)
+    Math.min(slideDeck?.activeSlideIndex ?? 0, Math.max(0, slides.length - 1))
   )
   const activeSlide: SlideItem | undefined = slides[activeIndex]
 
@@ -73,7 +184,11 @@ export function SlidePane({ className }: SlidePaneProps) {
       if (e.key === "Escape") {
         e.preventDefault()
         setIsPresenting(false)
-      } else if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === " ") {
+      } else if (
+        e.key === "ArrowRight" ||
+        e.key === "ArrowDown" ||
+        e.key === " "
+      ) {
         e.preventDefault()
         goNext()
       } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
@@ -84,6 +199,71 @@ export function SlidePane({ className }: SlidePaneProps) {
     window.addEventListener("keydown", onKeyDown)
     return () => window.removeEventListener("keydown", onKeyDown)
   }, [goNext, goPrev, isPresenting])
+
+  const handleOpenRealPptxFile = async () => {
+    try {
+      const loaded = await ipcClient.office.pickPowerPointFile()
+      if (!loaded) return
+      const nextDeck = payloadToSlideDeck(loaded)
+      setSlideDeck(nextDeck)
+      setLastLoadedRequestPath(loaded.filePath)
+      setLoadErrorState(null)
+      useAppStore.getState().openSlideFile(loaded.filePath, loaded.fileName)
+      toast(`Opened PowerPoint deck: ${loaded.fileName} (${loaded.slideCount} slides)`)
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to open PowerPoint file"
+      )
+    }
+  }
+
+  const handleSavePptxFile = async () => {
+    if (!slideDeck || isSaving) return
+    setIsSaving(true)
+    try {
+      const res = await ipcClient.office.createPowerPoint({
+        filePath: slideDeck.filePath,
+        fileName: slideDeck.templateName.replace(/\.pptx$/i, ""),
+        title: slideDeck.title,
+        slides: slideDeck.slides.map((s) => ({
+          id: s.id,
+          kicker: s.kicker,
+          title: s.title,
+          subtitle: s.subtitle,
+          body: s.body,
+          bullets: s.bullets,
+          metrics: s.metrics,
+          tables: s.tables,
+          images: s.images,
+          notes: s.notes,
+          layout:
+            s.layout === "cover" || s.layout === "scorecard" || s.layout === "bullets"
+              ? s.layout
+              : "bullets",
+        })),
+      })
+      if (res.ok) {
+        const savedName =
+          res.filePath.split(/[\\/]/).pop() || slideDeck.templateName
+        setSlideDeck({
+          ...slideDeck,
+          filePath: res.filePath,
+          templateName: savedName,
+        })
+        setLastLoadedRequestPath(res.filePath)
+        useAppStore.getState().openSlideFile(res.filePath, savedName)
+        toast.success(`Saved ${res.slideCount} slides to ${res.filePath}`)
+      } else {
+        toast.error("Failed to save PowerPoint presentation")
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to save PowerPoint file"
+      )
+    } finally {
+      setIsSaving(false)
+    }
+  }
 
   const handleOpenInPowerPoint = async () => {
     if (!slideDeck) return
@@ -136,11 +316,25 @@ export function SlidePane({ className }: SlidePaneProps) {
   }
 
   const zoomScale =
-    zoomMode === "75"
-      ? 0.85
-      : zoomMode === "125"
-        ? 1.08
-        : 1
+    zoomMode === "75" ? 0.85 : zoomMode === "125" ? 1.08 : 1
+
+  if (isLoadingFile) {
+    return (
+      <div
+        data-testid="slide-pane"
+        className={cn(
+          "flex min-h-0 flex-1 flex-col items-center justify-center gap-2.5 bg-canvas px-6 text-xs text-muted-ink",
+          className
+        )}
+      >
+        <Loader2
+          className="size-5 animate-spin text-office-ppt"
+          aria-hidden="true"
+        />
+        <span>Loading PowerPoint deck...</span>
+      </div>
+    )
+  }
 
   if (!slideDeck || !activeSlide) {
     return (
@@ -152,19 +346,47 @@ export function SlidePane({ className }: SlidePaneProps) {
           className
         )}
       >
-        <span className="grid size-10 place-items-center rounded-xl border border-hairline bg-inset text-muted-ink">
+        <span className="grid size-10 place-items-center rounded-xl border border-hairline bg-office-ppt-soft text-office-ppt">
           <Presentation className="size-5" aria-hidden="true" />
         </span>
         <div className="text-[14px] font-medium text-ink">
-          No presentation open yet
+          {loadError ? "Unable to open presentation" : "No presentation open yet"}
         </div>
-        <p className="max-w-[320px] text-xs leading-relaxed text-muted-ink">
-          Ask RayuCode to create slides or open a .pptx. The deck appears here
-          as soon as it is generated.
+        <p className="max-w-[340px] text-xs leading-relaxed text-muted-ink">
+          {loadError ??
+            "Ask RayuCode to create slides or open a .pptx file from your workspace."}
         </p>
+        <div className="mt-1 flex items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            data-testid="slide-empty-open-btn"
+            onClick={() => void handleOpenRealPptxFile()}
+          >
+            <FolderOpen className="size-3.5" aria-hidden="true" />
+            <span>Open .pptx</span>
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            size="xs"
+            onClick={() => addSlide({ title: "New Presentation" })}
+          >
+            <Plus className="size-3.5" aria-hidden="true" />
+            <span>New deck</span>
+          </Button>
+        </div>
       </div>
     )
   }
+
+  const aspectStyle =
+    slideDeck.aspectRatio &&
+    slideDeck.aspectRatio > 1 &&
+    slideDeck.aspectRatio < 2.5
+      ? { aspectRatio: String(slideDeck.aspectRatio) }
+      : undefined
 
   return (
     <div
@@ -174,19 +396,40 @@ export function SlidePane({ className }: SlidePaneProps) {
         className
       )}
     >
-      {/* Top Slide Studio Sub-Header Bar (Matching Screenshot 2) */}
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-4">
-        <div className="flex items-center gap-2.5">
-          <span className="text-[13px] font-medium text-ink">Slide</span>
+      {/* Top Slide Studio Sub-Header Bar */}
+      <div
+        style={{
+          backgroundColor: "var(--office-ppt-soft)",
+          borderColor: "var(--border)",
+        }}
+        className="flex h-11 shrink-0 items-center justify-between gap-2 border-b px-3.5"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span
+            style={{
+              backgroundColor: "var(--office-ppt)",
+              color: "var(--accent-ink)",
+            }}
+            aria-hidden="true"
+            className="grid size-5 shrink-0 place-items-center rounded-[5px] font-mono text-[11px] font-bold"
+          >
+            P
+          </span>
+          <span className="truncate text-[13px] font-semibold text-office-ppt">
+            Slide
+          </span>
 
           <Popover open={requestEditsOpen} onOpenChange={setRequestEditsOpen}>
             <PopoverTrigger asChild>
               <button
                 type="button"
                 data-testid="slide-request-edits-btn"
-                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-hairline bg-raised px-3 py-1 text-xs font-medium text-body transition-colors hover:border-premium-hi hover:bg-hover hover:text-ink"
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-hairline bg-raised px-2.5 py-1 text-xs font-medium text-body transition-colors hover:border-premium-hi hover:bg-hover hover:text-ink"
               >
-                <Sparkles className="size-3.5 text-muted-ink" aria-hidden="true" />
+                <Sparkles
+                  className="size-3.5 text-muted-ink"
+                  aria-hidden="true"
+                />
                 <span>Request edits</span>
               </button>
             </PopoverTrigger>
@@ -228,7 +471,22 @@ export function SlidePane({ className }: SlidePaneProps) {
         </div>
 
         <div className="flex items-center gap-1.5">
-          {/* Speaker Notes / Comments Toggle */}
+          {/* Slide Thumbnails Rail Toggle */}
+          <button
+            type="button"
+            aria-label="Toggle slide thumbnails"
+            aria-pressed={showThumbnails}
+            data-testid="slide-thumbnails-toggle"
+            onClick={() => setShowThumbnails((prev) => !prev)}
+            className={cn(
+              "grid size-7 cursor-pointer place-items-center rounded-full border border-hairline bg-raised text-muted-ink transition-colors hover:bg-hover hover:text-ink",
+              showThumbnails && "border-brand bg-brand-soft text-brand-text"
+            )}
+          >
+            <LayoutGrid className="size-3.5" aria-hidden="true" />
+          </button>
+
+          {/* Speaker Notes Toggle */}
           <button
             type="button"
             aria-label="Toggle speaker notes"
@@ -251,7 +509,10 @@ export function SlidePane({ className }: SlidePaneProps) {
                 className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-hairline bg-raised px-2.5 text-xs font-medium text-ink transition-colors hover:bg-hover"
               >
                 <span>{zoomMode === "fit" ? "Fit" : `${zoomMode}%`}</span>
-                <ChevronDown className="size-3 text-muted-ink" aria-hidden="true" />
+                <ChevronDown
+                  className="size-3 text-muted-ink"
+                  aria-hidden="true"
+                />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-32">
@@ -270,7 +531,7 @@ export function SlidePane({ className }: SlidePaneProps) {
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {/* Present Dropdown / Button */}
+          {/* Present Dropdown */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
@@ -279,7 +540,10 @@ export function SlidePane({ className }: SlidePaneProps) {
                 className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-hairline bg-raised px-3 text-xs font-medium text-ink transition-colors hover:bg-hover"
               >
                 <span>Present</span>
-                <ChevronDown className="size-3 text-muted-ink" aria-hidden="true" />
+                <ChevronDown
+                  className="size-3 text-muted-ink"
+                  aria-hidden="true"
+                />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-48">
@@ -299,7 +563,7 @@ export function SlidePane({ className }: SlidePaneProps) {
             </DropdownMenuContent>
           </DropdownMenu>
 
-          {/* Open in PowerPoint / Export Dropdown */}
+          {/* Open / Save / PowerPoint Dropdown */}
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button
@@ -308,10 +572,28 @@ export function SlidePane({ className }: SlidePaneProps) {
                 className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full border border-hairline bg-raised px-3 text-xs font-medium text-ink transition-colors hover:bg-hover"
               >
                 <span>Open</span>
-                <ChevronDown className="size-3 text-muted-ink" aria-hidden="true" />
+                <ChevronDown
+                  className="size-3 text-muted-ink"
+                  aria-hidden="true"
+                />
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuItem
+                data-testid="slide-pick-pptx-item"
+                onClick={() => void handleOpenRealPptxFile()}
+              >
+                <FolderOpen className="mr-2 size-3.5" aria-hidden="true" />
+                <span>Open .pptx file...</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={isSaving}
+                onClick={() => void handleSavePptxFile()}
+              >
+                <Save className="mr-2 size-3.5" aria-hidden="true" />
+                <span>{isSaving ? "Saving .pptx..." : "Save .pptx"}</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
               <DropdownMenuItem
                 data-testid="open-in-powerpoint-item"
                 onClick={() => void handleOpenInPowerPoint()}
@@ -328,212 +610,352 @@ export function SlidePane({ className }: SlidePaneProps) {
                 <Plus className="mr-2 size-3.5" aria-hidden="true" />
                 <span>Add new slide</span>
               </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => void handleOpenInPowerPoint()}>
-                <span>Export standalone HTML deck</span>
-              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       </div>
 
-      {/* Main Slide Stage + Left Vertical Slide Tick Rail (Matching Screenshot 2) */}
-      <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto px-7 py-6">
-        {/* Left Vertical Tick Indicator Rail */}
-        <div
-          role="tablist"
-          aria-label="Slide navigation rail"
-          className="absolute left-2.5 top-1/2 z-10 flex -translate-y-1/2 flex-col items-start gap-2 py-2"
-        >
-          {Array.from({ length: Math.max(slides.length, 10) }, (_, idx) => {
-            const isRealSlide = idx < slides.length
-            const isCurrent = idx === activeIndex
-            return (
-              <button
-                key={idx}
-                type="button"
-                role="tab"
-                aria-label={`Slide ${idx + 1}`}
-                aria-selected={isCurrent}
-                onClick={() => {
-                  if (isRealSlide) {
-                    setActiveSlideIndex(idx)
-                  } else {
-                    addSlide({
-                      title: `Slide ${idx + 1} · Operating Detail`,
-                    })
-                  }
-                }}
-                className="group flex cursor-pointer items-center py-0.5 focus:outline-none"
-              >
-                <span
+      {/* Main Content Area: Optional Thumbnail Filmstrip + Slide Stage */}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {showThumbnails && (
+          <aside
+            data-testid="slide-thumbnails-rail"
+            aria-label="Slide thumbnails"
+            className="flex w-44 shrink-0 flex-col gap-2 overflow-y-auto border-r border-hairline bg-chrome p-2.5"
+          >
+            {slides.map((slide, idx) => {
+              const isCurrent = idx === activeIndex
+              return (
+                <button
+                  key={slide.id}
+                  type="button"
+                  onClick={() => setActiveSlideIndex(idx)}
                   className={cn(
-                    "block h-[2px] rounded-full transition-all",
+                    "group flex cursor-pointer flex-col gap-1 rounded-lg border p-1.5 text-left transition-colors",
                     isCurrent
-                      ? "w-4 bg-ink"
-                      : isRealSlide
-                        ? "w-2.5 bg-muted-ink/60 group-hover:w-3.5 group-hover:bg-body"
-                        : "w-2 bg-muted-ink/25 group-hover:w-3 group-hover:bg-muted-ink/60"
+                      ? "border-brand bg-brand-softer"
+                      : "border-hairline bg-pane hover:border-hairline-strong hover:bg-hover"
                   )}
-                />
-              </button>
-            )
-          })}
-        </div>
-
-        {/* 16:9 Crisp Editorial White Slide Canvas (Matching Screenshot 2) */}
-        <div
-          data-testid="slide-canvas-card"
-          style={{
-            transform: `scale(${zoomScale})`,
-            backgroundColor: "rgb(255, 255, 255)",
-            color: "rgb(30, 41, 59)",
-          }}
-          className="relative flex aspect-[16/9] w-full max-w-[640px] flex-col justify-between overflow-hidden rounded-[4px] border border-hairline shadow-rayu-2 transition-transform"
-        >
-          {/* Top Section: Kicker + Headline */}
-          <div className="flex flex-col px-9 pt-8 pb-4">
-            <div
-              className="mb-3 text-[10.5px] font-medium"
-              style={{ color: "rgb(148, 163, 184)" }}
-            >
-              {activeSlide.kicker}
-            </div>
-
-            {editingField === "title" ? (
-              <input
-                type="text"
-                autoFocus
-                value={activeSlide.title}
-                onChange={(e) =>
-                  updateSlide(activeSlide.id, { title: e.target.value })
-                }
-                onBlur={() => setEditingField(null)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") setEditingField(null)
-                }}
-                style={{ color: "rgb(53, 88, 186)" }}
-                className="w-full border-b border-info bg-transparent text-[26px] leading-[1.16] font-bold tracking-tight outline-none"
-              />
-            ) : (
-              <h2
-                onClick={() => setEditingField("title")}
-                title="Click to edit slide title"
-                style={{ color: "rgb(53, 88, 186)" }}
-                className="max-w-[88%] cursor-text text-[26px] leading-[1.16] font-bold tracking-tight"
-              >
-                {activeSlide.title}
-              </h2>
-            )}
-          </div>
-
-          {/* Full-bleed horizontal rule matching Screenshot 2 */}
-          <div
-            className="h-px w-full shrink-0"
-            style={{ backgroundColor: "rgb(148, 163, 184)" }}
-          />
-
-          {/* Bottom Section: Subtitle + Body / Metrics / Bullets */}
-          <div className="flex flex-1 flex-col justify-start px-9 pt-4 pb-6">
-            {editingField === "subtitle" ? (
-              <input
-                type="text"
-                autoFocus
-                value={activeSlide.subtitle}
-                onChange={(e) =>
-                  updateSlide(activeSlide.id, { subtitle: e.target.value })
-                }
-                onBlur={() => setEditingField(null)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") setEditingField(null)
-                }}
-                style={{ color: "rgb(37, 71, 169)" }}
-                className="mb-2 w-48 border-b border-info bg-transparent text-[10.5px] font-bold outline-none"
-              />
-            ) : (
-              <div
-                onClick={() => setEditingField("subtitle")}
-                style={{ color: "rgb(37, 71, 169)" }}
-                className="mb-2 cursor-text text-[10.5px] font-bold"
-              >
-                {activeSlide.subtitle}
-              </div>
-            )}
-
-            {editingField === "body" ? (
-              <textarea
-                rows={3}
-                autoFocus
-                value={activeSlide.body}
-                onChange={(e) =>
-                  updateSlide(activeSlide.id, { body: e.target.value })
-                }
-                onBlur={() => setEditingField(null)}
-                style={{ color: "rgb(71, 85, 105)" }}
-                className="w-full max-w-[440px] resize-none border border-info/50 bg-transparent p-1 text-[10.5px] leading-[1.55] outline-none"
-              />
-            ) : (
-              <p
-                onClick={() => setEditingField("body")}
-                title="Click to edit slide body"
-                style={{ color: "rgb(71, 85, 105)" }}
-                className="max-w-[420px] cursor-text text-[10.5px] leading-[1.55]"
-              >
-                {activeSlide.body}
-              </p>
-            )}
-
-            {activeSlide.metrics && activeSlide.metrics.length > 0 ? (
-              <div className="mt-3 grid grid-cols-3 gap-2.5">
-                {activeSlide.metrics.map((m) => (
+                >
+                  <div className="flex items-center justify-between font-mono text-[10px] text-muted-ink tabular-nums">
+                    <span>{String(idx + 1).padStart(2, "0")}</span>
+                    {slide.images && slide.images.length > 0 ? (
+                      <span className="text-[9px] text-office-ppt">IMG</span>
+                    ) : slide.tables && slide.tables.length > 0 ? (
+                      <span className="text-[9px] text-info">TBL</span>
+                    ) : null}
+                  </div>
                   <div
-                    key={m.label}
-                    className="rounded border px-2.5 py-1.5"
                     style={{
-                      borderColor: "rgb(226, 232, 240)",
-                      backgroundColor: "rgb(248, 250, 252)",
+                      backgroundColor: "rgb(255, 255, 255)",
+                      color: "rgb(30, 41, 59)",
                     }}
+                    className="flex aspect-[16/9] w-full flex-col justify-between overflow-hidden rounded-[3px] border border-hairline-soft p-2"
                   >
                     <div
-                      className="text-[8px] font-semibold uppercase"
-                      style={{ color: "rgb(100, 116, 139)" }}
+                      className="line-clamp-2 text-[8.5px] leading-tight font-bold"
+                      style={{ color: "rgb(53, 88, 186)" }}
                     >
-                      {m.label}
+                      {slide.title}
                     </div>
                     <div
-                      className="mt-0.5 text-[12px] font-bold tabular-nums"
-                      style={{ color: "rgb(37, 71, 169)" }}
-                    >
-                      {m.value}
-                    </div>
-                    <div
-                      className="truncate text-[8px]"
+                      className="truncate text-[7px]"
                       style={{ color: "rgb(100, 116, 139)" }}
                     >
-                      {m.note}
+                      {slide.subtitle || slide.body || `${slide.bullets?.length ?? 0} points`}
                     </div>
                   </div>
-                ))}
-              </div>
-            ) : null}
+                </button>
+              )
+            })}
+          </aside>
+        )}
 
-            {activeSlide.bullets && activeSlide.bullets.length > 0 ? (
-              <ul
-                className="mt-2.5 list-disc space-y-1 pl-4 text-[10px] leading-snug"
-                style={{ color: "rgb(51, 65, 85)" }}
-              >
-                {activeSlide.bullets.map((b, i) => (
-                  <li key={i}>{b}</li>
-                ))}
-              </ul>
-            ) : null}
+        {/* Main Slide Stage + Left Vertical Slide Tick Rail */}
+        <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto px-7 py-6">
+          {/* Left Vertical Tick Indicator Rail */}
+          <div
+            role="tablist"
+            aria-label="Slide navigation rail"
+            className="absolute left-2.5 top-1/2 z-10 flex -translate-y-1/2 flex-col items-start gap-2 py-2"
+          >
+            {Array.from({ length: Math.max(slides.length, 10) }, (_, idx) => {
+              const isRealSlide = idx < slides.length
+              const isCurrent = idx === activeIndex
+              return (
+                <button
+                  key={idx}
+                  type="button"
+                  role="tab"
+                  aria-label={`Slide ${idx + 1}`}
+                  aria-selected={isCurrent}
+                  onClick={() => {
+                    if (isRealSlide) {
+                      setActiveSlideIndex(idx)
+                    } else {
+                      addSlide({
+                        title: `Slide ${idx + 1} · Operating Detail`,
+                      })
+                    }
+                  }}
+                  className="group flex cursor-pointer items-center py-0.5 focus:outline-none"
+                >
+                  <span
+                    className={cn(
+                      "block h-[2px] rounded-full transition-all",
+                      isCurrent
+                        ? "w-4 bg-ink"
+                        : isRealSlide
+                          ? "w-2.5 bg-muted-ink/60 group-hover:w-3.5 group-hover:bg-body"
+                          : "w-2 bg-muted-ink/25 group-hover:w-3 group-hover:bg-muted-ink/60"
+                    )}
+                  />
+                </button>
+              )
+            })}
+          </div>
+
+          {/* 16:9 Editorial White Slide Canvas */}
+          <div
+            data-testid="slide-canvas-card"
+            style={{
+              ...aspectStyle,
+              transform: `scale(${zoomScale})`,
+              backgroundColor: "rgb(255, 255, 255)",
+              color: "rgb(30, 41, 59)",
+            }}
+            className="relative flex aspect-[16/9] w-full max-w-[660px] flex-col justify-between overflow-hidden rounded-[4px] border border-hairline shadow-rayu-2 transition-transform"
+          >
+            {/* Top Section: Kicker + Headline */}
+            <div className="flex flex-col px-8 pt-7 pb-3">
+              {activeSlide.kicker ? (
+                <div
+                  className="mb-2 text-[10px] font-medium"
+                  style={{ color: "rgb(148, 163, 184)" }}
+                >
+                  {activeSlide.kicker}
+                </div>
+              ) : null}
+
+              {editingField === "title" ? (
+                <input
+                  type="text"
+                  autoFocus
+                  value={activeSlide.title}
+                  onChange={(e) =>
+                    updateSlide(activeSlide.id, { title: e.target.value })
+                  }
+                  onBlur={() => setEditingField(null)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") setEditingField(null)
+                  }}
+                  style={{ color: "rgb(53, 88, 186)" }}
+                  className="w-full border-b border-info bg-transparent text-[24px] leading-[1.16] font-bold tracking-tight outline-none"
+                />
+              ) : (
+                <h2
+                  onClick={() => setEditingField("title")}
+                  title="Click to edit slide title"
+                  style={{ color: "rgb(53, 88, 186)" }}
+                  className="max-w-[92%] cursor-text text-[24px] leading-[1.16] font-bold tracking-tight"
+                >
+                  {activeSlide.title}
+                </h2>
+              )}
+            </div>
+
+            {/* Full-bleed horizontal rule */}
+            <div
+              className="h-px w-full shrink-0"
+              style={{ backgroundColor: "rgb(203, 213, 225)" }}
+            />
+
+            {/* Bottom Section: Subtitle + Body / Metrics / Bullets / Tables / Embedded Images */}
+            <div className="flex min-h-0 flex-1 flex-col justify-start overflow-y-auto px-8 pt-3.5 pb-5">
+              {editingField === "subtitle" ? (
+                <input
+                  type="text"
+                  autoFocus
+                  value={activeSlide.subtitle}
+                  onChange={(e) =>
+                    updateSlide(activeSlide.id, { subtitle: e.target.value })
+                  }
+                  onBlur={() => setEditingField(null)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") setEditingField(null)
+                  }}
+                  style={{ color: "rgb(37, 71, 169)" }}
+                  className="mb-1.5 w-56 border-b border-info bg-transparent text-[10.5px] font-bold outline-none"
+                />
+              ) : activeSlide.subtitle ? (
+                <div
+                  onClick={() => setEditingField("subtitle")}
+                  style={{ color: "rgb(37, 71, 169)" }}
+                  className="mb-1.5 cursor-text text-[10.5px] font-bold"
+                >
+                  {activeSlide.subtitle}
+                </div>
+              ) : null}
+
+              {editingField === "body" ? (
+                <textarea
+                  rows={3}
+                  autoFocus
+                  value={activeSlide.body}
+                  onChange={(e) =>
+                    updateSlide(activeSlide.id, { body: e.target.value })
+                  }
+                  onBlur={() => setEditingField(null)}
+                  style={{ color: "rgb(71, 85, 105)" }}
+                  className="w-full max-w-[460px] resize-none border border-info/50 bg-transparent p-1 text-[10.5px] leading-[1.55] outline-none"
+                />
+              ) : activeSlide.body ? (
+                <p
+                  onClick={() => setEditingField("body")}
+                  title="Click to edit slide body"
+                  style={{ color: "rgb(71, 85, 105)" }}
+                  className="max-w-[460px] cursor-text text-[10.5px] leading-[1.55] whitespace-pre-line"
+                >
+                  {activeSlide.body}
+                </p>
+              ) : null}
+
+              {activeSlide.metrics && activeSlide.metrics.length > 0 ? (
+                <div className="mt-2.5 grid grid-cols-3 gap-2">
+                  {activeSlide.metrics.map((m) => (
+                    <div
+                      key={m.label}
+                      className="rounded border px-2.5 py-1.5"
+                      style={{
+                        borderColor: "rgb(226, 232, 240)",
+                        backgroundColor: "rgb(248, 250, 252)",
+                      }}
+                    >
+                      <div
+                        className="text-[8px] font-semibold uppercase"
+                        style={{ color: "rgb(100, 116, 139)" }}
+                      >
+                        {m.label}
+                      </div>
+                      <div
+                        className="mt-0.5 text-[12px] font-bold tabular-nums"
+                        style={{ color: "rgb(37, 71, 169)" }}
+                      >
+                        {m.value}
+                      </div>
+                      <div
+                        className="truncate text-[8px]"
+                        style={{ color: "rgb(100, 116, 139)" }}
+                      >
+                        {m.note}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              {activeSlide.bullets && activeSlide.bullets.length > 0 ? (
+                <ul
+                  className="mt-2 list-disc space-y-1 pl-4 text-[10px] leading-snug"
+                  style={{ color: "rgb(51, 65, 85)" }}
+                >
+                  {activeSlide.bullets.map((b, i) => (
+                    <li key={i}>{b}</li>
+                  ))}
+                </ul>
+              ) : null}
+
+              {activeSlide.tables && activeSlide.tables.length > 0 ? (
+                <div
+                  data-testid="slide-tables-container"
+                  className="mt-2.5 space-y-2"
+                >
+                  {activeSlide.tables.map((tbl, tIdx) => (
+                    <div
+                      key={tIdx}
+                      className="overflow-x-auto rounded border"
+                      style={{ borderColor: "rgb(203, 213, 225)" }}
+                    >
+                      <table className="w-full border-collapse text-left text-[9.5px] tabular-nums">
+                        {tbl.headers.length > 0 && (
+                          <thead>
+                            <tr
+                              style={{
+                                backgroundColor: "rgb(241, 245, 249)",
+                                color: "rgb(15, 23, 42)",
+                              }}
+                            >
+                              {tbl.headers.map((h, hIdx) => (
+                                <th
+                                  key={hIdx}
+                                  className="border-b px-2 py-1 font-semibold"
+                                  style={{ borderColor: "rgb(203, 213, 225)" }}
+                                >
+                                  {h}
+                                </th>
+                              ))}
+                            </tr>
+                          </thead>
+                        )}
+                        <tbody>
+                          {tbl.rows.map((row, rIdx) => (
+                            <tr
+                              key={rIdx}
+                              style={{
+                                backgroundColor:
+                                  rIdx % 2 === 1
+                                    ? "rgb(248, 250, 252)"
+                                    : "rgb(255, 255, 255)",
+                              }}
+                            >
+                              {row.map((cell, cIdx) => (
+                                <td
+                                  key={cIdx}
+                                  className="border-t px-2 py-1"
+                                  style={{
+                                    borderColor: "rgb(226, 232, 240)",
+                                    color: "rgb(51, 65, 85)",
+                                  }}
+                                >
+                                  {cell}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
+              {activeSlide.images && activeSlide.images.length > 0 ? (
+                <div
+                  data-testid="slide-images-container"
+                  className={cn(
+                    "mt-2.5 grid gap-2",
+                    activeSlide.images.length > 1 ? "grid-cols-2" : "grid-cols-1"
+                  )}
+                >
+                  {activeSlide.images.map((img, iIdx) => (
+                    <img
+                      key={iIdx}
+                      src={img.dataUrl}
+                      alt={img.alt ?? `Slide ${activeIndex + 1} image ${iIdx + 1}`}
+                      className="max-h-36 w-full rounded border object-contain"
+                      style={{ borderColor: "rgb(226, 232, 240)" }}
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </div>
           </div>
         </div>
       </div>
 
       {/* Bottom Slide Counter & Quick Prev/Next Bar */}
       <div className="flex h-8 shrink-0 items-center justify-between border-t border-hairline bg-chrome px-4 text-xs text-muted-ink">
-        <span className="font-mono text-[11px]">
+        <span className="truncate font-mono text-[11px] tabular-nums">
           Slide {activeIndex + 1} of {slides.length} · {slideDeck.templateName}
         </span>
         <div className="flex items-center gap-1">
@@ -600,15 +1022,17 @@ export function SlidePane({ className }: SlidePaneProps) {
               backgroundColor: "rgb(255, 255, 255)",
               color: "rgb(30, 41, 59)",
             }}
-            className="flex aspect-[16/9] w-full max-w-[960px] flex-col justify-between rounded-md p-14 shadow-rayu-2"
+            className="flex aspect-[16/9] w-full max-w-[960px] flex-col justify-between overflow-hidden rounded-md p-14 shadow-rayu-2"
           >
             <div>
-              <div
-                className="mb-4 text-sm font-medium"
-                style={{ color: "rgb(148, 163, 184)" }}
-              >
-                {activeSlide.kicker}
-              </div>
+              {activeSlide.kicker ? (
+                <div
+                  className="mb-4 text-sm font-medium"
+                  style={{ color: "rgb(148, 163, 184)" }}
+                >
+                  {activeSlide.kicker}
+                </div>
+              ) : null}
               <h1
                 className="text-4xl leading-tight font-bold"
                 style={{ color: "rgb(53, 88, 186)" }}
@@ -617,22 +1041,49 @@ export function SlidePane({ className }: SlidePaneProps) {
               </h1>
             </div>
             <div
-              className="my-6 h-px w-full"
-              style={{ backgroundColor: "rgb(148, 163, 184)" }}
+              className="my-5 h-px w-full"
+              style={{ backgroundColor: "rgb(203, 213, 225)" }}
             />
-            <div className="flex-1">
-              <div
-                className="mb-3 text-sm font-bold"
-                style={{ color: "rgb(37, 71, 169)" }}
-              >
-                {activeSlide.subtitle}
-              </div>
-              <p
-                className="max-w-2xl text-base leading-relaxed"
-                style={{ color: "rgb(71, 85, 105)" }}
-              >
-                {activeSlide.body}
-              </p>
+            <div className="flex-1 overflow-y-auto">
+              {activeSlide.subtitle ? (
+                <div
+                  className="mb-3 text-sm font-bold"
+                  style={{ color: "rgb(37, 71, 169)" }}
+                >
+                  {activeSlide.subtitle}
+                </div>
+              ) : null}
+              {activeSlide.body ? (
+                <p
+                  className="max-w-2xl text-base leading-relaxed whitespace-pre-line"
+                  style={{ color: "rgb(71, 85, 105)" }}
+                >
+                  {activeSlide.body}
+                </p>
+              ) : null}
+              {activeSlide.bullets && activeSlide.bullets.length > 0 ? (
+                <ul
+                  className="mt-4 list-disc space-y-2 pl-6 text-base leading-relaxed"
+                  style={{ color: "rgb(51, 65, 85)" }}
+                >
+                  {activeSlide.bullets.map((b, i) => (
+                    <li key={i}>{b}</li>
+                  ))}
+                </ul>
+              ) : null}
+              {activeSlide.images && activeSlide.images.length > 0 ? (
+                <div className="mt-4 flex flex-wrap gap-3">
+                  {activeSlide.images.map((img, idx) => (
+                    <img
+                      key={idx}
+                      src={img.dataUrl}
+                      alt={img.alt ?? `Slide image ${idx + 1}`}
+                      className="max-h-56 rounded border object-contain"
+                      style={{ borderColor: "rgb(226, 232, 240)" }}
+                    />
+                  ))}
+                </div>
+              ) : null}
             </div>
           </div>
         </div>
