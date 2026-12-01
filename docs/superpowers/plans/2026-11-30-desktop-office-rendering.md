@@ -10,6 +10,28 @@
 
 **Spec:** this audit (section "Findings" below). Evidence comes from a probe run on 2026-11-30 against real files made with LibreOffice and ExcelJS.
 
+## Status (2026-12-01)
+
+Desktop work is done. The engine change (Task 6) is handed off: see `2026-12-01-engine-office-permissions-handoff.md`.
+
+| Finding | Fixed in | How |
+| --- | --- | --- |
+| E1-E5 Excel data loss | `9da7633` | Reader resolves shared formulas and returns cell types and merges. Save diffs against the file and patches only changed `<c>` elements (`electron/office-excel-patch.ts`). Charts, rows past the read window and other sheets stay byte-identical. |
+| E6 Excel mock edits, conflicts | `b5882e0` | Pane edits go to the real file on Save. `expectedMtimeMs` returns a conflict, and the pane shows Reload / Overwrite. Merged non-master cells are read-only. |
+| E7 Legacy formats | `9da7633` | `assertOoxmlZip` explains `.xls` / `.doc` / `.ppt` instead of zip errors. |
+| W1 Word rebuild | `d73b025`, `b32e303` | Existing `.docx` saves splice the body in place (`electron/office-word-patch.ts`). Styles, headers, footers, `sectPr`, media and unmodelled elements are kept. New rIds, docPr ids, numIds and missing style IDs are added without collisions. The pane detects conflicts. |
+| P1 PowerPoint rebuild | `fb3d2e4` | Text edits patch the source shapes in place (`electron/office-pptx-patch.ts`), keeping the theme and layouts. Structural edits on external decks go to `<name>.rayu.pptx`. "Open in PowerPoint" opens an unedited file without rewriting it. |
+| C1 No `read_powerpoint` | `1d4e027` | New Desktop tool. Its permission class waits on the engine handoff. |
+
+Deviations from the task text below:
+- Task 2 kept the existing `writeExcel` channel with `expectedMtimeMs` instead of adding a `patch-excel` IPC channel. The IPC channel count stays at 127.
+- Task 4 patches PowerPoint text in place, so text edits to an external deck keep the original file. Only structural edits create the `.rayu.pptx` copy. The pane notice says this.
+- LibreOffice round-trip tests run each conversion with its own profile (`electron/__tests__/soffice.ts`), so parallel test files do not collide.
+
+Open items:
+- Task 6 (engine) and the `engine.json` bump after that release.
+- Task 8 manual check in `pnpm dev`, still to do.
+
 ## Findings (audit evidence)
 
 Baseline: `electron/__tests__/office-bridge.test.ts` and `src/features/previews/__tests__/*` pass (33 tests). These tests only cover files RayuCode itself writes.
