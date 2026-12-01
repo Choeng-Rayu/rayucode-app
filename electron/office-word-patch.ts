@@ -132,7 +132,7 @@ export function splitTopLevelElements(xml: string): XmlElementSpan[] {
 }
 
 /** Direct children of `elementXml` (which must be a single element). */
-function childElements(elementXml: string, tag?: string): Array<{ xml: string; span: XmlElementSpan }> {
+export function childElements(elementXml: string, tag?: string): Array<{ xml: string; span: XmlElementSpan }> {
   const openEnd = elementXml.indexOf(">")
   if (openEnd < 0 || elementXml[openEnd - 1] === "/") return []
   const closeStart = elementXml.lastIndexOf("</")
@@ -146,14 +146,14 @@ function childElements(elementXml: string, tag?: string): Array<{ xml: string; s
     }))
 }
 
-function openTag(elementXml: string, fallback: string): string {
+export function openTag(elementXml: string, fallback: string): string {
   const end = elementXml.indexOf(">")
   if (end < 0) return fallback
   const tag = elementXml.slice(0, end + 1)
   return tag.endsWith("/>") ? `${tag.slice(0, -2)}>` : tag
 }
 
-function firstChild(elementXml: string, tag: string): string {
+export function firstChild(elementXml: string, tag: string): string {
   return childElements(elementXml, tag)[0]?.xml ?? ""
 }
 

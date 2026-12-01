@@ -1,5 +1,4 @@
 /** @vitest-environment node */
-import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -13,19 +12,11 @@ import {
 } from "../office-bridge"
 import { readZipEntries } from "../ooxml-zip"
 import { splitTopLevelElements } from "../office-word-patch"
+import { hasSoffice, sofficeConvert } from "./soffice"
 
 const FIXTURES = path.join(__dirname, "fixtures")
 const PNG_1PX =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
-
-function hasSoffice(): boolean {
-  try {
-    execFileSync("soffice", ["--version"], { stdio: "ignore", timeout: 20_000 })
-    return true
-  } catch {
-    return false
-  }
-}
 
 function parts(file: string): Map<string, Buffer> {
   return readZipEntries(fs.readFileSync(file))
@@ -218,10 +209,7 @@ describe("writeRealWordDocument on an existing .docx", () => {
     const blocks = toInputs(doc)
     blocks.push({ type: "list", ordered: false, items: ["added"] })
     await save(tmp, doc, blocks)
-    execFileSync("soffice", ["--headless", "--convert-to", "txt", "--outdir", tmp, file], {
-      stdio: "ignore",
-      timeout: 60_000,
-    })
+    sofficeConvert(file, "txt", tmp)
     const out = fs.readFileSync(path.join(tmp, "header-footer.txt"), "utf8")
     expect(out).toContain("Quarterly Report")
     expect(out).toContain("added")

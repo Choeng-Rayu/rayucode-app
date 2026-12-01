@@ -89,24 +89,53 @@ export async function openInPowerPoint(
     fileName?: string
     title: string
     slides: PowerPointSlideInput[]
+    /** The pane has unsaved edits; save them (in place when possible) first. */
+    dirty?: boolean
+    expectedMtimeMs?: number
   },
   workspaceDir = process.cwd()
-): Promise<{ ok: boolean; filePath: string }> {
+): Promise<{ ok: boolean; filePath: string; conflict?: boolean; savedAsCopy?: boolean }> {
   try {
+    const existing = input.filePath?.trim()
+      ? resolveUserPath(input.filePath, workspaceDir)
+      : undefined
+    if (existing && fs.existsSync(existing) && input.dirty !== true) {
+      // Never regenerate a deck the user only wants to look at.
+      const ok = await openFileWithAppOrDefault(existing, "Microsoft PowerPoint")
+      return { ok, filePath: existing }
+    }
     const created = await createRealPowerPointDeck(workspaceDir, {
       filePath: input.filePath,
       fileName: input.fileName,
       title: input.title,
       slides: input.slides,
+      expectedMtimeMs: input.expectedMtimeMs,
     })
+    if (created.conflict) {
+      return { ok: false, conflict: true, filePath: created.filePath }
+    }
     const ok = await openFileWithAppOrDefault(
       created.filePath,
       "Microsoft PowerPoint"
     )
-    return { ok, filePath: created.filePath }
+    return {
+      ok,
+      filePath: created.filePath,
+      ...(created.savedAsCopy ? { savedAsCopy: true } : {}),
+    }
   } catch {
     return { ok: false, filePath: "" }
   }
+}
+
+function resolveUserPath(rawPath: string, workspaceDir: string): string {
+  const trimmed = rawPath.trim()
+  const expanded = trimmed.startsWith("~/")
+    ? path.join(os.homedir(), trimmed.slice(2))
+    : path.isAbsolute(trimmed)
+      ? trimmed
+      : path.resolve(workspaceDir, trimmed)
+  return expanded.toLowerCase().endsWith(".pptx") ? expanded : `${expanded}.pptx`
 }
 
 export async function openInVSCode(

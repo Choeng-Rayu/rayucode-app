@@ -892,7 +892,11 @@ export async function executeDesktopTool(
           slides: res.slides,
         })
         return {
-          output: `Created real PowerPoint deck at ${res.filePath} (${res.slideCount} slides).`,
+          output: res.savedAsCopy
+            ? `The deck at ${filePath} was made outside RayuCode and these edits (${res.reason ?? "structural change"}) cannot be applied in place without losing its theme. Saved a RayuCode copy to ${res.filePath} (${res.slideCount} slides); the original is unchanged.`
+            : res.patched
+              ? `Updated text in PowerPoint deck ${res.filePath} in place (${res.slideCount} slides, theme and layouts kept).`
+              : `Created real PowerPoint deck at ${res.filePath} (${res.slideCount} slides).`,
         }
       }
 

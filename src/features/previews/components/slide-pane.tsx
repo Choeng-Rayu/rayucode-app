@@ -1,5 +1,6 @@
 import * as React from "react"
 import {
+  AlertTriangle,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -76,9 +77,34 @@ function payloadToSlideDeck(payload: OfficePowerPointDeckPayload): SlideDeckStat
     filePath: payload.filePath,
     ...(payload.author ? { author: payload.author } : {}),
     ...(payload.aspectRatio ? { aspectRatio: payload.aspectRatio } : {}),
+    ...(payload.generatedBy ? { generatedBy: payload.generatedBy } : {}),
+    ...(payload.mtimeMs !== undefined ? { mtimeMs: payload.mtimeMs } : {}),
     activeSlideIndex: 0,
     slides,
   }
+}
+
+function slidesSignature(deck: SlideDeckState | null): string {
+  return deck ? JSON.stringify([deck.title, deck.slides]) : ""
+}
+
+function toSlideSpecs(deck: SlideDeckState) {
+  return deck.slides.map((s) => ({
+    id: s.id,
+    kicker: s.kicker,
+    title: s.title,
+    subtitle: s.subtitle,
+    body: s.body,
+    bullets: s.bullets,
+    metrics: s.metrics,
+    tables: s.tables,
+    images: s.images,
+    notes: s.notes,
+    layout:
+      s.layout === "cover" || s.layout === "scorecard" || s.layout === "bullets"
+        ? s.layout
+        : ("bullets" as const),
+  }))
 }
 
 export function SlidePane({ className }: SlidePaneProps) {
@@ -108,6 +134,21 @@ export function SlidePane({ className }: SlidePaneProps) {
     path: string
     message: string
   } | null>(null)
+  const [saveConflict, setSaveConflict] = React.useState(false)
+  // Snapshot of the deck as last loaded or saved, to know whether there are edits.
+  // Every setSlideDeck (disk load, save, agent artifact) bumps the version and
+  // resets the snapshot; in-pane edits go through updateSlide/addSlide instead.
+  const slideDeckVersion = useAppStore((s) => s.slideDeckVersion)
+  const [baseline, setBaseline] = React.useState(() => ({
+    version: slideDeckVersion,
+    sig: slidesSignature(slideDeck),
+  }))
+  if (slideDeckVersion !== baseline.version) {
+    setBaseline({ version: slideDeckVersion, sig: slidesSignature(slideDeck) })
+    setSaveConflict(false)
+  }
+  const isDirty = Boolean(slideDeck) && slidesSignature(slideDeck) !== baseline.sig
+  const isExternalDeck = slideDeck?.generatedBy === "external"
 
   const trimmedSlidePath = activeSlideFilePath?.trim() ?? ""
   const isAlreadyLoaded = Boolean(
@@ -217,58 +258,99 @@ export function SlidePane({ className }: SlidePaneProps) {
     }
   }
 
-  const handleSavePptxFile = async () => {
-    if (!slideDeck || isSaving) return
+  const adoptSavedDeck = async (savedPath: string) => {
+    const prevIndex = slideDeck?.activeSlideIndex ?? 0
+    try {
+      const loaded = await ipcClient.office.readPowerPoint(savedPath)
+      if (loaded && loaded.slides.length > 0) {
+        const next = payloadToSlideDeck(loaded)
+        next.activeSlideIndex = Math.min(prevIndex, next.slides.length - 1)
+        setSlideDeck(next)
+        setLastLoadedRequestPath(savedPath)
+        return
+      }
+    } catch {
+      // Fall through: keep the edited deck but point it at the saved file.
+    }
+    if (!slideDeck) return
+    const savedName = savedPath.split(/[\\/]/).pop() || slideDeck.templateName
+    setSlideDeck({ ...slideDeck, filePath: savedPath, templateName: savedName })
+    setLastLoadedRequestPath(savedPath)
+  }
+
+  const handleSavePptxFile = async (
+    options: { overwrite?: boolean } = {}
+  ): Promise<string | null> => {
+    if (!slideDeck || isSaving) return null
     setIsSaving(true)
     try {
       const res = await ipcClient.office.createPowerPoint({
         filePath: slideDeck.filePath,
         fileName: slideDeck.templateName.replace(/\.pptx$/i, ""),
         title: slideDeck.title,
-        slides: slideDeck.slides.map((s) => ({
-          id: s.id,
-          kicker: s.kicker,
-          title: s.title,
-          subtitle: s.subtitle,
-          body: s.body,
-          bullets: s.bullets,
-          metrics: s.metrics,
-          tables: s.tables,
-          images: s.images,
-          notes: s.notes,
-          layout:
-            s.layout === "cover" || s.layout === "scorecard" || s.layout === "bullets"
-              ? s.layout
-              : "bullets",
-        })),
+        slides: toSlideSpecs(slideDeck),
+        ...(slideDeck.filePath && slideDeck.mtimeMs !== undefined && !options.overwrite
+          ? { expectedMtimeMs: slideDeck.mtimeMs }
+          : {}),
       })
-      if (res.ok) {
-        const savedName =
-          res.filePath.split(/[\\/]/).pop() || slideDeck.templateName
-        setSlideDeck({
-          ...slideDeck,
-          filePath: res.filePath,
-          templateName: savedName,
-        })
-        setLastLoadedRequestPath(res.filePath)
-        useAppStore.getState().openSlideFile(res.filePath, savedName)
-        toast.success(`Saved ${res.slideCount} slides to ${res.filePath}`)
-      } else {
-        toast.error("Failed to save PowerPoint presentation")
+      if (res.conflict) {
+        setSaveConflict(true)
+        toast.error("File changed on disk. Reload it or overwrite.")
+        return null
       }
+      if (res.ok) {
+        setSaveConflict(false)
+        await adoptSavedDeck(res.filePath)
+        useAppStore
+          .getState()
+          .openSlideFile(res.filePath, res.filePath.split(/[\\/]/).pop() || undefined)
+        if (res.savedAsCopy) {
+          toast(
+            `Saved a RayuCode copy to ${res.filePath}. The original deck keeps its theme and is unchanged.`
+          )
+        } else {
+          toast.success(`Saved ${res.slideCount} slides to ${res.filePath}`)
+        }
+        return res.filePath
+      }
+      toast.error("Failed to save PowerPoint presentation")
+      return null
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Failed to save PowerPoint file"
       )
+      return null
     } finally {
       setIsSaving(false)
     }
   }
 
+  const handleReloadFromDisk = async () => {
+    const target = slideDeck?.filePath
+    if (!target) return
+    try {
+      const loaded = await ipcClient.office.readPowerPoint(target)
+      if (!loaded) return
+      const next = payloadToSlideDeck(loaded)
+      setSlideDeck(next)
+      setSaveConflict(false)
+      toast(`Reloaded ${loaded.fileName} from disk`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to reload presentation")
+    }
+  }
+
   const handleOpenInPowerPoint = async () => {
     if (!slideDeck) return
+    let targetPath = slideDeck.filePath
+    if (!targetPath || isDirty) {
+      const saved = await handleSavePptxFile()
+      if (!saved) return
+      targetPath = saved
+    }
+    // The file on disk is current, so PowerPoint opens it without a rewrite.
     const res = await ipcClient.native.openInPowerPoint({
-      filePath: slideDeck.filePath,
+      filePath: targetPath,
       title: slideDeck.title,
       slides: slideDeck.slides,
     })
@@ -614,6 +696,45 @@ export function SlidePane({ className }: SlidePaneProps) {
           </DropdownMenu>
         </div>
       </div>
+
+      {saveConflict ? (
+        <div
+          role="alert"
+          data-testid="slide-conflict-banner"
+          className="flex items-center gap-2 border-b border-warn/30 bg-warn-soft px-3 py-1.5 text-[11px] text-warn"
+        >
+          <AlertTriangle className="size-3.5 shrink-0" strokeWidth={1.7} aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">
+            File changed on disk since you opened it.
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => void handleReloadFromDisk()}
+            className="h-6 px-2 text-[11px]"
+          >
+            Reload
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            size="xs"
+            onClick={() => void handleSavePptxFile({ overwrite: true })}
+            className="h-6 px-2 text-[11px]"
+          >
+            Overwrite
+          </Button>
+        </div>
+      ) : isExternalDeck ? (
+        <div
+          data-testid="slide-external-notice"
+          className="truncate border-b border-hairline bg-chrome px-3 py-1 text-[11px] text-muted-ink"
+        >
+          Text edits save into this deck. Adding or removing slides saves a RayuCode copy, and the
+          original keeps its theme.
+        </div>
+      ) : null}
 
       {/* Main Content Area: Optional Thumbnail Filmstrip + Slide Stage */}
       <div className="flex min-h-0 flex-1 overflow-hidden">

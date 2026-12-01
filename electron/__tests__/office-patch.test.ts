@@ -1,5 +1,4 @@
 /** @vitest-environment node */
-import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -13,17 +12,9 @@ import {
 } from "../office-bridge"
 import { patchRealExcelWorkbook } from "../office-excel-patch"
 import { legacyOfficeMessage, readZipEntries } from "../ooxml-zip"
+import { hasSoffice, sofficeConvert } from "./soffice"
 
 const FIXTURES = path.join(__dirname, "fixtures")
-
-function hasSoffice(): boolean {
-  try {
-    execFileSync("soffice", ["--version"], { stdio: "ignore", timeout: 20_000 })
-    return true
-  } catch {
-    return false
-  }
-}
 
 function zipParts(file: string): Map<string, Buffer> {
   return readZipEntries(fs.readFileSync(file))
@@ -224,10 +215,7 @@ describe("patchRealExcelWorkbook (XML-level in-place patch)", () => {
 
   it.skipIf(!hasSoffice())("produces a file LibreOffice can open", () => {
     patchRealExcelWorkbook(tmp, { filePath: file, patches: [{ sheet: "Data", ref: "C2", value: 11 }] })
-    execFileSync("soffice", ["--headless", "--convert-to", "csv", "--outdir", tmp, file], {
-      stdio: "ignore",
-      timeout: 60_000,
-    })
+    sofficeConvert(file, "csv", tmp)
     const csv = fs.readFileSync(path.join(tmp, "chart.csv"), "utf8")
     expect(csv).toContain("Alpha")
     expect(csv).toContain("11")

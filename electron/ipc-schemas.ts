@@ -61,6 +61,8 @@ export const OpenInPowerPointPayloadSchema = z.object({
     )
     .min(1)
     .max(60),
+  dirty: z.boolean().optional(),
+  expectedMtimeMs: z.number().nonnegative().optional(),
 })
 
 export const OpenInVSCodePayloadSchema = z.object({
@@ -582,6 +584,7 @@ export const OfficeCreatePptxPayloadSchema = z.object({
     )
     .min(1)
     .max(60),
+  expectedMtimeMs: z.number().nonnegative().optional(),
 })
 
 const OfficeWordTextRunSchema = z.object({

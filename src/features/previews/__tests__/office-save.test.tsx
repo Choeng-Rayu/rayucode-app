@@ -9,7 +9,7 @@ import { ipcClient } from "@/lib/ipc-client"
 import { createQueryClient } from "@/lib/query-client"
 
 import { resetPreviewsCacheForTests } from "../api/previews-api"
-import { ExcelPane, WordPane } from "../index"
+import { ExcelPane, SlidePane, WordPane } from "../index"
 
 function renderWithProviders(ui: React.ReactElement) {
   const client = createQueryClient()
@@ -177,5 +177,76 @@ describe("WordPane save conflict", () => {
     })
     expect(await screen.findByText("Agent edit")).toBeInTheDocument()
     expect(screen.queryByTestId("word-conflict-banner")).not.toBeInTheDocument()
+  })
+})
+
+const DECK = {
+  fileName: "Themed.pptx",
+  filePath: "/abs/Themed.pptx",
+  title: "Themed Deck",
+  slideCount: 1,
+  generatedBy: "external" as const,
+  mtimeMs: 1_700_000_000_000,
+  slides: [{ id: "pptx_slide_1", kicker: "Slide 1", title: "Themed Deck", body: "Intro" }],
+}
+
+describe("SlidePane save and open", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    useAppStore.setState({ activeRightTab: "slide", slideDeck: null })
+    vi.spyOn(ipcClient.office, "readPowerPoint").mockResolvedValue(structuredClone(DECK))
+    useAppStore.getState().setActiveSlideFilePath("/abs/Themed.pptx")
+  })
+  afterEach(() => {
+    useAppStore.setState({ activeSlideFilePath: null })
+  })
+
+  it("opens an unedited deck in PowerPoint without saving it", async () => {
+    const createSpy = vi.spyOn(ipcClient.office, "createPowerPoint")
+    const openSpy = vi
+      .spyOn(ipcClient.native, "openInPowerPoint")
+      .mockResolvedValue({ ok: true, filePath: "/abs/Themed.pptx" })
+    renderWithProviders(<SlidePane />)
+    expect(await screen.findByTestId("slide-external-notice")).toHaveTextContent(
+      "original keeps its theme"
+    )
+    await act(async () => {
+      fireEvent.pointerDown(screen.getByTestId("slide-open-trigger"), { button: 0, ctrlKey: false })
+    })
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId("open-in-powerpoint-item"))
+    })
+    expect(createSpy).not.toHaveBeenCalled()
+    expect(openSpy.mock.calls[0][0]).toMatchObject({ filePath: "/abs/Themed.pptx" })
+    expect(openSpy.mock.calls[0][0]).not.toHaveProperty("dirty")
+  })
+
+  it("saves with expectedMtimeMs and shows the conflict banner", async () => {
+    const createSpy = vi.spyOn(ipcClient.office, "createPowerPoint").mockResolvedValueOnce({
+      ok: false,
+      conflict: true,
+      filePath: "/abs/Themed.pptx",
+      slideCount: 1,
+    })
+    const openSpy = vi.spyOn(ipcClient.native, "openInPowerPoint")
+    renderWithProviders(<SlidePane />)
+    await screen.findByTestId("slide-external-notice")
+    act(() => {
+      useAppStore.getState().updateSlide("pptx_slide_1", { title: "Edited" })
+    })
+    await act(async () => {
+      fireEvent.pointerDown(screen.getByTestId("slide-open-trigger"), { button: 0, ctrlKey: false })
+    })
+    await act(async () => {
+      fireEvent.click(await screen.findByTestId("open-in-powerpoint-item"))
+    })
+    expect(createSpy.mock.calls[0][0]).toMatchObject({
+      filePath: "/abs/Themed.pptx",
+      expectedMtimeMs: DECK.mtimeMs,
+    })
+    expect(openSpy).not.toHaveBeenCalled()
+    expect(await screen.findByTestId("slide-conflict-banner")).toHaveTextContent(
+      "File changed on disk"
+    )
   })
 })

@@ -27,6 +27,7 @@ import {
   type ParsedWordBody,
   type WordRenderCtx,
 } from "./office-word-patch.js"
+import { patchPowerPointText } from "./office-pptx-patch.js"
 
 export type OfficeExcelCellType = "date" | "boolean" | "richText" | "hyperlink"
 
@@ -890,6 +891,8 @@ export async function createRealPowerPointDeck(
     fileName?: string
     title: string
     slides: OfficePowerPointSlideSpec[]
+    /** mtime from the last read; a newer file on disk returns `conflict`. */
+    expectedMtimeMs?: number
   }
 ): Promise<{
   ok: boolean
@@ -897,6 +900,13 @@ export async function createRealPowerPointDeck(
   slideCount: number
   title: string
   slides: OfficePowerPointSlideSpec[]
+  conflict?: boolean
+  /** Text edits were written into the existing deck. */
+  patched?: boolean
+  /** An external deck needed regeneration, so a `.rayu.pptx` copy was written. */
+  savedAsCopy?: boolean
+  /** Why the existing deck could not be patched in place. */
+  reason?: string
 }> {
   let finalPath: string
   if (input.filePath?.trim()) {
@@ -914,6 +924,73 @@ export async function createRealPowerPointDeck(
         .replace(/^-+|-+$/g, "") || "rayucode-deck"
     finalPath = path.join(outDir, `${safeName}.pptx`)
   }
+  fs.mkdirSync(path.dirname(finalPath), { recursive: true })
+
+  if (fs.existsSync(finalPath)) {
+    const existing = await readPowerPointDeckWithSources(workspaceDir, finalPath)
+    if (hasMtimeConflict(finalPath, input.expectedMtimeMs)) {
+      return {
+        ok: false,
+        conflict: true,
+        filePath: finalPath,
+        slideCount: existing.deck.slideCount,
+        title: existing.deck.title,
+        slides: existing.deck.slides,
+      }
+    }
+    const result = patchPowerPointText(
+      existing.entries,
+      existing.deck,
+      existing.sources,
+      input.slides,
+      parseDrawingParagraph
+    )
+    if (result.kind !== "structural") {
+      if (result.kind === "patched") {
+        atomicWriteFile(finalPath, writeZipEntryMap(result.entries))
+      }
+      const hydrated = await readRealPowerPointDeck(workspaceDir, finalPath)
+      return {
+        ok: true,
+        patched: true,
+        filePath: finalPath,
+        slideCount: hydrated.slideCount,
+        title: hydrated.title,
+        slides: hydrated.slides,
+      }
+    }
+    if (existing.deck.generatedBy !== "rayucode") {
+      const copyPath = rayuCopyPath(finalPath)
+      const generated = await generatePowerPointDeck(copyPath, input)
+      return { ...generated, savedAsCopy: true, reason: result.reason }
+    }
+    return { ...(await generatePowerPointDeck(finalPath, input)), reason: result.reason }
+  }
+
+  return generatePowerPointDeck(finalPath, input)
+}
+
+/** `deck.pptx` -> `deck.rayu.pptx` (an existing `.rayu.pptx` is reused). */
+export function rayuCopyPath(filePath: string): string {
+  if (/\.rayu\.pptx$/i.test(filePath)) return filePath
+  return filePath.replace(/\.pptx$/i, "") + ".rayu.pptx"
+}
+
+function parseDrawingParagraph(pXml: string): { text: string; isBullet: boolean } | null {
+  const [para] = extractDrawingParagraphs(`<x>${pXml}</x>`)
+  return para ? { text: para.text, isBullet: para.isBullet } : null
+}
+
+async function generatePowerPointDeck(
+  finalPath: string,
+  input: { title: string; slides: OfficePowerPointSlideSpec[] }
+): Promise<{
+  ok: boolean
+  filePath: string
+  slideCount: number
+  title: string
+  slides: OfficePowerPointSlideSpec[]
+}> {
   fs.mkdirSync(path.dirname(finalPath), { recursive: true })
 
   type PptxInstance = InstanceType<typeof PptxGenJS.default>
@@ -2372,6 +2449,19 @@ interface ParsedSlideShape {
   yEmu: number
   maxFontPt: number
   paragraphs: ParsedSlideParagraph[]
+  /** Original `<p:sp>` XML, used to patch text in place. */
+  xml: string
+}
+
+/** Where the text of a parsed slide came from, for in-place patching. */
+export interface PowerPointSlideSource {
+  slidePath: string
+  notesPath?: string
+  titleXml?: string
+  subtitleXml?: string
+  kickerXml?: string
+  /** Shapes whose paragraphs make up `body` and `bullets`. */
+  bodyXmls: string[]
 }
 
 function extractDrawingParagraphs(xml: string): ParsedSlideParagraph[] {
@@ -2479,6 +2569,17 @@ export async function readRealPowerPointDeck(
   workspaceDir: string,
   targetPath: string
 ): Promise<OfficePowerPointDeckPayload> {
+  return (await readPowerPointDeckWithSources(workspaceDir, targetPath)).deck
+}
+
+export async function readPowerPointDeckWithSources(
+  workspaceDir: string,
+  targetPath: string
+): Promise<{
+  deck: OfficePowerPointDeckPayload
+  sources: PowerPointSlideSource[]
+  entries: Map<string, Buffer>
+}> {
   const resolved = expandPath(targetPath, workspaceDir)
   if (!fs.existsSync(resolved)) {
     throw new Error(`PowerPoint file not found: ${resolved}`)
@@ -2556,6 +2657,7 @@ export async function readRealPowerPointDeck(
     : undefined
 
   const slides: OfficePowerPointSlideSpec[] = []
+  const sources: PowerPointSlideSource[] = []
 
   orderedSlidePaths.forEach((slideEntryPath, slideIdx) => {
     const slideXml = entries.get(slideEntryPath)?.toString("utf8")
@@ -2602,6 +2704,7 @@ export async function readRealPowerPointDeck(
         yEmu,
         maxFontPt,
         paragraphs,
+        xml: spXml,
       })
     }
 
@@ -2630,8 +2733,10 @@ export async function readRealPowerPointDeck(
       titleShapeIdx = bestIdx >= 0 ? bestIdx : 0
     }
 
+    const source: PowerPointSlideSource = { slidePath: slideEntryPath, bodyXmls: [] }
     if (titleShapeIdx >= 0) {
       title = parsedShapes[titleShapeIdx].paragraphs.map((p) => p.text).join(" ")
+      source.titleXml = parsedShapes[titleShapeIdx].xml
     }
 
     parsedShapes.forEach((shape, idx) => {
@@ -2639,6 +2744,7 @@ export async function readRealPowerPointDeck(
 
       if (shape.placeholderType === "subtitle" && !subtitle) {
         subtitle = shape.paragraphs.map((p) => p.text).join(" ")
+        source.subtitleXml = shape.xml
         return
       }
 
@@ -2651,6 +2757,7 @@ export async function readRealPowerPointDeck(
         shape.paragraphs[0].text.length <= 90
       ) {
         kicker = shape.paragraphs[0].text
+        source.kickerXml = shape.xml
         return
       }
 
@@ -2665,9 +2772,11 @@ export async function readRealPowerPointDeck(
         bullets.length === 0
       ) {
         subtitle = shape.paragraphs[0].text
+        source.subtitleXml = shape.xml
         return
       }
 
+      source.bodyXmls.push(shape.xml)
       for (const p of shape.paragraphs) {
         if (p.isBullet) {
           bullets.push(p.text)
@@ -2742,10 +2851,12 @@ export async function readRealPowerPointDeck(
       if (rel.type.toLowerCase().includes("notesslide")) {
         const notesPath = resolveOoxmlZipTarget(slideDir, rel.target)
         notes = extractSlideNotesText(entries.get(notesPath)?.toString("utf8"))
+        if (entries.has(notesPath)) source.notesPath = notesPath
         break
       }
     }
 
+    sources.push(source)
     slides.push({
       id: `pptx_slide_${slideIdx + 1}`,
       kicker: kicker || `Slide ${slideIdx + 1}`,
@@ -2766,7 +2877,7 @@ export async function readRealPowerPointDeck(
     .replace(/[-_]+/g, " ")
     .trim()
 
-  return {
+  const deck: OfficePowerPointDeckPayload = {
     fileName: path.basename(resolved),
     filePath: resolved,
     title: coreTitle || slides[0]?.title || fallbackTitle || "Untitled Presentation",
@@ -2778,4 +2889,5 @@ export async function readRealPowerPointDeck(
     generatedBy: author === "RayuCode Desktop" ? "rayucode" : "external",
     ...(fileMtimeMs(resolved) !== undefined ? { mtimeMs: fileMtimeMs(resolved) } : {}),
   }
+  return { deck, sources, entries }
 }

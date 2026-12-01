@@ -94,6 +94,10 @@ export interface SlideDeckState {
   aspectRatio?: number
   activeSlideIndex: number
   slides: SlideItem[]
+  /** "external" decks were made outside RayuCode (keep their theme on save). */
+  generatedBy?: "rayucode" | "external"
+  /** File modification time when read, used for save conflict detection. */
+  mtimeMs?: number
 }
 
 export interface OpenDocTabItem {
@@ -215,6 +219,8 @@ export interface AppStoreState {
   openFilesActiveFile: string | null
   openDocTabs: OpenDocTabItem[]
   slideDeck: SlideDeckState | null
+  /** Bumps whenever `setSlideDeck` replaces the deck (load, save, agent artifact). */
+  slideDeckVersion: number
   activeSlideFilePath: string | null
   liveExcelWorkbook: OfficeExcelWorkbookData | null
   liveExcelWorkbookVersion: number
@@ -574,6 +580,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       ]
     : [],
   slideDeck: IS_TEST_ENV ? DEFAULT_SLIDE_DECK : null,
+  slideDeckVersion: 0,
   activeSlideFilePath: null,
   liveExcelWorkbook: null,
   liveExcelWorkbookVersion: 0,
@@ -1430,10 +1437,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   setSlideDeck: (slideDeck) => {
-    set({
+    set((state) => ({
       slideDeck,
+      slideDeckVersion: state.slideDeckVersion + 1,
       activeSlideFilePath: slideDeck?.filePath ?? null,
-    })
+    }))
   },
 
   setActiveSlideFilePath: (activeSlideFilePath) => {
