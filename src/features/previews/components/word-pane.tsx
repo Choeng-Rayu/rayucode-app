@@ -1,5 +1,6 @@
 import * as React from "react"
 import {
+  AlertTriangle,
   ArrowDown,
   ArrowUp,
   BookOpen,
@@ -248,6 +249,7 @@ export function WordPane({ className }: WordPaneProps) {
   const [isEditing, setIsEditing] = React.useState(false)
   const [isDirty, setIsDirty] = React.useState(false)
   const [isSaving, setIsSaving] = React.useState(false)
+  const [saveConflict, setSaveConflict] = React.useState(false)
   const [lastLoadedRequestPath, setLastLoadedRequestPath] = React.useState<
     string | null
   >(null)
@@ -266,6 +268,7 @@ export function WordPane({ className }: WordPaneProps) {
     setDocState(liveWordDocument)
     setLastLoadedRequestPath(liveWordDocument?.filePath ?? null)
     setIsDirty(false)
+    setSaveConflict(false)
     setLoadErrorState(null)
   }
 
@@ -388,7 +391,9 @@ export function WordPane({ className }: WordPaneProps) {
     setLoadErrorState(null)
   }
 
-  const handleSaveRealWordFile = async (): Promise<string | null> => {
+  const handleSaveRealWordFile = async (
+    options: { overwrite?: boolean } = {}
+  ): Promise<string | null> => {
     if (!docState || isSaving) return null
     setIsSaving(true)
     try {
@@ -399,7 +404,15 @@ export function WordPane({ className }: WordPaneProps) {
         subtitle: docState.subtitle,
         author: docState.author,
         blocks: blocksToInputs(docState.blocks),
+        ...(docState.filePath && docState.mtimeMs !== undefined && !options.overwrite
+          ? { expectedMtimeMs: docState.mtimeMs }
+          : {}),
       })
+      if (res.conflict) {
+        setSaveConflict(true)
+        toast.error("File changed on disk. Reload it or overwrite.")
+        return null
+      }
       if (res.ok) {
         const nextDoc: OfficeWordDocumentPayload = res.document ?? {
           ...docState,
@@ -411,6 +424,7 @@ export function WordPane({ className }: WordPaneProps) {
         setLastLoadedRequestPath(nextDoc.filePath)
         setLiveWordDocument(nextDoc)
         setIsDirty(false)
+        setSaveConflict(false)
         if (nextDoc.filePath) {
           useAppStore.getState().openWordFile(nextDoc.filePath, nextDoc.fileName)
         }
@@ -429,6 +443,22 @@ export function WordPane({ className }: WordPaneProps) {
     }
   }
 
+  const handleReloadFromDisk = async () => {
+    const target = docState?.filePath
+    if (!target) return
+    try {
+      const loaded = await ipcClient.office.readWord(target)
+      if (!loaded) return
+      setDocState(loaded)
+      setLastLoadedRequestPath(loaded.filePath)
+      setIsDirty(false)
+      setSaveConflict(false)
+      toast(`Reloaded ${loaded.fileName} from disk`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to reload document")
+    }
+  }
+
   const handleOpenInWordApp = async () => {
     if (!docState) {
       toast("No Word document open yet — ask RayuCode to create one or use Open .docx")
@@ -437,7 +467,8 @@ export function WordPane({ className }: WordPaneProps) {
     let targetPath = docState.filePath
     if (!targetPath || isDirty) {
       const savedPath = await handleSaveRealWordFile()
-      if (savedPath) targetPath = savedPath
+      if (!savedPath) return
+      targetPath = savedPath
     }
     if (!targetPath) {
       toast.error("Save the document first to open it in Microsoft Word")
@@ -810,6 +841,37 @@ export function WordPane({ className }: WordPaneProps) {
           </Tooltip>
         </div>
       </div>
+
+      {saveConflict ? (
+        <div
+          role="alert"
+          data-testid="word-conflict-banner"
+          className="flex items-center gap-2 border-b border-warn/30 bg-warn-soft px-3 py-1.5 text-[11px] text-warn"
+        >
+          <AlertTriangle className="size-3.5 shrink-0" strokeWidth={1.7} aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">
+            File changed on disk since you opened it.
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => void handleReloadFromDisk()}
+            className="h-6 px-2 text-[11px]"
+          >
+            Reload
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            size="xs"
+            onClick={() => void handleSaveRealWordFile({ overwrite: true })}
+            className="h-6 px-2 text-[11px]"
+          >
+            Overwrite
+          </Button>
+        </div>
+      ) : null}
 
       {/* Document Ribbon Toolbar */}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-hairline bg-chrome px-3 py-1 text-[11px] text-muted-ink select-none">

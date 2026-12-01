@@ -9,7 +9,7 @@ import { ipcClient } from "@/lib/ipc-client"
 import { createQueryClient } from "@/lib/query-client"
 
 import { resetPreviewsCacheForTests } from "../api/previews-api"
-import { ExcelPane } from "../index"
+import { ExcelPane, WordPane } from "../index"
 
 function renderWithProviders(ui: React.ReactElement) {
   const client = createQueryClient()
@@ -117,5 +117,65 @@ describe("ExcelPane save (in-place patch + conflict)", () => {
     await waitFor(() =>
       expect(screen.queryByTestId("excel-conflict-banner")).not.toBeInTheDocument()
     )
+  })
+})
+
+const WORD_DOC = {
+  fileName: "Report.docx",
+  filePath: "/abs/Report.docx",
+  title: "Report",
+  mtimeMs: 1_700_000_000_000,
+  blocks: [{ id: "wb_1", type: "paragraph" as const, text: "Hello" }],
+  stats: { words: 1, paragraphs: 1, headings: 0, tables: 0, pages: 1 },
+}
+
+describe("WordPane save conflict", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks()
+    useAppStore.setState({
+      activeRightTab: "word",
+      liveWordDocument: null,
+      activeWordFilePath: "/abs/Report.docx",
+    })
+  })
+  afterEach(() => {
+    useAppStore.setState({ activeWordFilePath: null })
+  })
+
+  it("sends expectedMtimeMs, shows the banner and reloads from disk", async () => {
+    const readSpy = vi
+      .spyOn(ipcClient.office, "readWord")
+      .mockResolvedValue(structuredClone(WORD_DOC))
+    const writeSpy = vi.spyOn(ipcClient.office, "writeWord").mockResolvedValueOnce({
+      ok: false,
+      conflict: true,
+      filePath: "/abs/Report.docx",
+      blockCount: 1,
+      wordCount: 1,
+    })
+
+    renderWithProviders(<WordPane />)
+    await screen.findByText("Hello")
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("word-save-file-btn"))
+    })
+    expect(writeSpy.mock.calls[0][0]).toMatchObject({
+      filePath: "/abs/Report.docx",
+      expectedMtimeMs: WORD_DOC.mtimeMs,
+    })
+    expect(await screen.findByTestId("word-conflict-banner")).toHaveTextContent(
+      "File changed on disk"
+    )
+
+    readSpy.mockResolvedValueOnce({
+      ...structuredClone(WORD_DOC),
+      mtimeMs: 1_700_000_009_000,
+      blocks: [{ id: "wb_1", type: "paragraph", text: "Agent edit" }],
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Reload" }))
+    })
+    expect(await screen.findByText("Agent edit")).toBeInTheDocument()
+    expect(screen.queryByTestId("word-conflict-banner")).not.toBeInTheDocument()
   })
 })
