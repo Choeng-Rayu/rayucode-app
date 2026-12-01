@@ -9,7 +9,9 @@ import {
   getRayuApiBase,
   getRayuGatewayBase,
   getRayuWebBase,
+  isRayuProductIsolation,
   isSafeRayuBaseUrl,
+  ownsVscodeSignIn,
   parseHostedModelsPayload,
   resolveRayuAppConfigDir,
   resolveRayuAuthDir,
@@ -510,6 +512,86 @@ test("loopback OAuth flow binds 127.0.0.1:0, redeems /cli/token, and cancelSignI
         assert.equal(cancelled.pendingAuthUrl, null);
         assert.equal(cancelled.pendingMode, null);
       } finally {
+        manager.dispose();
+      }
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+test("ownsVscodeSignIn needs both product_isolation and product:vscode", () => {
+  assert.equal(ownsVscodeSignIn(["product_isolation", "product:vscode"]), true);
+  assert.equal(ownsVscodeSignIn(["product_isolation", "product:cli"]), false);
+  assert.equal(ownsVscodeSignIn(["product:vscode"]), false);
+  assert.equal(ownsVscodeSignIn([]), false);
+});
+
+test("with product isolation, loopback sign-in uses client=vscode and /vscode/token, writes auth/vscode.json, and sign-out keeps the CLI sign-in and shared API key", async () => {
+  const mock = await startMockRayuServer();
+  try {
+    await withIsolatedAuthEnv(mock.baseUrl, async ({ rayuHome }) => {
+      const cliSession = path.join(rayuHome, "rayu-auth.json");
+      const cliContent = JSON.stringify({
+        accessToken: "cli_access",
+        refreshToken: "cli_refresh",
+        expiresAt: Date.now() + 3_600_000,
+        user: { id: 7, email: "cli@example.com", displayName: null, avatarUrl: null, role: "user" },
+      });
+      fs.writeFileSync(cliSession, cliContent, { mode: 0o600 });
+      const envPath = path.join(resolveRayuAppConfigDir(), "rayu.env");
+      fs.mkdirSync(path.dirname(envPath), { recursive: true });
+      const apiKey = `rayu_sk_live_${"k".repeat(32)}`;
+      fs.writeFileSync(envPath, `RAYU_API_KEY=${apiKey}\n`, { mode: 0o600 });
+
+      const manager = new RayuHostAuthManager();
+      const daemonCalls: string[] = [];
+      try {
+        manager.setProductIsolation(true);
+        assert.equal(isRayuProductIsolation(), true);
+        // The CLI sign-in is not VS Code's: only the shared API key counts.
+        assert.equal(manager.getAccountStatusSnapshot().authMethod, "apiKey");
+
+        const started = await manager.startBrowserSignIn("loopback");
+        const loginUrl = new URL(started.authUrl);
+        assert.equal(loginUrl.pathname, "/cli-login");
+        assert.equal(loginUrl.searchParams.get("client"), "vscode");
+        const port = Number(loginUrl.searchParams.get("port"));
+        const state = loginUrl.searchParams.get("state")!;
+
+        const cbRes = await fetch(
+          `http://127.0.0.1:${port}/callback?code=vs_code_1&state=${state}`,
+        );
+        assert.equal(cbRes.status, 200);
+        assert.ok(mock.requests.find((r) => r.path === "/api/vscode/token"));
+        assert.equal(mock.requests.some((r) => r.path === "/api/cli/token"), false);
+
+        const productSession = path.join(rayuHome, "auth", "vscode.json");
+        assert.ok(fs.existsSync(productSession));
+        if (process.platform !== "win32") {
+          assert.equal(fs.statSync(productSession).mode & 0o777, 0o600);
+          assert.equal(fs.statSync(path.dirname(productSession)).mode & 0o777, 0o700);
+        }
+        assert.equal(fs.readFileSync(cliSession, "utf8"), cliContent);
+        assert.equal(manager.getAccountStatusSnapshot().authMethod, "oauth");
+
+        (manager as unknown as { daemonBridge: unknown }).daemonBridge = {
+          clearApiKey: async () => void daemonCalls.push("clearApiKey"),
+          logoutProvider: async () => void daemonCalls.push("logoutProvider"),
+          notifyAuthChanged: async () => void daemonCalls.push("notifyAuthChanged"),
+        };
+        await manager.signOut();
+        assert.equal(fs.existsSync(productSession), false);
+        assert.equal(fs.readFileSync(cliSession, "utf8"), cliContent);
+        assert.match(fs.readFileSync(envPath, "utf8"), /RAYU_API_KEY=rayu_sk_live_/);
+        assert.equal(daemonCalls.includes("clearApiKey"), false);
+        assert.ok(daemonCalls.includes("logoutProvider"));
+
+        // Back on an older engine, the extension reads the CLI file again.
+        manager.setProductIsolation(false);
+        assert.equal(manager.getAccountStatusSnapshot().authMethod, "oauth");
+      } finally {
+        manager.setProductIsolation(false);
         manager.dispose();
       }
     });

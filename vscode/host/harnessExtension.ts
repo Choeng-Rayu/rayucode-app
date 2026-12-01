@@ -7,7 +7,10 @@ import {
   type PermissionModeId,
 } from "../shared/vscodeProtocol.js";
 import { registerHostRayuAuthProvider } from "./auth/rayuAuthProvider.js";
-import { RayuHostAuthManager } from "./auth/rayuHostAuthManager.js";
+import {
+  RayuHostAuthManager,
+  ownsVscodeSignIn,
+} from "./auth/rayuHostAuthManager.js";
 import {
   RayuCodeActionProvider,
   buildDiagnosticInjection,
@@ -254,6 +257,15 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   bridgeManager.on("statusChanged", syncStatusBar);
+  // Keep the extension's sign-in file in step with the engine it talks to:
+  // a VS Code product engine reads `auth/vscode.json`, anything else (older
+  // engines, or a socket pointed at another product) reads `rayu-auth.json`.
+  bridgeManager.on("statusChanged", (status) => {
+    if (status.state !== "connected") return;
+    authManager.setProductIsolation(
+      ownsVscodeSignIn(status.capabilities),
+    );
+  });
   sessionHub.on("stateChanged", () => {
     syncStatusBar();
     if (!sessionHub.getIsTurnStreaming()) {

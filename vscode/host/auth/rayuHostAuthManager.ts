@@ -7,10 +7,13 @@
  *
  * Matches Rust CLI (`crates/rayucode-base/src/rayu/`) and RayuCode Desktop
  * (`desktop/electron/auth-bridge.ts`) credential files & API endpoints 1:1:
- *   - OAuth session: `<resolveRayuAuthDir()>/rayu-auth.json` (`0600`)
+ *   - OAuth session: `<resolveRayuAuthDir()>/rayu-auth.json` (`0600`), or
+ *                    `<resolveRayuAuthDir()>/auth/vscode.json` once the engine
+ *                    advertises `product_isolation` (VS Code's own sign-in)
  *   - API key:       `<resolveRayuAppConfigDir()>/rayu.env` (`0600`, `RAYU_API_KEY=...`)
  *   - Deep-link:     `${webBase}/vscode-login?state=<hex32>` -> `vscode://rayucode.rayucode/auth?code=...&state=...` -> `POST ${apiBase}/vscode/token`
  *   - Loopback:      `${webBase}/cli-login?port=<port>&state=<hex32>` -> `http://127.0.0.1:<port>/callback?code=...&state=...` -> `POST ${apiBase}/cli/token`
+ *                    (with isolation: `&client=vscode` -> `POST ${apiBase}/vscode/token`)
  *   - Refresh:       `POST ${apiBase}/cli/refresh`
  *   - Live profile:  `GET ${apiBase}/me`, `GET ${gatewayBase}/v1/credits`
  *   - Pacing mode:   `PUT ${apiBase}/billing/limit-mode`
@@ -32,6 +35,9 @@ const DEFAULT_WEB_BASE = "https://rayucode.com";
 const DEFAULT_GATEWAY_BASE = "https://gateway.rayucode.com";
 
 const SESSION_FILE = "rayu-auth.json";
+/** Per-product sign-in dir and VS Code's file in it (engine `session_path_for`). */
+const PRODUCT_AUTH_DIR = "auth";
+const PRODUCT_SESSION_FILE = "vscode.json";
 const ENV_FILE = "rayu.env";
 const KEY_PREFIX = "rayu_sk_live_";
 const REFRESH_SKEW_MS = 60_000;
@@ -201,8 +207,32 @@ function resolveLegacyXdgConfigDir(): string {
   return path.join(os.homedir(), ".config", "rayucode");
 }
 
+/**
+ * Whether VS Code keeps its own Rayu account sign-in. True once the connected
+ * engine advertises `product_isolation`. Older engines read only the CLI's
+ * `rayu-auth.json`, so the extension keeps sharing it with them.
+ */
+let productIsolation = false;
+
+export function isRayuProductIsolation(): boolean {
+  return productIsolation;
+}
+
+/**
+ * Whether an engine with these capabilities keeps VS Code's own sign-in:
+ * it supports product isolation and runs as the `vscode` product.
+ */
+export function ownsVscodeSignIn(capabilities: readonly string[]): boolean {
+  return (
+    capabilities.includes("product_isolation") &&
+    capabilities.includes("product:vscode")
+  );
+}
+
 function getSessionFilePath(): string {
-  return path.join(resolveRayuAuthDir(), SESSION_FILE);
+  return productIsolation
+    ? path.join(resolveRayuAuthDir(), PRODUCT_AUTH_DIR, PRODUCT_SESSION_FILE)
+    : path.join(resolveRayuAuthDir(), SESSION_FILE);
 }
 
 function getAllApiKeyEnvPaths(): string[] {
@@ -228,11 +258,18 @@ export function buildCliLoginUrl(
   webBaseUrl: string,
   port: number,
   state: string,
+  client?: "vscode",
 ): string {
   const url = new URL(`${webBaseUrl.replace(/\/+$/, "")}/cli-login`);
   url.searchParams.set("port", String(port));
   url.searchParams.set("state", state);
+  if (client) url.searchParams.set("client", client);
   return url.toString();
+}
+
+/** Token endpoint that redeems a loopback sign-in code. */
+function loopbackTokenEndpoint(): "/vscode/token" | "/cli/token" {
+  return productIsolation ? "/vscode/token" : "/cli/token";
 }
 
 export interface ParsedAuthCallback {
@@ -608,13 +645,22 @@ function readStoredSession(): StoredRayuSession | null {
 }
 
 function writeStoredSession(session: StoredRayuSession): void {
-  const dir = resolveRayuAuthDir();
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   const target = getSessionFilePath();
+  const dir = path.dirname(target);
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (productIsolation) hardenOwnerOnlyDir(dir);
   // Match Rust / rayu-cli JSON.stringify(session, null, 2)
   const content = JSON.stringify(session, null, 2);
   fs.writeFileSync(target, content, { mode: 0o600 });
   hardenOwnerOnly(target);
+}
+
+function hardenOwnerOnlyDir(dirPath: string): void {
+  try {
+    fs.chmodSync(dirPath, 0o700);
+  } catch {
+    // ignore on filesystems that don't support chmod
+  }
 }
 
 function readApiKeyFromEnvFile(envPath: string): string | null {
@@ -685,9 +731,10 @@ function clearApiKeyFromEnvFiles(): void {
   }
 }
 
-function purgeRayuAccountCaches(): void {
+function purgeRayuAccountCaches(keepApiKeyState = false): void {
   const authDir = resolveRayuAuthDir();
   for (const fileName of ACCOUNT_CACHE_FILES) {
+    if (keepApiKeyState && fileName === "rayu-apikey-state.json") continue;
     try {
       fs.unlinkSync(path.join(authDir, fileName));
     } catch {
@@ -769,6 +816,23 @@ export class RayuHostAuthManager extends EventEmitter {
     if (options.watch) {
       this.startWatching();
     }
+  }
+
+  /**
+   * Switch between VS Code's own sign-in (`auth/vscode.json`) and the shared
+   * CLI file. Call with the connected engine's `product_isolation` support.
+   */
+  setProductIsolation(enabled: boolean): void {
+    if (productIsolation === enabled) return;
+    productIsolation = enabled;
+    this.cleanupPendingSignIn();
+    this.cachedCredits = null;
+    this.resetHostedCatalogState();
+    if (this.watchers.length > 0) {
+      this.stopWatching();
+      this.startWatching();
+    }
+    this.emitAuthChanged();
   }
 
   private markSelfWrite(): void {
@@ -1263,7 +1327,7 @@ export class RayuHostAuthManager extends EventEmitter {
         return;
       }
 
-      void this.exchangeCode("/cli/token", code, state)
+      void this.exchangeCode(loopbackTokenEndpoint(), code, state)
         .then(async () => {
           this.cleanupPendingSignIn();
           await this.notifyDaemonAuthChangedBestEffort();
@@ -1304,7 +1368,12 @@ export class RayuHostAuthManager extends EventEmitter {
       });
     });
 
-    const authUrl = buildCliLoginUrl(getRayuWebBase(), port, expectedState);
+    const authUrl = buildCliLoginUrl(
+      getRayuWebBase(),
+      port,
+      expectedState,
+      productIsolation ? "vscode" : undefined,
+    );
     this.pendingSignIn = {
       mode: "loopback",
       state: expectedState,
@@ -1389,7 +1458,7 @@ export class RayuHostAuthManager extends EventEmitter {
     const effectiveMode: RayuSignInMode =
       mode ?? this.pendingSignIn?.mode ?? "vscode";
     const endpoint =
-      effectiveMode === "loopback" ? "/cli/token" : "/vscode/token";
+      effectiveMode === "loopback" ? loopbackTokenEndpoint() : "/vscode/token";
 
     try {
       await this.exchangeCode(endpoint, code, state);
@@ -1585,9 +1654,15 @@ export class RayuHostAuthManager extends EventEmitter {
     } catch {
       // ignore if absent
     }
-    clearApiKeyFromEnvFiles();
-    delete process.env.RAYU_API_KEY;
-    purgeRayuAccountCaches();
+    // The API key is shared by every product. With isolation, signing VS Code
+    // out must leave it (and the CLI/Desktop sign-ins) alone, as the engine's
+    // own non-CLI logout does.
+    const isolated = productIsolation;
+    if (!isolated) {
+      clearApiKeyFromEnvFiles();
+      delete process.env.RAYU_API_KEY;
+    }
+    purgeRayuAccountCaches(isolated);
 
     this.cachedCredits = null;
     this.resetHostedCatalogState();
@@ -1595,7 +1670,7 @@ export class RayuHostAuthManager extends EventEmitter {
 
     // Best-effort daemon sync — sign-out MUST succeed even when daemon is offline!
     await Promise.allSettled([
-      this.daemonBridge?.clearApiKey?.("rayu"),
+      isolated ? undefined : this.daemonBridge?.clearApiKey?.("rayu"),
       this.daemonBridge?.logoutProvider?.("rayu"),
       this.daemonBridge?.notifyAuthChanged?.("rayu"),
     ]);
@@ -1614,6 +1689,10 @@ export class RayuHostAuthManager extends EventEmitter {
       resolveRayuAuthDir(),
       resolveRayuAppConfigDir(),
     ]);
+    if (productIsolation) {
+      dirs.add(path.join(resolveRayuAuthDir(), PRODUCT_AUTH_DIR));
+    }
+    const sessionName = path.basename(getSessionFilePath());
 
     for (const dir of dirs) {
       try {
@@ -1626,7 +1705,7 @@ export class RayuHostAuthManager extends EventEmitter {
             return;
           }
           const name = filename ? String(filename) : "";
-          if (name && name !== SESSION_FILE && name !== ENV_FILE) {
+          if (name && name !== sessionName && name !== ENV_FILE) {
             return;
           }
           this.scheduleExternalSync();

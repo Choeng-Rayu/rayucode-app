@@ -254,7 +254,25 @@ export function resolveApiSocketPath(configuredSocketPath?: string): string {
   if (process.env.RAYU_API_SOCKET?.trim()) {
     return process.env.RAYU_API_SOCKET.trim();
   }
-  return defaultSdkApiSocketPath();
+  return defaultSdkApiSocketPath(VSCODE_PRODUCT);
+}
+
+/**
+ * VS Code's product id. The engine reads it from `RAYU_PRODUCT` and the
+ * spawned daemon inherits it, giving VS Code its own sign-in, daemon and
+ * sockets. Engines older than protocol 1.17 ignore the variable.
+ */
+export const VSCODE_PRODUCT = "vscode";
+
+/** Environment for every engine process the extension starts. */
+export function engineSpawnEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    RAYU_PRODUCT: VSCODE_PRODUCT,
+    RAYU_NO_AUTO_UPDATE: "1",
+    RAYU_DEFERRED_AUTH_BOOTSTRAP: "1",
+    ...extra,
+  };
 }
 
 function isProcessAlive(pid: number): boolean {
@@ -944,12 +962,7 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
           ["--no-update", "api-bridge", "--api-socket", socketPath],
           {
             cwd,
-            env: {
-              ...process.env,
-              RAYU_API_SOCKET: socketPath,
-              RAYU_NO_AUTO_UPDATE: "1",
-              RAYU_DEFERRED_AUTH_BOOTSTRAP: "1",
-            },
+            env: engineSpawnEnv({ RAYU_API_SOCKET: socketPath }),
             stdio: ["ignore", logFd, logFd],
             detached: true,
             windowsHide: true,
@@ -1229,11 +1242,7 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
       let child: ChildProcess;
       try {
         child = spawn(binaryPath, ["--no-update", "server", "reload"], {
-          env: {
-            ...process.env,
-            RAYU_NO_AUTO_UPDATE: "1",
-            RAYU_DEFERRED_AUTH_BOOTSTRAP: "1",
-          },
+          env: engineSpawnEnv(),
           stdio: "ignore",
           windowsHide: true,
         });
