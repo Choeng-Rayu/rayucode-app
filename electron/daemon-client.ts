@@ -39,13 +39,31 @@ import {
   type HarnessFrameLike,
 } from "@rayu-dev/rayucode-session-core/host"
 
-import { getRayuAppConfigDir, getRayuConfigDir } from "./auth-bridge.js"
+import {
+  getRayuAppConfigDir,
+  getRayuConfigDir,
+  isRayuProductIsolation,
+  ownsDesktopSignIn,
+} from "./auth-bridge.js"
 import {
   buildDesktopSdkTools,
   type DesktopToolDeps,
 } from "./desktop-tools.js"
 
+import {
+  RAYU_ENV_FILE,
+  RAYU_SESSION_FILE,
+  productSessionRelativePath,
+  resolveLegacyXdgConfigDir,
+} from "./shared/rayu-product-auth.js"
 import { ReconnectLoop, reconnectMessage, type ReconnectProgress } from "./shared/reconnect.js"
+
+/**
+ * Desktop's product id. Passed to `RayucodeClient.launch({ product })` and
+ * `apiSocketPath()` so Desktop gets its own Rayu sign-in, daemon, and sockets.
+ * Older engines (< protocol 1.17) ignore `RAYU_PRODUCT`.
+ */
+export const DESKTOP_PRODUCT = "desktop" as const
 
 export type PermissionModeId =
   | "default"
@@ -152,34 +170,58 @@ function safeSymlinkFile(source: string, destination: string): void {
   }
 }
 
+function unlinkIfSymlink(targetPath: string): void {
+  try {
+    if (fs.lstatSync(targetPath).isSymbolicLink()) {
+      fs.unlinkSync(targetPath)
+    }
+  } catch {
+    // absent
+  }
+}
+
 /**
- * `@rayu-dev/rayucode-sdk`'s `launch()` omits `rayu-auth.json` from its
- * `CREDENTIAL_FILES` list. Mirror both `~/.rayu/rayu-auth.json` and the
- * platform `rayu.env` into our persistent Desktop instance home so the
- * launched Rust `rayu` daemon shares Desktop's live Rayu Cloud sign-in.
+ * Mirror shared Rayu credentials and MCP config into our persistent Desktop
+ * instance home. When `isolated` is true (protocol 1.17+ `product_isolation`),
+ * never symlink the CLI's `rayu-auth.json` — remove any stale CLI symlink and
+ * mirror Desktop's own `auth/desktop.json` instead.
  */
-export function syncRayuCredentialsToInstanceHome(instanceHome: string): void {
+export function syncRayuCredentialsToInstanceHome(
+  instanceHome: string,
+  options?: { isolated?: boolean }
+): void {
   try {
     fs.mkdirSync(instanceHome, { recursive: true, mode: 0o700 })
   } catch {
     return
   }
 
+  const isolated = options?.isolated ?? isRayuProductIsolation()
   const userHome = getRayuConfigDir()
-  const authSource = path.join(userHome, "rayu-auth.json")
-  const authDest = path.join(instanceHome, "rayu-auth.json")
-  if (fs.existsSync(authSource)) {
-    safeSymlinkFile(authSource, authDest)
+  const cliAuthSource = path.join(userHome, RAYU_SESSION_FILE)
+  const cliAuthDest = path.join(instanceHome, RAYU_SESSION_FILE)
+  if (isolated) {
+    unlinkIfSymlink(cliAuthDest)
+    const desktopRel = productSessionRelativePath(DESKTOP_PRODUCT)
+    const desktopAuthSource = path.join(userHome, desktopRel)
+    const desktopAuthDest = path.join(instanceHome, desktopRel)
+    if (fs.existsSync(desktopAuthSource)) {
+      safeSymlinkFile(desktopAuthSource, desktopAuthDest)
+    } else {
+      unlinkIfSymlink(desktopAuthDest)
+    }
+  } else if (fs.existsSync(cliAuthSource)) {
+    safeSymlinkFile(cliAuthSource, cliAuthDest)
   } else {
     try {
-      fs.unlinkSync(authDest)
+      fs.unlinkSync(cliAuthDest)
     } catch {
       // absent
     }
   }
 
-  const envSource = path.join(getRayuAppConfigDir(), "rayu.env")
-  const envDest = path.join(instanceHome, "config", "rayucode", "rayu.env")
+  const envSource = path.join(getRayuAppConfigDir(), RAYU_ENV_FILE)
+  const envDest = path.join(instanceHome, "config", "rayucode", RAYU_ENV_FILE)
   if (fs.existsSync(envSource)) {
     safeSymlinkFile(envSource, envDest)
   } else {
@@ -298,14 +340,20 @@ export interface DaemonConnectionStatus {
   version: string
   latencyMs: number
   mode?: "live" | "demo"
+  capabilities?: string[]
   lastError?: string | null
 }
 
-function hasLocalRayuCredentials(): boolean {
+function readClientCapabilities(client: RayucodeClient): string[] {
+  return Array.isArray(client.capabilities) ? [...client.capabilities] : []
+}
+
+export function hasLocalRayuCredentials(): boolean {
   if (process.env.RAYU_API_KEY?.trim()) return true
   const userHome = getRayuConfigDir()
   const credentialFiles = [
-    "rayu-auth.json",
+    RAYU_SESSION_FILE,
+    productSessionRelativePath(DESKTOP_PRODUCT),
     "auth.json",
     "openai-auth.json",
     "gemini_oauth.json",
@@ -314,12 +362,8 @@ function hasLocalRayuCredentials(): boolean {
   for (const file of credentialFiles) {
     if (fs.existsSync(path.join(userHome, file))) return true
   }
-  if (fs.existsSync(path.join(getRayuAppConfigDir(), "rayu.env"))) return true
-  const legacyEnv = path.join(
-    process.env.XDG_CONFIG_HOME?.trim() || path.join(os.homedir(), ".config"),
-    "rayucode",
-    "rayu.env"
-  )
+  if (fs.existsSync(path.join(getRayuAppConfigDir(), RAYU_ENV_FILE))) return true
+  const legacyEnv = path.join(resolveLegacyXdgConfigDir(), RAYU_ENV_FILE)
   return fs.existsSync(legacyEnv)
 }
 
@@ -441,7 +485,7 @@ export class RayuDaemonClient extends EventEmitter {
         : undefined) ??
       process.env.npm_package_version ??
       "dev"
-    this.socketPath = customSocketPath ?? apiSocketPath()
+    this.socketPath = customSocketPath ?? apiSocketPath(DESKTOP_PRODUCT)
     this.status = {
       connected: false,
       reconnecting: false,
@@ -546,6 +590,9 @@ export class RayuDaemonClient extends EventEmitter {
     const reconnect = this.reconnectLoop.progress
     return {
       ...this.status,
+      ...(this.status.capabilities
+        ? { capabilities: [...this.status.capabilities] }
+        : {}),
       ...(reconnect ? { reconnect, reconnecting: !reconnect.exhausted } : {}),
     }
   }
@@ -683,6 +730,13 @@ export class RayuDaemonClient extends EventEmitter {
     this.pool.bindListeners(client)
     this.bindPrimaryCloseFallback(client)
 
+    const capabilities = readClientCapabilities(client)
+    if (this.ownsLaunchedDaemon && ownsDesktopSignIn(capabilities)) {
+      syncRayuCredentialsToInstanceHome(getDesktopInstanceHome(), {
+        isolated: true,
+      })
+    }
+
     this.updateStatus({
       connected: true,
       reconnecting: false,
@@ -690,6 +744,7 @@ export class RayuDaemonClient extends EventEmitter {
       version: client.server || "rayu-harness-v1",
       latencyMs,
       mode: "live",
+      capabilities,
       lastError: null,
     })
     const resumeSessionId = this.recoverySessionId
@@ -870,10 +925,13 @@ export class RayuDaemonClient extends EventEmitter {
         const launched = await RayucodeClient.launch({
           binary,
           workingDir,
+          product: DESKTOP_PRODUCT,
           rayuHome: instanceHome,
           // Keep the private runtime socket in desktop-instance/run while
           // sharing the canonical ~/.rayu home + RAYU_AUTH_CONFIG_DIR so CLI,
-          // VS Code, and Desktop share the same sessions and credentials.
+          // VS Code, and Desktop share sessions, config, skills, MCP, and
+          // provider credentials while protocol 1.17+ engines keep Desktop's
+          // own Rayu sign-in under auth/desktop.json.
           env: {
             RAYU_HOME: canonicalHome,
             RAYU_AUTH_CONFIG_DIR: canonicalHome,
@@ -947,6 +1005,7 @@ export class RayuDaemonClient extends EventEmitter {
             version: current.server || "rayu-harness-v1",
             latencyMs: Math.max(1, Date.now() - startedAt),
             mode: "live",
+            capabilities: readClientCapabilities(current),
             lastError: null,
           })
         }
@@ -964,6 +1023,7 @@ export class RayuDaemonClient extends EventEmitter {
           version: client.server || "rayu-harness-v1",
           latencyMs: Math.max(1, Date.now() - startedAt),
           mode: "live",
+          capabilities: readClientCapabilities(client),
           lastError: null,
         })
       } catch (connectErr) {

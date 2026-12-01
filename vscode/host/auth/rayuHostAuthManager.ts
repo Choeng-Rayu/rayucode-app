@@ -23,35 +23,55 @@ import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
-import os from "node:os";
 import path from "node:path";
+import {
+  RAYU_API_KEY_STATE_FILE,
+  RAYU_ENV_FILE,
+  RAYU_KEY_PREFIX,
+  RAYU_LOGIN_TIMEOUT_MS,
+  RAYU_PRODUCT_AUTH_DIR,
+  RAYU_REFRESH_SKEW_MS,
+  buildCliLoginUrl,
+  clearApiKeyFromEnvFiles as clearApiKeyFromEnvFilePaths,
+  getRayuApiBase,
+  getRayuGatewayBase,
+  getRayuWebBase,
+  isSafeRayuBaseUrl,
+  loopbackTokenEndpoint as resolveLoopbackTokenEndpoint,
+  ownsProductSignIn,
+  purgeRayuAccountCaches as purgeAccountCachesInDir,
+  readConfiguredApiKey as readConfiguredApiKeyFromPaths,
+  readRayuSessionFile,
+  resolveLegacyXdgConfigDir,
+  resolveRayuAppConfigDir,
+  resolveRayuAuthDir,
+  resolveRayuSessionFilePath,
+  saveApiKeyToEnvFile as saveApiKeyInConfigDir,
+  writeRayuSessionFile,
+} from "../../../electron/shared/rayu-product-auth.js";
 import type {
   AccountStatusView,
   AccountUsageWindowView,
 } from "../../shared/vscodeProtocol.js";
 
-const DEFAULT_API_BASE = "https://api.rayucode.com/api";
-const DEFAULT_WEB_BASE = "https://rayucode.com";
-const DEFAULT_GATEWAY_BASE = "https://gateway.rayucode.com";
+export {
+  buildCliLoginUrl,
+  getRayuApiBase,
+  getRayuGatewayBase,
+  getRayuWebBase,
+  isSafeRayuBaseUrl,
+  resolveRayuAppConfigDir,
+  resolveRayuAuthDir,
+};
 
-const SESSION_FILE = "rayu-auth.json";
-/** Per-product sign-in dir and VS Code's file in it (engine `session_path_for`). */
-const PRODUCT_AUTH_DIR = "auth";
-const PRODUCT_SESSION_FILE = "vscode.json";
-const ENV_FILE = "rayu.env";
-const KEY_PREFIX = "rayu_sk_live_";
-const REFRESH_SKEW_MS = 60_000;
-const LOGIN_TIMEOUT_MS = 5 * 60 * 1000;
+const ENV_FILE = RAYU_ENV_FILE;
+const KEY_PREFIX = RAYU_KEY_PREFIX;
+const REFRESH_SKEW_MS = RAYU_REFRESH_SKEW_MS;
+const LOGIN_TIMEOUT_MS = RAYU_LOGIN_TIMEOUT_MS;
 const CREDITS_STALE_MS = 30_000;
 const MODELS_STALE_MS = 30_000;
 const WATCH_DEBOUNCE_MS = 250;
 const SELF_WRITE_SUPPRESS_MS = 600;
-
-const ACCOUNT_CACHE_FILES = [
-  "rayu-apikey-state.json",
-  "rayu-entitlements.json",
-  "rayu-feature-usage.json",
-] as const;
 
 export type RayuSignInMode = "vscode" | "loopback";
 export type RayuAuthMethod = "oauth" | "apiKey" | "none";
@@ -124,88 +144,8 @@ interface PendingSignInState {
 }
 
 // ---------------------------------------------------------------------------
-// Validated Origins & Paths
+// Product Isolation & Path Resolution
 // ---------------------------------------------------------------------------
-
-export function isSafeRayuBaseUrl(base: string): boolean {
-  try {
-    const url = new URL(base);
-    if (url.username || url.password) return false;
-    if (url.protocol === "https:") return Boolean(url.hostname);
-    if (url.protocol === "http:") {
-      const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-      return host === "localhost" || host === "127.0.0.1" || host === "::1";
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-function validatedBase(envKey: string, fallback: string): string {
-  const raw = process.env[envKey]?.trim();
-  if (!raw) return fallback;
-  const candidate = raw.replace(/\/+$/, "");
-  return isSafeRayuBaseUrl(candidate) ? candidate : fallback;
-}
-
-export function getRayuApiBase(): string {
-  return validatedBase("RAYU_API_URL", DEFAULT_API_BASE);
-}
-
-export function getRayuWebBase(): string {
-  return validatedBase("RAYU_WEB_URL", DEFAULT_WEB_BASE);
-}
-
-export function getRayuGatewayBase(): string {
-  return validatedBase("RAYU_GATEWAY_URL", DEFAULT_GATEWAY_BASE);
-}
-
-/**
- * Resolve the shared Rayu auth directory (`~/.rayu` by default).
- * Priority matches Rust `crates/rayucode-base/src/rayu/urls.rs` & Desktop:
- *   `RAYU_AUTH_CONFIG_DIR > RAYU_HOME > RAYU_CONFIG_DIR > ~/.rayu`
- */
-export function resolveRayuAuthDir(): string {
-  for (const key of ["RAYU_AUTH_CONFIG_DIR", "RAYU_HOME", "RAYU_CONFIG_DIR"]) {
-    const val = process.env[key]?.trim();
-    if (val) return val;
-  }
-  return path.join(os.homedir(), ".rayu");
-}
-
-/**
- * Resolve the application config directory for `rayu.env`.
- * Priority matches Rust `crate::storage::app_config_dir()` & Desktop:
- *   `RAYU_HOME/config/rayucode` / `RAYU_CONFIG_DIR/config/rayucode`
- *   -> macOS `~/Library/Application Support/rayucode`
- *   -> Windows `%APPDATA%/rayucode`
- *   -> Linux `${XDG_CONFIG_HOME || ~/.config}/rayucode`
- */
-export function resolveRayuAppConfigDir(): string {
-  for (const key of ["RAYU_HOME", "RAYU_CONFIG_DIR"]) {
-    const val = process.env[key]?.trim();
-    if (val) return path.join(val, "config", "rayucode");
-  }
-  if (process.platform === "darwin") {
-    return path.join(os.homedir(), "Library", "Application Support", "rayucode");
-  }
-  if (process.platform === "win32") {
-    const appData =
-      process.env.APPDATA?.trim() ||
-      path.join(os.homedir(), "AppData", "Roaming");
-    return path.join(appData, "rayucode");
-  }
-  const xdg = process.env.XDG_CONFIG_HOME?.trim();
-  if (xdg) return path.join(xdg, "rayucode");
-  return path.join(os.homedir(), ".config", "rayucode");
-}
-
-function resolveLegacyXdgConfigDir(): string {
-  const xdg = process.env.XDG_CONFIG_HOME?.trim();
-  if (xdg) return path.join(xdg, "rayucode");
-  return path.join(os.homedir(), ".config", "rayucode");
-}
 
 /**
  * Whether VS Code keeps its own Rayu account sign-in. True once the connected
@@ -223,16 +163,15 @@ export function isRayuProductIsolation(): boolean {
  * it supports product isolation and runs as the `vscode` product.
  */
 export function ownsVscodeSignIn(capabilities: readonly string[]): boolean {
-  return (
-    capabilities.includes("product_isolation") &&
-    capabilities.includes("product:vscode")
-  );
+  return ownsProductSignIn(capabilities, "vscode");
 }
 
 function getSessionFilePath(): string {
-  return productIsolation
-    ? path.join(resolveRayuAuthDir(), PRODUCT_AUTH_DIR, PRODUCT_SESSION_FILE)
-    : path.join(resolveRayuAuthDir(), SESSION_FILE);
+  return resolveRayuSessionFilePath(
+    resolveRayuAuthDir(),
+    "vscode",
+    productIsolation,
+  );
 }
 
 function getAllApiKeyEnvPaths(): string[] {
@@ -254,22 +193,9 @@ export function buildVscodeLoginUrl(webBaseUrl: string, state: string): string {
   return url.toString();
 }
 
-export function buildCliLoginUrl(
-  webBaseUrl: string,
-  port: number,
-  state: string,
-  client?: "vscode",
-): string {
-  const url = new URL(`${webBaseUrl.replace(/\/+$/, "")}/cli-login`);
-  url.searchParams.set("port", String(port));
-  url.searchParams.set("state", state);
-  if (client) url.searchParams.set("client", client);
-  return url.toString();
-}
-
 /** Token endpoint that redeems a loopback sign-in code. */
 function loopbackTokenEndpoint(): "/vscode/token" | "/cli/token" {
-  return productIsolation ? "/vscode/token" : "/cli/token";
+  return resolveLoopbackTokenEndpoint("vscode", productIsolation);
 }
 
 export interface ParsedAuthCallback {
@@ -611,152 +537,34 @@ export function buildRayuPlanLadder(
 // File Persistence Helpers (0600 Owner-Only)
 // ---------------------------------------------------------------------------
 
-function hardenOwnerOnly(filePath: string): void {
-  if (process.platform === "win32") return;
-  try {
-    fs.chmodSync(filePath, 0o600);
-  } catch {
-    // ignore on filesystems that don't support chmod
-  }
-}
-
 function readStoredSession(): StoredRayuSession | null {
-  try {
-    const raw = fs.readFileSync(getSessionFilePath(), "utf8");
-    const parsed = JSON.parse(raw) as Partial<StoredRayuSession>;
-    if (typeof parsed.accessToken !== "string" || !parsed.accessToken) {
-      return null;
-    }
-    return {
-      accessToken: parsed.accessToken,
-      refreshToken: typeof parsed.refreshToken === "string" ? parsed.refreshToken : "",
-      expiresAt: typeof parsed.expiresAt === "number" ? parsed.expiresAt : 0,
-      user: parsed.user ?? {
-        id: 0,
-        email: null,
-        displayName: null,
-        avatarUrl: null,
-        role: "user",
-      },
-    };
-  } catch {
-    return null;
-  }
+  return readRayuSessionFile<RayuSessionUser>(getSessionFilePath(), {
+    id: 0,
+    email: null,
+    displayName: null,
+    avatarUrl: null,
+    role: "user",
+  });
 }
 
 function writeStoredSession(session: StoredRayuSession): void {
-  const target = getSessionFilePath();
-  const dir = path.dirname(target);
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (productIsolation) hardenOwnerOnlyDir(dir);
-  // Match Rust / rayu-cli JSON.stringify(session, null, 2)
-  const content = JSON.stringify(session, null, 2);
-  fs.writeFileSync(target, content, { mode: 0o600 });
-  hardenOwnerOnly(target);
-}
-
-function hardenOwnerOnlyDir(dirPath: string): void {
-  try {
-    fs.chmodSync(dirPath, 0o700);
-  } catch {
-    // ignore on filesystems that don't support chmod
-  }
-}
-
-function readApiKeyFromEnvFile(envPath: string): string | null {
-  try {
-    const content = fs.readFileSync(envPath, "utf8");
-    for (const line of content.split(/\r?\n/)) {
-      if (line.startsWith("RAYU_API_KEY=")) {
-        const val = line
-          .slice("RAYU_API_KEY=".length)
-          .trim()
-          .replace(/^['"]|['"]$/g, "")
-          .trim();
-        if (val.startsWith(KEY_PREFIX)) return val;
-      }
-    }
-  } catch {
-    // absent or unreadable
-  }
-  return null;
+  writeRayuSessionFile(getSessionFilePath(), session, productIsolation);
 }
 
 function readConfiguredApiKey(): string | null {
-  const envVal = process.env.RAYU_API_KEY?.trim()
-    .replace(/^['"]|['"]$/g, "")
-    .trim();
-  if (envVal && envVal.startsWith(KEY_PREFIX)) return envVal;
-
-  for (const envPath of getAllApiKeyEnvPaths()) {
-    const found = readApiKeyFromEnvFile(envPath);
-    if (found) return found;
-  }
-  return null;
+  return readConfiguredApiKeyFromPaths(getAllApiKeyEnvPaths());
 }
 
 function saveApiKeyToEnvFile(key: string): string {
-  const dir = resolveRayuAppConfigDir();
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const envPath = path.join(dir, ENV_FILE);
-  let lines: string[];
-  try {
-    lines = fs
-      .readFileSync(envPath, "utf8")
-      .split(/\r?\n/)
-      .filter((line) => line.trim().length > 0 && !line.startsWith("RAYU_API_KEY="));
-  } catch {
-    lines = [];
-  }
-  lines.push(`RAYU_API_KEY=${key}`);
-  fs.writeFileSync(envPath, `${lines.join("\n")}\n`, { mode: 0o600 });
-  hardenOwnerOnly(envPath);
-  return envPath;
+  return saveApiKeyInConfigDir(resolveRayuAppConfigDir(), key);
 }
 
 function clearApiKeyFromEnvFiles(): void {
-  for (const envPath of getAllApiKeyEnvPaths()) {
-    if (!fs.existsSync(envPath)) continue;
-    try {
-      const lines = fs
-        .readFileSync(envPath, "utf8")
-        .split(/\r?\n/)
-        .filter((line) => line.trim().length > 0 && !line.startsWith("RAYU_API_KEY="));
-      const nextContent = lines.length > 0 ? `${lines.join("\n")}\n` : "";
-      fs.writeFileSync(envPath, nextContent, { mode: 0o600 });
-      hardenOwnerOnly(envPath);
-    } catch {
-      // best-effort cleanup
-    }
-  }
+  clearApiKeyFromEnvFilePaths(getAllApiKeyEnvPaths());
 }
 
 function purgeRayuAccountCaches(keepApiKeyState = false): void {
-  const authDir = resolveRayuAuthDir();
-  for (const fileName of ACCOUNT_CACHE_FILES) {
-    if (keepApiKeyState && fileName === "rayu-apikey-state.json") continue;
-    try {
-      fs.unlinkSync(path.join(authDir, fileName));
-    } catch {
-      // ignore if absent
-    }
-  }
-
-  const cacheDir = path.join(authDir, "cache");
-  try {
-    const entries = fs.readdirSync(cacheDir);
-    for (const name of entries) {
-      if (name.startsWith("rayu_models_") && name.endsWith(".json")) {
-        try {
-          fs.unlinkSync(path.join(cacheDir, name));
-        } catch {
-          // ignore
-        }
-      }
-    }
-  } catch {
-    // cache dir absent
-  }
+  purgeAccountCachesInDir(resolveRayuAuthDir(), keepApiKeyState);
 }
 
 function renderLoopbackHtml(ok: boolean, message: string, dashboardUrl: string): string {
@@ -1628,7 +1436,7 @@ export class RayuHostAuthManager extends EventEmitter {
     clearApiKeyFromEnvFiles();
     delete process.env.RAYU_API_KEY;
     try {
-      fs.unlinkSync(path.join(resolveRayuAuthDir(), "rayu-apikey-state.json"));
+      fs.unlinkSync(path.join(resolveRayuAuthDir(), RAYU_API_KEY_STATE_FILE));
     } catch {
       // ignore
     }
@@ -1690,7 +1498,7 @@ export class RayuHostAuthManager extends EventEmitter {
       resolveRayuAppConfigDir(),
     ]);
     if (productIsolation) {
-      dirs.add(path.join(resolveRayuAuthDir(), PRODUCT_AUTH_DIR));
+      dirs.add(path.join(resolveRayuAuthDir(), RAYU_PRODUCT_AUTH_DIR));
     }
     const sessionName = path.basename(getSessionFilePath());
 

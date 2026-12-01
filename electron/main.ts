@@ -16,7 +16,12 @@ import {
 } from "electron"
 import type { RuntimeCommand, ServerFrame } from "@rayu-dev/rayucode-sdk"
 
-import { RayuAuthManager, type RayuAuthState } from "./auth-bridge.js"
+import {
+  isRayuProductIsolation,
+  RayuAuthManager,
+  syncDesktopAuthFromDaemonStatus,
+  type RayuAuthState,
+} from "./auth-bridge.js"
 import { BrowserCdpController } from "./browser-cdp.js"
 import { RayuDaemonClient } from "./daemon-client.js"
 import type { DesktopArtifactEvent } from "./desktop-tools.js"
@@ -1075,7 +1080,9 @@ function registerIpcHandlers(): void {
 
   handleTrusted("rayu:auth:sign-out", async () => {
     const state = await authManager.signOut()
-    await daemonClient.clearApiKey("rayu")
+    if (!isRayuProductIsolation()) {
+      await daemonClient.clearApiKey("rayu")
+    }
     await daemonClient.notifyAuthChanged("rayu")
     return state
   })
@@ -1547,6 +1554,7 @@ function registerIpcHandlers(): void {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("rayu:daemon:status-changed", status)
     }
+    syncDesktopAuthFromDaemonStatus(authManager, status)
     if (status?.connected && status.mode === "live") {
       void migrateLegacyEngineSettingsOnce({
         getConfig: () => daemonClient.getConfig(),

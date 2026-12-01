@@ -1,0 +1,326 @@
+import fs from "node:fs"
+import os from "node:os"
+import path from "node:path"
+
+export const RAYU_DEFAULT_API_BASE = "https://api.rayucode.com/api"
+export const RAYU_DEFAULT_WEB_BASE = "https://rayucode.com"
+export const RAYU_DEFAULT_GATEWAY_BASE = "https://gateway.rayucode.com"
+
+export const RAYU_SESSION_FILE = "rayu-auth.json"
+/** Per-product sign-in dir under `~/.rayu` (mirrors engine `session_path_for`). */
+export const RAYU_PRODUCT_AUTH_DIR = "auth"
+export const RAYU_ENV_FILE = "rayu.env"
+export const RAYU_KEY_PREFIX = "rayu_sk_live_"
+export const RAYU_REFRESH_SKEW_MS = 60_000
+export const RAYU_LOGIN_TIMEOUT_MS = 5 * 60 * 1000
+
+export const RAYU_API_KEY_STATE_FILE = "rayu-apikey-state.json"
+export const RAYU_ACCOUNT_CACHE_FILES = [
+  RAYU_API_KEY_STATE_FILE,
+  "rayu-entitlements.json",
+  "rayu-feature-usage.json",
+] as const
+
+export const RAYU_PRODUCT_ISOLATION_CAPABILITY = "product_isolation"
+export const RAYU_PRODUCT_CAPABILITY_PREFIX = "product:"
+
+export type RayuIsolatedProduct = "vscode" | "desktop"
+export type RayuLoopbackTokenEndpoint =
+  | "/cli/token"
+  | "/vscode/token"
+  | "/desktop/token"
+
+export interface StoredRayuSessionRecord<TUser> {
+  accessToken: string
+  refreshToken: string
+  expiresAt: number
+  user: TUser
+}
+
+export function isSafeRayuBaseUrl(base: string): boolean {
+  try {
+    const url = new URL(base)
+    if (url.username || url.password) return false
+    if (url.protocol === "https:") return Boolean(url.hostname)
+    if (url.protocol === "http:") {
+      const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase()
+      return host === "localhost" || host === "127.0.0.1" || host === "::1"
+    }
+    return false
+  } catch {
+    return false
+  }
+}
+
+export function validatedRayuBaseUrl(envKey: string, fallback: string): string {
+  const raw = process.env[envKey]?.trim()
+  if (!raw) return fallback
+  const candidate = raw.replace(/\/+$/, "")
+  return isSafeRayuBaseUrl(candidate) ? candidate : fallback
+}
+
+export function getRayuApiBase(): string {
+  return validatedRayuBaseUrl("RAYU_API_URL", RAYU_DEFAULT_API_BASE)
+}
+
+export function getRayuWebBase(): string {
+  return validatedRayuBaseUrl("RAYU_WEB_URL", RAYU_DEFAULT_WEB_BASE)
+}
+
+export function getRayuGatewayBase(): string {
+  return validatedRayuBaseUrl("RAYU_GATEWAY_URL", RAYU_DEFAULT_GATEWAY_BASE)
+}
+
+/**
+ * Resolve the shared Rayu auth directory (`~/.rayu` by default).
+ * Priority matches Rust `crates/rayucode-base/src/rayu/urls.rs`:
+ *   `RAYU_AUTH_CONFIG_DIR > RAYU_HOME > RAYU_CONFIG_DIR > ~/.rayu`
+ */
+export function resolveRayuAuthDir(): string {
+  for (const key of ["RAYU_AUTH_CONFIG_DIR", "RAYU_HOME", "RAYU_CONFIG_DIR"]) {
+    const val = process.env[key]?.trim()
+    if (val) return val
+  }
+  return path.join(os.homedir(), ".rayu")
+}
+
+/**
+ * Resolve the application config directory for `rayu.env`.
+ * Priority matches Rust `crate::storage::app_config_dir()`:
+ *   `RAYU_HOME/config/rayucode` / `RAYU_CONFIG_DIR/config/rayucode`
+ *   -> macOS `~/Library/Application Support/rayucode`
+ *   -> Windows `%APPDATA%/rayucode`
+ *   -> Linux `${XDG_CONFIG_HOME || ~/.config}/rayucode`
+ */
+export function resolveRayuAppConfigDir(): string {
+  for (const key of ["RAYU_HOME", "RAYU_CONFIG_DIR"]) {
+    const val = process.env[key]?.trim()
+    if (val) return path.join(val, "config", "rayucode")
+  }
+  if (process.platform === "darwin") {
+    return path.join(os.homedir(), "Library", "Application Support", "rayucode")
+  }
+  if (process.platform === "win32") {
+    const appData =
+      process.env.APPDATA?.trim() ||
+      path.join(os.homedir(), "AppData", "Roaming")
+    return path.join(appData, "rayucode")
+  }
+  const xdg = process.env.XDG_CONFIG_HOME?.trim()
+  if (xdg) return path.join(xdg, "rayucode")
+  return path.join(os.homedir(), ".config", "rayucode")
+}
+
+export function resolveLegacyXdgConfigDir(): string {
+  const xdg = process.env.XDG_CONFIG_HOME?.trim()
+  if (xdg) return path.join(xdg, "rayucode")
+  return path.join(os.homedir(), ".config", "rayucode")
+}
+
+/**
+ * Whether an engine advertising `capabilities` keeps `product`'s own sign-in:
+ * it supports `product_isolation` and runs as `product:<id>`.
+ */
+export function ownsProductSignIn(
+  capabilities: readonly string[] | undefined,
+  product: RayuIsolatedProduct
+): boolean {
+  if (!capabilities) return false
+  return (
+    capabilities.includes(RAYU_PRODUCT_ISOLATION_CAPABILITY) &&
+    capabilities.includes(`${RAYU_PRODUCT_CAPABILITY_PREFIX}${product}`)
+  )
+}
+
+export function productSessionFileName(product: RayuIsolatedProduct): string {
+  return `${product}.json`
+}
+
+export function productSessionRelativePath(product: RayuIsolatedProduct): string {
+  return path.join(RAYU_PRODUCT_AUTH_DIR, productSessionFileName(product))
+}
+
+export function resolveRayuSessionFilePath(
+  authDir: string,
+  product: RayuIsolatedProduct,
+  isolated: boolean
+): string {
+  return isolated
+    ? path.join(authDir, productSessionRelativePath(product))
+    : path.join(authDir, RAYU_SESSION_FILE)
+}
+
+export function buildCliLoginUrl(
+  webBaseUrl: string,
+  port: number,
+  state: string,
+  client?: RayuIsolatedProduct
+): string {
+  const url = new URL(`${webBaseUrl.replace(/\/+$/, "")}/cli-login`)
+  url.searchParams.set("port", String(port))
+  url.searchParams.set("state", state)
+  if (client) url.searchParams.set("client", client)
+  return url.toString()
+}
+
+export function loopbackTokenEndpoint<P extends RayuIsolatedProduct>(
+  product: P,
+  isolated: boolean
+): `/${P}/token` | "/cli/token" {
+  return isolated ? `/${product}/token` : "/cli/token"
+}
+
+export function hardenOwnerOnlyFile(filePath: string): void {
+  if (process.platform === "win32") return
+  try {
+    fs.chmodSync(filePath, 0o600)
+  } catch {
+    // ignore on filesystems that don't support chmod
+  }
+}
+
+export function hardenOwnerOnlyDir(dirPath: string): void {
+  if (process.platform === "win32") return
+  try {
+    fs.chmodSync(dirPath, 0o700)
+  } catch {
+    // ignore on filesystems that don't support chmod
+  }
+}
+
+export function readRayuSessionFile<TUser>(
+  filePath: string,
+  fallbackUser: TUser
+): StoredRayuSessionRecord<TUser> | null {
+  try {
+    const raw = fs.readFileSync(filePath, "utf8")
+    const parsed = JSON.parse(raw) as Partial<StoredRayuSessionRecord<TUser>>
+    if (typeof parsed.accessToken !== "string" || !parsed.accessToken) {
+      return null
+    }
+    return {
+      accessToken: parsed.accessToken,
+      refreshToken:
+        typeof parsed.refreshToken === "string" ? parsed.refreshToken : "",
+      expiresAt: typeof parsed.expiresAt === "number" ? parsed.expiresAt : 0,
+      user: parsed.user ?? fallbackUser,
+    }
+  } catch {
+    return null
+  }
+}
+
+export function writeRayuSessionFile(
+  filePath: string,
+  session: unknown,
+  isolated: boolean
+): void {
+  const dir = path.dirname(filePath)
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+  if (isolated) hardenOwnerOnlyDir(dir)
+  // Match Rust / rayu-cli JSON.stringify(session, null, 2)
+  const content = JSON.stringify(session, null, 2)
+  fs.writeFileSync(filePath, content, { mode: 0o600 })
+  hardenOwnerOnlyFile(filePath)
+}
+
+export function readApiKeyFromEnvFile(envPath: string): string | null {
+  try {
+    const content = fs.readFileSync(envPath, "utf8")
+    for (const line of content.split(/\r?\n/)) {
+      if (line.startsWith("RAYU_API_KEY=")) {
+        const val = line
+          .slice("RAYU_API_KEY=".length)
+          .trim()
+          .replace(/^['"]|['"]$/g, "")
+          .trim()
+        if (val.startsWith(RAYU_KEY_PREFIX)) return val
+      }
+    }
+  } catch {
+    // absent or unreadable
+  }
+  return null
+}
+
+export function readConfiguredApiKey(envPaths: readonly string[]): string | null {
+  const envVal = process.env.RAYU_API_KEY?.trim()
+    .replace(/^['"]|['"]$/g, "")
+    .trim()
+  if (envVal && envVal.startsWith(RAYU_KEY_PREFIX)) return envVal
+
+  for (const envPath of envPaths) {
+    const found = readApiKeyFromEnvFile(envPath)
+    if (found) return found
+  }
+  return null
+}
+
+export function saveApiKeyToEnvFile(appConfigDir: string, key: string): string {
+  fs.mkdirSync(appConfigDir, { recursive: true, mode: 0o700 })
+  const envPath = path.join(appConfigDir, RAYU_ENV_FILE)
+  let lines: string[]
+  try {
+    lines = fs
+      .readFileSync(envPath, "utf8")
+      .split(/\r?\n/)
+      .filter(
+        (line) => line.trim().length > 0 && !line.startsWith("RAYU_API_KEY=")
+      )
+  } catch {
+    lines = []
+  }
+  lines.push(`RAYU_API_KEY=${key}`)
+  fs.writeFileSync(envPath, `${lines.join("\n")}\n`, { mode: 0o600 })
+  hardenOwnerOnlyFile(envPath)
+  return envPath
+}
+
+export function clearApiKeyFromEnvFiles(envPaths: readonly string[]): void {
+  for (const envPath of new Set(envPaths)) {
+    if (!fs.existsSync(envPath)) continue
+    try {
+      const lines = fs
+        .readFileSync(envPath, "utf8")
+        .split(/\r?\n/)
+        .filter(
+          (line) => line.trim().length > 0 && !line.startsWith("RAYU_API_KEY=")
+        )
+      const nextContent = lines.length > 0 ? `${lines.join("\n")}\n` : ""
+      fs.writeFileSync(envPath, nextContent, { mode: 0o600 })
+      hardenOwnerOnlyFile(envPath)
+    } catch {
+      // best-effort cleanup
+    }
+  }
+}
+
+export function purgeRayuAccountCaches(
+  authDir: string,
+  keepApiKeyState = false
+): void {
+  for (const fileName of RAYU_ACCOUNT_CACHE_FILES) {
+    if (keepApiKeyState && fileName === RAYU_API_KEY_STATE_FILE) continue
+    try {
+      fs.unlinkSync(path.join(authDir, fileName))
+    } catch {
+      // ignore if absent
+    }
+  }
+
+  const cacheDir = path.join(authDir, "cache")
+  try {
+    const entries = fs.readdirSync(cacheDir)
+    for (const name of entries) {
+      if (name.startsWith("rayu_models_") && name.endsWith(".json")) {
+        try {
+          fs.unlinkSync(path.join(cacheDir, name))
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // cache dir absent
+  }
+}

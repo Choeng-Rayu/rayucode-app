@@ -1,15 +1,25 @@
 import fs from "node:fs"
+import http from "node:http"
 import os from "node:os"
 import path from "node:path"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
+vi.mock("electron", () => ({
+  shell: {
+    openExternal: vi.fn().mockResolvedValue(undefined),
+  },
+}))
+
 import {
   buildCliLoginUrl,
   getRayuAppConfigDir,
+  isRayuProductIsolation,
   isSafeRayuBaseUrl,
+  ownsDesktopSignIn,
   parseAnthropicSseChunk,
   parseCallbackUrl,
   RayuAuthManager,
+  syncDesktopAuthFromDaemonStatus,
 } from "../auth-bridge"
 
 describe("auth-bridge helpers", () => {
@@ -26,9 +36,28 @@ describe("auth-bridge helpers", () => {
     expect(isSafeRayuBaseUrl("not-a-url")).toBe(false)
   })
 
-  it("builds CLI login URLs with port and state query params", () => {
+  it("builds CLI login URLs with port, state, and optional client query params", () => {
     const url = buildCliLoginUrl("https://rayucode.com/", 54321, "deadbeef")
     expect(url).toBe("https://rayucode.com/cli-login?port=54321&state=deadbeef")
+
+    const desktopUrl = buildCliLoginUrl(
+      "https://rayucode.com/",
+      54321,
+      "deadbeef",
+      "desktop"
+    )
+    expect(desktopUrl).toBe(
+      "https://rayucode.com/cli-login?port=54321&state=deadbeef&client=desktop"
+    )
+  })
+
+  it("ownsDesktopSignIn requires both product_isolation and product:desktop", () => {
+    expect(ownsDesktopSignIn(["product_isolation", "product:desktop"])).toBe(true)
+    expect(ownsDesktopSignIn(["product_isolation", "product:cli"])).toBe(false)
+    expect(ownsDesktopSignIn(["product_isolation", "product:vscode"])).toBe(false)
+    expect(ownsDesktopSignIn(["product:desktop"])).toBe(false)
+    expect(ownsDesktopSignIn([])).toBe(false)
+    expect(ownsDesktopSignIn(undefined)).toBe(false)
   })
 
   it("parses full and relative OAuth callback URLs", () => {
@@ -81,6 +110,7 @@ describe("auth-bridge Wave 1 guarantees", () => {
 
   afterEach(() => {
     process.env = { ...originalEnv }
+    vi.unstubAllGlobals()
     vi.restoreAllMocks()
   })
 
@@ -503,5 +533,279 @@ describe("auth-bridge Wave 1 guarantees", () => {
     expect(abortSpy).toHaveBeenCalledTimes(1)
 
     fs.rmSync(tmpHome, { recursive: true, force: true })
+  })
+})
+
+describe("Desktop per-product Rayu sign-in isolation", () => {
+  const originalEnv = { ...process.env }
+
+  afterEach(() => {
+    process.env = { ...originalEnv }
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  async function startMockRayuServer(): Promise<{
+    baseUrl: string
+    requests: Array<{
+      method: string
+      path: string
+      headers: http.IncomingHttpHeaders
+      body: string
+    }>
+    close: () => Promise<void>
+  }> {
+    const requests: Array<{
+      method: string
+      path: string
+      headers: http.IncomingHttpHeaders
+      body: string
+    }> = []
+
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = []
+      req.on("data", (chunk: Buffer) => chunks.push(chunk))
+      req.on("end", () => {
+        const body = Buffer.concat(chunks).toString("utf8")
+        const reqPath = (req.url ?? "/").split("?")[0]
+        requests.push({
+          method: req.method ?? "GET",
+          path: reqPath,
+          headers: req.headers,
+          body,
+        })
+
+        if (reqPath === "/api/desktop/token" || reqPath === "/api/cli/token") {
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(
+            JSON.stringify({
+              accessToken: "desktop_access_1",
+              refreshToken: "desktop_refresh_1",
+              expiresAt: Date.now() + 3_600_000,
+              user: {
+                id: 42,
+                email: "desktop@example.com",
+                displayName: "Desktop User",
+                avatarUrl: null,
+                role: "user",
+              },
+            })
+          )
+          return
+        }
+
+        if (reqPath === "/api/cli/refresh") {
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(
+            JSON.stringify({
+              accessToken: "desktop_access_refreshed",
+              refreshToken: "desktop_refresh_2",
+              expiresAt: Date.now() + 7_200_000,
+            })
+          )
+          return
+        }
+
+        if (reqPath === "/api/me") {
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(
+            JSON.stringify({
+              user: {
+                id: 42,
+                email: "desktop@example.com",
+                displayName: "Desktop User",
+                avatarUrl: null,
+                role: "user",
+              },
+            })
+          )
+          return
+        }
+
+        if (reqPath === "/v1/credits") {
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ plan: "pro", planName: "Pro", remainingCredits: 500 }))
+          return
+        }
+
+        if (reqPath === "/api/me/entitlements" || reqPath === "/v1/models") {
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ hostedModels: [] }))
+          return
+        }
+
+        if (reqPath === "/anthropic/v1/messages") {
+          res.writeHead(200, { "Content-Type": "text/event-stream" })
+          res.end(
+            'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}\n\n'
+          )
+          return
+        }
+
+        res.writeHead(404)
+        res.end("not found")
+      })
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const addr = server.address()
+    if (!addr || typeof addr === "string") {
+      throw new Error("Could not bind mock Rayu server")
+    }
+    return {
+      baseUrl: `http://127.0.0.1:${addr.port}`,
+      requests,
+      close: () =>
+        new Promise<void>((resolve) => {
+          server.closeAllConnections?.()
+          server.close(() => resolve())
+        }),
+    }
+  }
+
+  it("isolates auth/desktop.json, uses client=desktop & /desktop/token, refreshes via /cli/refresh, sends x-rayu-client: desktop, and preserves CLI sign-in and shared API key on sign-out", async () => {
+    const mock = await startMockRayuServer()
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-desktop-iso-"))
+    const manager = new RayuAuthManager()
+    try {
+      process.env.RAYU_HOME = tmpHome
+      process.env.RAYU_AUTH_CONFIG_DIR = tmpHome
+      process.env.XDG_CONFIG_HOME = path.join(tmpHome, "xdg")
+      process.env.RAYU_API_URL = `${mock.baseUrl}/api`
+      process.env.RAYU_WEB_URL = mock.baseUrl
+      process.env.RAYU_GATEWAY_URL = mock.baseUrl
+
+      // Seed CLI sign-in, shared API key, and API key state
+      const cliSessionPath = path.join(tmpHome, "rayu-auth.json")
+      const cliContent = JSON.stringify({
+        accessToken: "cli_access",
+        refreshToken: "cli_refresh",
+        expiresAt: Date.now() + 3_600_000,
+        user: {
+          id: 7,
+          email: "cli@example.com",
+          displayName: null,
+          avatarUrl: null,
+          role: "user",
+        },
+      })
+      fs.writeFileSync(cliSessionPath, cliContent, { mode: 0o600 })
+
+      const apiKeyStatePath = path.join(tmpHome, "rayu-apikey-state.json")
+      fs.writeFileSync(apiKeyStatePath, JSON.stringify({ ok: true }), { mode: 0o600 })
+
+      const envPath = path.join(getRayuAppConfigDir(), "rayu.env")
+      fs.mkdirSync(path.dirname(envPath), { recursive: true })
+      const apiKey = `rayu_sk_live_${"k".repeat(32)}`
+      fs.writeFileSync(envPath, `RAYU_API_KEY=${apiKey}\n`, { mode: 0o600 })
+      process.env.RAYU_API_KEY = apiKey
+
+      manager.setProductIsolation(true)
+      expect(isRayuProductIsolation()).toBe(true)
+      // CLI sign-in does not count as Desktop's sign-in; shared API key still works
+      expect(manager.getState().method).toBe("apiKey")
+
+      // Capture pending login URL once callback server starts
+      let pendingUrl = ""
+      manager.on("auth-changed", (s) => {
+        if (s.pendingAuthUrl) pendingUrl = s.pendingAuthUrl
+      })
+      const signInPromise = manager.signInWithBrowser()
+      await vi.waitFor(() => expect(pendingUrl).toBeTruthy())
+
+      const loginUrl = new URL(pendingUrl)
+      expect(loginUrl.pathname).toBe("/cli-login")
+      expect(loginUrl.searchParams.get("client")).toBe("desktop")
+      const port = Number(loginUrl.searchParams.get("port"))
+      const state = loginUrl.searchParams.get("state")!
+
+      const cbRes = await fetch(
+        `http://127.0.0.1:${port}/callback?code=desk_code_1&state=${state}`
+      )
+      expect(cbRes.status).toBe(200)
+      const signedInState = await signInPromise
+      expect(signedInState.method).toBe("oauth")
+      expect(signedInState.user?.email).toBe("desktop@example.com")
+
+      expect(mock.requests.some((r) => r.path === "/api/desktop/token")).toBe(true)
+      expect(mock.requests.some((r) => r.path === "/api/cli/token")).toBe(false)
+
+      const productSessionPath = path.join(tmpHome, "auth", "desktop.json")
+      expect(fs.existsSync(productSessionPath)).toBe(true)
+      if (process.platform !== "win32") {
+        expect(fs.statSync(productSessionPath).mode & 0o777).toBe(0o600)
+        expect(fs.statSync(path.dirname(productSessionPath)).mode & 0o777).toBe(0o700)
+      }
+      expect(fs.readFileSync(cliSessionPath, "utf8")).toBe(cliContent)
+
+      // Refresh still calls /cli/refresh and writes back to auth/desktop.json
+      const refreshed = await manager.refreshAccessToken()
+      expect(refreshed).toBe("desktop_access_refreshed")
+      expect(mock.requests.some((r) => r.path === "/api/cli/refresh")).toBe(true)
+      expect(fs.readFileSync(productSessionPath, "utf8")).toContain(
+        "desktop_access_refreshed"
+      )
+      expect(fs.readFileSync(cliSessionPath, "utf8")).toBe(cliContent)
+
+      // Cloud stream attribution sends x-rayu-client: desktop
+      await manager.streamCloudChat({
+        sessionId: "ses_desktop_hdr",
+        model: "claude-sonnet-4-6",
+        messages: [{ role: "user", content: "hello" }],
+        onEvent: () => {},
+      })
+      const gatewayReq = mock.requests.find(
+        (r) => r.path === "/anthropic/v1/messages"
+      )
+      expect(gatewayReq?.headers["x-rayu-client"]).toBe("desktop")
+
+      // Isolated sign-out deletes auth/desktop.json but preserves CLI sign-in & shared API key
+      await manager.signOut()
+      expect(fs.existsSync(productSessionPath)).toBe(false)
+      expect(fs.readFileSync(cliSessionPath, "utf8")).toBe(cliContent)
+      expect(fs.readFileSync(envPath, "utf8")).toContain(`RAYU_API_KEY=${apiKey}`)
+      expect(process.env.RAYU_API_KEY).toBe(apiKey)
+      expect(fs.existsSync(apiKeyStatePath)).toBe(true)
+      expect(manager.getState().method).toBe("apiKey")
+
+      // Switching back to an older engine reads the CLI sign-in again
+      manager.setProductIsolation(false)
+      expect(isRayuProductIsolation()).toBe(false)
+      expect(manager.getState().method).toBe("oauth")
+      expect(manager.getState().user?.email).toBe("cli@example.com")
+    } finally {
+      manager.setProductIsolation(false)
+      manager.dispose()
+      await mock.close()
+      fs.rmSync(tmpHome, { recursive: true, force: true })
+    }
+  })
+
+  it("syncDesktopAuthFromDaemonStatus gates isolation on connected capabilities and ignores disconnects", () => {
+    const manager = new RayuAuthManager()
+    try {
+      manager.setProductIsolation(false)
+      syncDesktopAuthFromDaemonStatus(manager, {
+        connected: true,
+        capabilities: ["product_isolation", "product:desktop"],
+      })
+      expect(isRayuProductIsolation()).toBe(true)
+
+      // Transient disconnect must not flip back to CLI sign-in
+      syncDesktopAuthFromDaemonStatus(manager, {
+        connected: false,
+      })
+      expect(isRayuProductIsolation()).toBe(true)
+
+      // Connecting to an older or CLI engine falls back to shared rayu-auth.json
+      syncDesktopAuthFromDaemonStatus(manager, {
+        connected: true,
+        capabilities: ["product_isolation", "product:cli"],
+      })
+      expect(isRayuProductIsolation()).toBe(false)
+    } finally {
+      manager.setProductIsolation(false)
+      manager.dispose()
+    }
   })
 })

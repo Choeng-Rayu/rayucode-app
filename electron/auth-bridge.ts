@@ -3,7 +3,6 @@ import { randomBytes } from "node:crypto"
 import { EventEmitter } from "node:events"
 import fs from "node:fs"
 import http from "node:http"
-import os from "node:os"
 import path from "node:path"
 import {
   parseRayuRequestCharge,
@@ -16,15 +15,42 @@ import {
   executeDesktopTool,
   type DesktopArtifactEvent,
 } from "./desktop-tools.js"
+import {
+  RAYU_ENV_FILE,
+  RAYU_KEY_PREFIX,
+  RAYU_LOGIN_TIMEOUT_MS,
+  RAYU_REFRESH_SKEW_MS,
+  buildCliLoginUrl,
+  clearApiKeyFromEnvFiles,
+  getRayuApiBase,
+  getRayuGatewayBase,
+  getRayuWebBase,
+  isSafeRayuBaseUrl,
+  loopbackTokenEndpoint,
+  ownsProductSignIn,
+  purgeRayuAccountCaches,
+  readConfiguredApiKey as readConfiguredApiKeyFromPaths,
+  readRayuSessionFile,
+  resolveLegacyXdgConfigDir,
+  resolveRayuAppConfigDir,
+  resolveRayuAuthDir,
+  resolveRayuSessionFilePath,
+  saveApiKeyToEnvFile as saveApiKeyInConfigDir,
+  writeRayuSessionFile,
+} from "./shared/rayu-product-auth.js"
 
-const DEFAULT_API_BASE = "https://api.rayucode.com/api"
-const DEFAULT_WEB_BASE = "https://rayucode.com"
-const DEFAULT_GATEWAY_BASE = "https://gateway.rayucode.com"
-const SESSION_FILE = "rayu-auth.json"
-const ENV_FILE = "rayu.env"
-const KEY_PREFIX = "rayu_sk_live_"
-const REFRESH_SKEW_MS = 60_000
-const LOGIN_TIMEOUT_MS = 5 * 60 * 1000
+export {
+  buildCliLoginUrl,
+  getRayuApiBase,
+  getRayuGatewayBase,
+  getRayuWebBase,
+  isSafeRayuBaseUrl,
+}
+
+const ENV_FILE = RAYU_ENV_FILE
+const KEY_PREFIX = RAYU_KEY_PREFIX
+const REFRESH_SKEW_MS = RAYU_REFRESH_SKEW_MS
+const LOGIN_TIMEOUT_MS = RAYU_LOGIN_TIMEOUT_MS
 
 export interface RayuSessionUser {
   id: number
@@ -431,71 +457,40 @@ function getCloudWorkspaceTools() {
   return [...BASE_CLOUD_WORKSPACE_TOOLS, ...DESKTOP_CLOUD_TOOL_SCHEMAS]
 }
 
-export function isSafeRayuBaseUrl(base: string): boolean {
-  try {
-    const url = new URL(base)
-    if (url.username || url.password) return false
-    if (url.protocol === "https:") return Boolean(url.hostname)
-    if (url.protocol === "http:") {
-      const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase()
-      return host === "localhost" || host === "127.0.0.1" || host === "::1"
-    }
-    return false
-  } catch {
-    return false
-  }
-}
-
-function validatedBase(envKey: string, fallback: string): string {
-  const raw = process.env[envKey]?.trim()
-  if (!raw) return fallback
-  const candidate = raw.replace(/\/+$/, "")
-  return isSafeRayuBaseUrl(candidate) ? candidate : fallback
-}
-
-export function getRayuApiBase(): string {
-  return validatedBase("RAYU_API_URL", DEFAULT_API_BASE)
-}
-
-export function getRayuWebBase(): string {
-  return validatedBase("RAYU_WEB_URL", DEFAULT_WEB_BASE)
-}
-
-export function getRayuGatewayBase(): string {
-  return validatedBase("RAYU_GATEWAY_URL", DEFAULT_GATEWAY_BASE)
-}
-
 export function getRayuConfigDir(): string {
-  for (const key of ["RAYU_AUTH_CONFIG_DIR", "RAYU_HOME", "RAYU_CONFIG_DIR"]) {
-    const val = process.env[key]?.trim()
-    if (val) return val
-  }
-  return path.join(os.homedir(), ".rayu")
+  return resolveRayuAuthDir()
 }
 
 export function getRayuAppConfigDir(): string {
-  for (const key of ["RAYU_HOME", "RAYU_CONFIG_DIR"]) {
-    const val = process.env[key]?.trim()
-    if (val) return path.join(val, "config", "rayucode")
-  }
-  if (process.platform === "darwin") {
-    return path.join(os.homedir(), "Library", "Application Support", "rayucode")
-  }
-  if (process.platform === "win32") {
-    const appData =
-      process.env.APPDATA?.trim() ||
-      path.join(os.homedir(), "AppData", "Roaming")
-    return path.join(appData, "rayucode")
-  }
-  const xdg = process.env.XDG_CONFIG_HOME?.trim()
-  if (xdg) return path.join(xdg, "rayucode")
-  return path.join(os.homedir(), ".config", "rayucode")
+  return resolveRayuAppConfigDir()
 }
 
-function getLegacyAppConfigDir(): string {
-  const xdg = process.env.XDG_CONFIG_HOME?.trim()
-  if (xdg) return path.join(xdg, "rayucode")
-  return path.join(os.homedir(), ".config", "rayucode")
+/**
+ * Whether Desktop keeps its own Rayu account sign-in (`auth/desktop.json`).
+ * True once the connected engine advertises `product_isolation` and
+ * `product:desktop`. Older engines read only the CLI's `rayu-auth.json`.
+ */
+let productIsolation = false
+
+export function isRayuProductIsolation(): boolean {
+  return productIsolation
+}
+
+/**
+ * Whether an engine with these capabilities keeps Desktop's own sign-in:
+ * it supports product isolation and runs as the `desktop` product.
+ */
+export function ownsDesktopSignIn(
+  capabilities: readonly string[] | undefined
+): boolean {
+  return ownsProductSignIn(capabilities, "desktop")
+}
+
+function getDesktopApiKeyEnvPaths(): string[] {
+  return [
+    path.join(getRayuAppConfigDir(), ENV_FILE),
+    path.join(resolveLegacyXdgConfigDir(), ENV_FILE),
+  ]
 }
 
 function openExternalUrlFallback(url: string): void {
@@ -511,17 +506,6 @@ function openExternalUrlFallback(url: string): void {
   } catch {
     // ignore if launcher unavailable
   }
-}
-
-export function buildCliLoginUrl(
-  webBaseUrl: string,
-  port: number,
-  state: string
-): string {
-  const url = new URL(`${webBaseUrl.replace(/\/+$/, "")}/cli-login`)
-  url.searchParams.set("port", String(port))
-  url.searchParams.set("state", state)
-  return url.toString()
 }
 
 export function parseCallbackUrl(input: string): { code: string; state: string } {
@@ -544,114 +528,37 @@ export function parseCallbackUrl(input: string): { code: string; state: string }
 }
 
 function sessionFilePath(): string {
-  return path.join(getRayuConfigDir(), SESSION_FILE)
+  return resolveRayuSessionFilePath(
+    getRayuConfigDir(),
+    "desktop",
+    productIsolation
+  )
 }
 
 function readStoredSession(): StoredRayuSession | null {
-  try {
-    const raw = fs.readFileSync(sessionFilePath(), "utf8")
-    const parsed = JSON.parse(raw) as StoredRayuSession
-    if (typeof parsed.accessToken !== "string" || !parsed.accessToken) {
-      return null
-    }
-    return parsed
-  } catch {
-    return null
-  }
+  return readRayuSessionFile<RayuSessionUser>(sessionFilePath(), {
+    id: 0,
+    email: null,
+    displayName: null,
+    avatarUrl: null,
+    role: "user",
+  })
 }
 
 function writeStoredSession(session: StoredRayuSession): void {
-  const dir = getRayuConfigDir()
-  fs.mkdirSync(dir, { recursive: true })
-  const target = sessionFilePath()
-  const content = JSON.stringify(session, null, 2)
-  fs.writeFileSync(target, content, { mode: 0o600 })
-  if (process.platform !== "win32") {
-    try {
-      fs.chmodSync(target, 0o600)
-    } catch {
-      // ignore chmod errors on special filesystems
-    }
-  }
-}
-
-function readApiKeyFromPath(envPath: string): string | null {
-  try {
-    const content = fs.readFileSync(envPath, "utf8")
-    for (const line of content.split(/\r?\n/)) {
-      if (line.startsWith("RAYU_API_KEY=")) {
-        const val = line
-          .slice("RAYU_API_KEY=".length)
-          .trim()
-          .replace(/^['"]|['"]$/g, "")
-        if (val.startsWith(KEY_PREFIX)) return val
-      }
-    }
-  } catch {
-    // file absent
-  }
-  return null
+  writeRayuSessionFile(sessionFilePath(), session, productIsolation)
 }
 
 function readConfiguredApiKey(): string | null {
-  const envVal = process.env.RAYU_API_KEY?.trim().replace(/^['"]|['"]$/g, "")
-  if (envVal && envVal.startsWith(KEY_PREFIX)) return envVal
-
-  const primary = path.join(getRayuAppConfigDir(), ENV_FILE)
-  const found = readApiKeyFromPath(primary)
-  if (found) return found
-
-  const legacy = path.join(getLegacyAppConfigDir(), ENV_FILE)
-  if (legacy !== primary) {
-    return readApiKeyFromPath(legacy)
-  }
-  return null
+  return readConfiguredApiKeyFromPaths(getDesktopApiKeyEnvPaths())
 }
 
 function saveApiKeyToEnvFile(key: string): void {
-  const dir = getRayuAppConfigDir()
-  fs.mkdirSync(dir, { recursive: true })
-  const envPath = path.join(dir, ENV_FILE)
-  let lines: string[]
-  try {
-    lines = fs
-      .readFileSync(envPath, "utf8")
-      .split("\n")
-      .filter((l) => !l.startsWith("RAYU_API_KEY="))
-  } catch {
-    lines = []
-  }
-  lines.push(`RAYU_API_KEY=${key}`)
-  fs.writeFileSync(envPath, `${lines.filter(Boolean).join("\n")}\n`, {
-    mode: 0o600,
-  })
-  if (process.platform !== "win32") {
-    try {
-      fs.chmodSync(envPath, 0o600)
-    } catch {
-      // ignore
-    }
-  }
+  saveApiKeyInConfigDir(getRayuAppConfigDir(), key)
 }
 
 function clearApiKeyFromEnvFile(): void {
-  const paths = new Set([
-    path.join(getRayuAppConfigDir(), ENV_FILE),
-    path.join(getLegacyAppConfigDir(), ENV_FILE),
-  ])
-  for (const envPath of paths) {
-    try {
-      const lines = fs
-        .readFileSync(envPath, "utf8")
-        .split(/\r?\n/)
-        .filter((l) => !l.startsWith("RAYU_API_KEY="))
-      fs.writeFileSync(envPath, lines.filter(Boolean).join("\n"), {
-        mode: 0o600,
-      })
-    } catch {
-      // ignore if absent
-    }
-  }
+  clearApiKeyFromEnvFiles(getDesktopApiKeyEnvPaths())
 }
 
 export function parseAnthropicSseChunk(
@@ -685,6 +592,21 @@ export class RayuAuthManager extends EventEmitter {
   private cachedModels: RayuCloudModelEntry[] = []
   private lastError: string | null = null
   private activeStreams = new Map<string, AbortController>()
+
+  /**
+   * Switch between Desktop's own sign-in (`auth/desktop.json`) and the shared
+   * CLI file. Call with the connected engine's `product_isolation` support.
+   * Returns true if the isolation mode changed.
+   */
+  setProductIsolation(enabled: boolean): boolean {
+    if (productIsolation === enabled) return false
+    productIsolation = enabled
+    this.cachedCredits = null
+    this.cachedModels = []
+    this.lastError = null
+    this.cancelBrowserSignIn()
+    return true
+  }
 
   getState(): RayuAuthState {
     const session = readStoredSession()
@@ -1068,7 +990,12 @@ export class RayuAuthManager extends EventEmitter {
         }
         this.activeLoginServer = server
         this.signingIn = true
-        const loginUrl = buildCliLoginUrl(getRayuWebBase(), addr.port, expectedState)
+        const loginUrl = buildCliLoginUrl(
+          getRayuWebBase(),
+          addr.port,
+          expectedState,
+          productIsolation ? "desktop" : undefined
+        )
         this.pendingAuthUrl = loginUrl
         this.emitState()
 
@@ -1095,7 +1022,8 @@ export class RayuAuthManager extends EventEmitter {
   }
 
   private async exchangeCode(code: string, state: string): Promise<RayuSessionUser> {
-    const res = await fetch(`${getRayuApiBase()}/cli/token`, {
+    const endpoint = loopbackTokenEndpoint("desktop", productIsolation)
+    const res = await fetch(`${getRayuApiBase()}${endpoint}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ code, state }),
@@ -1146,15 +1074,15 @@ export class RayuAuthManager extends EventEmitter {
     } catch {
       // ignore if absent
     }
-    clearApiKeyFromEnvFile()
-    delete process.env.RAYU_API_KEY
-    for (const cacheFile of ["rayu-entitlements.json", "rayu-feature-usage.json"]) {
-      try {
-        fs.unlinkSync(path.join(getRayuConfigDir(), cacheFile))
-      } catch {
-        // ignore
-      }
+    // The API key is shared by every product. With isolation, signing Desktop
+    // out must leave it (and the CLI/VS Code sign-ins) alone, as the engine's
+    // own non-CLI logout does.
+    const isolated = productIsolation
+    if (!isolated) {
+      clearApiKeyFromEnvFile()
+      delete process.env.RAYU_API_KEY
     }
+    purgeRayuAccountCaches(getRayuConfigDir(), isolated)
     this.cachedCredits = null
     this.cachedModels = []
     this.lastError = null
@@ -1336,7 +1264,7 @@ export class RayuAuthManager extends EventEmitter {
           "Content-Type": "application/json",
           Authorization: `Bearer ${bearer}`,
           "anthropic-version": "2023-06-01",
-          "x-rayu-client": "cli",
+          "x-rayu-client": "desktop",
           "x-rayu-request-id": requestId,
           "x-rayu-logical-request-id": requestId,
           "x-rayu-query-source": "rayucode_v2_agent",
@@ -1673,5 +1601,23 @@ export class RayuAuthManager extends EventEmitter {
       controller.abort()
     }
     this.activeStreams.clear()
+  }
+}
+
+/**
+ * Keep Desktop's active sign-in file in step with the connected engine:
+ * a Desktop product engine reads `auth/desktop.json`; older engines (or a
+ * socket pointed at another product) fall back to `rayu-auth.json`.
+ */
+export function syncDesktopAuthFromDaemonStatus(
+  authManager: RayuAuthManager,
+  status: { connected?: boolean; capabilities?: readonly string[] } | undefined
+): void {
+  if (!status?.connected) return
+  const changed = authManager.setProductIsolation(
+    ownsDesktopSignIn(status.capabilities)
+  )
+  if (changed && authManager.getState().signedIn) {
+    void authManager.refreshAccountDetails().catch(() => {})
   }
 }

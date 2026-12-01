@@ -7,6 +7,7 @@ import tailwindcss from "@tailwindcss/vite"
 import { RayuAgentsManager } from "./electron/agents-bridge"
 import {
   RayuAuthManager,
+  syncDesktopAuthFromDaemonStatus,
   type CloudChatMessage,
   type RayuAuthState,
 } from "./electron/auth-bridge"
@@ -60,6 +61,9 @@ function rayuDevAuthPlugin(): Plugin {
     configureServer(server) {
       const authManager = new RayuAuthManager()
       const daemonClient = new RayuDaemonClient()
+      daemonClient.on("status", (status) => {
+        syncDesktopAuthFromDaemonStatus(authManager, status)
+      })
       const workspaceDir = import.meta.dirname
       const telegramManager = new RayuTelegramManager(
         daemonClient,

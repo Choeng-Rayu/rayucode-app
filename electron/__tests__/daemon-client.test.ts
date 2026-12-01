@@ -4,6 +4,7 @@ import path from "node:path"
 import { EventEmitter } from "node:events"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
+  apiSocketPath,
   HarnessError,
   RayucodeClient,
   type SdkTool,
@@ -11,7 +12,10 @@ import {
 } from "@rayu-dev/rayucode-sdk"
 
 import {
+  DESKTOP_PRODUCT,
+  hasLocalRayuCredentials,
   RayuDaemonClient,
+  syncRayuCredentialsToInstanceHome,
   wrapTransportWithSupportsPermissions,
 } from "../daemon-client"
 
@@ -1290,5 +1294,86 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
 
     await daemon.shutdown()
     expect(externalClient.close).toHaveBeenCalledTimes(1)
+  })
+
+  it("uses Desktop product socket by default, passes product: desktop to launch, and surfaces capabilities on status", async () => {
+    delete process.env.RAYU_API_SOCKET
+    const defaultDaemon = new RayuDaemonClient({
+      resolveBinary: () => "/usr/local/bin/rayu",
+    })
+    expect(defaultDaemon.getStatus().socketPath).toBe(apiSocketPath(DESKTOP_PRODUCT))
+
+    const launchedClient = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-v1",
+      capabilities: ["product_isolation", "product:desktop", "config_v1"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+
+    vi.spyOn(RayucodeClient, "connect").mockRejectedValue(
+      new Error("ENOENT: no desktop socket")
+    )
+    const launchSpy = vi
+      .spyOn(RayucodeClient, "launch")
+      .mockResolvedValueOnce(launchedClient)
+
+    const seenCaps: Array<string[] | undefined> = []
+    defaultDaemon.on("status", (s) => {
+      if (s.connected) seenCaps.push(s.capabilities)
+    })
+
+    const status = await defaultDaemon.checkConnection("/tmp")
+    expect(launchSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        product: "desktop",
+        env: expect.objectContaining({
+          RAYU_HOME: tmpHome,
+          RAYU_AUTH_CONFIG_DIR: tmpHome,
+        }),
+      })
+    )
+    expect(status.connected).toBe(true)
+    expect(status.capabilities).toEqual([
+      "product_isolation",
+      "product:desktop",
+      "config_v1",
+    ])
+    // Both attachClient and checkConnection preserve capabilities
+    expect(seenCaps.length).toBeGreaterThanOrEqual(2)
+    expect(seenCaps.every((c) => c?.includes("product:desktop"))).toBe(true)
+
+    await defaultDaemon.shutdown()
+  })
+
+  it("syncRayuCredentialsToInstanceHome stops symlinking rayu-auth.json when isolated and hasLocalRayuCredentials detects auth/desktop.json", () => {
+    expect(hasLocalRayuCredentials()).toBe(false)
+
+    const instanceHome = path.join(tmpHome, "desktop-instance")
+    const cliAuth = path.join(tmpHome, "rayu-auth.json")
+    const cliBody = JSON.stringify({ accessToken: "cli_tok" })
+    fs.writeFileSync(cliAuth, cliBody, { mode: 0o600 })
+
+    // Legacy (non-isolated) mode links rayu-auth.json
+    syncRayuCredentialsToInstanceHome(instanceHome, { isolated: false })
+    expect(fs.existsSync(path.join(instanceHome, "rayu-auth.json"))).toBe(true)
+
+    // Isolated mode removes stale CLI symlink and never links rayu-auth.json,
+    // linking auth/desktop.json when present instead
+    const desktopAuth = path.join(tmpHome, "auth", "desktop.json")
+    fs.mkdirSync(path.dirname(desktopAuth), { recursive: true, mode: 0o700 })
+    fs.writeFileSync(desktopAuth, JSON.stringify({ accessToken: "desk_tok" }), {
+      mode: 0o600,
+    })
+
+    syncRayuCredentialsToInstanceHome(instanceHome, { isolated: true })
+    expect(fs.existsSync(path.join(instanceHome, "rayu-auth.json"))).toBe(false)
+    expect(fs.readFileSync(cliAuth, "utf8")).toBe(cliBody)
+    expect(
+      fs.existsSync(path.join(instanceHome, "auth", "desktop.json"))
+    ).toBe(true)
+
+    // Removing CLI auth still reports local credentials because auth/desktop.json exists
+    fs.unlinkSync(cliAuth)
+    expect(hasLocalRayuCredentials()).toBe(true)
   })
 })
