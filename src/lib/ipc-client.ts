@@ -559,6 +559,8 @@ export interface OfficeExcelRowData {
   cells: Record<string, string | number>
   formulas?: Record<string, string>
   formats?: Record<string, "currency" | "percent" | "number" | "text">
+  types?: Record<string, "date" | "boolean" | "richText" | "hyperlink">
+  merged?: Record<string, string>
   isHeader?: boolean
   isTotal?: boolean
 }
@@ -569,6 +571,7 @@ export interface OfficeExcelSheetPayload {
   columns: string[]
   headers: Record<string, string>
   rows: OfficeExcelRowData[]
+  merges?: string[]
   truncated?: boolean
   totalRows?: number
   totalColumns?: number
@@ -578,6 +581,7 @@ export interface OfficeExcelWorkbookData {
   fileName: string
   filePath: string
   sheets: OfficeExcelSheetPayload[]
+  mtimeMs?: number
 }
 
 export type OfficeExcelWorkbookPayload = OfficeExcelWorkbookData
@@ -3828,11 +3832,13 @@ export interface RayuBridgeApi {
     writeExcel?: (input: {
       filePath: string
       sheets: OfficeExcelSheetPayload[]
+      expectedMtimeMs?: number
     }) => Promise<{
       ok: boolean
       filePath: string
       sheetCount: number
       rowCount: number
+      conflict?: boolean
       workbook?: OfficeExcelWorkbookPayload
     }>
     pickPowerPointFile?: () => Promise<OfficePowerPointDeckPayload | null>
@@ -9388,7 +9394,15 @@ export const ipcClient = {
     async writeExcel(input: {
       filePath: string
       sheets: OfficeExcelSheetPayload[]
-    }): Promise<{ ok: boolean; filePath: string; sheetCount: number; rowCount: number }> {
+      expectedMtimeMs?: number
+    }): Promise<{
+      ok: boolean
+      filePath: string
+      sheetCount: number
+      rowCount: number
+      conflict?: boolean
+      workbook?: OfficeExcelWorkbookPayload
+    }> {
       const bridge = getBridge()
       if (bridge?.office?.writeExcel) {
         return bridge.office.writeExcel(input)

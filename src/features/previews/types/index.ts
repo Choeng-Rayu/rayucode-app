@@ -78,6 +78,8 @@ export interface ExcelRowData {
   cells: Record<string, ExcelCellValue>
   formulas?: Record<string, string>
   formats?: Record<string, ExcelCellFormat>
+  /** Column -> master ref for non-master cells of a merged range (read-only). */
+  merged?: Record<string, string>
 }
 
 export interface ExcelSheetData {

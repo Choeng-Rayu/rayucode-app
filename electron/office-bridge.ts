@@ -660,6 +660,8 @@ export async function writeRealExcelWorkbook(
   workspaceDir: string,
   input: {
     filePath: string
+    /** mtime from the last read; a newer file on disk returns `conflict`. */
+    expectedMtimeMs?: number
     sheets: Array<{
       name: string
       columns?: string[]
@@ -678,6 +680,7 @@ export async function writeRealExcelWorkbook(
   filePath: string
   sheetCount: number
   rowCount: number
+  conflict?: boolean
   workbook: OfficeExcelWorkbookPayload
 }> {
   const resolved = expandPath(input.filePath, workspaceDir)
@@ -729,7 +732,22 @@ export async function writeRealExcelWorkbook(
     const current = await readRealExcelWorkbook(workspaceDir, finalPath)
     const { patches, addSheets } = diffSheetsToPatches(current.sheets, input.sheets)
     if (patches.length > 0 || addSheets.length > 0) {
-      patchRealExcelWorkbook(workspaceDir, { filePath: finalPath, patches, addSheets })
+      const res = patchRealExcelWorkbook(workspaceDir, {
+        filePath: finalPath,
+        patches,
+        addSheets,
+        expectedMtimeMs: input.expectedMtimeMs,
+      })
+      if (!res.ok) {
+        return {
+          ok: false,
+          conflict: true,
+          filePath: finalPath,
+          sheetCount: current.sheets.length,
+          rowCount: 0,
+          workbook: current,
+        }
+      }
     }
     const hydrated = await readRealExcelWorkbook(workspaceDir, finalPath)
     return {

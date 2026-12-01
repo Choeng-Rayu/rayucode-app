@@ -531,6 +531,7 @@ export const OfficeWriteExcelPayloadSchema = z.object({
     )
     .min(1)
     .max(20),
+  expectedMtimeMs: z.number().finite().nonnegative().optional(),
 })
 
 export const OfficeCreatePptxPayloadSchema = z.object({

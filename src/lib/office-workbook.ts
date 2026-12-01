@@ -36,6 +36,7 @@ export function officeSheetsToExcelSheets(
           cells: r.cells,
           formulas: r.formulas,
           formats: r.formats,
+          ...(r.merged ? { merged: r.merged } : {}),
           isTotal: r.isTotal,
         })),
       ],

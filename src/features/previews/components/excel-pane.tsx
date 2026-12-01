@@ -43,7 +43,6 @@ import {
   previewsQueryOptions,
   recalculateExcelSheet,
   sendBrowserQuestion,
-  updateExcelCell,
 } from "../api/previews-api"
 import { excelEmbedUrlSchema } from "../schemas"
 import type { ExcelCellFormat, ExcelRowData, ExcelSheetData } from "../types"
@@ -138,6 +137,10 @@ export function ExcelPane({
   )
   const [loadedFileName, setLoadedFileName] = React.useState<string | null>(null)
   const [loadedFilePath, setLoadedFilePath] = React.useState<string | null>(null)
+  const [loadedMtimeMs, setLoadedMtimeMs] = React.useState<number | undefined>(
+    undefined
+  )
+  const [saveConflict, setSaveConflict] = React.useState(false)
   const [activeSheetId, setActiveSheetId] = React.useState<string | null>(null)
   const [selectedCellOverride, setSelectedCellRef] = React.useState<
     string | null
@@ -175,6 +178,8 @@ export function ExcelPane({
       setSheetsState(converted)
       setLoadedFileName(liveWorkbook.fileName)
       setLoadedFilePath(liveWorkbook.filePath)
+      setLoadedMtimeMs(liveWorkbook.mtimeMs)
+      setSaveConflict(false)
       setLastLoadedRequestPath(liveWorkbook.filePath)
       setFailedExcelPath(null)
       setActiveSheetId(converted[0]?.id ?? null)
@@ -227,6 +232,8 @@ export function ExcelPane({
         setSheetsState(converted)
         setLoadedFileName(wb.fileName)
         setLoadedFilePath(wb.filePath)
+        setLoadedMtimeMs(wb.mtimeMs)
+        setSaveConflict(false)
         setLastLoadedRequestPath(targetPath)
         setFailedExcelPath(null)
         setActiveSheetId(converted[0]?.id ?? null)
@@ -263,13 +270,6 @@ export function ExcelPane({
     : { ref: "A1", formula: "" }
   const selectedCellRef = selectedCellOverride ?? defaultCell.ref
   const formulaBarValue = formulaBarOverride ?? defaultCell.formula
-
-  const updateCellMutation = useMutation({
-    mutationFn: updateExcelCell,
-    onSuccess: (updated) => {
-      queryClient.setQueryData(previewsKeys.state(), updated)
-    },
-  })
 
   const sendQuestionMutation = useMutation({
     mutationFn: (question: string) => sendBrowserQuestion(question),
@@ -331,13 +331,6 @@ export function ExcelPane({
     setFormulaBarValue(rawInput)
     setIsDirty(true)
 
-    void updateCellMutation.mutate({
-      sheetId,
-      rowNumber,
-      column,
-      value: isFormula ? rawInput.trim() : rawInput,
-      formula: isFormula ? rawInput.trim() : undefined,
-    })
   }
 
   const handleFormulaBarCommit = (event?: React.FormEvent) => {
@@ -575,6 +568,7 @@ export function ExcelPane({
               cells: r.cells,
               formulas: r.formulas,
               formats: mappedFormats,
+              ...(r.merged ? { merged: r.merged } : {}),
               isTotal: r.isTotal,
             }
           }),
@@ -589,6 +583,8 @@ export function ExcelPane({
     const converted = fromOfficeSheetPayloads(wb.sheets)
     setLoadedFileName(wb.fileName)
     setLoadedFilePath(wb.filePath)
+    setLoadedMtimeMs(wb.mtimeMs)
+    setSaveConflict(false)
     setLastLoadedRequestPath(wb.filePath)
     setFailedExcelPath(null)
     setSheetsState(converted)
@@ -603,24 +599,56 @@ export function ExcelPane({
     toast(`Opened real workbook: ${wb.fileName}`)
   }
 
-  const handleSaveRealExcelFile = async () => {
-    if (sheets.length === 0) return
+  const handleSaveRealExcelFile = async (
+    options: { overwrite?: boolean } = {}
+  ): Promise<boolean> => {
+    if (sheets.length === 0) return false
     const target = loadedFilePath ?? (filePath || `~/.rayu/workbooks/${fileName}`)
     const res = await ipcClient.office.writeExcel({
       filePath: target,
       sheets: toOfficeSheetPayloads(sheets),
+      ...(loadedFilePath && loadedMtimeMs !== undefined && !options.overwrite
+        ? { expectedMtimeMs: loadedMtimeMs }
+        : {}),
     })
+    if (res.conflict) {
+      setSaveConflict(true)
+      toast.error("File changed on disk. Reload it or overwrite.")
+      return false
+    }
     if (res.ok) {
       const savedName = res.filePath.split(/[\\/]/).pop() || fileName
       setLoadedFileName(savedName)
       setLoadedFilePath(res.filePath)
+      setLoadedMtimeMs(res.workbook?.mtimeMs)
+      setSaveConflict(false)
       setLastLoadedRequestPath(res.filePath)
       setFailedExcelPath(null)
       setIsDirty(false)
       useAppStore.getState().openExcelFile(res.filePath, savedName)
       toast(`Saved ${savedName} (${res.sheetCount} sheets)`)
-    } else {
-      toast.error("Failed to save Excel workbook")
+      return true
+    }
+    toast.error("Failed to save Excel workbook")
+    return false
+  }
+
+  const handleReloadFromDisk = async () => {
+    if (!loadedFilePath) return
+    try {
+      const wb = await ipcClient.office.readExcel(loadedFilePath)
+      if (!wb || wb.sheets.length === 0) return
+      const converted = officeSheetsToExcelSheets(wb.sheets)
+      setSheetsState(converted)
+      setLoadedMtimeMs(wb.mtimeMs)
+      setActiveSheetId(converted[0]?.id ?? null)
+      setSelectedCellRef(null)
+      setFormulaBarValue(null)
+      setIsDirty(false)
+      setSaveConflict(false)
+      toast(`Reloaded ${wb.fileName} from disk`)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to reload workbook")
     }
   }
 
@@ -630,11 +658,8 @@ export function ExcelPane({
       return
     }
     if (loadedFilePath && sheets.length > 0 && isDirty) {
-      await ipcClient.office.writeExcel({
-        filePath: loadedFilePath,
-        sheets: toOfficeSheetPayloads(sheets),
-      })
-      setIsDirty(false)
+      const saved = await handleSaveRealExcelFile()
+      if (!saved) return
     }
     await openExcelInNativeApp(filePath)
     toast(`Opened ${fileName} in Microsoft Excel`)
@@ -895,6 +920,36 @@ export function ExcelPane({
       </div>
 
       {/* Compact Productivity Ribbon Toolbar */}
+      {saveConflict ? (
+        <div
+          role="alert"
+          data-testid="excel-conflict-banner"
+          className="flex items-center gap-2 border-b border-warn/30 bg-warn-soft px-3 py-1.5 text-[11px] text-warn"
+        >
+          <AlertTriangle className="size-3.5 shrink-0" strokeWidth={1.7} aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">
+            File changed on disk since you opened it.
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="xs"
+            onClick={() => void handleReloadFromDisk()}
+            className="h-6 px-2 text-[11px]"
+          >
+            Reload
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            size="xs"
+            onClick={() => void handleSaveRealExcelFile({ overwrite: true })}
+            className="h-6 px-2 text-[11px]"
+          >
+            Overwrite
+          </Button>
+        </div>
+      ) : null}
       <div className="flex flex-wrap items-center gap-1.5 border-b border-hairline bg-chrome px-3 py-1 text-[11px] text-muted-ink">
         <button
           type="button"
@@ -1208,13 +1263,18 @@ export function ExcelPane({
                           format === "integer" ||
                           format === "number"
                         const formatted = formatExcelCellValue(rawValue, format)
-                        const isEditable = !isHeader && !isTotal && !formula
+                        const mergedInto = row.merged?.[col]
+                        const isEditable =
+                          !isHeader && !isTotal && !formula && !mergedInto
 
                         return (
                           <td
                             key={cellRef}
                             data-cell-ref={cellRef}
                             data-formula={formula}
+                            {...(mergedInto
+                              ? { "data-merged-into": mergedInto, title: `Merged into ${mergedInto}` }
+                              : {})}
                             onClick={() => selectCell(col, row)}
                             onDoubleClick={() => {
                               if (!isEditable) {
