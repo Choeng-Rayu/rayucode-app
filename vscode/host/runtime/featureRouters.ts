@@ -3039,6 +3039,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         "cursor",
         "pi",
         "opencode",
+        "antigravity",
       ]);
       const hits: SessionSearchHitView[] = rawMatches.map((raw, idx) => {
         const item = asRecord(raw);

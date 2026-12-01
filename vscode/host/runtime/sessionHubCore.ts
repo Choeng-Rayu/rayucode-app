@@ -114,7 +114,7 @@ export interface SessionHubMemento {
 }
 
 const SYNTHETIC_EXTERNAL_SESSION_RE =
-  /^(claude_code|claude_desktop|codex|codex_desktop|cursor|opencode|pi):(.+)$/;
+  /^(claude_code|claude_desktop|codex|codex_desktop|cursor|opencode|pi|antigravity):(.+)$/;
 
 export function parseSyntheticExternalSessionId(
   sessionId: string,
@@ -2006,13 +2006,21 @@ export class SessionHubCore extends EventEmitter {
         : false;
     const includeExternal =
       (options?.includeExternal ?? true) && supportsExternal;
+    // Antigravity is opt-in on the engine side: request it explicitly when the
+    // daemon advertises support, alongside every default source.
+    const supportsAntigravity =
+      typeof client.supports === "function" &&
+      client.supports("external_sessions_antigravity");
+    const sources = options?.sources?.length
+      ? options.sources
+      : supportsAntigravity
+        ? ["all", "antigravity"]
+        : undefined;
     const rawList = await client.listSessions({
       includeArchived,
       limit: 200,
       ...(includeExternal ? { includeExternal: true } : {}),
-      ...(includeExternal && options?.sources?.length
-        ? { sources: options.sources }
-        : {}),
+      ...(includeExternal && sources ? { sources } : {}),
     });
     for (const info of rawList) {
       this.sessionInfoCache.set(info.session_id, info);

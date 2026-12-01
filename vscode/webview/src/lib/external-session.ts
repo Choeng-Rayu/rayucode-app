@@ -7,7 +7,7 @@ import type {
 import { callRpc } from "./rpc-client";
 
 const SYNTHETIC_EXTERNAL_SESSION_RE =
-  /^(claude_code|claude_desktop|codex|codex_desktop|cursor|opencode|pi):(.+)$/;
+  /^(claude_code|claude_desktop|codex|codex_desktop|cursor|opencode|pi|antigravity):(.+)$/;
 
 export function parseSyntheticExternalSessionId(
   sessionId: string,

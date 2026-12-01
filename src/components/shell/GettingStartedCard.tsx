@@ -156,6 +156,7 @@ export function GettingStartedCard() {
       cursor: "Cursor",
       opencode: "OpenCode",
       pi: "Pi",
+      antigravity: "Antigravity",
     }
     return Array.from(sourceCounts.entries()).map(([src, count]) => ({
       id: src,

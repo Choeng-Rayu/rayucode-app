@@ -393,7 +393,10 @@ export class RayuDaemonClient extends EventEmitter {
   private desktopRuntime: DesktopToolDeps | null = null
   private activeWorkingDir: string | null = null
   private readonly sessionWorkingDirs = new Map<string, string>()
-  private desiredPermissionMode: PermissionModeId | null = null
+  /** Mode the user picked per session. Replayed when that session re-attaches
+   * (reconnect, pool eviction). Never applied to other sessions: picking Plan
+   * in one chat must not put the next chat in Plan. */
+  private desiredPermissionModeBySession = new Map<string, PermissionModeId>()
   private syncedPermissionModeBySession = new Map<string, PermissionModeId>()
   private pendingPermissionSync = new Map<string, PermissionModeId>()
   private pendingToolSync = new Set<string>()
@@ -469,6 +472,9 @@ export class RayuDaemonClient extends EventEmitter {
           const mapped = fromWirePermissionMode(frame.mode)
           if (mapped) {
             this.syncedPermissionModeBySession.set(resolvedSid, mapped)
+            // Another client may have changed the session's mode. Adopt it so a
+            // later re-attach does not revert their choice.
+            this.desiredPermissionModeBySession.set(resolvedSid, mapped)
           }
         }
         if (
@@ -1060,7 +1066,10 @@ export class RayuDaemonClient extends EventEmitter {
     client: RayucodeClient,
     sessionId: string
   ): Promise<void> {
-    if (!this.desiredPermissionMode || !sessionId) return
+    const desired = sessionId
+      ? this.desiredPermissionModeBySession.get(sessionId)
+      : undefined
+    if (!desired) return
     if (
       typeof client.supports === "function" &&
       Array.isArray(client.capabilities) &&
@@ -1070,11 +1079,9 @@ export class RayuDaemonClient extends EventEmitter {
     ) {
       return
     }
-    await this.sendPermissionModeToClient(
-      client,
-      sessionId,
-      this.desiredPermissionMode
-    ).catch(() => {})
+    await this.sendPermissionModeToClient(client, sessionId, desired).catch(
+      () => {}
+    )
   }
 
   private async ensureAttached(
@@ -1174,13 +1181,21 @@ export class RayuDaemonClient extends EventEmitter {
         : false
     const includeExternal =
       (options?.includeExternal ?? true) && supportsExternal
+    // Antigravity is opt-in on the engine side: request it explicitly when the
+    // daemon advertises support, alongside every default source.
+    const supportsAntigravity =
+      typeof client.supports === "function" &&
+      client.supports("external_sessions_antigravity")
+    const sources = options?.sources?.length
+      ? options.sources
+      : supportsAntigravity
+        ? ["all", "antigravity"]
+        : undefined
     return client.listSessions({
       includeArchived,
       limit: 200,
       ...(includeExternal ? { includeExternal: true } : {}),
-      ...(includeExternal && options?.sources?.length
-        ? { sources: options.sources }
-        : {}),
+      ...(includeExternal && sources ? { sources } : {}),
     })
   }
 
@@ -1593,10 +1608,10 @@ export class RayuDaemonClient extends EventEmitter {
     sessionId: string,
     mode: PermissionModeId
   ): Promise<{ ok: boolean; error?: string }> {
-    this.desiredPermissionMode = mode
     if (!sessionId || sessionId.startsWith("ses_")) {
       return { ok: true }
     }
+    this.desiredPermissionModeBySession.set(sessionId, mode)
     const pooled = this.pool.get(sessionId)
     if (pooled) {
       if (this.syncedPermissionModeBySession.get(sessionId) === mode) {

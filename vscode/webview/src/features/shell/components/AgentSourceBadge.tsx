@@ -132,6 +132,29 @@ export function AgentSourceIcon({
           />
         </svg>
       );
+    case "antigravity":
+      // Antigravity triangle mark
+      return (
+        <svg
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+          className={cn("size-3.5 shrink-0", className)}
+        >
+          <path
+            d="M8 2.6L13.4 12.8H2.6L8 2.6Z"
+            stroke="currentColor"
+            strokeWidth="1.35"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M8 6.4v3.2"
+            stroke="currentColor"
+            strokeWidth="1.35"
+            strokeLinecap="round"
+          />
+        </svg>
+      );
     case "rayu":
     default:
       // RayuCode geometric diamond spark

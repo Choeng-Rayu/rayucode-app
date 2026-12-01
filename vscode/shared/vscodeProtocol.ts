@@ -308,6 +308,7 @@ export const SessionSourceToolSchema = z.enum([
   "cursor",
   "pi",
   "opencode",
+  "antigravity",
 ]);
 export type SessionSourceTool = z.infer<typeof SessionSourceToolSchema>;
 
@@ -320,6 +321,7 @@ export const SessionSourceIdSchema = z.enum([
   "cursor",
   "pi",
   "opencode",
+  "antigravity",
 ]);
 export type SessionSourceId = z.infer<typeof SessionSourceIdSchema>;
 

@@ -30,6 +30,7 @@ import {
   ARCHIVED_SESSIONS_KEY,
   PINNED_SESSIONS_KEY,
   SessionHubCore,
+  parseSyntheticExternalSessionId,
   type SessionHubBridgeLike,
   type SessionHubHostAdapter,
   type SessionHubWorkspaceFolder,
@@ -223,7 +224,10 @@ class FakeRayucodeClient extends EventEmitter {
     return { sessions, skipped: [] };
   }
 
-  async listSessions(): Promise<SessionInfo[]> {
+  readonly listSessionsCalls: Array<Record<string, unknown> | undefined> = [];
+
+  async listSessions(options?: Record<string, unknown>): Promise<SessionInfo[]> {
+    this.listSessionsCalls.push(options);
     return Array.from(this.sessionsById.values());
   }
 
@@ -1722,6 +1726,44 @@ test("SessionHubCore attaches unattached sessions on demand, resets pool on brid
   assert.equal(pooledProcessing.closed, true);
   assert.equal(hub.getIsTurnStreaming(), false);
   assert.equal(hub.getSocketPool().get("sess_processing"), undefined);
+});
+
+test("SessionHubCore requests opt-in antigravity sessions only when the daemon advertises the capability", async (t) => {
+  const tmpDir = createTempDir("rayu-vscode-hub-agy-");
+  const registry = new WorkspaceRegistry({
+    filePath: path.join(tmpDir, "workspaces.json"),
+    enableWatch: false,
+  });
+  t.after(() => {
+    registry.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  async function listWith(capabilities: string[]) {
+    const sessionsById = new Map<string, SessionInfo>();
+    const sharedClient = new FakeRayucodeClient({ sessionsById, capabilities });
+    const bridge = new FakeBridgeManager({ sharedClient, sessionsById });
+    const hub = new SessionHubCore(
+      createHostAdapter({ folders: [] }).adapter,
+      bridge,
+      { workspaceRegistry: registry },
+    );
+    await hub.listSessions(false, { includeExternal: true });
+    hub.dispose();
+    return sharedClient.listSessionsCalls.at(-1);
+  }
+
+  const legacy = await listWith(["external_sessions"]);
+  assert.equal(legacy?.includeExternal, true);
+  assert.equal(legacy?.sources, undefined);
+
+  const modern = await listWith(["external_sessions", "external_sessions_antigravity"]);
+  assert.deepEqual(modern?.sources, ["all", "antigravity"]);
+
+  assert.deepEqual(parseSyntheticExternalSessionId("antigravity:cbafb0b1-1"), {
+    source: "antigravity",
+    externalSessionId: "cbafb0b1-1",
+  });
 });
 
 test("SessionHubCore auto-imports synthetic codex_desktop sessions on attachSession and getHistory, deduplicates concurrent imports, and rejects cleanly on not_found", async (t) => {

@@ -94,6 +94,7 @@ const SOURCE_FILTER_ORDER: SessionSourceFilter[] = [
   "cursor",
   "opencode",
   "pi",
+  "antigravity",
 ];
 
 const SOURCE_FILTER_LABELS: Record<SessionSourceFilter, string> = {
@@ -104,6 +105,7 @@ const SOURCE_FILTER_LABELS: Record<SessionSourceFilter, string> = {
   cursor: "Cursor",
   opencode: "OpenCode",
   pi: "Pi",
+  antigravity: "Antigravity",
 };
 
 type OrganizeMode = "project" | "chronological";
@@ -1041,6 +1043,7 @@ export function SidebarProjectsPane({
                 <option value="cursor">Cursor</option>
                 <option value="opencode">OpenCode</option>
                 <option value="pi">Pi</option>
+                <option value="antigravity">Antigravity</option>
               </select>
             )}
           </div>

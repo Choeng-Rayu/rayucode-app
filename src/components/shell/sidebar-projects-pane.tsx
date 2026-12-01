@@ -79,6 +79,7 @@ const SOURCE_FILTER_ORDER: SessionSourceFilter[] = [
   "cursor",
   "opencode",
   "pi",
+  "antigravity",
 ]
 
 const SOURCE_FILTER_LABELS: Record<SessionSourceFilter, string> = {
@@ -89,6 +90,7 @@ const SOURCE_FILTER_LABELS: Record<SessionSourceFilter, string> = {
   cursor: "Cursor",
   opencode: "OpenCode",
   pi: "Pi",
+  antigravity: "Antigravity",
 }
 
 interface ChatListItem {

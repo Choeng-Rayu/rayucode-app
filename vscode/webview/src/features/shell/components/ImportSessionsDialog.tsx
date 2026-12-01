@@ -36,6 +36,7 @@ const TOOL_OPTIONS: Array<{
   { id: "codex", label: "Codex CLI", isDesktop: false },
   { id: "cursor", label: "Cursor", isDesktop: false },
   { id: "opencode", label: "OpenCode", isDesktop: false },
+  { id: "antigravity", label: "Antigravity", isDesktop: false },
 ];
 
 export interface ImportSessionsDialogProps {
