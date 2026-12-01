@@ -1225,6 +1225,30 @@ async function generatePowerPointDeck(
   }
 }
 
+export function formatPowerPointSummaryForAi(deck: OfficePowerPointDeckPayload): string {
+  const parts: string[] = [
+    `Deck: ${deck.fileName} (${deck.filePath})`,
+    `Title: ${deck.title}`,
+    `Slides: ${deck.slideCount}${deck.generatedBy === "external" ? " (made outside RayuCode: text edits keep its theme, adding or removing slides saves a .rayu.pptx copy)" : ""}`,
+  ]
+  deck.slides.forEach((slide, idx) => {
+    parts.push("", `Slide ${idx + 1}: ${slide.title}`)
+    if (slide.subtitle) parts.push(`Subtitle: ${slide.subtitle}`)
+    if (slide.body) parts.push(slide.body)
+    for (const bullet of slide.bullets ?? []) parts.push(`- ${bullet}`)
+    for (const table of slide.tables ?? []) {
+      if (table.headers.length > 0) {
+        parts.push(`| ${table.headers.join(" | ")} |`)
+        parts.push(`| ${table.headers.map(() => "---").join(" | ")} |`)
+      }
+      for (const row of table.rows) parts.push(`| ${row.join(" | ")} |`)
+    }
+    if (slide.images?.length) parts.push(`[${slide.images.length} image(s)]`)
+    if (slide.notes) parts.push(`Notes: ${slide.notes}`)
+  })
+  return parts.join("\n").slice(0, 14_000)
+}
+
 export function formatExcelSummaryForAi(wb: OfficeExcelWorkbookPayload): string {
   const parts: string[] = [`Workbook: ${wb.fileName} (${wb.filePath})`]
   for (const sheet of wb.sheets) {

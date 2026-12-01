@@ -377,6 +377,15 @@ function describeActiveTool(
           : ""
     return p ? `Reading ${basenameOf(p)}...` : "Reading Word document..."
   }
+  if (lower === "read_powerpoint") {
+    const p =
+      typeof args.file_path === "string"
+        ? args.file_path
+        : typeof args.path === "string"
+          ? args.path
+          : ""
+    return p ? `Reading ${basenameOf(p)}...` : "Reading PowerPoint deck..."
+  }
   if (lower.startsWith("browser_")) {
     if (lower === "browser_navigate") {
       const url = typeof args.url === "string" ? args.url.trim() : ""

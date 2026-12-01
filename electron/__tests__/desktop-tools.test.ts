@@ -38,12 +38,13 @@ describe("desktop-tools unified SdkTool registry", () => {
     vi.restoreAllMocks()
   })
 
-  it("exposes all 11 Desktop tools with valid object JSON schemas", () => {
+  it("exposes all 12 Desktop tools with valid object JSON schemas", () => {
     const names = DESKTOP_TOOL_DEFINITIONS.map((d) => d.name)
     expect(names).toEqual([
       "read_excel",
       "write_excel",
       "create_powerpoint",
+      "read_powerpoint",
       "read_word",
       "write_word",
       "list_templates",
@@ -58,7 +59,7 @@ describe("desktop-tools unified SdkTool registry", () => {
     }
   })
 
-  it("compiles all 11 tools through RayucodeClient.configureTools AJV validation and handles live tool_call dispatch", async () => {
+  it("compiles all 12 tools through RayucodeClient.configureTools AJV validation and handles live tool_call dispatch", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-sdk-dispatch-"))
     tempDirs.push(dir)
 

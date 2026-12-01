@@ -8,8 +8,10 @@ import type { BrowserCdpController } from "./browser-cdp.js"
 import {
   createRealPowerPointDeck,
   formatExcelSummaryForAi,
+  formatPowerPointSummaryForAi,
   formatWordSummaryForAi,
   readRealExcelWorkbook,
+  readRealPowerPointDeck,
   readRealWordDocument,
   writeRealExcelWorkbook,
   writeRealWordDocument,
@@ -172,6 +174,25 @@ export const DESKTOP_TOOL_DEFINITIONS: SessionToolDefinition[] = [
         },
       },
       required: ["title", "slides"],
+    },
+  },
+  {
+    name: "read_powerpoint",
+    description:
+      "Read a real .pptx PowerPoint deck from the workspace or filesystem, returning each slide's title, subtitle, body text, bullets, tables, image count and speaker notes.",
+    parameters: {
+      type: "object",
+      properties: {
+        path: {
+          type: "string",
+          description:
+            "Path to the .pptx file (relative to workspace or absolute).",
+        },
+        file_path: {
+          type: "string",
+          description: "Alias for path.",
+        },
+      },
     },
   },
   {
@@ -898,6 +919,18 @@ export async function executeDesktopTool(
               ? `Updated text in PowerPoint deck ${res.filePath} in place (${res.slideCount} slides, theme and layouts kept).`
               : `Created real PowerPoint deck at ${res.filePath} (${res.slideCount} slides).`,
         }
+      }
+
+      case "read_powerpoint": {
+        const filePath =
+          typeof args.path === "string" && args.path.trim()
+            ? args.path.trim()
+            : typeof args.file_path === "string"
+              ? args.file_path.trim()
+              : ""
+        if (!filePath) return { output: "", error: "path is required" }
+        const deck = await readRealPowerPointDeck(workspaceDir, filePath)
+        return { output: formatPowerPointSummaryForAi(deck) }
       }
 
       case "read_word": {
