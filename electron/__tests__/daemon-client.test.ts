@@ -1345,13 +1345,28 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     await defaultDaemon.shutdown()
   })
 
-  it("syncRayuCredentialsToInstanceHome stops symlinking rayu-auth.json when isolated and hasLocalRayuCredentials detects auth/desktop.json", () => {
+  it("syncRayuCredentialsToInstanceHome stops symlinking rayu-auth.json when isolated, cleans up Windows-style file copies on sign-out, and launchAndConnect never creates a cold-start CLI symlink", async () => {
     expect(hasLocalRayuCredentials()).toBe(false)
 
     const instanceHome = path.join(tmpHome, "desktop-instance")
     const cliAuth = path.join(tmpHome, "rayu-auth.json")
     const cliBody = JSON.stringify({ accessToken: "cli_tok" })
     fs.writeFileSync(cliAuth, cliBody, { mode: 0o600 })
+
+    // Cold-start launchAndConnect must NOT create desktop-instance/rayu-auth.json even before connecting
+    const launchedClient = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-v1",
+      capabilities: ["product_isolation", "product:desktop"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+    vi.spyOn(RayucodeClient, "launch").mockResolvedValueOnce(launchedClient)
+    const daemon = new RayuDaemonClient("/tmp/cold-iso-test.sock", {
+      resolveBinary: () => "/usr/local/bin/rayu",
+    })
+    await daemon.launchAndConnect("/tmp")
+    expect(fs.existsSync(path.join(instanceHome, "rayu-auth.json"))).toBe(false)
+    await daemon.shutdown()
 
     // Legacy (non-isolated) mode links rayu-auth.json
     syncRayuCredentialsToInstanceHome(instanceHome, { isolated: false })
@@ -1375,5 +1390,16 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     // Removing CLI auth still reports local credentials because auth/desktop.json exists
     fs.unlinkSync(cliAuth)
     expect(hasLocalRayuCredentials()).toBe(true)
+
+    // Simulate Windows fallback copy (regular file instead of symlink) in instanceHome/auth/desktop.json,
+    // then sign out by removing userHome/auth/desktop.json: isolated sync must delete the stale copy too.
+    const instDesktopAuth = path.join(instanceHome, "auth", "desktop.json")
+    fs.unlinkSync(instDesktopAuth)
+    fs.writeFileSync(instDesktopAuth, JSON.stringify({ accessToken: "desk_copy" }), {
+      mode: 0o600,
+    })
+    fs.unlinkSync(desktopAuth)
+    syncRayuCredentialsToInstanceHome(instanceHome, { isolated: true })
+    expect(fs.existsSync(instDesktopAuth)).toBe(false)
   })
 })

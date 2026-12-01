@@ -600,6 +600,100 @@ test("with product isolation, loopback sign-in uses client=vscode and /vscode/to
   }
 });
 
+test("setProductIsolation mid-flight drops stale CLI refreshAccountDetails so auth/vscode.json user and credits are never overwritten", async () => {
+  let releaseCliMe!: () => void;
+  let cliMeStarted!: () => void;
+  const cliMeStartedPromise = new Promise<void>((r) => (cliMeStarted = r));
+  const server = http.createServer((req, res) => {
+    const reqPath = (req.url ?? "/").split("?")[0];
+    if (reqPath === "/api/me") {
+      cliMeStarted();
+      void new Promise<void>((r) => (releaseCliMe = r)).then(() => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            user: {
+              id: 7,
+              email: "cli-stale@example.com",
+              displayName: "CLI Stale",
+              avatarUrl: null,
+              role: "user",
+            },
+          }),
+        );
+      });
+      return;
+    }
+    if (reqPath === "/v1/credits") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ plan: "cli_plan", planName: "CLI Plan", remainingCredits: 999 }));
+      return;
+    }
+    if (reqPath === "/api/me/entitlements" || reqPath === "/v1/models") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ hostedModels: [] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  try {
+    await withIsolatedAuthEnv(baseUrl, async ({ rayuHome }) => {
+      fs.writeFileSync(
+        path.join(rayuHome, "rayu-auth.json"),
+        JSON.stringify({
+          accessToken: "cli_tok",
+          refreshToken: "cli_ref",
+          expiresAt: Date.now() + 3_600_000,
+          user: { id: 7, email: "cli@example.com", displayName: "CLI", avatarUrl: null, role: "user" },
+        }),
+        { mode: 0o600 },
+      );
+      const vscodeSessionPath = path.join(rayuHome, "auth", "vscode.json");
+      fs.mkdirSync(path.dirname(vscodeSessionPath), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(
+        vscodeSessionPath,
+        JSON.stringify({
+          accessToken: "vs_tok",
+          refreshToken: "vs_ref",
+          expiresAt: Date.now() + 3_600_000,
+          user: { id: 88, email: "vscode@example.com", displayName: "VS Code", avatarUrl: null, role: "user" },
+        }),
+        { mode: 0o600 },
+      );
+
+      const manager = new RayuHostAuthManager();
+      try {
+        manager.setProductIsolation(false);
+        const stalePromise = manager.refreshAccountDetails();
+        await cliMeStartedPromise;
+
+        manager.setProductIsolation(true);
+        releaseCliMe();
+        await stalePromise;
+
+        const disk = JSON.parse(fs.readFileSync(vscodeSessionPath, "utf8")) as {
+          user: { email: string };
+        };
+        assert.equal(disk.user.email, "vscode@example.com");
+        assert.equal(manager.getAccountStatusSnapshot().planName, undefined);
+      } finally {
+        manager.setProductIsolation(false);
+        manager.dispose();
+      }
+    });
+  } finally {
+    await new Promise<void>((resolve) => {
+      server.closeAllConnections?.();
+      server.close(() => resolve());
+    });
+  }
+});
+
 test("completeManualCallback accepts both vscode:// and http://127.0.0.1 loopback URLs and routes to matching token endpoint", async () => {
   const mock = await startMockRayuServer();
   try {

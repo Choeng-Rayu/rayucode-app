@@ -36,12 +36,15 @@ import {
   getRayuApiBase,
   getRayuGatewayBase,
   getRayuWebBase,
+  hardenOwnerOnlyDir,
   isSafeRayuBaseUrl,
   loopbackTokenEndpoint as resolveLoopbackTokenEndpoint,
   ownsProductSignIn,
   purgeRayuAccountCaches as purgeAccountCachesInDir,
   readConfiguredApiKey as readConfiguredApiKeyFromPaths,
   readRayuSessionFile,
+  refreshRayuSessionToken,
+  renderLoopbackAuthHtml,
   resolveLegacyXdgConfigDir,
   resolveRayuAppConfigDir,
   resolveRayuAuthDir,
@@ -537,18 +540,19 @@ export function buildRayuPlanLadder(
 // File Persistence Helpers (0600 Owner-Only)
 // ---------------------------------------------------------------------------
 
-function readStoredSession(): StoredRayuSession | null {
-  return readRayuSessionFile<RayuSessionUser>(getSessionFilePath(), {
-    id: 0,
-    email: null,
-    displayName: null,
-    avatarUrl: null,
-    role: "user",
-  });
-}
+const DEFAULT_SESSION_USER: RayuSessionUser = {
+  id: 0,
+  email: null,
+  displayName: null,
+  avatarUrl: null,
+  role: "user",
+};
 
-function writeStoredSession(session: StoredRayuSession): void {
-  writeRayuSessionFile(getSessionFilePath(), session, productIsolation);
+function readStoredSession(): StoredRayuSession | null {
+  return readRayuSessionFile<RayuSessionUser>(
+    getSessionFilePath(),
+    DEFAULT_SESSION_USER,
+  );
 }
 
 function readConfiguredApiKey(): string | null {
@@ -567,30 +571,6 @@ function purgeRayuAccountCaches(keepApiKeyState = false): void {
   purgeAccountCachesInDir(resolveRayuAuthDir(), keepApiKeyState);
 }
 
-function renderLoopbackHtml(ok: boolean, message: string, dashboardUrl: string): string {
-  const accent = ok ? "#3DBD84" : "#E5534B";
-  const heading = ok ? "Signed in to RayuCode" : "RayuCode sign-in failed";
-  const safeMsg = message
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-  const safeDash = dashboardUrl.replace(/"/g, "&quot;");
-  return `<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <title>${heading}</title>
-  </head>
-  <body style="font-family:-apple-system,BlinkMacSystemFont,Inter,sans-serif;background:#11110E;color:#ECEAE3;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0">
-    <div style="background:#161613;border:1px solid #2A2924;border-radius:14px;padding:28px 32px;max-width:420px;text-align:center">
-      <h2 style="margin:0 0 8px;color:${accent}">${heading}</h2>
-      <p style="margin:0 0 16px;color:#D4D0C5;font-size:14px;line-height:1.5">${safeMsg}</p>
-      <a href="${safeDash}" style="color:#5FD19C;font-size:13px;text-decoration:none">Open RayuCode Dashboard</a>
-    </div>
-  </body>
-</html>`;
-}
-
 // ---------------------------------------------------------------------------
 // RayuHostAuthManager
 // ---------------------------------------------------------------------------
@@ -601,6 +581,7 @@ export class RayuHostAuthManager extends EventEmitter {
   private pendingSignIn: PendingSignInState | null = null;
   private loginTimer: ReturnType<typeof setTimeout> | null = null;
   private refreshInFlight: Promise<string | null> | null = null;
+  private authGeneration = 0;
   private cachedCredits: RayuCloudCreditsSnapshot | null = null;
   private hostedCatalog: { key: string; models: RayuCloudModelEntry[]; fetchedAt: number; stale: boolean } | undefined;
   private hostedCatalogRequest = 0;
@@ -633,6 +614,9 @@ export class RayuHostAuthManager extends EventEmitter {
   setProductIsolation(enabled: boolean): void {
     if (productIsolation === enabled) return;
     productIsolation = enabled;
+    this.authGeneration += 1;
+    this.refreshInFlight = null;
+    this.lastError = null;
     this.cleanupPendingSignIn();
     this.cachedCredits = null;
     this.resetHostedCatalogState();
@@ -767,66 +751,26 @@ export class RayuHostAuthManager extends EventEmitter {
   async refreshAccessToken(staleToken?: string): Promise<string | null> {
     if (this.refreshInFlight) return this.refreshInFlight;
 
-    this.refreshInFlight = (async () => {
-      const session = readStoredSession();
-      if (!session?.refreshToken) return null;
-      if (
-        staleToken &&
-        session.accessToken !== staleToken &&
-        Date.now() < session.expiresAt - REFRESH_SKEW_MS
-      ) {
-        return session.accessToken;
+    const gen = this.authGeneration;
+    const isolated = productIsolation;
+    const targetPath = getSessionFilePath();
+    const run = refreshRayuSessionToken<RayuSessionUser>({
+      apiBase: getRayuApiBase(),
+      clientProduct: "vscode",
+      sessionFilePath: targetPath,
+      isolated,
+      fallbackUser: DEFAULT_SESSION_USER,
+      staleToken,
+      isStillCurrent: () => this.authGeneration === gen,
+      onBeforeWrite: () => this.markSelfWrite(),
+    }).finally(() => {
+      if (this.refreshInFlight === run) {
+        this.refreshInFlight = null;
       }
-
-      try {
-        const res = await fetch(`${getRayuApiBase()}/cli/refresh`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refreshToken: session.refreshToken }),
-          redirect: "manual",
-        });
-        if (!res.ok) {
-          if (res.status === 400 || res.status === 401) {
-            const latest = readStoredSession();
-            if (latest?.refreshToken === session.refreshToken) {
-              this.markSelfWrite();
-              try {
-                fs.unlinkSync(getSessionFilePath());
-              } catch {
-                // ignore
-              }
-            }
-          }
-          return null;
-        }
-        const data = (await res.json()) as {
-          accessToken?: string;
-          refreshToken?: string;
-          expiresAt?: number;
-        };
-        if (!data.accessToken) return null;
-
-        const latest = readStoredSession();
-        if (!latest || latest.refreshToken !== session.refreshToken) {
-          return latest?.accessToken ?? data.accessToken;
-        }
-        const updated: StoredRayuSession = {
-          ...latest,
-          accessToken: data.accessToken,
-          refreshToken: data.refreshToken ?? latest.refreshToken,
-          expiresAt: data.expiresAt ?? latest.expiresAt,
-        };
-        this.markSelfWrite();
-        writeStoredSession(updated);
-        return updated.accessToken;
-      } catch {
-        return null;
-      }
-    })().finally(() => {
-      this.refreshInFlight = null;
     });
 
-    return this.refreshInFlight;
+    this.refreshInFlight = run;
+    return run;
   }
 
   private async getGatewayCredential(): Promise<{
@@ -990,11 +934,16 @@ export class RayuHostAuthManager extends EventEmitter {
   }
 
   async refreshAccountDetails(): Promise<AccountStatusView> {
+    const gen = this.authGeneration;
+    const isolated = productIsolation;
+    const targetPath = getSessionFilePath();
     this.lastError = null;
     const cred = await this.getGatewayCredential();
+    if (this.authGeneration !== gen) return this.getAccountStatusSnapshot();
     if (!cred) {
       if (this.resolveCurrentAuth().method === "none") this.cachedCredits = null;
       await this.getHostedModelCatalog(true);
+      if (this.authGeneration !== gen) return this.getAccountStatusSnapshot();
       return this.emitAuthChanged();
     }
 
@@ -1011,16 +960,25 @@ export class RayuHostAuthManager extends EventEmitter {
       }),
       this.getHostedModelCatalog(true),
     ]);
+    if (this.authGeneration !== gen) return this.getAccountStatusSnapshot();
 
     if (meResult.status === "fulfilled" && meResult.value?.ok) {
       try {
         const body = (await meResult.value.json()) as {
           user?: RayuSessionUser;
         };
-        const existing = readStoredSession();
+        if (this.authGeneration !== gen) return this.getAccountStatusSnapshot();
+        const existing = readRayuSessionFile<RayuSessionUser>(
+          targetPath,
+          DEFAULT_SESSION_USER,
+        );
         if (body.user && existing) {
           this.markSelfWrite();
-          writeStoredSession({ ...existing, user: body.user });
+          writeRayuSessionFile(
+            targetPath,
+            { ...existing, user: body.user },
+            isolated,
+          );
         }
       } catch {
         // retain stored user
@@ -1030,6 +988,7 @@ export class RayuHostAuthManager extends EventEmitter {
     if (creditsResult.status === "fulfilled" && creditsResult.value.ok) {
       try {
         const raw = await creditsResult.value.json();
+        if (this.authGeneration !== gen) return this.getAccountStatusSnapshot();
         const parsed = parseCreditsPayload(raw);
         if (parsed) {
           this.cachedCredits = parsed;
@@ -1039,6 +998,7 @@ export class RayuHostAuthManager extends EventEmitter {
       }
     }
 
+    if (this.authGeneration !== gen) return this.getAccountStatusSnapshot();
     return this.emitAuthChanged();
   }
 
@@ -1056,6 +1016,7 @@ export class RayuHostAuthManager extends EventEmitter {
     if (server) {
       try {
         server.close();
+        server.closeIdleConnections?.();
       } catch {
         // ignore
       }
@@ -1098,6 +1059,11 @@ export class RayuHostAuthManager extends EventEmitter {
     }
 
     // Loopback fallback (`127.0.0.1:0` -> `/cli-login?port=...&state=...` -> `POST /cli/token`)
+    const gen = this.authGeneration;
+    const isolatedAtStart = productIsolation;
+    const tokenEndpoint = resolveLoopbackTokenEndpoint("vscode", isolatedAtStart);
+    const targetPath = getSessionFilePath();
+    let callbackHandled = false;
     const server = http.createServer((req, res) => {
       const reqPath = req.url ?? "/";
       let parsed: URL;
@@ -1112,7 +1078,7 @@ export class RayuHostAuthManager extends EventEmitter {
       const code = parsed.searchParams.get("code")?.trim() ?? "";
       const state = parsed.searchParams.get("state")?.trim() ?? "";
 
-      if (!code) {
+      if (!code || callbackHandled) {
         res.writeHead(204);
         res.end();
         return;
@@ -1124,9 +1090,12 @@ export class RayuHostAuthManager extends EventEmitter {
         this.lastError = "OAuth state mismatch. Please try signing in again.";
         this.cleanupPendingSignIn();
         this.emitAuthChanged();
-        res.writeHead(400, { "Content-Type": "text/html; charset=utf-8" });
+        res.writeHead(400, {
+          "Content-Type": "text/html; charset=utf-8",
+          Connection: "close",
+        });
         res.end(
-          renderLoopbackHtml(
+          renderLoopbackAuthHtml(
             false,
             "Invalid OAuth state parameter. Return to VS Code and start a fresh sign-in.",
             dashboardUrl,
@@ -1135,14 +1104,22 @@ export class RayuHostAuthManager extends EventEmitter {
         return;
       }
 
-      void this.exchangeCode(loopbackTokenEndpoint(), code, state)
+      callbackHandled = true;
+      void this.exchangeCode(tokenEndpoint, code, state, {
+        isolated: isolatedAtStart,
+        targetPath,
+        generation: gen,
+      })
         .then(async () => {
           this.cleanupPendingSignIn();
           await this.notifyDaemonAuthChangedBestEffort();
           await this.refreshAccountDetails();
-          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+          res.writeHead(200, {
+            "Content-Type": "text/html; charset=utf-8",
+            Connection: "close",
+          });
           res.end(
-            renderLoopbackHtml(
+            renderLoopbackAuthHtml(
               true,
               "You can close this tab and return to RayuCode in VS Code.",
               dashboardUrl,
@@ -1155,8 +1132,11 @@ export class RayuHostAuthManager extends EventEmitter {
           this.lastError = message;
           this.cleanupPendingSignIn();
           this.emitAuthChanged();
-          res.writeHead(500, { "Content-Type": "text/html; charset=utf-8" });
-          res.end(renderLoopbackHtml(false, message, dashboardUrl));
+          res.writeHead(500, {
+            "Content-Type": "text/html; charset=utf-8",
+            Connection: "close",
+          });
+          res.end(renderLoopbackAuthHtml(false, message, dashboardUrl));
         });
     });
 
@@ -1180,7 +1160,7 @@ export class RayuHostAuthManager extends EventEmitter {
       getRayuWebBase(),
       port,
       expectedState,
-      productIsolation ? "vscode" : undefined,
+      isolatedAtStart ? "vscode" : undefined,
     );
     this.pendingSignIn = {
       mode: "loopback",
@@ -1290,7 +1270,15 @@ export class RayuHostAuthManager extends EventEmitter {
     endpoint: "/vscode/token" | "/cli/token",
     code: string,
     state: string,
+    options?: {
+      isolated?: boolean;
+      targetPath?: string;
+      generation?: number;
+    },
   ): Promise<StoredRayuSession> {
+    const isolated = options?.isolated ?? productIsolation;
+    const targetPath = options?.targetPath ?? getSessionFilePath();
+    const gen = options?.generation ?? this.authGeneration;
     const res = await fetch(`${getRayuApiBase()}${endpoint}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1321,16 +1309,13 @@ export class RayuHostAuthManager extends EventEmitter {
         typeof payload.expiresAt === "number"
           ? payload.expiresAt
           : Date.now() + 3_600_000,
-      user: payload.user ?? {
-        id: 0,
-        email: null,
-        displayName: null,
-        avatarUrl: null,
-        role: "user",
-      },
+      user: payload.user ?? { ...DEFAULT_SESSION_USER },
     };
+    if (this.authGeneration !== gen) {
+      throw new Error("Sign-in session was superseded before completion.");
+    }
     this.markSelfWrite();
-    writeStoredSession(session);
+    writeRayuSessionFile(targetPath, session, isolated);
     this.resetHostedCatalogState();
     return session;
   }
@@ -1454,6 +1439,8 @@ export class RayuHostAuthManager extends EventEmitter {
   }
 
   async signOut(): Promise<AccountStatusView> {
+    this.authGeneration += 1;
+    this.refreshInFlight = null;
     this.cleanupPendingSignIn();
     this.markSelfWrite();
 
@@ -1497,8 +1484,9 @@ export class RayuHostAuthManager extends EventEmitter {
       resolveRayuAuthDir(),
       resolveRayuAppConfigDir(),
     ]);
+    const productAuthDir = path.join(resolveRayuAuthDir(), RAYU_PRODUCT_AUTH_DIR);
     if (productIsolation) {
-      dirs.add(path.join(resolveRayuAuthDir(), RAYU_PRODUCT_AUTH_DIR));
+      dirs.add(productAuthDir);
     }
     const sessionName = path.basename(getSessionFilePath());
 
@@ -1506,6 +1494,9 @@ export class RayuHostAuthManager extends EventEmitter {
       try {
         if (!fs.existsSync(dir)) {
           fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        }
+        if (dir === productAuthDir) {
+          hardenOwnerOnlyDir(dir);
         }
         const watcher = fs.watch(dir, (_eventType, filename) => {
           if (this.disposed) return;

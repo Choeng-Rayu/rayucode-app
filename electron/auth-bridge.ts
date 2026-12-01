@@ -31,6 +31,8 @@ import {
   purgeRayuAccountCaches,
   readConfiguredApiKey as readConfiguredApiKeyFromPaths,
   readRayuSessionFile,
+  refreshRayuSessionToken,
+  renderLoopbackAuthHtml,
   resolveLegacyXdgConfigDir,
   resolveRayuAppConfigDir,
   resolveRayuAuthDir,
@@ -535,18 +537,19 @@ function sessionFilePath(): string {
   )
 }
 
-function readStoredSession(): StoredRayuSession | null {
-  return readRayuSessionFile<RayuSessionUser>(sessionFilePath(), {
-    id: 0,
-    email: null,
-    displayName: null,
-    avatarUrl: null,
-    role: "user",
-  })
+const DEFAULT_SESSION_USER: RayuSessionUser = {
+  id: 0,
+  email: null,
+  displayName: null,
+  avatarUrl: null,
+  role: "user",
 }
 
-function writeStoredSession(session: StoredRayuSession): void {
-  writeRayuSessionFile(sessionFilePath(), session, productIsolation)
+function readStoredSession(): StoredRayuSession | null {
+  return readRayuSessionFile<RayuSessionUser>(
+    sessionFilePath(),
+    DEFAULT_SESSION_USER
+  )
 }
 
 function readConfiguredApiKey(): string | null {
@@ -588,6 +591,7 @@ export class RayuAuthManager extends EventEmitter {
   private signingIn = false
   private pendingAuthUrl: string | null = null
   private refreshInFlight: Promise<string | null> | null = null
+  private authGeneration = 0
   private cachedCredits: RayuCloudCredits | null = null
   private cachedModels: RayuCloudModelEntry[] = []
   private lastError: string | null = null
@@ -601,6 +605,8 @@ export class RayuAuthManager extends EventEmitter {
   setProductIsolation(enabled: boolean): boolean {
     if (productIsolation === enabled) return false
     productIsolation = enabled
+    this.authGeneration += 1
+    this.refreshInFlight = null
     this.cachedCredits = null
     this.cachedModels = []
     this.lastError = null
@@ -655,63 +661,25 @@ export class RayuAuthManager extends EventEmitter {
   async refreshAccessToken(staleToken?: string): Promise<string | null> {
     if (this.refreshInFlight) return this.refreshInFlight
 
-    this.refreshInFlight = (async () => {
-      const session = readStoredSession()
-      if (!session?.refreshToken) return null
-      if (
-        staleToken &&
-        session.accessToken !== staleToken &&
-        Date.now() < session.expiresAt - REFRESH_SKEW_MS
-      ) {
-        return session.accessToken
+    const gen = this.authGeneration
+    const isolated = productIsolation
+    const targetPath = sessionFilePath()
+    const run = refreshRayuSessionToken<RayuSessionUser>({
+      apiBase: getRayuApiBase(),
+      clientProduct: "desktop",
+      sessionFilePath: targetPath,
+      isolated,
+      fallbackUser: DEFAULT_SESSION_USER,
+      staleToken,
+      isStillCurrent: () => this.authGeneration === gen,
+    }).finally(() => {
+      if (this.refreshInFlight === run) {
+        this.refreshInFlight = null
       }
-
-      try {
-        const res = await fetch(`${getRayuApiBase()}/cli/refresh`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ refreshToken: session.refreshToken }),
-          redirect: "manual",
-        })
-        if (!res.ok) {
-          if (res.status === 400 || res.status === 401) {
-            const latest = readStoredSession()
-            if (latest?.refreshToken === session.refreshToken) {
-              try {
-                fs.unlinkSync(sessionFilePath())
-              } catch {
-                // ignore
-              }
-            }
-          }
-          return null
-        }
-        const data = (await res.json()) as {
-          accessToken?: string
-          refreshToken?: string
-          expiresAt?: number
-        }
-        if (!data.accessToken) return null
-        const latest = readStoredSession()
-        if (!latest || latest.refreshToken !== session.refreshToken) {
-          return latest?.accessToken ?? data.accessToken
-        }
-        const updated: StoredRayuSession = {
-          ...latest,
-          accessToken: data.accessToken,
-          refreshToken: data.refreshToken ?? latest.refreshToken,
-          expiresAt: data.expiresAt ?? latest.expiresAt,
-        }
-        writeStoredSession(updated)
-        return updated.accessToken
-      } catch {
-        return null
-      }
-    })().finally(() => {
-      this.refreshInFlight = null
     })
 
-    return this.refreshInFlight
+    this.refreshInFlight = run
+    return run
   }
 
   async getGatewayCredential(): Promise<string | null> {
@@ -721,8 +689,12 @@ export class RayuAuthManager extends EventEmitter {
   }
 
   async refreshAccountDetails(): Promise<RayuAuthState> {
+    const gen = this.authGeneration
+    const isolated = productIsolation
+    const targetPath = sessionFilePath()
     this.lastError = null
     const credential = await this.getGatewayCredential()
+    if (this.authGeneration !== gen) return this.getState()
     if (!credential) {
       this.cachedCredits = null
       this.cachedModels = []
@@ -730,6 +702,7 @@ export class RayuAuthManager extends EventEmitter {
     }
 
     const jwt = await this.getValidAccessToken()
+    if (this.authGeneration !== gen) return this.getState()
 
     const [meRes, creditsRes, modelsRes] = await Promise.allSettled([
       jwt
@@ -752,13 +725,18 @@ export class RayuAuthManager extends EventEmitter {
             redirect: "manual",
           }),
     ])
+    if (this.authGeneration !== gen) return this.getState()
 
     if (meRes.status === "fulfilled" && meRes.value?.ok) {
       try {
         const me = (await meRes.value.json()) as { user?: RayuSessionUser }
-        const existing = readStoredSession()
+        if (this.authGeneration !== gen) return this.getState()
+        const existing = readRayuSessionFile<RayuSessionUser>(
+          targetPath,
+          DEFAULT_SESSION_USER
+        )
         if (me.user && existing) {
-          writeStoredSession({ ...existing, user: me.user })
+          writeRayuSessionFile(targetPath, { ...existing, user: me.user }, isolated)
         }
       } catch {
         // keep stored user
@@ -768,6 +746,7 @@ export class RayuAuthManager extends EventEmitter {
     if (creditsRes.status === "fulfilled" && creditsRes.value.ok) {
       try {
         const raw = (await creditsRes.value.json()) as Partial<RayuCloudCredits>
+        if (this.authGeneration !== gen) return this.getState()
         this.cachedCredits = {
           plan: raw.plan ?? "plus",
           planName: raw.planName ?? raw.plan ?? "RayuCode",
@@ -800,6 +779,7 @@ export class RayuAuthManager extends EventEmitter {
           hostedModels?: Array<Record<string, unknown>>
           data?: Array<Record<string, unknown>>
         }
+        if (this.authGeneration !== gen) return this.getState()
         const rawList = body.hostedModels ?? body.allowedModels ?? body.data ?? []
         const entries: RayuCloudModelEntry[] = rawList
           .map((item): RayuCloudModelEntry | null => {
@@ -868,6 +848,7 @@ export class RayuAuthManager extends EventEmitter {
       }
     }
 
+    if (this.authGeneration !== gen) return this.getState()
     return this.emitState()
   }
 
@@ -879,6 +860,7 @@ export class RayuAuthManager extends EventEmitter {
     if (this.activeLoginServer) {
       try {
         this.activeLoginServer.close()
+        this.activeLoginServer.closeIdleConnections?.()
       } catch {
         // ignore
       }
@@ -918,6 +900,11 @@ export class RayuAuthManager extends EventEmitter {
     this.lastError = null
     const expectedState = randomBytes(16).toString("hex")
     this.activeLoginState = expectedState
+    const gen = this.authGeneration
+    const isolatedAtStart = productIsolation
+    const tokenEndpoint = loopbackTokenEndpoint("desktop", isolatedAtStart)
+    const targetPath = sessionFilePath()
+    let callbackHandled = false
 
     return new Promise<RayuAuthState>((resolve, reject) => {
       this.activeLoginResolve = resolve
@@ -935,15 +922,26 @@ export class RayuAuthManager extends EventEmitter {
         const code = parsed.searchParams.get("code")?.trim() ?? ""
         const state = parsed.searchParams.get("state")?.trim() ?? ""
 
-        if (!code) {
+        if (!code || callbackHandled) {
           res.writeHead(204)
           res.end()
           return
         }
 
+        const dashboardUrl = `${getRayuWebBase()}/dashboard`
+
         if (state !== expectedState) {
-          res.writeHead(400, { "Content-Type": "text/html" })
-          res.end("<h3>Invalid state parameter.</h3>")
+          res.writeHead(400, {
+            "Content-Type": "text/html; charset=utf-8",
+            Connection: "close",
+          })
+          res.end(
+            renderLoopbackAuthHtml(
+              false,
+              "Invalid OAuth state parameter. Return to RayuCode Desktop and try again.",
+              dashboardUrl
+            )
+          )
           this.lastError = "OAuth state mismatch. Please try signing in again."
           this.activeLoginResolve = null
           this.cancelBrowserSignIn()
@@ -951,22 +949,39 @@ export class RayuAuthManager extends EventEmitter {
           return
         }
 
-        const dashboardUrl = `${getRayuWebBase()}/dashboard`
-        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" })
-        res.end(
-          `<!doctype html><html><body style="font-family:-apple-system,Inter,sans-serif;background:#11110E;color:#ECEAE3;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0"><div style="background:#161613;border:1px solid #2A2924;border-radius:14px;padding:28px 32px;max-width:420px;text-align:center"><h2 style="margin:0 0 8px;color:#3DBD84">Signed in to RayuCode</h2><p style="margin:0 0 16px;color:#D4D0C5;font-size:14px">You can close this tab and return to RayuCode Desktop.</p><a href="${dashboardUrl}" style="color:#5FD19C;font-size:13px">Open Dashboard</a></div></body></html>`
-        )
-
-        void this.exchangeCode(code, state)
+        callbackHandled = true
+        void this.exchangeCode(code, state, {
+          endpoint: tokenEndpoint,
+          isolated: isolatedAtStart,
+          targetPath,
+          generation: gen,
+        })
           .then(async () => {
+            res.writeHead(200, {
+              "Content-Type": "text/html; charset=utf-8",
+              Connection: "close",
+            })
+            res.end(
+              renderLoopbackAuthHtml(
+                true,
+                "You can close this tab and return to RayuCode Desktop.",
+                dashboardUrl
+              )
+            )
             this.activeLoginResolve = null
             this.cancelBrowserSignIn()
             const snapshot = await this.refreshAccountDetails()
             resolve(snapshot)
           })
           .catch((err: unknown) => {
-            this.lastError =
+            const message =
               err instanceof Error ? err.message : "Rayu Cloud sign-in failed"
+            res.writeHead(500, {
+              "Content-Type": "text/html; charset=utf-8",
+              Connection: "close",
+            })
+            res.end(renderLoopbackAuthHtml(false, message, dashboardUrl))
+            this.lastError = message
             this.activeLoginResolve = null
             this.cancelBrowserSignIn()
             reject(err instanceof Error ? err : new Error(this.lastError))
@@ -994,7 +1009,7 @@ export class RayuAuthManager extends EventEmitter {
           getRayuWebBase(),
           addr.port,
           expectedState,
-          productIsolation ? "desktop" : undefined
+          isolatedAtStart ? "desktop" : undefined
         )
         this.pendingAuthUrl = loginUrl
         this.emitState()
@@ -1021,8 +1036,21 @@ export class RayuAuthManager extends EventEmitter {
     })
   }
 
-  private async exchangeCode(code: string, state: string): Promise<RayuSessionUser> {
-    const endpoint = loopbackTokenEndpoint("desktop", productIsolation)
+  private async exchangeCode(
+    code: string,
+    state: string,
+    options?: {
+      endpoint?: "/desktop/token" | "/cli/token"
+      isolated?: boolean
+      targetPath?: string
+      generation?: number
+    }
+  ): Promise<RayuSessionUser> {
+    const isolated = options?.isolated ?? productIsolation
+    const endpoint =
+      options?.endpoint ?? loopbackTokenEndpoint("desktop", isolated)
+    const targetPath = options?.targetPath ?? sessionFilePath()
+    const gen = options?.generation ?? this.authGeneration
     const res = await fetch(`${getRayuApiBase()}${endpoint}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1036,7 +1064,10 @@ export class RayuAuthManager extends EventEmitter {
     if (!session?.accessToken) {
       throw new Error("Rayu Cloud returned an empty access token.")
     }
-    writeStoredSession(session)
+    if (this.authGeneration !== gen) {
+      throw new Error("Sign-in session was superseded before completion.")
+    }
+    writeRayuSessionFile(targetPath, session, isolated)
     return session.user
   }
 
@@ -1064,6 +1095,8 @@ export class RayuAuthManager extends EventEmitter {
   }
 
   async signOut(): Promise<RayuAuthState> {
+    this.authGeneration += 1
+    this.refreshInFlight = null
     this.cancelBrowserSignIn()
     for (const [sessionId, controller] of Array.from(this.activeStreams.entries())) {
       controller.abort()

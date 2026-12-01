@@ -738,10 +738,12 @@ describe("Desktop per-product Rayu sign-in isolation", () => {
       }
       expect(fs.readFileSync(cliSessionPath, "utf8")).toBe(cliContent)
 
-      // Refresh still calls /cli/refresh and writes back to auth/desktop.json
+      // Refresh still calls /cli/refresh with x-rayu-client: desktop and writes back to auth/desktop.json
       const refreshed = await manager.refreshAccessToken()
       expect(refreshed).toBe("desktop_access_refreshed")
-      expect(mock.requests.some((r) => r.path === "/api/cli/refresh")).toBe(true)
+      const refreshReq = mock.requests.find((r) => r.path === "/api/cli/refresh")
+      expect(refreshReq).toBeTruthy()
+      expect(refreshReq?.headers["x-rayu-client"]).toBe("desktop")
       expect(fs.readFileSync(productSessionPath, "utf8")).toContain(
         "desktop_access_refreshed"
       )
@@ -806,6 +808,232 @@ describe("Desktop per-product Rayu sign-in isolation", () => {
     } finally {
       manager.setProductIsolation(false)
       manager.dispose()
+    }
+  })
+
+  it("drops stale in-flight CLI refreshAccountDetails and refreshAccessToken when setProductIsolation switches mid-flight", async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-race-"))
+    let releaseCliMe!: () => void
+    let releaseCliRefresh!: () => void
+    let cliMeStarted!: () => void
+    let cliRefreshStarted!: () => void
+    const cliMeStartedPromise = new Promise<void>((r) => (cliMeStarted = r))
+    const cliRefreshStartedPromise = new Promise<void>((r) => (cliRefreshStarted = r))
+
+    const server = http.createServer((req, res) => {
+      const reqPath = (req.url ?? "/").split("?")[0]
+      if (reqPath === "/api/me") {
+        cliMeStarted()
+        void new Promise<void>((r) => (releaseCliMe = r)).then(() => {
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(
+            JSON.stringify({
+              user: {
+                id: 7,
+                email: "cli-attacker@example.com",
+                displayName: "CLI User",
+                avatarUrl: null,
+                role: "user",
+              },
+            })
+          )
+        })
+        return
+      }
+      if (reqPath === "/v1/credits") {
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ plan: "cli_plan", planName: "CLI Plan", remainingCredits: 999 }))
+        return
+      }
+      if (reqPath === "/api/me/entitlements") {
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(JSON.stringify({ hostedModels: [{ code: "cli-only-model" }] }))
+        return
+      }
+      if (reqPath === "/api/cli/refresh") {
+        const chunks: Buffer[] = []
+        req.on("data", (c: Buffer) => chunks.push(c))
+        req.on("end", () => {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+            refreshToken?: string
+          }
+          if (parsed.refreshToken === "cli_refresh") {
+            cliRefreshStarted()
+            void new Promise<void>((r) => (releaseCliRefresh = r)).then(() => {
+              res.writeHead(401, { "Content-Type": "application/json" })
+              res.end(JSON.stringify({ error: "revoked" }))
+            })
+            return
+          }
+          res.writeHead(200, { "Content-Type": "application/json" })
+          res.end(
+            JSON.stringify({
+              accessToken: "desktop_fresh_token",
+              refreshToken: "desktop_refresh_2",
+              expiresAt: Date.now() + 3_600_000,
+            })
+          )
+        })
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const addr = server.address() as { port: number }
+    const baseUrl = `http://127.0.0.1:${addr.port}`
+    const manager = new RayuAuthManager()
+    try {
+      process.env.RAYU_HOME = tmpHome
+      process.env.RAYU_AUTH_CONFIG_DIR = tmpHome
+      process.env.XDG_CONFIG_HOME = path.join(tmpHome, "xdg")
+      process.env.RAYU_API_URL = `${baseUrl}/api`
+      process.env.RAYU_WEB_URL = baseUrl
+      process.env.RAYU_GATEWAY_URL = baseUrl
+      delete process.env.RAYU_API_KEY
+
+      fs.writeFileSync(
+        path.join(tmpHome, "rayu-auth.json"),
+        JSON.stringify({
+          accessToken: "cli_tok",
+          refreshToken: "cli_refresh",
+          expiresAt: Date.now() + 3_600_000,
+          user: { id: 7, email: "cli@example.com", displayName: "CLI", avatarUrl: null, role: "user" },
+        }),
+        { mode: 0o600 }
+      )
+      const desktopPath = path.join(tmpHome, "auth", "desktop.json")
+      fs.mkdirSync(path.dirname(desktopPath), { recursive: true, mode: 0o700 })
+      fs.writeFileSync(
+        desktopPath,
+        JSON.stringify({
+          accessToken: "desktop_tok",
+          refreshToken: "desktop_refresh",
+          expiresAt: Date.now() + 3_600_000,
+          user: { id: 99, email: "desktop@example.com", displayName: "Desktop", avatarUrl: null, role: "user" },
+        }),
+        { mode: 0o600 }
+      )
+
+      // 1. Start refreshAccountDetails while non-isolated (reading CLI's token)
+      manager.setProductIsolation(false)
+      const staleDetailsPromise = manager.refreshAccountDetails()
+      await cliMeStartedPromise
+
+      // Switch to Desktop isolation BEFORE CLI's /me resolves
+      manager.setProductIsolation(true)
+      releaseCliMe()
+      await staleDetailsPromise
+
+      // Desktop's auth/desktop.json user MUST NOT be overwritten by CLI's /me response,
+      // and Desktop's cachedCredits / allowedModels MUST NOT hold CLI's account data
+      const desktopDisk = JSON.parse(fs.readFileSync(desktopPath, "utf8")) as {
+        user: { email: string }
+      }
+      expect(desktopDisk.user.email).toBe("desktop@example.com")
+      expect(manager.getState().credits).toBeNull()
+      expect(manager.getState().allowedModels).toEqual([])
+
+      // 2. Start refreshAccessToken while non-isolated (CLI refresh returns 401),
+      // flip to isolated mid-flight: Desktop refresh must NOT join CLI's in-flight promise
+      // and CLI's 401 must NOT unlink auth/desktop.json
+      manager.setProductIsolation(false)
+      const staleRefreshPromise = manager.refreshAccessToken()
+      await cliRefreshStartedPromise
+
+      manager.setProductIsolation(true)
+      const desktopFresh = await manager.refreshAccessToken()
+      expect(desktopFresh).toBe("desktop_fresh_token")
+
+      releaseCliRefresh()
+      expect(await staleRefreshPromise).toBeNull()
+      expect(fs.existsSync(desktopPath)).toBe(true)
+      expect(fs.readFileSync(desktopPath, "utf8")).toContain("desktop_fresh_token")
+    } finally {
+      manager.setProductIsolation(false)
+      manager.dispose()
+      await new Promise<void>((resolve) => {
+        server.closeAllConnections?.()
+        server.close(() => resolve())
+      })
+      fs.rmSync(tmpHome, { recursive: true, force: true })
+    }
+  })
+
+  it("loopback sign-in returns HTTP 500 when /desktop/token fails and ignores duplicate callbacks with 204", async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-cb-err-"))
+    let tokenCalls = 0
+    let releaseToken!: () => void
+    let tokenStarted!: () => void
+    const tokenStartedPromise = new Promise<void>((r) => (tokenStarted = r))
+
+    const server = http.createServer((req, res) => {
+      const reqPath = (req.url ?? "/").split("?")[0]
+      if (reqPath === "/api/desktop/token") {
+        tokenCalls += 1
+        tokenStarted()
+        void new Promise<void>((r) => (releaseToken = r)).then(() => {
+          res.writeHead(500, { "Content-Type": "application/json" })
+          res.end(JSON.stringify({ error: "upstream_failed" }))
+        })
+        return
+      }
+      res.writeHead(404)
+      res.end()
+    })
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const addr = server.address() as { port: number }
+    const baseUrl = `http://127.0.0.1:${addr.port}`
+    const manager = new RayuAuthManager()
+    try {
+      process.env.RAYU_HOME = tmpHome
+      process.env.RAYU_AUTH_CONFIG_DIR = tmpHome
+      process.env.RAYU_API_URL = `${baseUrl}/api`
+      process.env.RAYU_WEB_URL = baseUrl
+      process.env.RAYU_GATEWAY_URL = baseUrl
+
+      manager.setProductIsolation(true)
+      let pendingUrl = ""
+      manager.on("auth-changed", (s) => {
+        if (s.pendingAuthUrl) pendingUrl = s.pendingAuthUrl
+      })
+      const signInPromise = manager.signInWithBrowser()
+      // Attach rejection handler immediately so it never triggers unhandled rejection
+      const settled = signInPromise.then(
+        () => null,
+        (err: unknown) => err
+      )
+      await vi.waitFor(() => expect(pendingUrl).toBeTruthy())
+
+      const loginUrl = new URL(pendingUrl)
+      const port = Number(loginUrl.searchParams.get("port"))
+      const state = loginUrl.searchParams.get("state")!
+
+      const firstCb = fetch(`http://127.0.0.1:${port}/callback?code=c1&state=${state}`)
+      await tokenStartedPromise
+      // Duplicate callback while first exchange is in flight must return 204 without second redemption
+      const dupCb = await fetch(`http://127.0.0.1:${port}/callback?code=c1&state=${state}`)
+      expect(dupCb.status).toBe(204)
+      expect(tokenCalls).toBe(1)
+
+      releaseToken()
+      const firstRes = await firstCb
+      expect(firstRes.status).toBe(500)
+      expect(await firstRes.text()).toContain("RayuCode sign-in failed")
+
+      const err = await settled
+      expect(err).toBeInstanceOf(Error)
+      expect((err as Error).message).toContain("HTTP 500")
+    } finally {
+      manager.setProductIsolation(false)
+      manager.dispose()
+      await new Promise<void>((resolve) => {
+        server.closeAllConnections?.()
+        server.close(() => resolve())
+      })
+      fs.rmSync(tmpHome, { recursive: true, force: true })
     }
   })
 })

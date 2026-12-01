@@ -1081,9 +1081,9 @@ function registerIpcHandlers(): void {
   handleTrusted("rayu:auth:sign-out", async () => {
     const state = await authManager.signOut()
     if (!isRayuProductIsolation()) {
-      await daemonClient.clearApiKey("rayu")
+      await daemonClient.clearApiKey("rayu").catch(() => {})
     }
-    await daemonClient.notifyAuthChanged("rayu")
+    await daemonClient.notifyAuthChanged("rayu").catch(() => {})
     return state
   })
 
@@ -1550,11 +1550,17 @@ function registerIpcHandlers(): void {
   })
 
   // Push events -> Renderer
+  let syncingIsolation = false
   daemonClient.on("status", (status) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("rayu:daemon:status-changed", status)
     }
-    syncDesktopAuthFromDaemonStatus(authManager, status)
+    syncingIsolation = true
+    try {
+      syncDesktopAuthFromDaemonStatus(authManager, status)
+    } finally {
+      syncingIsolation = false
+    }
     if (status?.connected && status.mode === "live") {
       void migrateLegacyEngineSettingsOnce({
         getConfig: () => daemonClient.getConfig(),
@@ -1579,12 +1585,12 @@ function registerIpcHandlers(): void {
   authManager.on("auth-changed", (state: RayuAuthState) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("rayu:auth:changed", state)
-      if (state.signedIn && !wasSignedIn) {
+      if (!syncingIsolation && state.signedIn && !wasSignedIn) {
         mainWindow.show()
         mainWindow.focus()
       }
     }
-    if (state.signedIn && !wasSignedIn) {
+    if (!syncingIsolation && state.signedIn && !wasSignedIn) {
       void daemonClient.notifyAuthChanged("rayu").then(() => {
         if (!daemonClient.getStatus().connected) {
           void daemonClient.checkConnection(activeWorkspaceDir)

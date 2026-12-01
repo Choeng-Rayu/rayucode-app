@@ -208,7 +208,11 @@ export function syncRayuCredentialsToInstanceHome(
     if (fs.existsSync(desktopAuthSource)) {
       safeSymlinkFile(desktopAuthSource, desktopAuthDest)
     } else {
-      unlinkIfSymlink(desktopAuthDest)
+      try {
+        fs.unlinkSync(desktopAuthDest)
+      } catch {
+        // absent
+      }
     }
   } else if (fs.existsSync(cliAuthSource)) {
     safeSymlinkFile(cliAuthSource, cliAuthDest)
@@ -731,10 +735,13 @@ export class RayuDaemonClient extends EventEmitter {
     this.bindPrimaryCloseFallback(client)
 
     const capabilities = readClientCapabilities(client)
-    if (this.ownsLaunchedDaemon && ownsDesktopSignIn(capabilities)) {
-      syncRayuCredentialsToInstanceHome(getDesktopInstanceHome(), {
-        isolated: true,
-      })
+    const instanceHome = getDesktopInstanceHome()
+    const instanceSocket = path.join(instanceHome, "run", "rayu-api.sock")
+    if (
+      (this.ownsLaunchedDaemon || this.socketPath === instanceSocket) &&
+      ownsDesktopSignIn(capabilities)
+    ) {
+      syncRayuCredentialsToInstanceHome(instanceHome, { isolated: true })
     }
 
     this.updateStatus({
@@ -920,7 +927,11 @@ export class RayuDaemonClient extends EventEmitter {
           await previousLauncher.close()
           if (this.shuttingDown) return this.getStatus()
         }
-        syncRayuCredentialsToInstanceHome(instanceHome)
+        // Always pass isolated: true on launch — RAYU_HOME and
+        // RAYU_AUTH_CONFIG_DIR both point at canonicalHome (~/.rayu), so older
+        // engines read ~/.rayu/rayu-auth.json directly while newer engines read
+        // ~/.rayu/auth/desktop.json without ever creating a stale CLI symlink.
+        syncRayuCredentialsToInstanceHome(instanceHome, { isolated: true })
 
         const launched = await RayucodeClient.launch({
           binary,

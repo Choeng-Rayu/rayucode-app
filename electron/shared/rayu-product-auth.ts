@@ -324,3 +324,134 @@ export function purgeRayuAccountCaches(
     // cache dir absent
   }
 }
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+}
+
+export function renderLoopbackAuthHtml(
+  ok: boolean,
+  message: string,
+  dashboardUrl: string
+): string {
+  const accent = ok ? "#3DBD84" : "#E5534B"
+  const heading = ok ? "Signed in to RayuCode" : "RayuCode sign-in failed"
+  const safeMsg = escapeHtml(message)
+  const safeDash = escapeHtml(dashboardUrl)
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>${heading}</title>
+  </head>
+  <body style="font-family:-apple-system,BlinkMacSystemFont,Inter,sans-serif;background:#11110E;color:#ECEAE3;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0">
+    <div style="background:#161613;border:1px solid #2A2924;border-radius:14px;padding:28px 32px;max-width:420px;text-align:center">
+      <h2 style="margin:0 0 8px;color:${accent}">${heading}</h2>
+      <p style="margin:0 0 16px;color:#D4D0C5;font-size:14px;line-height:1.5">${safeMsg}</p>
+      <a href="${safeDash}" style="color:#5FD19C;font-size:13px;text-decoration:none">Open RayuCode Dashboard</a>
+    </div>
+  </body>
+</html>`
+}
+
+export interface RefreshRayuSessionOptions<TUser> {
+  apiBase: string
+  clientProduct: RayuIsolatedProduct
+  sessionFilePath: string
+  isolated: boolean
+  fallbackUser: TUser
+  staleToken?: string
+  /**
+   * Returns false once the caller has switched product isolation or signed out
+   * since this refresh started, preventing writes/unlinks to another session.
+   */
+  isStillCurrent: () => boolean
+  onBeforeWrite?: () => void
+}
+
+/**
+ * Refresh the Rayu OAuth session stored at `sessionFilePath` against
+ * `POST {apiBase}/cli/refresh`, pinning the target path and checking
+ * `isStillCurrent()` across every await boundary so isolation flips or
+ * sign-out can never corrupt another product's sign-in file.
+ */
+export async function refreshRayuSessionToken<TUser>(
+  options: RefreshRayuSessionOptions<TUser>
+): Promise<string | null> {
+  const {
+    apiBase,
+    clientProduct,
+    sessionFilePath,
+    isolated,
+    fallbackUser,
+    staleToken,
+    isStillCurrent,
+    onBeforeWrite,
+  } = options
+
+  const session = readRayuSessionFile(sessionFilePath, fallbackUser)
+  if (!session?.refreshToken) return null
+  if (
+    staleToken &&
+    session.accessToken !== staleToken &&
+    Date.now() < session.expiresAt - RAYU_REFRESH_SKEW_MS
+  ) {
+    return session.accessToken
+  }
+
+  try {
+    const res = await fetch(`${apiBase}/cli/refresh`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-rayu-client": clientProduct,
+      },
+      body: JSON.stringify({ refreshToken: session.refreshToken }),
+      redirect: "manual",
+    })
+    if (!isStillCurrent()) return null
+
+    if (!res.ok) {
+      if (res.status === 400 || res.status === 401) {
+        const latest = readRayuSessionFile(sessionFilePath, fallbackUser)
+        if (latest?.refreshToken === session.refreshToken) {
+          onBeforeWrite?.()
+          try {
+            fs.unlinkSync(sessionFilePath)
+          } catch {
+            // ignore
+          }
+        }
+      }
+      return null
+    }
+
+    const data = (await res.json()) as {
+      accessToken?: string
+      refreshToken?: string
+      expiresAt?: number
+    }
+    if (!isStillCurrent() || !data.accessToken) return null
+
+    const latest = readRayuSessionFile(sessionFilePath, fallbackUser)
+    if (!latest || latest.refreshToken !== session.refreshToken) {
+      return latest?.accessToken ?? data.accessToken
+    }
+    const updated: StoredRayuSessionRecord<TUser> = {
+      ...latest,
+      accessToken: data.accessToken,
+      refreshToken: data.refreshToken ?? latest.refreshToken,
+      expiresAt: data.expiresAt ?? latest.expiresAt,
+    }
+    onBeforeWrite?.()
+    writeRayuSessionFile(sessionFilePath, updated, isolated)
+    return updated.accessToken
+  } catch {
+    return null
+  }
+}
