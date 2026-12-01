@@ -4661,7 +4661,8 @@ export function mapRustSwarmSnapshotToSwarmState(
 }
 
 /** Automation forms use display labels; the engine expects wire ids. Engines
- * before v3.0.19 ignore the field, and newer ones accept both forms. */
+ * up to v3.0.19 store but ignore the field; later ones enforce it and accept
+ * both forms. */
 function automationModeToWire(raw: string): string {
   const key = raw.trim().toLowerCase().replace(/[\s_-]/g, "")
   switch (key) {
