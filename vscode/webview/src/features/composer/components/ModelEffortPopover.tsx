@@ -9,8 +9,11 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  ExternalLink,
+  Lock,
   RefreshCw,
   Search,
+  ShieldAlert,
   Zap,
 } from "lucide-react";
 import type { CacheTtl, EffortLevel, ServiceTier } from "@shared/vscodeProtocol";
@@ -29,7 +32,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui";
-import { callRpc, cn, useAppStore } from "@/lib";
+import { callRpc, cn, postToHost, useAppStore } from "@/lib";
 
 import {
   CACHE_TTL_OPTIONS,
@@ -100,6 +103,49 @@ function formatContextWindow(tokens?: number): string | null {
     return `${Number.isInteger(m) ? m : m.toFixed(1)}M ctx`;
   }
   return `${Math.round(tokens / 1_000)}k ctx`;
+}
+
+const LOCKED_ACCESS_STATUSES = new Set([
+  "request_required",
+  "request_pending",
+  "request_rejected",
+  "policy_acceptance_required",
+]);
+
+function isModelAccessLocked(model: ModelOption): boolean {
+  return Boolean(
+    model.accessStatus && LOCKED_ACCESS_STATUSES.has(model.accessStatus),
+  );
+}
+
+function resolveRequestUrl(model: ModelOption): string {
+  const raw = model.requestUrl?.trim();
+  if (raw) {
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.toString();
+      }
+    } catch {
+      // Fall through to safe default URL.
+    }
+  }
+  const bare = model.id.trim().replace(/^rayu:/i, "");
+  return `https://rayucode.com/dashboard/models/request/${encodeURIComponent(bare)}`;
+}
+
+function accessStatusBadgeLabel(status?: string): string | null {
+  switch (status) {
+    case "request_required":
+    case "request_rejected":
+      return "Request access";
+    case "request_pending":
+      return "Pending";
+    case "policy_acceptance_required":
+      return "Accept policy";
+    default:
+      return null;
+  }
 }
 
 export function ModelEffortPopover({
@@ -239,8 +285,11 @@ export function ModelEffortPopover({
   const hasEffortLadder = ladder.supported && ladder.stops.length > 0;
   const stops = ladder.stops;
 
-  const [stage, setStage] = React.useState<"effort" | "list">(
+  const [stage, setStage] = React.useState<"effort" | "list" | "access">(
     hasEffortLadder ? initialStage : "list",
+  );
+  const [lockedModel, setLockedModel] = React.useState<ModelOption | null>(
+    null,
   );
 
   // Sync stage when switching to a 0-stop model while popover is open
@@ -286,21 +335,33 @@ export function ModelEffortPopover({
   }, [catalog, searchQuery]);
 
   const readyModels = React.useMemo(
-    () => filteredCatalog.filter((m) => m.available !== false),
+    () =>
+      filteredCatalog.filter(
+        (m) => m.available !== false && !isModelAccessLocked(m),
+      ),
+    [filteredCatalog],
+  );
+  const approvalModels = React.useMemo(
+    () => filteredCatalog.filter((m) => isModelAccessLocked(m)),
     [filteredCatalog],
   );
   const unavailableModels = React.useMemo(
-    () => filteredCatalog.filter((m) => m.available === false),
+    () =>
+      filteredCatalog.filter(
+        (m) => m.available === false && !isModelAccessLocked(m),
+      ),
     [filteredCatalog],
   );
 
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     if (nextOpen) {
+      setLockedModel(null);
       setStage(hasEffortLadder ? initialStage : "list");
     } else {
       setIsDragging(false);
       setSearchQuery("");
+      setLockedModel(null);
     }
   };
 
@@ -545,6 +606,12 @@ export function ModelEffortPopover({
   };
 
   const handleSelectModel = (model: ModelOption) => {
+    if (isModelAccessLocked(model)) {
+      setLockedModel(model);
+      setStage("access");
+      return;
+    }
+    setLockedModel(null);
     onSelectModel(model);
     const spec =
       model.modelSpec ||
@@ -603,9 +670,9 @@ export function ModelEffortPopover({
     setOpen(false);
   };
 
-  const handleRefresh = () => {
+  const handleRefresh = (): Promise<void> => {
     if (onRefreshModels) {
-      void Promise.resolve(onRefreshModels())
+      return Promise.resolve(onRefreshModels())
         .then(() => {
           setLocalRefreshStale(false);
           setLocalRefreshMessage(null);
@@ -618,29 +685,30 @@ export function ModelEffortPopover({
               : "Showing last known models — refresh failed",
           );
         });
-    } else {
-      void requireOperation(callRpc("settings.models.refresh", {
-        sessionId: sessionId ?? undefined,
-      }))
-        .then((res) => {
-          const isStaleRes = res.sources?.hosted === "stale";
-          setLocalRefreshStale(isStaleRes);
-          setLocalRefreshMessage(
-            isStaleRes
-              ? (res.message ?? "Showing last known models — refresh failed")
-              : null,
-          );
-          if (res.message) toast.warning(res.message);
-        })
-        .catch((err) => {
-          setLocalRefreshStale(true);
-          setLocalRefreshMessage(
-            err instanceof Error && err.message.trim()
-              ? err.message
-              : "Showing last known models — refresh failed",
-          );
-        });
     }
+    return requireOperation(
+      callRpc("settings.models.refresh", {
+        sessionId: sessionId ?? undefined,
+      }),
+    )
+      .then((res) => {
+        const isStaleRes = res.sources?.hosted === "stale";
+        setLocalRefreshStale(isStaleRes);
+        setLocalRefreshMessage(
+          isStaleRes
+            ? (res.message ?? "Showing last known models — refresh failed")
+            : null,
+        );
+        if (res.message) toast.warning(res.message);
+      })
+      .catch((err) => {
+        setLocalRefreshStale(true);
+        setLocalRefreshMessage(
+          err instanceof Error && err.message.trim()
+            ? err.message
+            : "Showing last known models — refresh failed",
+        );
+      });
   };
 
   const authTag = React.useMemo(() => {
@@ -1051,6 +1119,118 @@ export function ModelEffortPopover({
               </div>
             </div>
           </div>
+        ) : stage === "access" && lockedModel ? (
+          <div
+            data-testid="model-access-required-card"
+            className="w-full p-3"
+          >
+            <div className="mb-2.5 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  setLockedModel(null);
+                  setStage("list");
+                }}
+                data-testid="model-access-back-btn"
+                aria-label="Back to model list"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-[12.5px] font-medium tracking-[-0.01em] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+              >
+                <ChevronLeft className="size-3.5" aria-hidden="true" />
+                <span>Back to models</span>
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2.5 px-1">
+              <div className="flex items-start gap-2">
+                <span
+                  className={cn(
+                    "mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border",
+                    lockedModel.accessStatus === "policy_acceptance_required"
+                      ? "border-brand/30 bg-brand-soft text-brand-text"
+                      : "border-warn/30 bg-warn-soft text-warn",
+                  )}
+                >
+                  {lockedModel.accessStatus === "policy_acceptance_required" ? (
+                    <ShieldAlert className="size-4" aria-hidden="true" />
+                  ) : (
+                    <Lock className="size-4" aria-hidden="true" />
+                  )}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[13px] leading-snug font-semibold text-ink">
+                    {lockedModel.accessStatus === "policy_acceptance_required"
+                      ? "Usage policy acceptance required"
+                      : lockedModel.accessStatus === "request_pending"
+                        ? "Admin access request pending"
+                        : lockedModel.accessStatus === "request_rejected"
+                          ? "Access request rejected"
+                          : "Admin approval required"}
+                  </div>
+                  <div className="truncate font-mono text-[11px] text-muted-ink">
+                    {lockedModel.label}
+                  </div>
+                </div>
+              </div>
+
+              <p className="text-xs leading-relaxed text-muted-ink">
+                {lockedModel.accessStatus === "policy_acceptance_required"
+                  ? "Your access to this model is active, but you must review and accept the current usage policy before using it."
+                  : lockedModel.accessStatus === "request_pending"
+                    ? "Your request is waiting for administrator review. Open the link below to check your status or review the policy terms."
+                    : lockedModel.accessStatus === "request_rejected"
+                      ? "Your previous request was rejected. Review the administrator feedback and submit a new request through the link below."
+                      : "You must request access from an administrator, verify your identity document, and accept the usage policy through the link below."}
+              </p>
+
+              {lockedModel.recordPrompts ? (
+                <div className="rounded-lg border border-warn/30 bg-warn-soft px-2.5 py-2 text-[11px] leading-snug text-warn">
+                  Audit notice: all prompts sent to this model are recorded for
+                  compliance and safety review.
+                </div>
+              ) : null}
+
+              <div className="mt-1 flex flex-col gap-1.5">
+                <button
+                  type="button"
+                  data-testid="model-access-open-form-btn"
+                  onClick={() => {
+                    const url = resolveRequestUrl(lockedModel);
+                    postToHost({
+                      type: "rayucode.editor.openExternal",
+                      url,
+                    });
+                  }}
+                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] bg-brand px-3 py-2 text-xs font-medium text-brand-ink transition-opacity hover:opacity-90"
+                >
+                  <span>
+                    {lockedModel.accessStatus === "policy_acceptance_required"
+                      ? "Open Policy Acceptance Page"
+                      : "Open Request & Policy Form"}
+                  </span>
+                  <ExternalLink className="size-3.5" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="model-access-refresh-btn"
+                  disabled={isRefreshing}
+                  onClick={() => {
+                    void handleRefresh().finally(() => {
+                      setLockedModel(null);
+                      setStage("list");
+                    });
+                  }}
+                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border border-hairline bg-raised px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-hover disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={cn("size-3.5", isRefreshing && "animate-spin")}
+                    aria-hidden="true"
+                  />
+                  <span>Refresh status</span>
+                </button>
+              </div>
+            </div>
+          </div>
         ) : (
           <div data-testid="model-list-card" className="w-full p-2">
             <div className="flex items-center justify-between px-1 pt-0.5 pb-1.5">
@@ -1078,7 +1258,7 @@ export function ModelEffortPopover({
                   <button
                     type="button"
                     data-testid="model-refresh-btn"
-                    onClick={handleRefresh}
+                    onClick={() => void handleRefresh()}
                     disabled={isRefreshing}
                     aria-label="Refresh model catalog"
                     className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
@@ -1145,7 +1325,7 @@ export function ModelEffortPopover({
                       type="button"
                       data-testid="model-empty-refresh-btn"
                       disabled={isRefreshing}
-                      onClick={handleRefresh}
+                      onClick={() => void handleRefresh()}
                       className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-hairline bg-raised px-2.5 py-1 text-xs font-medium text-ink transition-colors hover:border-premium-hi hover:bg-hover disabled:opacity-50"
                     >
                       <RefreshCw
@@ -1160,7 +1340,9 @@ export function ModelEffortPopover({
                   </div>
                 ) : (
                   <>
-                    {readyModels.length > 0 && unavailableModels.length > 0 ? (
+                    {readyModels.length > 0 &&
+                    (approvalModels.length > 0 ||
+                      unavailableModels.length > 0) ? (
                       <div
                         data-testid="model-group-authenticated"
                         className="px-2.5 pt-1 pb-0.5 text-[10.5px] font-medium text-muted-ink"
@@ -1205,6 +1387,11 @@ export function ModelEffortPopover({
                                   {ctxLabel}
                                 </span>
                               ) : null}
+                              {model.recordPrompts ? (
+                                <span className="shrink-0 rounded-full border border-hairline bg-inset px-1.5 py-px text-[10px] font-medium text-muted-ink">
+                                  Recorded
+                                </span>
+                              ) : null}
                             </span>
                             {model.subtitle ? (
                               <span className="truncate text-xs leading-tight text-muted-ink">
@@ -1222,6 +1409,78 @@ export function ModelEffortPopover({
                         </button>
                       );
                     })}
+
+                    {approvalModels.length > 0 ? (
+                      <>
+                        <div
+                          data-testid="model-group-approval"
+                          className={cn(
+                            "px-2.5 pt-1.5 pb-0.5 text-[10.5px] font-medium text-muted-ink",
+                            readyModels.length > 0 &&
+                              "mt-1 border-t border-hairline-soft pt-2",
+                          )}
+                        >
+                          Approval or policy required
+                        </div>
+                        {approvalModels.map((model) => {
+                          const key = getOptionKey(model);
+                          const providerLabel = formatProviderBadgeLabel(
+                            model.provider,
+                          );
+                          const badgeLabel =
+                            accessStatusBadgeLabel(model.accessStatus) ??
+                            "Request access";
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              role="option"
+                              aria-selected={false}
+                              data-model-id={model.id}
+                              data-model-spec={model.modelSpec ?? model.id}
+                              data-provider={model.provider}
+                              data-access-status={model.accessStatus}
+                              onClick={() => handleSelectModel(model)}
+                              className="flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[10px] border border-transparent px-3 py-2 text-left transition-colors hover:bg-hover"
+                            >
+                              <span className="flex min-w-0 flex-col gap-0.5">
+                                <span className="flex items-center gap-1.5">
+                                  <span className="truncate text-sm leading-snug font-medium text-ink">
+                                    {model.label}
+                                  </span>
+                                  <span className="shrink-0 rounded border border-hairline-soft bg-inset px-1.5 py-px text-[10px] font-normal text-muted-ink">
+                                    {providerLabel}
+                                  </span>
+                                  <span
+                                    className={cn(
+                                      "shrink-0 rounded-full border px-1.5 py-px text-[10px] font-medium",
+                                      model.accessStatus ===
+                                        "policy_acceptance_required"
+                                        ? "border-brand/30 bg-brand-soft text-brand-text"
+                                        : "border-warn/30 bg-warn-soft text-warn",
+                                    )}
+                                  >
+                                    {badgeLabel}
+                                  </span>
+                                </span>
+                                <span className="truncate text-xs leading-tight text-warn">
+                                  {model.accessStatus ===
+                                  "policy_acceptance_required"
+                                    ? "Accept usage policy to enable"
+                                    : model.accessStatus === "request_pending"
+                                      ? "Access request pending admin review"
+                                      : "Click to request admin access & accept policy"}
+                                </span>
+                              </span>
+                              <Lock
+                                className="size-3.5 shrink-0 text-warn"
+                                aria-hidden="true"
+                              />
+                            </button>
+                          );
+                        })}
+                      </>
+                    ) : null}
 
                     {unavailableModels.length > 0 ? (
                       <>

@@ -98,6 +98,12 @@ export interface RayuCloudModelEntry {
   supportsReasoning?: boolean
   supportedEfforts?: string[]
   defaultEffort?: string
+  accessStatus?: string
+  requestUrl?: string
+  requiresPolicy?: boolean
+  recordPrompts?: boolean
+  policyVersion?: number
+  policyTitle?: string
 }
 
 /**
@@ -828,6 +834,45 @@ export class RayuAuthManager extends EventEmitter {
               rawDefaultEffort.trim().toLowerCase() !== "auto"
                 ? rawDefaultEffort.trim().toLowerCase()
                 : undefined
+            const rawAccessStatus = item.accessStatus ?? item.access_status
+            const accessStatus =
+              typeof rawAccessStatus === "string" && rawAccessStatus.trim()
+                ? rawAccessStatus.trim()
+                : undefined
+            const isLockedStatus =
+              accessStatus === "request_required" ||
+              accessStatus === "request_pending" ||
+              accessStatus === "request_rejected" ||
+              accessStatus === "policy_acceptance_required"
+            const rawRequestUrl = item.requestUrl ?? item.request_url
+            const requestUrl =
+              typeof rawRequestUrl === "string" && rawRequestUrl.trim()
+                ? rawRequestUrl.trim()
+                : isLockedStatus
+                  ? `${getRayuWebBase().replace(/\/+$/, "")}/dashboard/models/request/${encodeURIComponent(code)}`
+                  : undefined
+            const rawRequiresPolicy = item.requiresPolicy ?? item.requires_policy
+            const requiresPolicy =
+              typeof rawRequiresPolicy === "boolean"
+                ? rawRequiresPolicy
+                : undefined
+            const rawRecordPrompts = item.recordPrompts ?? item.record_prompts
+            const recordPrompts =
+              typeof rawRecordPrompts === "boolean"
+                ? rawRecordPrompts
+                : undefined
+            const rawPolicyVersion = item.policyVersion ?? item.policy_version
+            const policyVersion =
+              typeof rawPolicyVersion === "number" &&
+              Number.isInteger(rawPolicyVersion) &&
+              rawPolicyVersion > 0
+                ? rawPolicyVersion
+                : undefined
+            const rawPolicyTitle = item.policyTitle ?? item.policy_title
+            const policyTitle =
+              typeof rawPolicyTitle === "string" && rawPolicyTitle.trim()
+                ? rawPolicyTitle.trim()
+                : undefined
 
             return {
               code,
@@ -837,6 +882,12 @@ export class RayuAuthManager extends EventEmitter {
               ...(supportsReasoning !== undefined ? { supportsReasoning } : {}),
               ...(supportedEfforts !== undefined ? { supportedEfforts } : {}),
               ...(defaultEffort ? { defaultEffort } : {}),
+              ...(accessStatus ? { accessStatus } : {}),
+              ...(requestUrl ? { requestUrl } : {}),
+              ...(requiresPolicy !== undefined ? { requiresPolicy } : {}),
+              ...(recordPrompts !== undefined ? { recordPrompts } : {}),
+              ...(policyVersion !== undefined ? { policyVersion } : {}),
+              ...(policyTitle ? { policyTitle } : {}),
             }
           })
           .filter((entry): entry is RayuCloudModelEntry => entry !== null)

@@ -351,4 +351,105 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
     fireEvent.click(screen.getByTestId("model-list-back-btn"))
     expect(screen.getByTestId("effort-stage-card")).toBeInTheDocument()
   })
+
+  it("blocks direct selection of request-required restricted models and opens the external request & policy form", () => {
+    const openExternalSpy = vi
+      .spyOn(ipcClient.native, "openExternal")
+      .mockResolvedValue({ ok: true })
+    const onSelectModel = vi.fn()
+    const requestUrl =
+      "https://rayucode.com/dashboard/models/request/uncensored-pro"
+
+    const restrictedCatalog: readonly ModelOption[] = [
+      {
+        id: "claude-opus-4-6",
+        label: "Claude Opus 4.6",
+        provider: "rayu",
+        supportedEfforts: ["low", "high"],
+        defaultEffort: "low",
+      },
+      {
+        id: "uncensored-pro",
+        label: "Uncensored Pro",
+        provider: "rayu",
+        available: false,
+        accessStatus: "request_required",
+        requiresPolicy: true,
+        recordPrompts: true,
+        requestUrl,
+      },
+    ]
+
+    renderWithProviders(
+      <ModelEffortPopover
+        modelId="claude-opus-4-6"
+        modelLabel="Claude Opus 4.6"
+        effort="low"
+        models={restrictedCatalog}
+        onSelectModel={onSelectModel}
+        onSelectEffort={vi.fn()}
+        defaultOpen
+        initialStage="list"
+      />
+    )
+
+    fireEvent.click(screen.getByRole("option", { name: /Uncensored Pro/i }))
+    expect(onSelectModel).not.toHaveBeenCalled()
+    expect(screen.getByTestId("model-access-required-card")).toBeInTheDocument()
+    expect(
+      screen.getByText(/all prompts sent to this model are recorded/i)
+    ).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("model-access-open-form-btn"))
+    expect(openExternalSpy).toHaveBeenCalledWith(requestUrl)
+  })
+
+  it("rejects non-HTTP requestUrl schemes and gracefully handles failed refresh on the access card", async () => {
+    const openExternalSpy = vi
+      .spyOn(ipcClient.native, "openExternal")
+      .mockResolvedValue({ ok: true })
+    const onRefreshModels = vi.fn().mockRejectedValue(new Error("offline"))
+
+    const restrictedCatalog: readonly ModelOption[] = [
+      {
+        id: "claude-opus-4-6",
+        label: "Claude Opus 4.6",
+        provider: "rayu",
+        supportedEfforts: ["low", "high"],
+        defaultEffort: "low",
+      },
+      {
+        id: "uncensored-pro",
+        label: "Uncensored Pro",
+        provider: "rayu",
+        available: false,
+        accessStatus: "policy_acceptance_required",
+        requestUrl: "javascript:alert(1)",
+      },
+    ]
+
+    renderWithProviders(
+      <ModelEffortPopover
+        modelId="claude-opus-4-6"
+        modelLabel="Claude Opus 4.6"
+        effort="low"
+        models={restrictedCatalog}
+        onSelectModel={vi.fn()}
+        onSelectEffort={vi.fn()}
+        onRefreshModels={onRefreshModels}
+        defaultOpen
+        initialStage="list"
+      />
+    )
+
+    fireEvent.click(screen.getByRole("option", { name: /Uncensored Pro/i }))
+    fireEvent.click(screen.getByTestId("model-access-open-form-btn"))
+    expect(openExternalSpy).toHaveBeenCalledWith(
+      "https://rayucode.com/dashboard/models/request/uncensored-pro"
+    )
+
+    fireEvent.click(screen.getByTestId("model-access-refresh-btn"))
+    expect(onRefreshModels).toHaveBeenCalledTimes(1)
+    await screen.findByTestId("model-list-card")
+  })
 })

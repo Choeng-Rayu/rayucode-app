@@ -121,6 +121,12 @@ export interface RayuCloudModelEntry {
   description?: string;
   supportsEffort?: boolean;
   supportsFast?: boolean;
+  accessStatus?: string;
+  requestUrl?: string;
+  requiresPolicy?: boolean;
+  recordPrompts?: boolean;
+  policyVersion?: number;
+  policyTitle?: string;
 }
 
 export interface RayuHostAuthDaemonBridge {
@@ -334,7 +340,17 @@ function parseCreditsPayload(raw: unknown): RayuCloudCreditsSnapshot | null {
   };
 }
 
-export function parseHostedModelsPayload(raw: unknown): RayuCloudModelEntry[] {
+const LOCKED_HOSTED_ACCESS_STATUSES = new Set([
+  "request_required",
+  "request_pending",
+  "request_rejected",
+  "policy_acceptance_required",
+]);
+
+export function parseHostedModelsPayload(
+  raw: unknown,
+  webBase = getRayuWebBase(),
+): RayuCloudModelEntry[] {
   const candidates: unknown[][] = [];
   if (Array.isArray(raw)) {
     candidates.push(raw);
@@ -382,6 +398,38 @@ export function parseHostedModelsPayload(raw: unknown): RayuCloudModelEntry[] {
           : typeof obj.supports_fast === "boolean"
             ? obj.supports_fast
             : undefined;
+      const accessStatus = readStr(obj, "accessStatus", "access_status") ?? undefined;
+      const rawRequestUrl = readStr(obj, "requestUrl", "request_url") ?? undefined;
+      const requestUrl =
+        rawRequestUrl ??
+        (accessStatus && LOCKED_HOSTED_ACCESS_STATUSES.has(accessStatus)
+          ? `${webBase.replace(/\/+$/, "")}/dashboard/models/request/${encodeURIComponent(bare)}`
+          : undefined);
+      const requiresPolicy =
+        typeof obj.requiresPolicy === "boolean"
+          ? obj.requiresPolicy
+          : typeof obj.requires_policy === "boolean"
+            ? obj.requires_policy
+            : undefined;
+      const recordPrompts =
+        typeof obj.recordPrompts === "boolean"
+          ? obj.recordPrompts
+          : typeof obj.record_prompts === "boolean"
+            ? obj.record_prompts
+            : undefined;
+      const rawPolicyVersion =
+        typeof obj.policyVersion === "number"
+          ? obj.policyVersion
+          : typeof obj.policy_version === "number"
+            ? obj.policy_version
+            : undefined;
+      const policyVersion =
+        rawPolicyVersion !== undefined &&
+        Number.isInteger(rawPolicyVersion) &&
+        rawPolicyVersion > 0
+          ? rawPolicyVersion
+          : undefined;
+      const policyTitle = readStr(obj, "policyTitle", "policy_title") ?? undefined;
 
       entries.push({
         code: bare,
@@ -389,6 +437,12 @@ export function parseHostedModelsPayload(raw: unknown): RayuCloudModelEntry[] {
         ...(description !== undefined ? { description } : {}),
         ...(supportsEffort !== undefined ? { supportsEffort } : {}),
         ...(supportsFast !== undefined ? { supportsFast } : {}),
+        ...(accessStatus !== undefined ? { accessStatus } : {}),
+        ...(requestUrl !== undefined ? { requestUrl } : {}),
+        ...(requiresPolicy !== undefined ? { requiresPolicy } : {}),
+        ...(recordPrompts !== undefined ? { recordPrompts } : {}),
+        ...(policyVersion !== undefined ? { policyVersion } : {}),
+        ...(policyTitle !== undefined ? { policyTitle } : {}),
       });
     }
     if (entries.length > 0) {

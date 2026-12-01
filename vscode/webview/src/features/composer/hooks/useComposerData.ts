@@ -202,6 +202,18 @@ function mapRouteToModelOption(route: ModelRouteOptionView): {
       supportedEfforts,
       defaultEffort: route.defaultEffort,
       contextWindow: route.contextWindow,
+      ...(route.accessStatus ? { accessStatus: route.accessStatus } : {}),
+      ...(route.requestUrl ? { requestUrl: route.requestUrl } : {}),
+      ...(route.requiresPolicy !== undefined
+        ? { requiresPolicy: route.requiresPolicy }
+        : {}),
+      ...(route.recordPrompts !== undefined
+        ? { recordPrompts: route.recordPrompts }
+        : {}),
+      ...(route.policyVersion !== undefined
+        ? { policyVersion: route.policyVersion }
+        : {}),
+      ...(route.policyTitle ? { policyTitle: route.policyTitle } : {}),
     },
     explicitlyAvailable: route.available === true,
   };

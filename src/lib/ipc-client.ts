@@ -286,6 +286,12 @@ export interface ModelOption {
   supportedEfforts?: string[]
   defaultEffort?: string
   contextWindow?: number
+  accessStatus?: string
+  requestUrl?: string
+  requiresPolicy?: boolean
+  recordPrompts?: boolean
+  policyVersion?: number
+  policyTitle?: string
 }
 
 export interface PermissionModeOption {
@@ -3377,6 +3383,12 @@ export interface RayuCloudModelEntry {
   supportsReasoning?: boolean
   supportedEfforts?: string[]
   defaultEffort?: string
+  accessStatus?: string
+  requestUrl?: string
+  requiresPolicy?: boolean
+  recordPrompts?: boolean
+  policyVersion?: number
+  policyTitle?: string
 }
 
 export interface RayuAuthState {
@@ -4185,6 +4197,99 @@ function resolveRayuCloudFallbackEffort(entry: RayuCloudModelEntry): {
     supportedEfforts,
     ...(defaultEffort ? { defaultEffort } : {}),
   }
+}
+
+const LOCKED_MODEL_STATUSES = new Set([
+  "request_required",
+  "request_pending",
+  "request_rejected",
+  "policy_acceptance_required",
+])
+
+function isLockedModelStatus(status?: string): boolean {
+  return Boolean(status && LOCKED_MODEL_STATUSES.has(status))
+}
+
+function mergeRayuCloudGovernance(
+  options: ModelOption[],
+  authState: RayuAuthState | null
+): ModelOption[] {
+  const cloudModels = authState?.allowedModels
+  if (!authState?.signedIn || !Array.isArray(cloudModels) || cloudModels.length === 0) {
+    return options
+  }
+  const byCode = new Map<string, RayuCloudModelEntry>()
+  for (const entry of cloudModels) {
+    const key = entry.code.trim().replace(/^rayu:/i, "").toLowerCase()
+    if (key) byCode.set(key, entry)
+  }
+  const matchedCodes = new Set<string>()
+  const merged = options.map((opt) => {
+    const normProvider = opt.provider.trim().toLowerCase()
+    const isRayu =
+      normProvider === "rayu" ||
+      normProvider === "rayu cloud" ||
+      normProvider === "rayu-hosted" ||
+      opt.apiMethod?.toLowerCase() === "rayu" ||
+      /^rayu:/i.test(opt.id)
+    if (!isRayu) return opt
+    const bareKey = opt.id.trim().replace(/^rayu:/i, "").toLowerCase()
+    const cloud = byCode.get(bareKey)
+    if (!cloud) return opt
+    matchedCodes.add(bareKey)
+    const locked = isLockedModelStatus(cloud.accessStatus)
+    return {
+      ...opt,
+      ...(cloud.accessStatus ? { accessStatus: cloud.accessStatus } : {}),
+      ...(cloud.requestUrl ? { requestUrl: cloud.requestUrl } : {}),
+      ...(cloud.requiresPolicy !== undefined
+        ? { requiresPolicy: cloud.requiresPolicy }
+        : {}),
+      ...(cloud.recordPrompts !== undefined
+        ? { recordPrompts: cloud.recordPrompts }
+        : {}),
+      ...(cloud.policyVersion !== undefined
+        ? { policyVersion: cloud.policyVersion }
+        : {}),
+      ...(cloud.policyTitle ? { policyTitle: cloud.policyTitle } : {}),
+      ...(locked ? { available: false, recommended: false } : {}),
+    }
+  })
+
+  for (const entry of cloudModels) {
+    const bareKey = entry.code.trim().replace(/^rayu:/i, "").toLowerCase()
+    if (!bareKey || matchedCodes.has(bareKey)) continue
+    if (!isLockedModelStatus(entry.accessStatus)) continue
+    const effortMeta = resolveRayuCloudFallbackEffort(entry)
+    merged.push({
+      id: entry.code,
+      label: entry.label || entry.code,
+      subtitle: entry.description,
+      provider: "Rayu",
+      apiMethod: "rayu",
+      available: false,
+      recommended: false,
+      ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
+      supportedEfforts: effortMeta.supportedEfforts,
+      ...(effortMeta.defaultEffort
+        ? { defaultEffort: effortMeta.defaultEffort }
+        : {}),
+      ...(entry.accessStatus ? { accessStatus: entry.accessStatus } : {}),
+      ...(entry.requestUrl ? { requestUrl: entry.requestUrl } : {}),
+      ...(entry.requiresPolicy !== undefined
+        ? { requiresPolicy: entry.requiresPolicy }
+        : {}),
+      ...(entry.recordPrompts !== undefined
+        ? { recordPrompts: entry.recordPrompts }
+        : {}),
+      ...(entry.policyVersion !== undefined
+        ? { policyVersion: entry.policyVersion }
+        : {}),
+      ...(entry.policyTitle ? { policyTitle: entry.policyTitle } : {}),
+    })
+  }
+
+  return merged
 }
 
 function resolveHarnessModelSpec(modelId: string): string {
@@ -5689,7 +5794,10 @@ export const ipcClient = {
             const info = await bridge.harness.getRuntimeInfo(targetSid)
             hydrateSessionRuntimeInfo(targetSid, info)
             if (info.routes && info.routes.length > 0) {
-              const mapped = mapModelRoutesToOptions(info.routes)
+              const mapped = mergeRayuCloudGovernance(
+                mapModelRoutesToOptions(info.routes),
+                lastKnownAuthState
+              )
               lastListedModelOptions = mapped
               return mapped
             }
@@ -5703,7 +5811,10 @@ export const ipcClient = {
                   const info = await bridge.harness.getRuntimeInfo(probedSid)
                   hydrateSessionRuntimeInfo(probedSid, info)
                   if (info.routes && info.routes.length > 0) {
-                    const mapped = mapModelRoutesToOptions(info.routes)
+                    const mapped = mergeRayuCloudGovernance(
+                      mapModelRoutesToOptions(info.routes),
+                      lastKnownAuthState
+                    )
                     lastListedModelOptions = mapped
                     return mapped
                   }
@@ -5732,17 +5843,31 @@ export const ipcClient = {
           },
           ...lastKnownAuthState.allowedModels.map((m) => {
             const effortMeta = resolveRayuCloudFallbackEffort(m)
+            const locked = isLockedModelStatus(m.accessStatus)
             return {
               id: m.code,
               label: m.label || m.code,
               subtitle: m.description,
               provider: "rayu",
               apiMethod: "rayu",
+              ...(locked ? { available: false } : {}),
               ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
               supportedEfforts: effortMeta.supportedEfforts,
               ...(effortMeta.defaultEffort
                 ? { defaultEffort: effortMeta.defaultEffort }
                 : {}),
+              ...(m.accessStatus ? { accessStatus: m.accessStatus } : {}),
+              ...(m.requestUrl ? { requestUrl: m.requestUrl } : {}),
+              ...(m.requiresPolicy !== undefined
+                ? { requiresPolicy: m.requiresPolicy }
+                : {}),
+              ...(m.recordPrompts !== undefined
+                ? { recordPrompts: m.recordPrompts }
+                : {}),
+              ...(m.policyVersion !== undefined
+                ? { policyVersion: m.policyVersion }
+                : {}),
+              ...(m.policyTitle ? { policyTitle: m.policyTitle } : {}),
             }
           }),
         ]
@@ -5758,13 +5883,14 @@ export const ipcClient = {
       const bridge = getBridge()
       const live = await isHarnessLive()
       const targetSid = live ? await resolveLiveHarnessSessionId(sessionId) : null
+      if (bridge?.auth?.refresh) {
+        const refreshed = await bridge.auth.refresh().catch(() => null)
+        if (refreshed) lastKnownAuthState = refreshed
+      }
       if (bridge?.harness?.runtimeCommand && targetSid && live) {
         await bridge.harness
           .runtimeCommand(targetSid, "refresh_model_list")
           .catch(() => {})
-      } else if (bridge?.auth?.refresh) {
-        const refreshed = await bridge.auth.refresh().catch(() => null)
-        if (refreshed) lastKnownAuthState = refreshed
       }
       return ipcClient.models.list(targetSid)
     },

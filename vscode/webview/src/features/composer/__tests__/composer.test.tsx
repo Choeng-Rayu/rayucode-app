@@ -1950,4 +1950,131 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
       toastSuccessSpy.mockRestore();
     }
   });
+
+  it("shows approval-required restricted models as clickable and opens the external request & policy form without switching models", () => {
+    const posted: unknown[] = [];
+    window.acquireVsCodeApi = () => ({
+      postMessage: (msg: unknown) => posted.push(msg),
+      getState: () => undefined,
+      setState: () => undefined,
+    });
+    const requestUrl =
+      "https://rayucode.com/dashboard/models/request/uncensored-pro";
+    const onSelectModel = vi.fn();
+
+    try {
+      renderWithQuery(
+        <ModelEffortPopover
+          defaultOpen
+          initialStage="list"
+          modelId="rayu:claude-sonnet-4-5"
+          modelLabel="Claude Sonnet 4.5"
+          effort="low"
+          models={[
+            {
+              id: "claude-sonnet-4-5",
+              modelSpec: "rayu:claude-sonnet-4-5",
+              label: "Claude Sonnet 4.5",
+              provider: "rayu",
+              available: true,
+            },
+            {
+              id: "uncensored-pro",
+              modelSpec: "rayu:uncensored-pro",
+              label: "Uncensored Pro",
+              provider: "rayu",
+              available: false,
+              accessStatus: "request_required",
+              requiresPolicy: true,
+              recordPrompts: true,
+              requestUrl,
+            },
+          ]}
+          onSelectModel={onSelectModel}
+          onSelectEffort={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByTestId("model-group-approval")).toBeTruthy();
+      fireEvent.click(screen.getByRole("option", { name: /Uncensored Pro/i }));
+      expect(onSelectModel).not.toHaveBeenCalled();
+      expect(screen.getByTestId("model-access-required-card")).toBeTruthy();
+
+      fireEvent.click(screen.getByTestId("model-access-open-form-btn"));
+      expect(posted).toContainEqual({
+        type: "rayucode.editor.openExternal",
+        url: requestUrl,
+      });
+    } finally {
+      delete window.acquireVsCodeApi;
+    }
+  });
+
+  it("falls back to safe HTTPS URL on invalid requestUrl scheme and awaits refresh before returning to list", async () => {
+    const posted: unknown[] = [];
+    window.acquireVsCodeApi = () => ({
+      postMessage: (msg: unknown) => posted.push(msg),
+      getState: () => undefined,
+      setState: () => undefined,
+    });
+    let resolveRefresh!: () => void;
+    const onRefreshModels = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRefresh = resolve;
+        }),
+    );
+
+    try {
+      renderWithQuery(
+        <ModelEffortPopover
+          defaultOpen
+          initialStage="list"
+          modelId="rayu:claude-sonnet-4-5"
+          modelLabel="Claude Sonnet 4.5"
+          effort="low"
+          models={[
+            {
+              id: "claude-sonnet-4-5",
+              modelSpec: "rayu:claude-sonnet-4-5",
+              label: "Claude Sonnet 4.5",
+              provider: "rayu",
+              available: true,
+            },
+            {
+              id: "uncensored-pro",
+              modelSpec: "rayu:uncensored-pro",
+              label: "Uncensored Pro",
+              provider: "rayu",
+              available: false,
+              accessStatus: "policy_acceptance_required",
+              requestUrl: "javascript:alert(1)",
+            },
+          ]}
+          onSelectModel={vi.fn()}
+          onSelectEffort={vi.fn()}
+          onRefreshModels={onRefreshModels}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole("option", { name: /Uncensored Pro/i }));
+      fireEvent.click(screen.getByTestId("model-access-open-form-btn"));
+      expect(posted).toContainEqual({
+        type: "rayucode.editor.openExternal",
+        url: "https://rayucode.com/dashboard/models/request/uncensored-pro",
+      });
+
+      fireEvent.click(screen.getByTestId("model-access-refresh-btn"));
+      expect(onRefreshModels).toHaveBeenCalledTimes(1);
+      // Still on access card while refresh promise is pending
+      expect(screen.getByTestId("model-access-required-card")).toBeTruthy();
+
+      resolveRefresh();
+      await waitFor(() => {
+        expect(screen.getByTestId("model-list-card")).toBeTruthy();
+      });
+    } finally {
+      delete window.acquireVsCodeApi;
+    }
+  });
 });

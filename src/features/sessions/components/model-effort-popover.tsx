@@ -9,7 +9,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  ExternalLink,
+  Lock,
   RefreshCw,
+  ShieldAlert,
   Zap,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -27,6 +30,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
 import { FALLBACK_MODELS, getEffortDescription } from "../constants/models"
@@ -57,6 +61,49 @@ function formatContextWindow(tokens?: number): string | null {
     return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M ctx`
   }
   return `${Math.round(tokens / 1000)}k ctx`
+}
+
+const LOCKED_ACCESS_STATUSES = new Set([
+  "request_required",
+  "request_pending",
+  "request_rejected",
+  "policy_acceptance_required",
+])
+
+function isModelAccessLocked(model: ModelOption): boolean {
+  return Boolean(
+    model.accessStatus && LOCKED_ACCESS_STATUSES.has(model.accessStatus)
+  )
+}
+
+function resolveRequestUrl(model: ModelOption): string {
+  const raw = model.requestUrl?.trim()
+  if (raw) {
+    try {
+      const parsed = new URL(raw)
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+        return parsed.toString()
+      }
+    } catch {
+      // Fall through to safe default URL.
+    }
+  }
+  const bare = model.id.trim().replace(/^rayu:/i, "")
+  return `https://rayucode.com/dashboard/models/request/${encodeURIComponent(bare)}`
+}
+
+function accessStatusBadgeLabel(status?: string): string | null {
+  switch (status) {
+    case "request_required":
+    case "request_rejected":
+      return "Request access"
+    case "request_pending":
+      return "Pending"
+    case "policy_acceptance_required":
+      return "Accept policy"
+    default:
+      return null
+  }
 }
 
 export function ModelEffortPopover({
@@ -96,10 +143,18 @@ export function ModelEffortPopover({
 
   const [open, setOpen] = React.useState(defaultOpen)
   const [triggerTipOpen, setTriggerTipOpen] = React.useState(false)
-  const [stage, setStage] = React.useState<"effort" | "list">(
+  const [stage, setStage] = React.useState<"effort" | "list" | "access">(
     effectiveInitialStage
   )
-  const displayedStage: "effort" | "list" = supportsEffort ? stage : "list"
+  const [lockedModel, setLockedModel] = React.useState<ModelOption | null>(null)
+  const displayedStage: "effort" | "list" | "access" =
+    stage === "access" && lockedModel
+      ? "access"
+      : supportsEffort
+        ? stage === "effort"
+          ? "effort"
+          : "list"
+        : "list"
   const [isDragging, setIsDragging] = React.useState(false)
   const sliderRef = React.useRef<HTMLDivElement>(null)
 
@@ -140,9 +195,11 @@ export function ModelEffortPopover({
   const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen)
     if (nextOpen) {
+      setLockedModel(null)
       setStage(supportsEffort ? initialStage : "list")
     } else {
       setIsDragging(false)
+      setLockedModel(null)
     }
   }
 
@@ -259,7 +316,10 @@ export function ModelEffortPopover({
 
   const handleReset = () => {
     const defaultModel =
-      catalog.find((m) => m.recommended) ?? catalog[0] ?? activeModel
+      catalog.find((m) => m.recommended && !isModelAccessLocked(m)) ??
+      catalog.find((m) => !isModelAccessLocked(m)) ??
+      catalog[0] ??
+      activeModel
     if (!defaultModel) return
     const defaultModelLadder = resolveEffortLadder(defaultModel)
     onSelectModel(defaultModel)
@@ -274,8 +334,14 @@ export function ModelEffortPopover({
   }
 
   const handleSelectModel = (model: ModelOption) => {
+    if (isModelAccessLocked(model)) {
+      setLockedModel(model)
+      setStage("access")
+      return
+    }
     const nextLadder = resolveEffortLadder(model)
     onSelectModel(model)
+    setLockedModel(null)
     setStage(nextLadder.supported ? "effort" : "list")
     setOpen(false)
     if (nextLadder.supported && nextLadder.defaultStop) {
@@ -542,6 +608,123 @@ export function ModelEffortPopover({
                 </div>
               )}
             </div>
+          ) : displayedStage === "access" && lockedModel ? (
+            <div
+              data-testid="model-access-required-card"
+              className="w-[310px] p-3"
+            >
+              <div className="mb-2.5 flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLockedModel(null)
+                    setStage("list")
+                  }}
+                  data-testid="model-access-back-btn"
+                  aria-label="Back to model list"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-[12.5px] font-medium tracking-[-0.01em] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+                >
+                  <ChevronLeft className="size-3.5" aria-hidden="true" />
+                  <span>Back to models</span>
+                </button>
+              </div>
+
+              <div className="flex flex-col gap-2.5 px-1">
+                <div className="flex items-start gap-2">
+                  <span
+                    className={cn(
+                      "mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border",
+                      lockedModel.accessStatus === "policy_acceptance_required"
+                        ? "border-brand/30 bg-brand-soft text-brand-text"
+                        : "border-warn/30 bg-warn-soft text-warn"
+                    )}
+                  >
+                    {lockedModel.accessStatus ===
+                    "policy_acceptance_required" ? (
+                      <ShieldAlert className="size-4" aria-hidden="true" />
+                    ) : (
+                      <Lock className="size-4" aria-hidden="true" />
+                    )}
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[13px] leading-snug font-semibold text-ink">
+                      {lockedModel.accessStatus === "policy_acceptance_required"
+                        ? "Usage policy acceptance required"
+                        : lockedModel.accessStatus === "request_pending"
+                          ? "Admin access request pending"
+                          : lockedModel.accessStatus === "request_rejected"
+                            ? "Access request rejected"
+                            : "Admin approval required"}
+                    </div>
+                    <div className="truncate font-mono text-[11px] text-muted-ink">
+                      {lockedModel.label}
+                    </div>
+                  </div>
+                </div>
+
+                <p className="text-xs leading-relaxed text-muted-ink">
+                  {lockedModel.accessStatus === "policy_acceptance_required"
+                    ? "Your access to this model is active, but you must review and accept the current usage policy before using it."
+                    : lockedModel.accessStatus === "request_pending"
+                      ? "Your request is waiting for administrator review. Open the link below to check your status or review the policy terms."
+                      : lockedModel.accessStatus === "request_rejected"
+                        ? "Your previous request was rejected. Review the administrator feedback and submit a new request through the link below."
+                        : "You must request access from an administrator, verify your identity document, and accept the usage policy through the link below."}
+                </p>
+
+                {lockedModel.recordPrompts ? (
+                  <div className="rounded-lg border border-warn/30 bg-warn-soft px-2.5 py-2 text-[11px] leading-snug text-warn">
+                    Audit notice: all prompts sent to this model are recorded
+                    for compliance and safety review.
+                  </div>
+                ) : null}
+
+                <div className="mt-1 flex flex-col gap-1.5">
+                  <button
+                    type="button"
+                    data-testid="model-access-open-form-btn"
+                    onClick={() => {
+                      const url = resolveRequestUrl(lockedModel)
+                      void ipcClient.native.openExternal(url)
+                    }}
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] bg-brand px-3 py-2 text-xs font-medium text-brand-ink transition-opacity hover:opacity-90"
+                  >
+                    <span>
+                      {lockedModel.accessStatus === "policy_acceptance_required"
+                        ? "Open Policy Acceptance Page"
+                        : "Open Request & Policy Form"}
+                    </span>
+                    <ExternalLink className="size-3.5" aria-hidden="true" />
+                  </button>
+
+                  {onRefreshModels ? (
+                    <button
+                      type="button"
+                      data-testid="model-access-refresh-btn"
+                      disabled={isRefreshing}
+                      onClick={() => {
+                        void Promise.resolve(onRefreshModels())
+                          .catch(() => undefined)
+                          .finally(() => {
+                            setLockedModel(null)
+                            setStage("list")
+                          })
+                      }}
+                      className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border border-hairline bg-raised px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-hover disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={cn(
+                          "size-3.5",
+                          isRefreshing && "animate-spin"
+                        )}
+                        aria-hidden="true"
+                      />
+                      <span>Refresh status</span>
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            </div>
           ) : (
             <div data-testid="model-list-card" className="w-[300px] p-1.5">
               <div className="flex items-center justify-between px-1.5 pt-1 pb-2">
@@ -602,6 +785,10 @@ export function ModelEffortPopover({
                     catalog.map((model) => {
                       const isSelected = model.id === (activeModel?.id ?? modelId)
                       const ctxLabel = formatContextWindow(model.contextWindow)
+                      const locked = isModelAccessLocked(model)
+                      const statusBadge = accessStatusBadgeLabel(
+                        model.accessStatus
+                      )
                       return (
                         <button
                           key={model.id}
@@ -609,6 +796,7 @@ export function ModelEffortPopover({
                           role="option"
                           aria-selected={isSelected}
                           data-model-id={model.id}
+                          data-access-status={model.accessStatus}
                           onClick={() => handleSelectModel(model)}
                           className={cn(
                             "flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[10px] border border-transparent px-3 py-2 text-left transition-colors hover:bg-hover",
@@ -628,8 +816,34 @@ export function ModelEffortPopover({
                                   {ctxLabel}
                                 </span>
                               ) : null}
+                              {statusBadge ? (
+                                <span
+                                  className={cn(
+                                    "inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-px text-[10px] font-medium",
+                                    model.accessStatus ===
+                                      "policy_acceptance_required"
+                                      ? "border-brand/30 bg-brand-soft text-brand-text"
+                                      : "border-warn/30 bg-warn-soft text-warn"
+                                  )}
+                                >
+                                  {statusBadge}
+                                </span>
+                              ) : model.recordPrompts ? (
+                                <span className="inline-flex shrink-0 items-center rounded-full border border-hairline bg-inset px-1.5 py-px text-[10px] font-medium text-muted-ink">
+                                  Recorded
+                                </span>
+                              ) : null}
                             </span>
-                            {model.unavailableReason ? (
+                            {locked ? (
+                              <span className="truncate text-xs leading-tight text-warn">
+                                {model.accessStatus ===
+                                "policy_acceptance_required"
+                                  ? "Accept usage policy to enable"
+                                  : model.accessStatus === "request_pending"
+                                    ? "Access request pending review"
+                                    : "Click to request admin access & accept policy"}
+                              </span>
+                            ) : model.unavailableReason ? (
                               <span className="truncate text-xs leading-tight text-warn">
                                 {model.unavailableReason}
                               </span>
@@ -639,13 +853,20 @@ export function ModelEffortPopover({
                               </span>
                             ) : null}
                           </span>
-                          <Check
-                            className={cn(
-                              "size-[15px] shrink-0 text-ink transition-opacity duration-150",
-                              isSelected ? "opacity-100" : "opacity-0"
-                            )}
-                            aria-hidden="true"
-                          />
+                          {locked ? (
+                            <Lock
+                              className="size-3.5 shrink-0 text-warn"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Check
+                              className={cn(
+                                "size-[15px] shrink-0 text-ink transition-opacity duration-150",
+                                isSelected ? "opacity-100" : "opacity-0"
+                              )}
+                              aria-hidden="true"
+                            />
+                          )}
                         </button>
                       )
                     })

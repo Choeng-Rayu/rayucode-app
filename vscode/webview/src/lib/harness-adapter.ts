@@ -26,6 +26,12 @@ export interface ModelOption {
   recommended?: boolean;
   supportsEffort?: boolean;
   effortLevels?: string[];
+  accessStatus?: string;
+  requestUrl?: string;
+  requiresPolicy?: boolean;
+  recordPrompts?: boolean;
+  policyVersion?: number;
+  policyTitle?: string;
 }
 
 export interface FileReadTarget {

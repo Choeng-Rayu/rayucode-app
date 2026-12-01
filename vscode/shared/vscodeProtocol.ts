@@ -1240,6 +1240,12 @@ export const ModelRouteOptionViewSchema = z.object({
   supportsFast: z.boolean().optional(),
   contextWindow: z.number().int().positive().optional(),
   pricingLabel: z.string().optional(),
+  accessStatus: z.string().optional(),
+  requestUrl: z.string().optional(),
+  requiresPolicy: z.boolean().optional(),
+  recordPrompts: z.boolean().optional(),
+  policyVersion: z.number().int().positive().optional(),
+  policyTitle: z.string().optional(),
 });
 export type ModelRouteOptionView = z.infer<typeof ModelRouteOptionViewSchema>;
 

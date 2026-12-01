@@ -1365,3 +1365,31 @@ test("getHostedModelCatalog coalesces concurrent reads, discovers rayu:future-ze
     await mock.close();
   }
 });
+
+test("parseHostedModelsPayload synthesizes fallback requestUrl from configured webBase for locked models", () => {
+  const entries = parseHostedModelsPayload(
+    {
+      hostedModels: [
+        {
+          code: "uncensored-pro",
+          label: "Uncensored Pro",
+          accessStatus: "request_required",
+          requiresPolicy: true,
+          recordPrompts: true,
+        },
+        {
+          code: "standard-fast",
+          label: "Standard Fast",
+          accessStatus: "allowed",
+        },
+      ],
+    },
+    "https://staging.rayucode.com/",
+  );
+  assert.equal(entries.length, 2);
+  assert.equal(
+    entries[0]?.requestUrl,
+    "https://staging.rayucode.com/dashboard/models/request/uncensored-pro",
+  );
+  assert.equal(entries[1]?.requestUrl, undefined);
+});

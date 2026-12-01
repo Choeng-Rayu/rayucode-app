@@ -236,6 +236,48 @@ export function mapModelRouteOption(raw: unknown): ModelRouteOptionView | null {
       : typeof r.pricingLabel === "string"
         ? r.pricingLabel
         : undefined;
+  const accessStatus =
+    typeof r.access_status === "string" && r.access_status.trim()
+      ? r.access_status.trim()
+      : typeof r.accessStatus === "string" && r.accessStatus.trim()
+        ? r.accessStatus.trim()
+        : undefined;
+  const requestUrl =
+    typeof r.request_url === "string" && r.request_url.trim()
+      ? r.request_url.trim()
+      : typeof r.requestUrl === "string" && r.requestUrl.trim()
+        ? r.requestUrl.trim()
+        : undefined;
+  const requiresPolicy =
+    typeof r.requires_policy === "boolean"
+      ? r.requires_policy
+      : typeof r.requiresPolicy === "boolean"
+        ? r.requiresPolicy
+        : undefined;
+  const recordPrompts =
+    typeof r.record_prompts === "boolean"
+      ? r.record_prompts
+      : typeof r.recordPrompts === "boolean"
+        ? r.recordPrompts
+        : undefined;
+  const rawPolicyVersion =
+    typeof r.policy_version === "number"
+      ? r.policy_version
+      : typeof r.policyVersion === "number"
+        ? r.policyVersion
+        : undefined;
+  const policyVersion =
+    rawPolicyVersion !== undefined &&
+    Number.isInteger(rawPolicyVersion) &&
+    rawPolicyVersion > 0
+      ? rawPolicyVersion
+      : undefined;
+  const policyTitle =
+    typeof r.policy_title === "string" && r.policy_title.trim()
+      ? r.policy_title.trim()
+      : typeof r.policyTitle === "string" && r.policyTitle.trim()
+        ? r.policyTitle.trim()
+        : undefined;
 
   return {
     id,
@@ -254,7 +296,24 @@ export function mapModelRouteOption(raw: unknown): ModelRouteOptionView | null {
     ...(supportsFast !== undefined ? { supportsFast } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(pricingLabel !== undefined ? { pricingLabel } : {}),
+    ...(accessStatus !== undefined ? { accessStatus } : {}),
+    ...(requestUrl !== undefined ? { requestUrl } : {}),
+    ...(requiresPolicy !== undefined ? { requiresPolicy } : {}),
+    ...(recordPrompts !== undefined ? { recordPrompts } : {}),
+    ...(policyVersion !== undefined ? { policyVersion } : {}),
+    ...(policyTitle !== undefined ? { policyTitle } : {}),
   };
+}
+
+const LOCKED_ROUTE_ACCESS_STATUSES = new Set([
+  "request_required",
+  "request_pending",
+  "request_rejected",
+  "policy_acceptance_required",
+]);
+
+function isLockedRouteAccessStatus(status?: string): boolean {
+  return Boolean(status && LOCKED_ROUTE_ACCESS_STATUSES.has(status));
 }
 
 export interface ReconcileAuthConsistentRoutesInput {
@@ -294,16 +353,36 @@ export function reconcileAuthConsistentRoutes(
       hostAccount.displayName ??
       (hostAccount.authMethod === "apiKey" ? "Rayu API Key" : "Rayu Cloud");
 
+    const hostedByCode = new Map<string, RayuCloudModelEntry>();
+    for (const entry of input.rayuHostedModels ?? []) {
+      const bare = entry.code.trim().replace(/^rayu:/i, "").trim();
+      if (bare) hostedByCode.set(bare, entry);
+    }
+
     const existingRayuCodes = new Set<string>();
     reconciled = mapped.map((route) => {
       if (route.provider !== "rayu") return route;
       existingRayuCodes.add(route.model);
+      const hosted = hostedByCode.get(route.model);
+      const accessStatus = hosted?.accessStatus ?? route.accessStatus;
+      const requestUrl = hosted?.requestUrl ?? route.requestUrl;
+      const requiresPolicy = hosted?.requiresPolicy ?? route.requiresPolicy;
+      const recordPrompts = hosted?.recordPrompts ?? route.recordPrompts;
+      const policyVersion = hosted?.policyVersion ?? route.policyVersion;
+      const policyTitle = hosted?.policyTitle ?? route.policyTitle;
+      const locked = isLockedRouteAccessStatus(accessStatus);
       return {
         ...route,
-        available: true,
+        available: locked ? false : true,
         authMethod: rayuAuthMethod,
         accountLabel: rayuAccountLabel,
         modelSpec: formatHarnessModelSpec(route.model, "rayu", "rayu"),
+        ...(accessStatus !== undefined ? { accessStatus } : {}),
+        ...(requestUrl !== undefined ? { requestUrl } : {}),
+        ...(requiresPolicy !== undefined ? { requiresPolicy } : {}),
+        ...(recordPrompts !== undefined ? { recordPrompts } : {}),
+        ...(policyVersion !== undefined ? { policyVersion } : {}),
+        ...(policyTitle !== undefined ? { policyTitle } : {}),
       };
     });
 
@@ -311,6 +390,7 @@ export function reconcileAuthConsistentRoutes(
       const bare = entry.code.trim().replace(/^rayu:/i, "").trim();
       if (!bare || existingRayuCodes.has(bare)) continue;
       existingRayuCodes.add(bare);
+      const locked = isLockedRouteAccessStatus(entry.accessStatus);
       reconciled.push({
         id: `rayu:${bare}`,
         model: bare,
@@ -320,13 +400,31 @@ export function reconcileAuthConsistentRoutes(
         apiMethod: "rayu",
         authMethod: rayuAuthMethod,
         accountLabel: rayuAccountLabel,
-        available: true,
+        available: locked ? false : true,
         detail: entry.description?.trim() || "Rayu Cloud",
         ...(entry.supportsEffort !== undefined
           ? { supportsEffort: entry.supportsEffort }
           : {}),
         ...(entry.supportsFast !== undefined
           ? { supportsFast: entry.supportsFast }
+          : {}),
+        ...(entry.accessStatus !== undefined
+          ? { accessStatus: entry.accessStatus }
+          : {}),
+        ...(entry.requestUrl !== undefined
+          ? { requestUrl: entry.requestUrl }
+          : {}),
+        ...(entry.requiresPolicy !== undefined
+          ? { requiresPolicy: entry.requiresPolicy }
+          : {}),
+        ...(entry.recordPrompts !== undefined
+          ? { recordPrompts: entry.recordPrompts }
+          : {}),
+        ...(entry.policyVersion !== undefined
+          ? { policyVersion: entry.policyVersion }
+          : {}),
+        ...(entry.policyTitle !== undefined
+          ? { policyTitle: entry.policyTitle }
           : {}),
       });
     }

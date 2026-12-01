@@ -40,6 +40,12 @@ export const ModelOptionSchema = z.object({
   supportedEfforts: z.array(z.string()).optional(),
   defaultEffort: z.string().nullable().optional(),
   contextWindow: z.number().int().positive().optional(),
+  accessStatus: z.string().optional(),
+  requestUrl: z.string().optional(),
+  requiresPolicy: z.boolean().optional(),
+  recordPrompts: z.boolean().optional(),
+  policyVersion: z.number().int().positive().optional(),
+  policyTitle: z.string().optional(),
 });
 export type ModelOption = z.infer<typeof ModelOptionSchema>;
 
