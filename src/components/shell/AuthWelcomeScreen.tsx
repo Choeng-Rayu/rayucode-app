@@ -169,9 +169,14 @@ const ONBOARDING_PERMISSIONS: ReadonlyArray<{
     detail: "Research and draft an implementation plan without modifying files.",
   },
   {
+    id: "fullManage",
+    label: "Full Manage",
+    detail: "Edit files and run commands without asking.",
+  },
+  {
     id: "orchestrator",
     label: "Orchestrator",
-    detail: "Coordinate parallel workers across isolated git worktrees.",
+    detail: "The main agent coordinates; swarm workers it spawns make the changes.",
   },
 ]
 

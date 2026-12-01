@@ -4660,6 +4660,28 @@ export function mapRustSwarmSnapshotToSwarmState(
   }
 }
 
+/** Automation forms use display labels; the engine expects wire ids. Engines
+ * before v3.0.19 ignore the field, and newer ones accept both forms. */
+function automationModeToWire(raw: string): string {
+  const key = raw.trim().toLowerCase().replace(/[\s_-]/g, "")
+  switch (key) {
+    case "plan":
+      return "plan"
+    case "fullmanage":
+      return "full_manage"
+    case "autoedit":
+    case "acceptedits":
+      return "accept_edits"
+    case "ask":
+    case "default":
+      return "default"
+    case "orchestrator":
+      return "orchestrator"
+    default:
+      return raw
+  }
+}
+
 function normalizeAutomationPermissionBadge(
   raw?: string | null
 ): AutomationSchedule["modeBadge"] {
@@ -5489,6 +5511,22 @@ export const ipcClient = {
               .catch(() => ({ ok: false }))
             if (effortRes?.ok !== false) {
               lastSyncedEffortBySession.set(live.session_id, normalizedEffort)
+            }
+          }
+          // Apply the composer's mode before the first turn. Without this a
+          // new chat started from the main composer ran under the engine
+          // default (Ask) whatever the picker showed.
+          if (input.permissionMode && bridge.harness.setPermissionMode) {
+            const permRes = await bridge.harness
+              .setPermissionMode(live.session_id, input.permissionMode)
+              .catch((error: unknown) => ({
+                ok: false,
+                error: error instanceof Error ? error.message : String(error),
+              }))
+            if (permRes?.ok === false) {
+              throw new Error(
+                permRes.error ?? "RayuCode core rejected the permission mode"
+              )
             }
           }
           useAppStore.getState().setSessionModelInfo(live.session_id, {
@@ -7348,7 +7386,7 @@ export const ipcClient = {
             mission: input.mission.trim(),
             duration: durationToken,
             max_agents: Number.isFinite(parsedMaxAgents) ? parsedMaxAgents : 4,
-            permission_mode: input.permissionMode,
+            permission_mode: automationModeToWire(input.permissionMode),
             ...(input.handoffTime ? { handoff_time: input.handoffTime } : {}),
             ...(workingDir ? { working_dir: workingDir } : {}),
           }
@@ -7461,7 +7499,9 @@ export const ipcClient = {
               input.workingDir?.trim() ||
               useAppStore.getState().activeWorkspacePath ||
               undefined,
-            permission_mode: input.permissionMode ?? "Auto-edit",
+            permission_mode: automationModeToWire(
+              input.permissionMode ?? "Auto-edit"
+            ),
             enabled: input.enabled ?? true,
           }
           if (input.recurrenceKind === "cron" && input.cronExpr?.trim()) {
