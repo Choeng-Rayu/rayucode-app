@@ -12,3 +12,6 @@ vscode/dist/
 vscode/node_modules/
 *.log
 .DS_Store
+
+# Local screen recordings / brag artifacts, not part of the app
+video/
