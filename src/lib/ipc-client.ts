@@ -711,6 +711,8 @@ export interface OfficeWordDocumentPayload {
   updatedAt?: string
   blocks: OfficeWordBlock[]
   stats: OfficeWordDocumentStats
+  /** File modification time when read, used for save conflict detection. */
+  mtimeMs?: number
 }
 
 export interface OfficeWordBlockInput {
@@ -3852,12 +3854,15 @@ export interface RayuBridgeApi {
       subtitle?: string
       author?: string
       blocks: OfficeWordBlockInput[]
+      expectedMtimeMs?: number
     }) => Promise<{
       ok: boolean
       filePath: string
       blockCount: number
       wordCount: number
       document: OfficeWordDocumentPayload
+      conflict?: boolean
+      patched?: boolean
     }>
     createPowerPoint?: (input: {
       filePath?: string
@@ -9479,12 +9484,15 @@ export const ipcClient = {
       subtitle?: string
       author?: string
       blocks: OfficeWordBlockInput[]
+      expectedMtimeMs?: number
     }): Promise<{
       ok: boolean
       filePath: string
       blockCount: number
       wordCount: number
       document?: OfficeWordDocumentPayload
+      conflict?: boolean
+      patched?: boolean
     }> {
       const bridge = getBridge()
       if (bridge?.office?.writeWord) {

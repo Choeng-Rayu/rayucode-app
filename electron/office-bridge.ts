@@ -6,19 +6,27 @@ import PptxGenJS from "pptxgenjs"
 
 import { getRayuConfigDir } from "./auth-bridge.js"
 import {
+  atomicWriteFile,
   assertOoxmlZip,
   decodeXmlEntities,
   escapeXml,
   fileMtimeMs,
+  hasMtimeConflict,
   isLegacyOfficeFile,
   legacyOfficeMessage,
   parseOoxmlRelationships,
   readZipEntries,
   resolveOoxmlZipTarget,
   writeZipEntries,
+  writeZipEntryMap,
   type OoxmlRelationship,
 } from "./ooxml-zip.js"
 import { diffSheetsToPatches, patchRealExcelWorkbook } from "./office-excel-patch.js"
+import {
+  patchWordPackage,
+  type ParsedWordBody,
+  type WordRenderCtx,
+} from "./office-word-patch.js"
 
 export type OfficeExcelCellType = "date" | "boolean" | "richText" | "hyperlink"
 
@@ -1200,8 +1208,8 @@ function parseNumberingOrderedMap(numberingXml?: string): Map<string, boolean> {
 function extractTagBlocks(
   xml: string,
   tagNames: string[]
-): Array<{ tag: string; xml: string }> {
-  const results: Array<{ tag: string; xml: string }> = []
+): Array<{ tag: string; xml: string; start: number }> {
+  const results: Array<{ tag: string; xml: string; start: number }> = []
   let cursor = 0
   const tagSet = new Set(tagNames)
 
@@ -1229,7 +1237,7 @@ function extractTagBlocks(
       continue
     }
     if (selfClosing) {
-      results.push({ tag, xml: xml.slice(nextLt, openEnd + 1) })
+      results.push({ tag, xml: xml.slice(nextLt, openEnd + 1), start: nextLt })
       cursor = openEnd + 1
       continue
     }
@@ -1260,7 +1268,7 @@ function extractTagBlocks(
       cursor = openEnd + 1
       continue
     }
-    results.push({ tag, xml: xml.slice(nextLt, endIdx) })
+    results.push({ tag, xml: xml.slice(nextLt, endIdx), start: nextLt })
     cursor = endIdx
   }
 
@@ -1535,6 +1543,17 @@ export async function readRealWordDocument(
   workspaceDir: string,
   targetPath: string
 ): Promise<OfficeWordDocumentPayload> {
+  return (await readWordDocumentWithSources(workspaceDir, targetPath)).document
+}
+
+async function readWordDocumentWithSources(
+  workspaceDir: string,
+  targetPath: string
+): Promise<{
+  document: OfficeWordDocumentPayload
+  parsed: ParsedWordBody | null
+  entries: Map<string, Buffer>
+}> {
   const resolved = expandPath(targetPath, workspaceDir)
   if (!fs.existsSync(resolved)) {
     throw new Error(`Word document not found: ${resolved}`)
@@ -1578,15 +1597,25 @@ export async function readRealWordDocument(
 
   const bodyMatch = /<w:body\b[^>]*>([\s\S]*?)<\/w:body>/.exec(documentXml)
   const bodyXml = bodyMatch?.[1] ?? documentXml
+  const bodyStart = bodyMatch ? bodyMatch.index + bodyMatch[0].indexOf(">") + 1 : -1
   const topElements = extractTagBlocks(bodyXml, ["w:p", "w:tbl"])
 
   let title = coreTitle
   let subtitle: string | undefined
   const blocks: OfficeWordBlock[] = []
   let blockSeq = 0
-  const nextId = () => `wb_${++blockSeq}`
+  const sources = new Map<string, number[]>()
+  const titleOffsets: number[] = []
+  const subtitleOffsets: number[] = []
+  let currentStart = 0
+  const nextId = () => {
+    const id = `wb_${++blockSeq}`
+    sources.set(id, [currentStart])
+    return id
+  }
 
   for (const el of topElements) {
+    currentStart = el.start
     if (el.tag === "w:tbl") {
       const trBlocks = extractTagBlocks(el.xml, ["w:tr"])
       const matrix: string[][] = []
@@ -1662,12 +1691,14 @@ export async function readRealWordDocument(
     if (styleLower === "title") {
       if (!title || text.toLowerCase() === title.toLowerCase()) {
         title = text
+        titleOffsets.push(el.start)
         continue
       }
     }
     if (styleLower === "subtitle") {
       if (!subtitle || text.toLowerCase() === subtitle.toLowerCase()) {
         subtitle = text
+        subtitleOffsets.push(el.start)
         continue
       }
     }
@@ -1732,6 +1763,7 @@ export async function readRealWordDocument(
         Boolean(prevBlock.ordered) === Boolean(ordered)
       ) {
         prevBlock.items.push(text)
+        sources.get(prevBlock.id)?.push(el.start)
       } else {
         blocks.push({
           id: nextId(),
@@ -1762,7 +1794,7 @@ export async function readRealWordDocument(
   const finalTitle = title || fallbackTitle || "Untitled Document"
   const stats = computeWordStats(finalTitle, subtitle, blocks)
 
-  return {
+  const document: OfficeWordDocumentPayload = {
     fileName: path.basename(resolved),
     filePath: resolved,
     title: finalTitle,
@@ -1773,6 +1805,19 @@ export async function readRealWordDocument(
     stats,
     ...(fileMtimeMs(resolved) !== undefined ? { mtimeMs: fileMtimeMs(resolved) } : {}),
   }
+  const parsed: ParsedWordBody | null = bodyMatch
+    ? {
+        title: finalTitle,
+        ...(subtitle ? { subtitle } : {}),
+        blocks,
+        bodyStart,
+        bodyEnd: bodyStart + bodyXml.length,
+        sources,
+        titleOffsets,
+        subtitleOffsets,
+      }
+    : null
+  return { document, parsed, entries }
 }
 
 function renderRunsToWordXml(
@@ -1839,6 +1884,8 @@ export async function writeRealWordDocument(
     subtitle?: string
     author?: string
     blocks: OfficeWordBlockInput[]
+    /** mtime from the last read; a newer file on disk returns `conflict`. */
+    expectedMtimeMs?: number
   }
 ): Promise<{
   ok: boolean
@@ -1846,6 +1893,9 @@ export async function writeRealWordDocument(
   blockCount: number
   wordCount: number
   document: OfficeWordDocumentPayload
+  conflict?: boolean
+  /** True when an existing package was edited in place. */
+  patched?: boolean
 }> {
   let finalPath: string
   if (input.filePath?.trim()) {
@@ -1865,6 +1915,42 @@ export async function writeRealWordDocument(
   }
   fs.mkdirSync(path.dirname(finalPath), { recursive: true })
 
+  // Existing .docx: keep the package and splice the edited body in place.
+  if (fs.existsSync(finalPath)) {
+    if (hasMtimeConflict(finalPath, input.expectedMtimeMs)) {
+      const current = await readRealWordDocument(workspaceDir, finalPath)
+      return {
+        ok: false,
+        conflict: true,
+        filePath: finalPath,
+        blockCount: current.blocks.length,
+        wordCount: current.stats.words,
+        document: current,
+      }
+    }
+    const existing = await readWordDocumentWithSources(workspaceDir, finalPath)
+    if (existing.parsed) {
+      const nextEntries = patchWordPackage(
+        existing.entries,
+        existing.parsed,
+        { title: input.title, subtitle: input.subtitle, blocks: input.blocks },
+        { renderBlocks: renderWordBlocksXml, renderRuns: renderRunsToWordXml }
+      )
+      if (nextEntries !== existing.entries) {
+        atomicWriteFile(finalPath, writeZipEntryMap(nextEntries))
+      }
+      const hydrated = await readRealWordDocument(workspaceDir, finalPath)
+      return {
+        ok: true,
+        patched: true,
+        filePath: finalPath,
+        blockCount: hydrated.blocks.length,
+        wordCount: hydrated.stats.words,
+        document: hydrated,
+      }
+    }
+  }
+
   const nowIso = new Date().toISOString()
   const author = input.author?.trim() || "RayuCode Desktop"
   const bodyChunks: string[] = []
@@ -1873,12 +1959,26 @@ export async function writeRealWordDocument(
   const extraImageContentTypes = new Map<string, string>()
   let nextRelNum = 3
   let nextImageSeq = 1
-  const registerHyperlink = (href: string): string => {
-    const id = `rId${nextRelNum++}`
-    extraDocRels.push(
-      `  <Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${escapeXml(href)}" TargetMode="External"/>`
-    )
-    return id
+  const ctx: WordRenderCtx = {
+    registerHyperlink: (href) => {
+      const id = `rId${nextRelNum++}`
+      extraDocRels.push(
+        `  <Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${escapeXml(href)}" TargetMode="External"/>`
+      )
+      return id
+    },
+    registerImage: (img) => {
+      const imgIndex = nextImageSeq++
+      const relId = `rId${nextRelNum++}`
+      const fileName = `image${imgIndex}.${img.ext}`
+      mediaEntries.push({ name: `word/media/${fileName}`, data: img.data })
+      extraImageContentTypes.set(img.ext, img.mime)
+      extraDocRels.push(
+        `  <Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${fileName}"/>`
+      )
+      return { relId, docPrId: imgIndex }
+    },
+    listNumId: (ordered) => (ordered ? "2" : "1"),
   }
 
   // Document Title & Subtitle
@@ -1892,8 +1992,28 @@ export async function writeRealWordDocument(
       `<w:p><w:pPr><w:pStyle w:val="Subtitle"/></w:pPr><w:r><w:t xml:space="preserve">${escapeXml(input.subtitle.trim())}</w:t></w:r></w:p>`
     )
   }
+  bodyChunks.push(...renderWordBlocksXml(input.blocks, ctx))
 
-  for (const block of input.blocks) {
+  return writeFreshWordPackage(workspaceDir, {
+    finalPath,
+    title: input.title,
+    author,
+    nowIso,
+    bodyChunks,
+    extraDocRels,
+    mediaEntries,
+    extraImageContentTypes,
+  })
+}
+
+/** Render preview blocks to WordprocessingML body elements. */
+export function renderWordBlocksXml(
+  blocks: OfficeWordBlockInput[],
+  ctx: WordRenderCtx
+): string[] {
+  const bodyChunks: string[] = []
+  const registerHyperlink = ctx.registerHyperlink
+  for (const block of blocks) {
     if (block.type === "heading") {
       const level = block.level === 2 ? 2 : block.level === 3 ? 3 : 1
       const runs =
@@ -1927,14 +2047,7 @@ export async function writeRealWordDocument(
     if (block.type === "image" && block.dataUrl) {
       const decodedImg = parseDataUrlImageBuffer(block.dataUrl)
       if (decodedImg) {
-        const imgIndex = nextImageSeq++
-        const relId = `rId${nextRelNum++}`
-        const fileName = `image${imgIndex}.${decodedImg.ext}`
-        mediaEntries.push({ name: `word/media/${fileName}`, data: decodedImg.data })
-        extraImageContentTypes.set(decodedImg.ext, decodedImg.mime)
-        extraDocRels.push(
-          `  <Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/${fileName}"/>`
-        )
+        const { relId, docPrId: imgIndex } = ctx.registerImage(decodedImg)
         const cx = Math.round((block.widthPx ?? 480) * 9525)
         const cy = Math.round((block.heightPx ?? 270) * 9525)
         const altAttr = escapeXml(block.alt?.trim() || `Image ${imgIndex}`)
@@ -1946,7 +2059,7 @@ export async function writeRealWordDocument(
     }
 
     if (block.type === "list") {
-      const numId = block.ordered ? "2" : "1"
+      const numId = ctx.listNumId(Boolean(block.ordered))
       const items = Array.isArray(block.items) ? block.items : []
       for (const item of items) {
         const trimmed = String(item ?? "").trim()
@@ -2020,6 +2133,32 @@ export async function writeRealWordDocument(
       )
     }
   }
+  return bodyChunks
+}
+
+async function writeFreshWordPackage(
+  workspaceDir: string,
+  state: {
+    finalPath: string
+    title: string
+    author: string
+    nowIso: string
+    bodyChunks: string[]
+    extraDocRels: string[]
+    mediaEntries: Array<{ name: string; data: Buffer }>
+    extraImageContentTypes: Map<string, string>
+  }
+) {
+  const {
+    finalPath,
+    author,
+    nowIso,
+    bodyChunks,
+    extraDocRels,
+    mediaEntries,
+    extraImageContentTypes,
+  } = state
+  const input = { title: state.title }
 
   const extraTypeLines = Array.from(extraImageContentTypes.entries())
     .map(
@@ -2169,6 +2308,7 @@ export async function writeRealWordDocument(
   const hydrated = await readRealWordDocument(workspaceDir, finalPath)
   return {
     ok: true,
+    patched: false,
     filePath: finalPath,
     blockCount: hydrated.blocks.length,
     wordCount: hydrated.stats.words,

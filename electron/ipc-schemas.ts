@@ -634,6 +634,7 @@ export const OfficeWriteWordPayloadSchema = z.object({
   subtitle: z.string().max(500).optional(),
   author: z.string().max(120).optional(),
   blocks: z.array(OfficeWordBlockInputSchema).max(500),
+  expectedMtimeMs: z.number().nonnegative().optional(),
 })
 
 export const MediaInspectPayloadSchema = z.object({
