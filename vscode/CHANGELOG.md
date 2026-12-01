@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.0.6
+
+### Added
+
+- **Model Access Policies & Web Request/Policy Flow:** Locked restricted and policy-gated Rayu models now display in a dedicated *Approval or policy required* group inside the Composer model picker with status badges (`Request access`, `Pending`, `Accept policy`) and prompt-recording notices. Selecting a locked model blocks switching and opens a card linking directly to the web request & policy acceptance form on `rayucode.com` (honoring configured `webBase`), plus a `Refresh status` action to reload entitlements after admin approval or web policy acceptance.
+
+### Fixed
+
+- **Auth & Product Isolation Hardening:** Includes VS Code isolated sign-in/daemon ownership when supported by the Rust engine, cross-product token refresh race guards, safe HTTP(S) URL scheme validation for external model policy links, and awaited catalog refresh state handling on locked model cards.
+
 ## 3.0.5
 
 ### Changed
