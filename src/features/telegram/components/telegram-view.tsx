@@ -312,6 +312,7 @@ export function TelegramView({ className }: TelegramViewProps) {
   )
 
   const prevLinkedRef = React.useRef<boolean | undefined>(undefined)
+  const autoBoundLinkRef = React.useRef<string | null>(null)
 
   React.useEffect(() => {
     const prevLinked = prevLinkedRef.current
@@ -322,9 +323,26 @@ export function TelegramView({ className }: TelegramViewProps) {
       toast.success(
         `Telegram connected (${data.connectedBotHandle} · Chat ID ${data.chatId})`
       )
+      const currentDriving = data.drivingSession?.trim()
+      const hasDriving =
+        Boolean(currentDriving) && currentDriving.toLowerCase() !== "none"
+      const bindKey = `${data.connectedBotHandle}:${data.chatId}:${activeSessionId ?? ""}`
+      if (!hasDriving && activeSessionId && autoBoundLinkRef.current !== bindKey) {
+        autoBoundLinkRef.current = bindKey
+        void selectSessionMutation
+          .mutateAsync(activeSessionId)
+          .then((res) => {
+            if (res.ok) {
+              toast.success(
+                `Auto-attached active session (${activeSessionId}) to Telegram`
+              )
+            }
+          })
+          .catch(() => {})
+      }
     }
     prevLinkedRef.current = currentLinked
-  }, [data])
+  }, [activeSessionId, data, selectSessionMutation])
 
   React.useEffect(() => {
     if (!data?.pendingUntil || data.linked) return
@@ -1461,7 +1479,7 @@ export function TelegramView({ className }: TelegramViewProps) {
                 <div className="flex flex-wrap items-center gap-2 font-medium text-ink">
                   <span>Remote uninstall</span>
                   <code className="rounded bg-inset px-1.5 py-0.5 font-mono text-[11.5px] text-body">
-                    /uninstall-remote
+                    /uninstall
                   </code>
                   <span
                     data-testid="tg-remote-uninstall-badge"
@@ -1488,7 +1506,7 @@ export function TelegramView({ className }: TelegramViewProps) {
                 <div className="mt-1 text-xs text-muted-ink">
                   Disabled by default. Allows or blocks remote{" "}
                   <code className="rounded bg-inset px-1 py-0.5 font-mono text-[11px] text-body">
-                    /uninstall-remote
+                    /uninstall
                   </code>{" "}
                   teardown from Telegram; preserves projects and session data.
                   Enable locally via{" "}

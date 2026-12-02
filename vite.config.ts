@@ -26,10 +26,61 @@ import {
 } from "./electron/ipc-schemas"
 import { RayuTelegramManager } from "./electron/telegram-bridge"
 
+const MAX_DEV_BODY_BYTES = 2 * 1024 * 1024
+const ALLOWED_DEV_HOSTS = new Set(["localhost:5173", "127.0.0.1:5173"])
+const ALLOWED_DEV_ORIGINS = new Set([
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+])
+
+function isAllowedDevBridgeRequest(req: IncomingMessage): string | null {
+  const host = (req.headers.host ?? "").trim().toLowerCase()
+  if (!ALLOWED_DEV_HOSTS.has(host)) {
+    return "Untrusted Host header"
+  }
+  const fetchSite = String(req.headers["sec-fetch-site"] ?? "")
+    .trim()
+    .toLowerCase()
+  if (fetchSite && fetchSite !== "same-origin") {
+    return "Cross-site request blocked"
+  }
+  const origin = String(req.headers.origin ?? "").trim().toLowerCase()
+  if (origin && !ALLOWED_DEV_ORIGINS.has(origin)) {
+    return "Untrusted Origin header"
+  }
+  if (req.method === "POST") {
+    const contentLength = Number.parseInt(
+      String(req.headers["content-length"] ?? "0"),
+      10
+    )
+    const contentType = String(req.headers["content-type"] ?? "")
+      .trim()
+      .toLowerCase()
+    if (
+      (Number.isFinite(contentLength) && contentLength > 0) ||
+      Boolean(contentType)
+    ) {
+      if (!contentType.startsWith("application/json")) {
+        return "POST requests to dev bridge require application/json"
+      }
+    }
+  }
+  return null
+}
+
 function readJsonBody<T>(req: IncomingMessage): Promise<T> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = []
-    req.on("data", (chunk: Buffer) => chunks.push(chunk))
+    let totalBytes = 0
+    req.on("data", (chunk: Buffer) => {
+      totalBytes += chunk.length
+      if (totalBytes > MAX_DEV_BODY_BYTES) {
+        reject(new Error("Request body exceeds 2 MiB limit"))
+        req.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
     req.on("end", () => {
       try {
         const raw = Buffer.concat(chunks).toString("utf8").trim()
@@ -103,6 +154,12 @@ function rayuDevAuthPlugin(): Plugin {
         const urlPath = (req.url ?? "").split("?")[0]
         if (!urlPath.startsWith("/__rayu_dev/")) {
           next()
+          return
+        }
+
+        const rejectedReason = isAllowedDevBridgeRequest(req)
+        if (rejectedReason) {
+          sendJson(res, 403, { error: rejectedReason })
           return
         }
 
@@ -380,15 +437,39 @@ function rayuDevAuthPlugin(): Plugin {
   }
 }
 
+/**
+ * Strip `'unsafe-inline'` from `script-src` in the production `dist/index.html`
+ * bundle while keeping Vite's dev-only React Refresh preamble functional in
+ * `vite serve`.
+ */
+function stripUnsafeInlineScriptCspPlugin(): Plugin {
+  return {
+    name: "rayu-strict-prod-csp",
+    apply: "build",
+    transformIndexHtml(html) {
+      return html.replace(
+        "script-src 'self' 'unsafe-inline';",
+        "script-src 'self';"
+      )
+    },
+  }
+}
+
 export default defineConfig({
   base: "./",
-  plugins: [react(), tailwindcss(), rayuDevAuthPlugin()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    rayuDevAuthPlugin(),
+    stripUnsafeInlineScriptCspPlugin(),
+  ],
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
     },
   },
   server: {
+    host: "127.0.0.1",
     port: 5173,
     strictPort: true,
   },

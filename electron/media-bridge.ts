@@ -4,6 +4,19 @@ import os from "node:os"
 import path from "node:path"
 import { Readable } from "node:stream"
 
+import { getRayuConfigDir } from "./auth-bridge.js"
+import { isPathWithinAnyRoot } from "./shared/path-and-git-guards.js"
+
+const allowedExternalMediaPaths = new Set<string>()
+
+export function allowExternalMediaPath(filePath: string): void {
+  try {
+    allowedExternalMediaPaths.add(fs.realpathSync(path.resolve(filePath)))
+  } catch {
+    allowedExternalMediaPaths.add(path.resolve(filePath))
+  }
+}
+
 export type MediaAssetCategory = "video" | "audio" | "image" | "pdf"
 
 export interface MediaAssetDescriptor {
@@ -223,6 +236,15 @@ export function inspectMediaFile(
   }
 
   const realPath = fs.realpathSync(resolved)
+  const allowedRoots = [workspaceDir, getRayuConfigDir()]
+  if (
+    !allowedExternalMediaPaths.has(realPath) &&
+    !isPathWithinAnyRoot(allowedRoots, realPath)
+  ) {
+    throw new Error(
+      `Refused to inspect media outside the active workspace or Rayu directory: ${path.basename(resolved)}`
+    )
+  }
   const token = registerMediaEntry(realPath, spec)
   const fileName = path.basename(resolved)
   const encodedFileName = encodeURIComponent(fileName)
@@ -331,6 +353,7 @@ export async function handleMediaProtocolRequest(
     "Accept-Ranges": "bytes",
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
   }
 
   const rangeHeader = request.headers.get("range")

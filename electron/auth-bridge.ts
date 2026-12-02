@@ -319,38 +319,31 @@ function executeSearchFilesTool(
   return matches.length > 0 ? matches.join("\n") : `No matches found for "${query}".`
 }
 
-async function executeRunCommandTool(
-  workspaceDir: string,
-  args: Record<string, unknown>
-): Promise<string> {
-  const command = typeof args.command === "string" ? args.command.trim() : ""
-  if (!command) throw new Error("Missing required 'command' argument.")
-  const safeCwd = resolveSafeWorkspacePath(workspaceDir, ".")
-  return new Promise((resolve) => {
-    const cmdBin =
-      process.platform === "win32"
-        ? process.env.COMSPEC ?? "cmd.exe"
-        : "/bin/sh"
-    const cmdArgs =
-      process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-lc", command]
-    execFile(
-      cmdBin,
-      cmdArgs,
-      {
-        cwd: safeCwd,
-        timeout: 12_000,
-        maxBuffer: 256 * 1024,
-      },
-      (err, stdout, stderr) => {
-        const combined = [stdout, stderr].filter(Boolean).join("\n").trim()
-        if (err && !combined) {
-          resolve(`Command exited with error: ${err.message}`)
-          return
-        }
-        resolve((combined || "(no output)").slice(0, 8000))
-      }
-    )
-  })
+/**
+ * Tools permitted when Desktop falls back to direct Rayu Cloud streaming
+ * without the local Rust daemon's permission engine.
+ *
+ * Arbitrary shell execution (`run_command`) is strictly forbidden here so
+ * prompt injection can never bypass session permission modes. Workspace-scoped
+ * inspection and contained Office artifact creation remain available.
+ */
+const ALLOWED_CLOUD_FALLBACK_TOOLS: ReadonlySet<string> = new Set([
+  "list_files",
+  "read_file",
+  "search_files",
+  "read_excel",
+  "write_excel",
+  "read_word",
+  "write_word",
+  "read_powerpoint",
+  "create_powerpoint",
+  "browser_snapshot",
+  "list_templates",
+  "save_template",
+])
+
+export function isCloudFallbackToolAllowed(name: string): boolean {
+  return ALLOWED_CLOUD_FALLBACK_TOOLS.has(name.trim())
 }
 
 async function runWorkspaceAgentTool(
@@ -364,6 +357,12 @@ async function runWorkspaceAgentTool(
   }
 ): Promise<{ output: string; error?: string }> {
   try {
+    if (!isCloudFallbackToolAllowed(name)) {
+      return {
+        output: "",
+        error: `Tool "${name}" is disabled in offline cloud fallback mode. Connect the local Rayu daemon so commands and edits run under the session permission policy.`,
+      }
+    }
     switch (name) {
       case "list_files":
         return { output: executeListFilesTool(workspaceDir, args) }
@@ -371,8 +370,6 @@ async function runWorkspaceAgentTool(
         return { output: executeReadFileTool(workspaceDir, args) }
       case "search_files":
         return { output: executeSearchFilesTool(workspaceDir, args) }
-      case "run_command":
-        return { output: await executeRunCommandTool(workspaceDir, args) }
       default: {
         const desktopResult = await executeDesktopTool(
           {
@@ -447,22 +444,15 @@ const BASE_CLOUD_WORKSPACE_TOOLS = [
       required: ["query"],
     },
   },
-  {
-    name: "run_command",
-    description:
-      "Run a quick shell inspection command (such as git status, git log -n 5, ls) in the workspace.",
-    input_schema: {
-      type: "object",
-      properties: {
-        command: { type: "string", description: "Shell command to execute." },
-      },
-      required: ["command"],
-    },
-  },
 ]
 
 function getCloudWorkspaceTools() {
-  return [...BASE_CLOUD_WORKSPACE_TOOLS, ...DESKTOP_CLOUD_TOOL_SCHEMAS]
+  return [
+    ...BASE_CLOUD_WORKSPACE_TOOLS,
+    ...DESKTOP_CLOUD_TOOL_SCHEMAS.filter((tool) =>
+      isCloudFallbackToolAllowed(tool.name)
+    ),
+  ]
 }
 
 export function getRayuConfigDir(): string {
@@ -927,6 +917,14 @@ export class RayuAuthManager extends EventEmitter {
       resolvePending(snapshot)
     }
     return snapshot
+  }
+
+  getActiveLoopbackPorts(): number[] {
+    const addr = this.activeLoginServer?.address()
+    if (addr && typeof addr !== "string" && typeof addr.port === "number") {
+      return [addr.port]
+    }
+    return []
   }
 
   async completeManualCallback(rawCallbackUrl: string): Promise<RayuAuthState> {

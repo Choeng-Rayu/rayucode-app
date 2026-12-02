@@ -5,6 +5,7 @@ import ExcelJS from "exceljs"
 import PptxGenJS from "pptxgenjs"
 
 import { getRayuConfigDir } from "./auth-bridge.js"
+import { isPathWithinAnyRoot } from "./shared/path-and-git-guards.js"
 import {
   atomicWriteFile,
   assertOoxmlZip,
@@ -202,13 +203,18 @@ export interface OfficeWordBlockInput {
 
 function expandPath(rawPath: string, workspaceDir: string): string {
   const trimmed = rawPath.trim()
-  if (trimmed.startsWith("~/")) {
-    return path.join(os.homedir(), trimmed.slice(2))
+  const resolved = trimmed.startsWith("~/")
+    ? path.join(os.homedir(), trimmed.slice(2))
+    : path.isAbsolute(trimmed)
+      ? path.resolve(trimmed)
+      : path.resolve(workspaceDir, trimmed)
+  const allowedRoots = [workspaceDir, getRayuConfigDir()]
+  if (!isPathWithinAnyRoot(allowedRoots, resolved, { allowNonExistent: true })) {
+    throw new Error(
+      `Refused to access Office document outside the active workspace or Rayu directory: ${path.basename(resolved)}`
+    )
   }
-  if (path.isAbsolute(trimmed)) {
-    return path.resolve(trimmed)
-  }
-  return path.resolve(workspaceDir, trimmed)
+  return resolved
 }
 
 function colIndexToLetter(index: number): string {

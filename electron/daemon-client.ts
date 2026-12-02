@@ -56,6 +56,8 @@ import {
   productSessionRelativePath,
   resolveLegacyXdgConfigDir,
 } from "./shared/rayu-product-auth.js"
+import { inspectEngineCapabilities } from "./shared/engine-compat.js"
+import { GLOBAL_RUNTIME_COMMANDS } from "./shared/runtime-commands.js"
 import { ReconnectLoop, reconnectMessage, type ReconnectProgress } from "./shared/reconnect.js"
 
 /**
@@ -408,20 +410,6 @@ function isUnsupportedFileChangesError(err: unknown): boolean {
   return code === "unsupported" || code === "unknown_request"
 }
 
-const GLOBAL_RUNTIME_COMMANDS = new Set<string>([
-  "telegram",
-  "agents",
-  "subagent_model",
-  "swarm",
-  "overnight",
-  "schedules",
-  "mcp",
-  "skills",
-  "memory",
-  "refresh_model_list",
-  "server_reload",
-])
-
 export class RayuDaemonClient extends EventEmitter {
   private socketPath: string
   private client: RayucodeClient | null = null
@@ -735,6 +723,10 @@ export class RayuDaemonClient extends EventEmitter {
     this.bindPrimaryCloseFallback(client)
 
     const capabilities = readClientCapabilities(client)
+    const compat = inspectEngineCapabilities(capabilities, DESKTOP_PRODUCT)
+    if (compat.warning) {
+      console.warn(`[RayuCode Desktop] ${compat.warning}`)
+    }
     const instanceHome = getDesktopInstanceHome()
     const instanceSocket = path.join(instanceHome, "run", "rayu-api.sock")
     if (

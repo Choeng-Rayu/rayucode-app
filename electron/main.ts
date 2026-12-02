@@ -13,6 +13,7 @@ import {
   powerSaveBlocker,
   protocol,
   screen,
+  session,
 } from "electron"
 import type { RuntimeCommand, ServerFrame } from "@rayu-dev/rayucode-sdk"
 
@@ -225,7 +226,9 @@ const pinnedEngineVersion = (() => {
 const daemonClient = new RayuDaemonClient({ appVersion })
 const authManager = new RayuAuthManager()
 const terminalPty = new TerminalPtyManager()
-const browserCdp = new BrowserCdpController()
+const browserCdp = new BrowserCdpController({
+  getBlockedLoopbackPorts: () => authManager.getActiveLoopbackPorts(),
+})
 const desktopUpdater = new RayuDesktopUpdater({
   appVersion: app.getVersion(),
   isPackaged: app.isPackaged,
@@ -673,7 +676,17 @@ function registerIpcHandlers(): void {
 
   handleTrusted("rayu:workspace:set", async (_event, rawPayload: unknown) => {
     const parsed = WorkspaceSetPayloadSchema.parse(rawPayload)
-    activeWorkspaceDir = path.resolve(parsed.path)
+    const candidate = path.resolve(parsed.path)
+    let stat: fs.Stats
+    try {
+      stat = fs.statSync(candidate)
+    } catch {
+      throw new Error(`Workspace directory does not exist: ${candidate}`)
+    }
+    if (!stat.isDirectory()) {
+      throw new Error(`Workspace path is not a directory: ${candidate}`)
+    }
+    activeWorkspaceDir = candidate
     daemonClient.setWorkingDir(activeWorkspaceDir)
     recordRecentWorkspace(activeWorkspaceDir)
     void ensureRegisteredWorkspace(activeWorkspaceDir).catch(() => {})
@@ -1707,6 +1720,32 @@ async function createMainWindow(): Promise<void> {
   })
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL
+  const isAllowedMainWindowUrl = (targetUrl: string): boolean => {
+    try {
+      const parsed = new URL(targetUrl)
+      if (devServerUrl) {
+        const devOrigin = new URL(devServerUrl).origin
+        return parsed.origin === devOrigin
+      }
+      if (parsed.protocol !== "file:") return false
+      const expectedIndex = path.resolve(__dirname, "..", "dist", "index.html")
+      const requestedFile = path.resolve(fileURLToPath(parsed))
+      return requestedFile === expectedIndex
+    } catch {
+      return false
+    }
+  }
+  mainWindow.webContents.on("will-navigate", (navEvent, targetUrl) => {
+    if (!isAllowedMainWindowUrl(targetUrl)) {
+      navEvent.preventDefault()
+    }
+  })
+  mainWindow.webContents.on("will-redirect", (navEvent, targetUrl) => {
+    if (!isAllowedMainWindowUrl(targetUrl)) {
+      navEvent.preventDefault()
+    }
+  })
+
   if (devServerUrl) {
     await mainWindow.loadURL(devServerUrl)
   } else {
@@ -1767,6 +1806,31 @@ app.whenReady().then(async () => {
     Menu.setApplicationMenu(Menu.buildFromTemplate(template))
   }
 
+  const SAFE_APP_PERMISSIONS = new Set([
+    "clipboard-read",
+    "clipboard-sanitized-write",
+    "fullscreen",
+  ])
+  const SAFE_WEBVIEW_PERMISSIONS = new Set([
+    "clipboard-sanitized-write",
+    "fullscreen",
+  ])
+  session.defaultSession.setPermissionRequestHandler(
+    (_wc, permission, callback) => {
+      callback(SAFE_APP_PERMISSIONS.has(permission))
+    }
+  )
+  session.defaultSession.setPermissionCheckHandler((_wc, permission) =>
+    SAFE_APP_PERMISSIONS.has(permission)
+  )
+  const browserPartition = session.fromPartition("persist:rayu-browser")
+  browserPartition.setPermissionRequestHandler((_wc, permission, callback) => {
+    callback(SAFE_WEBVIEW_PERMISSIONS.has(permission))
+  })
+  browserPartition.setPermissionCheckHandler((_wc, permission) =>
+    SAFE_WEBVIEW_PERMISSIONS.has(permission)
+  )
+
   app.on("web-contents-created", (_event, contents) => {
     contents.on("will-attach-webview", (attachEvent, webPreferences, params) => {
       delete webPreferences.preload
@@ -1777,6 +1841,18 @@ app.whenReady().then(async () => {
         attachEvent.preventDefault()
       }
     })
+    if (contents.getType() === "webview") {
+      contents.on("will-navigate", (navEvent, targetUrl) => {
+        if (!isAllowedWebviewUrl(targetUrl)) {
+          navEvent.preventDefault()
+        }
+      })
+      contents.on("will-redirect", (navEvent, targetUrl) => {
+        if (!isAllowedWebviewUrl(targetUrl)) {
+          navEvent.preventDefault()
+        }
+      })
+    }
     contents.setWindowOpenHandler(({ url }) => {
       if (isAllowedWebviewUrl(url) && /^https?:\/\//i.test(url)) {
         void openExternal(url)

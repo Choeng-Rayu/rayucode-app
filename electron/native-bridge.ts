@@ -9,6 +9,67 @@ import {
   type OfficePowerPointSlideSpec,
 } from "./office-bridge.js"
 
+const EXCEL_EXTENSIONS = new Set([
+  ".xlsx",
+  ".xls",
+  ".xlsm",
+  ".xlsb",
+  ".csv",
+  ".ods",
+])
+
+const WORD_EXTENSIONS = new Set([".docx", ".doc", ".rtf", ".odt"])
+
+const BLOCKED_EXECUTABLE_EXTENSIONS = new Set([
+  ".sh",
+  ".bash",
+  ".zsh",
+  ".ksh",
+  ".csh",
+  ".command",
+  ".app",
+  ".action",
+  ".workflow",
+  ".exe",
+  ".bat",
+  ".cmd",
+  ".com",
+  ".msi",
+  ".msp",
+  ".vbs",
+  ".vbe",
+  ".js",
+  ".jse",
+  ".mjs",
+  ".cjs",
+  ".wsf",
+  ".wsh",
+  ".ps1",
+  ".psm1",
+  ".psd1",
+  ".scr",
+  ".pif",
+  ".lnk",
+  ".hta",
+  ".jar",
+  ".py",
+  ".rb",
+  ".pl",
+  ".dmg",
+  ".pkg",
+  ".deb",
+  ".rpm",
+  ".appimage",
+  ".run",
+  ".bin",
+  ".desktop",
+])
+
+export function isBlockedDefaultAppExtension(filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase()
+  return BLOCKED_EXECUTABLE_EXTENSIONS.has(ext)
+}
+
 function openFileWithAppOrDefault(
   filePath: string,
   macAppName: string
@@ -42,6 +103,13 @@ export async function openInExcel(
     if (!fs.existsSync(target)) {
       return { ok: false, error: `Excel file not found: ${target}` }
     }
+    const ext = path.extname(target).toLowerCase()
+    if (!EXCEL_EXTENSIONS.has(ext)) {
+      return {
+        ok: false,
+        error: `Refused to open non-spreadsheet file "${path.basename(target)}" in Excel.`,
+      }
+    }
 
     const ok = await openFileWithAppOrDefault(target, "Microsoft Excel")
     return { ok, filePath: target }
@@ -67,6 +135,13 @@ export async function openInWord(
 
     if (!fs.existsSync(target)) {
       return { ok: false, error: `Word document not found: ${target}` }
+    }
+    const ext = path.extname(target).toLowerCase()
+    if (!WORD_EXTENSIONS.has(ext)) {
+      return {
+        ok: false,
+        error: `Refused to open non-document file "${path.basename(target)}" in Word.`,
+      }
     }
 
     const ok = await openFileWithAppOrDefault(target, "Microsoft Word")
@@ -150,15 +225,20 @@ export async function openInVSCode(
       ? trimmed
       : path.resolve(workspaceDir, trimmed)
   const target = line ? `${expanded}:${line}` : expanded
-  const codeCmd = process.platform === "win32" ? "code.cmd" : "code"
   return new Promise((resolve) => {
-    execFile(codeCmd, ["--goto", target], (err) => {
-      if (err) {
-        resolve({ ok: false })
-        return
-      }
-      resolve({ ok: true })
-    })
+    const finish = (err: Error | null) => {
+      resolve({ ok: !err })
+    }
+    if (process.platform === "win32") {
+      // Node 22+ rejects direct `execFile("code.cmd", ...)` with EINVAL.
+      execFile(
+        process.env.COMSPEC ?? "cmd.exe",
+        ["/d", "/s", "/c", "code.cmd", "--goto", target],
+        finish
+      )
+      return
+    }
+    execFile("code", ["--goto", target], finish)
   })
 }
 
@@ -204,6 +284,12 @@ export async function openPathInDefaultApp(
 
     if (!fs.existsSync(target)) {
       return { ok: false, error: `File not found: ${target}` }
+    }
+    if (isBlockedDefaultAppExtension(target)) {
+      return {
+        ok: false,
+        error: `Refused to launch executable or script "${path.basename(target)}" with the OS default handler.`,
+      }
     }
 
     const errMsg = await shell.openPath(target)

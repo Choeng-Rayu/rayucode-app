@@ -673,10 +673,6 @@ export function listLocalExtensions(
             command: cfg?.command,
             args: Array.isArray(cfg?.args) ? cfg.args : undefined,
             url: cfg?.url,
-            headers:
-              cfg?.headers && typeof cfg.headers === "object"
-                ? { ...cfg.headers }
-                : undefined,
             headerKeys:
               cfg?.headers && typeof cfg.headers === "object"
                 ? Object.keys(cfg.headers)
@@ -1012,7 +1008,7 @@ export function createLocalSkill(
   const body =
     input.instructions?.trim() ||
     `# ${input.name.trim()}\n\nDescribe step-by-step instructions and verification rules for this skill.\n`
-  const content = `---\nname: ${input.name.trim()}\ndescription: ${input.description.trim()}\n---\n\n${body}\n`
+  const content = `---\nname: ${JSON.stringify(input.name.trim())}\ndescription: ${JSON.stringify(input.description.trim())}\n---\n\n${body}\n`
   fs.writeFileSync(skillFile, content, "utf8")
   return listLocalExtensions(workspaceDir)
 }

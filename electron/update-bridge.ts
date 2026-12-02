@@ -6,6 +6,14 @@ import path from "node:path"
 
 import { getRayuAppConfigDir } from "./auth-bridge.js"
 import {
+  isInsideDir,
+  isSafeAssetFilename,
+  isTrustedDownloadUrl,
+  isValidGitHubRepoSlug,
+  isValidReleaseTag,
+  quotePosixArg,
+} from "./shared/path-and-git-guards.js"
+import {
   readDesktopPreferences,
   writeDesktopPreferences,
 } from "./storage-bridge.js"
@@ -421,10 +429,10 @@ function buildManualInstallCommand(
   downloadedPath: string
 ): string | undefined {
   if (installMode === "linux-deb") {
-    return `sudo apt install "${downloadedPath}"`
+    return `sudo apt install ${quotePosixArg(downloadedPath)}`
   }
   if (installMode === "linux-rpm") {
-    return `sudo dnf install "${downloadedPath}"`
+    return `sudo dnf install ${quotePosixArg(downloadedPath)}`
   }
   return undefined
 }
@@ -518,9 +526,12 @@ export class RayuDesktopUpdater extends EventEmitter {
   }
 
   private getRepo(): string {
-    return (
-      this.options.repo ?? process.env.RAYU_DESKTOP_REPO ?? DEFAULT_REPO
-    )
+    const candidate = (
+      this.options.repo ??
+      process.env.RAYU_DESKTOP_REPO ??
+      DEFAULT_REPO
+    ).trim()
+    return isValidGitHubRepoSlug(candidate) ? candidate : DEFAULT_REPO
   }
 
   private readPrefs(): {
@@ -590,7 +601,7 @@ export class RayuDesktopUpdater extends EventEmitter {
       return
     }
     if (
-      !stagedFilePath.startsWith(this.updatesDir) ||
+      !isInsideDir(this.updatesDir, stagedFilePath) ||
       !verifyFileSha256Sync(stagedFilePath, stagedSha256)
     ) {
       this.clearStagedMetadata()
@@ -1093,12 +1104,43 @@ export class RayuDesktopUpdater extends EventEmitter {
     const release = this.pendingRelease!
     const asset = this.pendingAsset!
     const sumsUrl = this.pendingSumsUrl!
+    if (!isValidReleaseTag(release.tag_name)) {
+      this.emitState({
+        status: "error",
+        error: `Refused untrusted release tag "${release.tag_name}".`,
+      })
+      return this.getState()
+    }
+    if (!isSafeAssetFilename(asset.name)) {
+      this.emitState({
+        status: "error",
+        error: `Refused unsafe update asset filename "${asset.name}".`,
+      })
+      return this.getState()
+    }
+    if (
+      !isTrustedDownloadUrl(asset.browser_download_url) ||
+      !isTrustedDownloadUrl(sumsUrl)
+    ) {
+      this.emitState({
+        status: "error",
+        error: "Refused update download from an untrusted host.",
+      })
+      return this.getState()
+    }
     const versionDir = path.join(this.updatesDir, release.tag_name)
     const partPath = path.join(versionDir, `${asset.name}.part`)
     const finalPath = path.join(versionDir, asset.name)
+    if (!isInsideDir(this.updatesDir, finalPath)) {
+      this.emitState({
+        status: "error",
+        error: "Refused update path escaping updates directory.",
+      })
+      return this.getState()
+    }
 
     try {
-      fs.mkdirSync(versionDir, { recursive: true })
+      fs.mkdirSync(versionDir, { recursive: true, mode: 0o700 })
       this.emitState({
         status: "downloading",
         latestVersion: release.tag_name,
@@ -1363,7 +1405,7 @@ export class RayuDesktopUpdater extends EventEmitter {
     targetPath: string,
     relaunch: boolean
   ): void {
-    fs.mkdirSync(this.updatesDir, { recursive: true })
+    fs.mkdirSync(this.updatesDir, { recursive: true, mode: 0o700 })
     const pid = String(process.pid)
     const relaunchFlag = relaunch ? "1" : "0"
 
@@ -1411,7 +1453,7 @@ if [ "$RELAUNCH" = "1" ]; then
   open -a "$TARGET_APP"
 fi
 `,
-        { mode: 0o755 }
+        { mode: 0o700 }
       )
       this.spawnUpdater("/bin/bash", [
         scriptPath,
@@ -1449,7 +1491,7 @@ if [ "$RELAUNCH" = "1" ]; then
   nohup "$TARGET_APPIMAGE" >/dev/null 2>&1 &
 fi
 `,
-        { mode: 0o755 }
+        { mode: 0o700 }
       )
       this.spawnUpdater("/bin/bash", [
         scriptPath,
@@ -1509,7 +1551,7 @@ if [ "$RELAUNCH" = "1" ]; then
   nohup "\${TARGET_DIR}/rayucode" >/dev/null 2>&1 &
 fi
 `,
-        { mode: 0o755 }
+        { mode: 0o700 }
       )
       this.spawnUpdater("/bin/bash", [
         scriptPath,

@@ -4,6 +4,7 @@ import os from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
 
+import { isSafeGitBranchRef } from "./shared/path-and-git-guards.js"
 import { resolveSafeWorkspacePath } from "./workspace-bridge.js"
 
 const execFileAsync = promisify(execFile)
@@ -308,6 +309,13 @@ export async function checkoutGitBranch(
   if (!target) {
     return { ok: false, branch: "main", error: "Branch name is required" }
   }
+  if (!isSafeGitBranchRef(target)) {
+    return {
+      ok: false,
+      branch: (await getGitBranch(cwd)) ?? "main",
+      error: `Invalid branch name: "${target}"`,
+    }
+  }
   const currentBefore = await getGitBranch(cwd)
   if (currentBefore === target) {
     return { ok: true, branch: target }
@@ -345,6 +353,15 @@ export async function createGitWorktree(
     !baseBranch.startsWith("worktree/")
       ? baseBranch.trim()
       : currentBranch
+  if (!isSafeGitBranchRef(requestedBase)) {
+    return {
+      ok: false,
+      path: resolved,
+      branch: currentBranch,
+      project,
+      error: `Invalid base branch name: "${requestedBase}"`,
+    }
+  }
   const shortId = Date.now().toString(36).slice(-4)
   const safeBase = requestedBase.replace(/[^a-zA-Z0-9._-]+/g, "-")
   const newBranch = `worktree/${safeBase}-${shortId}`

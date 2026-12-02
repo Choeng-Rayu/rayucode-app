@@ -1,5 +1,7 @@
 import { webContents, type WebContents } from "electron"
 
+import { getBlockedBrowserTargetReason } from "./shared/path-and-git-guards.js"
+
 interface AxNodeLike {
   nodeId?: string
   ignored?: boolean
@@ -42,10 +44,16 @@ export class BrowserCdpController {
   private ensureBrowserOpen?: (url?: string) => Promise<void> | void
   private readonly ensureOpenTimeoutMs: number
   private readonly pollIntervalMs: number
+  private readonly getBlockedLoopbackPorts?: () => number[]
 
-  constructor(options?: { ensureOpenTimeoutMs?: number; pollIntervalMs?: number }) {
+  constructor(options?: {
+    ensureOpenTimeoutMs?: number
+    pollIntervalMs?: number
+    getBlockedLoopbackPorts?: () => number[]
+  }) {
     this.ensureOpenTimeoutMs = options?.ensureOpenTimeoutMs ?? 2500
     this.pollIntervalMs = options?.pollIntervalMs ?? 100
+    this.getBlockedLoopbackPorts = options?.getBlockedLoopbackPorts
   }
 
   private scheduleIdleDetach(wc: WebContents): void {
@@ -160,6 +168,18 @@ export class BrowserCdpController {
           )
         ? `http://${trimmed}`
         : `https://${trimmed}`
+    const blockedReason = getBlockedBrowserTargetReason(
+      target,
+      this.getBlockedLoopbackPorts?.() ?? []
+    )
+    if (blockedReason) {
+      return {
+        ok: false,
+        url: rawUrl,
+        title: "",
+        error: blockedReason,
+      }
+    }
     const wc = await this.requireBrowserWebContents(target)
     if (!wc) {
       return {

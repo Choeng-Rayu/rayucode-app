@@ -1,12 +1,8 @@
 import * as React from "react"
+import { renderSafeMarkdown } from "@rayu-dev/rayucode-ui"
 import { useQuery } from "@tanstack/react-query"
 import { Check, Code2, Copy, ExternalLink, Eye, FileText } from "lucide-react"
-import rehypeStringify from "rehype-stringify"
-import remarkGfm from "remark-gfm"
-import remarkParse from "remark-parse"
-import remarkRehype from "remark-rehype"
 import { toast } from "sonner"
-import { unified } from "unified"
 
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -24,17 +20,20 @@ export interface MarkdownPaneProps {
   className?: string
 }
 
-const markdownProcessor = unified()
-  .use(remarkParse)
-  .use(remarkGfm)
-  .use(remarkRehype)
-  .use(rehypeStringify)
+function escapeHtmlText(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;")
+}
 
-function renderMarkdownToHtml(source: string): string {
+export function renderMarkdownToHtml(source: string): string {
   try {
-    return String(markdownProcessor.processSync(source))
+    return renderSafeMarkdown(source)
   } catch {
-    return `<p>${source}</p>`
+    return `<p>${escapeHtmlText(source)}</p>`
   }
 }
 

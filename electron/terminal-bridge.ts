@@ -17,16 +17,31 @@ export interface TerminalCommandResult {
 
 const MAX_OUTPUT_BYTES = 128 * 1024
 
+function resolveDefaultShell(): string {
+  if (process.platform === "win32") {
+    return process.env.COMSPEC ?? "cmd.exe"
+  }
+  const envShell = process.env.SHELL?.trim()
+  if (envShell && fs.existsSync(envShell)) {
+    return envShell
+  }
+  const candidates =
+    process.platform === "darwin"
+      ? ["/bin/zsh", "/bin/bash", "/bin/sh"]
+      : ["/bin/bash", "/bin/zsh", "/bin/sh"]
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate
+  }
+  return "/bin/sh"
+}
+
 export async function runTerminalCommand(
   cwd: string,
   command: string,
   timeoutMs = 30_000
 ): Promise<TerminalCommandResult> {
   const startedAt = Date.now()
-  const shell =
-    process.platform === "win32"
-      ? process.env.COMSPEC ?? "cmd.exe"
-      : process.env.SHELL ?? "/bin/zsh"
+  const shell = resolveDefaultShell()
   const shellArgs =
     process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-lc", command]
 
@@ -253,10 +268,7 @@ export class TerminalPtyManager {
     const cwd = resolveExistingCwd(options.cwd, options.fallbackCwd)
     const cols = Math.max(20, Math.min(400, options.cols ?? 96))
     const rows = Math.max(5, Math.min(200, options.rows ?? 28))
-    const shell =
-      process.platform === "win32"
-        ? process.env.COMSPEC ?? "cmd.exe"
-        : process.env.SHELL ?? "/bin/zsh"
+    const shell = resolveDefaultShell()
 
     const child =
       process.platform === "win32"

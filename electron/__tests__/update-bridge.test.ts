@@ -186,11 +186,12 @@ describe("RayuDesktopUpdater check, SHA-256 download & install flow", () => {
                 {
                   name: assetName,
                   size: payload.length,
-                  browser_download_url: `https://dl.example/${assetName}`,
+                  browser_download_url: `https://github.com/Choeng-Rayu/rayucode-app/releases/download/v0.2.0-preview.1/${assetName}`,
                 },
                 {
                   name: "SHA256SUMS",
-                  browser_download_url: "https://dl.example/SHA256SUMS",
+                  browser_download_url:
+                    "https://github.com/Choeng-Rayu/rayucode-app/releases/download/v0.2.0-preview.1/SHA256SUMS",
                 },
               ],
             },
@@ -273,11 +274,12 @@ describe("RayuDesktopUpdater check, SHA-256 download & install flow", () => {
                 {
                   name: assetName,
                   size: payload.length,
-                  browser_download_url: `https://dl.example/${assetName}`,
+                  browser_download_url: `https://github.com/Choeng-Rayu/rayucode-app/releases/download/v0.2.0-preview.1/${assetName}`,
                 },
                 {
                   name: "SHA256SUMS",
-                  browser_download_url: "https://dl.example/SHA256SUMS",
+                  browser_download_url:
+                    "https://github.com/Choeng-Rayu/rayucode-app/releases/download/v0.2.0-preview.1/SHA256SUMS",
                 },
               ],
             },

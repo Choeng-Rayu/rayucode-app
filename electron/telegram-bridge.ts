@@ -1,6 +1,10 @@
 import type { RuntimeCommand } from "@rayu-dev/rayucode-sdk"
 
 import type { DaemonConnectionStatus } from "./daemon-client.js"
+import {
+  TELEGRAM_CHAT_COMMANDS as SHARED_TELEGRAM_CHAT_COMMANDS,
+  deriveTelegramHealthWarning,
+} from "./shared/telegram-constants.js"
 
 export interface TelegramApprovalItem {
   id: string
@@ -93,48 +97,8 @@ interface RustTelegramApprovalRaw {
   created_at?: string
 }
 
-export const TELEGRAM_CHAT_COMMANDS: readonly TelegramCommandItem[] = [
-  {
-    command: "/sessions",
-    description: "Pick which local RayuCode session to drive",
-  },
-  {
-    command: "/switch",
-    description: "Switch directly to another local RayuCode session",
-  },
-  {
-    command: "/status",
-    description: "Inspect active session, model route, and turn state",
-  },
-  {
-    command: "/model",
-    description: "Choose a configured model for the selected session",
-  },
-  {
-    command: "/provider",
-    description: "Browse configured providers on this host",
-  },
-  {
-    command: "/connect",
-    description: "Show local host sign-in instructions for a provider",
-  },
-  {
-    command: "/interrupt",
-    description: "Cancel the currently running Telegram turn",
-  },
-  {
-    command: "/answer",
-    description: "Reply to a pending interactive question from the agent",
-  },
-  {
-    command: "/stop",
-    description: "Disconnect Telegram remote control from this host",
-  },
-  {
-    command: "/uninstall",
-    description: "Remove managed CLI (guarded by Safety toggle + code)",
-  },
-]
+export const TELEGRAM_CHAT_COMMANDS: readonly TelegramCommandItem[] =
+  SHARED_TELEGRAM_CHAT_COMMANDS
 
 function formatRelativeTime(isoTimestamp?: string): string {
   if (!isoTimestamp) return "just now"
@@ -272,7 +236,17 @@ export class RayuTelegramManager {
           typeof status.bridge_running === "boolean"
             ? status.bridge_running
             : undefined,
-        bridgeWarning: status.bridge_warning ?? null,
+        bridgeWarning: deriveTelegramHealthWarning({
+          linked,
+          configured,
+          bridgeRunning:
+            typeof status.bridge_running === "boolean"
+              ? status.bridge_running
+              : undefined,
+          bridgeWarning: status.bridge_warning ?? null,
+          drivingSession: status.selected_session?.trim() || null,
+          statusLabel: status.status ?? null,
+        }),
       }
     } catch (error) {
       this.pendingPairing = null

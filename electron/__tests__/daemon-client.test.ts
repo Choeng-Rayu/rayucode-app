@@ -359,9 +359,7 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
       })
       // 3rd call (retry on turn_done): succeeds
       .mockResolvedValueOnce({ v: 1, ev: "ok" })
-      // 4th call (re-sync on attachSession): succeeds
-      .mockResolvedValueOnce({ v: 1, ev: "ok" })
-      // 5th call (hard error): returns error
+      // 4th call (hard error): returns error
       .mockResolvedValueOnce({
         v: 1,
         ev: "error",
@@ -379,11 +377,12 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
         working_dir: "/tmp/ws",
         status: "idle",
       }),
-      attachSession: vi.fn().mockResolvedValue({
-        session_id: "sess_perm_2",
+      attachSession: vi.fn().mockImplementation(async (sessionId: string) => ({
+        session_id: sessionId,
         working_dir: "/tmp/ws",
         status: "idle",
-      }),
+      })),
+      listSessions: vi.fn().mockResolvedValue([]),
       configureTools,
       request,
       close: vi.fn(),
@@ -423,13 +422,9 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
       mode: "accept_edits",
     })
 
-    // Attaching another session re-syncs desiredPermissionMode ("acceptEdits")
+    // Attaching another session must NOT leak sess_perm_1's permission mode ("acceptEdits")
     await daemon.attachSession("sess_perm_2")
-    expect(request).toHaveBeenNthCalledWith(4, {
-      req: "set_permission_mode",
-      session_id: "sess_perm_2",
-      mode: "accept_edits",
-    })
+    expect(request).toHaveBeenCalledTimes(3)
 
     // Hard rejection surfaces { ok: false, code, error }
     const resErr = await daemon.setPermissionMode("sess_perm_2", "orchestrator")
