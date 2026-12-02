@@ -29,7 +29,8 @@ export function inspectEngineCapabilities(
   const productIsolated =
     caps.has("product_isolation") && (caps.has(productTag) || !hasAnyProductTag(caps))
   const supportsGlobalRuntimeCommands = caps.has("global_runtime_commands")
-  const supportsSwarmLiveEvents = caps.has("swarm_status")
+  const supportsSwarmLiveEvents =
+    caps.has("swarm_live_events") || caps.has("swarm_control")
   const supportsAntigravitySessions = caps.has("external_sessions_antigravity")
 
   const missingCore: string[] = []

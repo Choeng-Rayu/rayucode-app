@@ -17,7 +17,9 @@ vi.mock("electron", () => ({
 import { isCloudFallbackToolAllowed } from "../auth-bridge.js"
 import { BrowserCdpController } from "../browser-cdp.js"
 import { checkoutGitBranch } from "../git-bridge.js"
+import { isAllowedWebviewUrl } from "../ipc-security.js"
 import {
+  allowExternalMediaPath,
   clearMediaRegistryForTests,
   handleMediaProtocolRequest,
   inspectMediaFile,
@@ -121,6 +123,34 @@ describe("Desktop security hardening regressions (S1-S7, S9)", () => {
 
     const fileRes = await cdp.navigate("file:///etc/passwd")
     expect(fileRes.ok).toBe(false)
+
+    // Webview redirect/navigation guard also blocks metadata IPs & OAuth ports
+    expect(isAllowedWebviewUrl("https://example.com", [49123])).toBe(true)
+    expect(isAllowedWebviewUrl("about:blank", [49123])).toBe(true)
+    expect(
+      isAllowedWebviewUrl("http://169.254.169.254/latest/meta-data/", [49123])
+    ).toBe(false)
+    expect(
+      isAllowedWebviewUrl("http://127.0.0.1:49123/callback?code=1", [49123])
+    ).toBe(false)
+  })
+
+  it("S4b: allows explicitly OS-picked external media while blocking unpicked external paths", () => {
+    clearMediaRegistryForTests()
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-ws-pick-"))
+    const extDir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-ext-pick-"))
+    const extPng = path.join(extDir, "picked.png")
+    fs.writeFileSync(extPng, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    try {
+      expect(() => inspectMediaFile(ws, extPng)).toThrow(/outside the active workspace/i)
+      allowExternalMediaPath(extPng)
+      const asset = inspectMediaFile(ws, extPng)
+      expect(asset.fileName).toBe("picked.png")
+    } finally {
+      clearMediaRegistryForTests()
+      fs.rmSync(ws, { recursive: true, force: true })
+      fs.rmSync(extDir, { recursive: true, force: true })
+    }
   })
 
   it("S6: rejects git flag injection in checkoutGitBranch", async () => {

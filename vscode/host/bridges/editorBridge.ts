@@ -707,7 +707,10 @@ export class EditorBridge implements vscode.Disposable {
           return vscodeApi.Uri.file(candidate);
         })()
       : await this.resolveExistingFileUri(parsed.path, options.baseDir);
-    if (!uri) {
+    if (
+      !uri ||
+      !isPathWithinAnyRoot(allowedRoots, uri.fsPath, { allowNonExistent: true })
+    ) {
       void vscodeApi.window.showWarningMessage(
         `File not found in workspace: ${options.path}`,
       );

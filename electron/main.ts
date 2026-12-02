@@ -146,12 +146,14 @@ import {
   revealInFinder,
 } from "./native-bridge.js"
 import {
+  allowExternalMediaPath,
   handleMediaProtocolRequest,
   inspectMediaFile,
   MEDIA_PICKER_FILTERS,
   RAYU_MEDIA_SCHEME,
 } from "./media-bridge.js"
 import {
+  allowExternalOfficePath,
   createRealPowerPointDeck,
   readRealExcelWorkbook,
   readRealPowerPointDeck,
@@ -1252,6 +1254,7 @@ function registerIpcHandlers(): void {
     if (result.canceled || result.filePaths.length === 0) {
       return null
     }
+    allowExternalOfficePath(result.filePaths[0])
     return readRealExcelWorkbook(activeWorkspaceDir, result.filePaths[0])
   })
 
@@ -1287,6 +1290,7 @@ function registerIpcHandlers(): void {
     if (result.canceled || result.filePaths.length === 0) {
       return null
     }
+    allowExternalOfficePath(result.filePaths[0])
     return readRealPowerPointDeck(activeWorkspaceDir, result.filePaths[0])
   })
 
@@ -1322,6 +1326,7 @@ function registerIpcHandlers(): void {
     if (result.canceled || result.filePaths.length === 0) {
       return null
     }
+    allowExternalOfficePath(result.filePaths[0])
     return readRealWordDocument(activeWorkspaceDir, result.filePaths[0])
   })
 
@@ -1378,6 +1383,7 @@ function registerIpcHandlers(): void {
       if (result.canceled || result.filePaths.length === 0) {
         return null
       }
+      allowExternalMediaPath(result.filePaths[0])
       return inspectMediaFile(activeWorkspaceDir, result.filePaths[0])
     }
   )
@@ -1832,29 +1838,30 @@ app.whenReady().then(async () => {
   )
 
   app.on("web-contents-created", (_event, contents) => {
+    const blockedPorts = () => authManager.getActiveLoopbackPorts()
     contents.on("will-attach-webview", (attachEvent, webPreferences, params) => {
       delete webPreferences.preload
       webPreferences.nodeIntegration = false
       webPreferences.contextIsolation = true
       webPreferences.sandbox = true
-      if (!isAllowedWebviewUrl(params.src)) {
+      if (!isAllowedWebviewUrl(params.src, blockedPorts())) {
         attachEvent.preventDefault()
       }
     })
     if (contents.getType() === "webview") {
       contents.on("will-navigate", (navEvent, targetUrl) => {
-        if (!isAllowedWebviewUrl(targetUrl)) {
+        if (!isAllowedWebviewUrl(targetUrl, blockedPorts())) {
           navEvent.preventDefault()
         }
       })
       contents.on("will-redirect", (navEvent, targetUrl) => {
-        if (!isAllowedWebviewUrl(targetUrl)) {
+        if (!isAllowedWebviewUrl(targetUrl, blockedPorts())) {
           navEvent.preventDefault()
         }
       })
     }
     contents.setWindowOpenHandler(({ url }) => {
-      if (isAllowedWebviewUrl(url) && /^https?:\/\//i.test(url)) {
+      if (isAllowedWebviewUrl(url, blockedPorts()) && /^https?:\/\//i.test(url)) {
         void openExternal(url)
       }
       return { action: "deny" }

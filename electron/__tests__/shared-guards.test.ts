@@ -129,6 +129,13 @@ describe("runtime-commands, telegram-constants & engine-compat", () => {
   it("dispatches global commands globally only when supported and no explicit session is requested", () => {
     expect(isGlobalRuntimeCommand("telegram")).toBe(true)
     expect(isGlobalRuntimeCommand("mcp")).toBe(true)
+    expect(isGlobalRuntimeCommand("doctor")).toBe(true)
+    expect(isGlobalRuntimeCommand("logout")).toBe(true)
+    expect(isGlobalRuntimeCommand("ambient")).toBe(true)
+    // Session-scoped commands must NEVER be routed over global_runtime_command
+    expect(isGlobalRuntimeCommand("background")).toBe(false)
+    expect(isGlobalRuntimeCommand("context")).toBe(false)
+    expect(isGlobalRuntimeCommand("info")).toBe(false)
     expect(
       shouldUseGlobalRuntimeCommand("telegram", ["global_runtime_commands"])
     ).toBe(true)
@@ -163,11 +170,19 @@ describe("runtime-commands, telegram-constants & engine-compat", () => {
 
   it("flags outdated or mismatched product daemons in inspectEngineCapabilities", () => {
     const healthy = inspectEngineCapabilities(
-      ["global_runtime_commands", "product_isolation", "product:desktop"],
+      [
+        "global_runtime_commands",
+        "product_isolation",
+        "product:desktop",
+        "swarm_live_events",
+        "external_sessions_antigravity",
+      ],
       "desktop"
     )
     expect(healthy.warning).toBeNull()
     expect(healthy.productIsolated).toBe(true)
+    expect(healthy.supportsSwarmLiveEvents).toBe(true)
+    expect(healthy.supportsAntigravitySessions).toBe(true)
 
     const stale = inspectEngineCapabilities(["capabilities_v1"], "vscode")
     expect(stale.warning).toMatch(/global_runtime_commands/)

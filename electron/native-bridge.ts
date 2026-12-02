@@ -219,18 +219,30 @@ export async function openInVSCode(
   workspaceDir = process.cwd()
 ): Promise<{ ok: boolean }> {
   const trimmed = targetPath.trim()
+  if (!trimmed || /[\0\r\n]/.test(trimmed)) {
+    return { ok: false }
+  }
   const expanded = trimmed.startsWith("~/")
     ? path.join(os.homedir(), trimmed.slice(2))
     : path.isAbsolute(trimmed)
       ? trimmed
       : path.resolve(workspaceDir, trimmed)
-  const target = line ? `${expanded}:${line}` : expanded
+  const safeLine =
+    typeof line === "number" && Number.isInteger(line) && line > 0
+      ? line
+      : undefined
+  const target = safeLine ? `${expanded}:${safeLine}` : expanded
   return new Promise((resolve) => {
     const finish = (err: Error | null) => {
       resolve({ ok: !err })
     }
     if (process.platform === "win32") {
       // Node 22+ rejects direct `execFile("code.cmd", ...)` with EINVAL.
+      // Reject cmd.exe metacharacters before invoking cmd.exe /c.
+      if (/[&|<>^%!"\r\n\0]/.test(target)) {
+        resolve({ ok: false })
+        return
+      }
       execFile(
         process.env.COMSPEC ?? "cmd.exe",
         ["/d", "/s", "/c", "code.cmd", "--goto", target],

@@ -4,28 +4,36 @@
  * RayuCode for VS Code (`vscode/host/runtime/sessionHubCore.ts`).
  */
 
+/**
+ * Exact 1:1 mirror of Rust `RuntimeCommand::supports_global_scope()` in
+ * `crates/rayucode-harness-api/src/runtime_commands.rs`.
+ * Keep in sync with the engine so session-only commands (such as `background`
+ * or `context`) are never sent over `global_runtime_command`.
+ */
 export const GLOBAL_RUNTIME_COMMANDS: ReadonlySet<string> = new Set([
-  "telegram",
-  "mcp",
-  "schedules",
-  "auth",
-  "account",
-  "features",
-  "models",
-  "providers",
   "skills",
+  "memory",
+  "swarm",
   "agents",
   "subagent_model",
-  "swarm",
+  "telemetry",
+  "subscription",
   "overnight",
-  "memory",
+  "productivity",
+  "initiatives",
+  "provider_test_coverage",
   "refresh_model_list",
+  "resume_all",
   "server_reload",
-  "plugins",
-  "background",
-  "permissions",
-  "usage",
-  "quota",
+  "auth",
+  "logout",
+  "mcp",
+  "telegram",
+  "features",
+  "doctor",
+  "session_search",
+  "schedules",
+  "ambient",
 ])
 
 export function isGlobalRuntimeCommand(command: string): boolean {

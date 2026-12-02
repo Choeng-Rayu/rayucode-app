@@ -3,6 +3,8 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import type { IpcMainInvokeEvent } from "electron"
 
+import { getBlockedBrowserTargetReason } from "./shared/path-and-git-guards.js"
+
 export interface TrustedRendererOptions {
   devServerUrl?: string
   distDir: string
@@ -70,7 +72,10 @@ export function assertTrustedSender(
   }
 }
 
-export function isAllowedWebviewUrl(rawUrl?: string): boolean {
+export function isAllowedWebviewUrl(
+  rawUrl?: string,
+  blockedLoopbackPorts: readonly number[] = []
+): boolean {
   if (!rawUrl || !rawUrl.trim()) {
     return true
   }
@@ -78,10 +83,5 @@ export function isAllowedWebviewUrl(rawUrl?: string): boolean {
   if (trimmed === "about:blank") {
     return true
   }
-  try {
-    const parsed = new URL(trimmed)
-    return parsed.protocol === "http:" || parsed.protocol === "https:"
-  } catch {
-    return false
-  }
+  return getBlockedBrowserTargetReason(trimmed, blockedLoopbackPorts) === null
 }

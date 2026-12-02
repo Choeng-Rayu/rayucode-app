@@ -6,6 +6,22 @@ import PptxGenJS from "pptxgenjs"
 
 import { getRayuConfigDir } from "./auth-bridge.js"
 import { isPathWithinAnyRoot } from "./shared/path-and-git-guards.js"
+
+const allowedExternalOfficePaths = new Set<string>()
+
+/**
+ * Explicitly allow a file path chosen by the user via a native OS open dialog
+ * (`dialog.showOpenDialog`) so Desktop can read/edit user-picked Office files
+ * outside the active workspace while keeping direct IPC/agent calls confined.
+ */
+export function allowExternalOfficePath(filePath: string): void {
+  const resolved = path.resolve(filePath)
+  try {
+    allowedExternalOfficePaths.add(fs.realpathSync(resolved))
+  } catch {
+    allowedExternalOfficePaths.add(resolved)
+  }
+}
 import {
   atomicWriteFile,
   assertOoxmlZip,
@@ -209,7 +225,17 @@ function expandPath(rawPath: string, workspaceDir: string): string {
       ? path.resolve(trimmed)
       : path.resolve(workspaceDir, trimmed)
   const allowedRoots = [workspaceDir, getRayuConfigDir()]
-  if (!isPathWithinAnyRoot(allowedRoots, resolved, { allowNonExistent: true })) {
+  let canonicalResolved = resolved
+  try {
+    canonicalResolved = fs.realpathSync(resolved)
+  } catch {
+    // Non-existent file on write; keep lexical resolved path
+  }
+  if (
+    !allowedExternalOfficePaths.has(canonicalResolved) &&
+    !allowedExternalOfficePaths.has(resolved) &&
+    !isPathWithinAnyRoot(allowedRoots, resolved, { allowNonExistent: true })
+  ) {
     throw new Error(
       `Refused to access Office document outside the active workspace or Rayu directory: ${path.basename(resolved)}`
     )

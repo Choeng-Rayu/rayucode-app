@@ -2539,11 +2539,22 @@ export class SessionHubCore extends EventEmitter {
           (!Array.isArray(control.capabilities) ||
             control.capabilities.length === 0)));
     if (supportsGlobal) {
-      const res = await control.globalRuntimeCommand(command, args);
-      return {
-        ...res,
-        session_id: res.session_id ?? "",
-      };
+      try {
+        const res = await control.globalRuntimeCommand(command, args);
+        return {
+          ...res,
+          session_id: res.session_id ?? "",
+        };
+      } catch (err) {
+        const code =
+          typeof err === "object" && err !== null && "code" in err
+            ? String((err as { code?: unknown }).code ?? "")
+            : "";
+        if (code !== "unknown_request" && code !== "unsupported") {
+          throw err;
+        }
+        // Legacy daemon without global_runtime_commands; fall back below.
+      }
     }
 
     let targetSessionId = sessionId ?? this.activeSessionId;
