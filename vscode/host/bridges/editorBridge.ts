@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type * as vscode from "vscode";
+import { isPathWithinAnyRoot } from "../../../electron/shared/path-and-git-guards.js";
 import type { EditorSelectionView } from "../../shared/vscodeProtocol.js";
 
 function getVscode(): typeof vscode {
@@ -684,10 +685,27 @@ export class EditorBridge implements vscode.Disposable {
     const parsed = sanitizeFileOpenTarget(options.path);
     if (!parsed.path) return;
 
+    const allowedRoots: string[] = [
+      path.join(os.homedir(), ".rayu"),
+      ...(vscodeApi.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
+    ];
+    if (options.baseDir) allowedRoots.unshift(options.baseDir);
+
     const uri = options.strictBase
-      ? path.isAbsolute(parsed.path)
-        ? vscodeApi.Uri.file(parsed.path)
-        : options.baseDir ? vscodeApi.Uri.file(path.resolve(options.baseDir, parsed.path)) : null
+      ? (() => {
+          const candidate = path.isAbsolute(parsed.path)
+            ? path.resolve(parsed.path)
+            : options.baseDir
+              ? path.resolve(options.baseDir, parsed.path)
+              : null;
+          if (
+            !candidate ||
+            !isPathWithinAnyRoot(allowedRoots, candidate, { allowNonExistent: true })
+          ) {
+            return null;
+          }
+          return vscodeApi.Uri.file(candidate);
+        })()
       : await this.resolveExistingFileUri(parsed.path, options.baseDir);
     if (!uri) {
       void vscodeApi.window.showWarningMessage(
@@ -933,8 +951,17 @@ export class EditorBridge implements vscode.Disposable {
 
   async openWorktreeWindow(folderPath: string): Promise<void> {
     const vscodeApi = getVscode();
+    const allowedRoots = [
+      path.join(os.homedir(), ".rayu", "worktrees"),
+      ...(vscodeApi.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
+    ];
     const uri = resolveWorkspaceFileUri(folderPath);
-    if (!uri) return;
+    if (!uri || !isPathWithinAnyRoot(allowedRoots, uri.fsPath)) {
+      void vscodeApi.window.showWarningMessage(
+        `Refused to open folder outside workspace or Rayu worktrees: ${folderPath}`,
+      );
+      return;
+    }
     await vscodeApi.commands.executeCommand("vscode.openFolder", uri, {
       forceNewWindow: true,
     });

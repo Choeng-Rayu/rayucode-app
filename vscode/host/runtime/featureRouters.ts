@@ -1,3 +1,4 @@
+import { deriveTelegramHealthWarning } from "../../../electron/shared/telegram-constants.js";
 import { findWorkspaceFolders } from "../../../electron/shared/workspace-folders.js";
 import { resolveDroppedReferences, saveDroppedFile } from "../bridges/composerDrop.js";
 import { randomUUID } from "node:crypto";
@@ -5010,10 +5011,24 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           typeof data.bridge_running === "boolean"
             ? data.bridge_running
             : undefined,
-        bridgeWarning:
-          typeof data.bridge_warning === "string" && data.bridge_warning.trim()
-            ? data.bridge_warning.trim()
-            : null,
+        bridgeWarning: deriveTelegramHealthWarning({
+          linked,
+          configured,
+          bridgeRunning:
+            typeof data.bridge_running === "boolean"
+              ? data.bridge_running
+              : undefined,
+          bridgeWarning:
+            typeof data.bridge_warning === "string" && data.bridge_warning.trim()
+              ? data.bridge_warning.trim()
+              : null,
+          drivingSession:
+            typeof data.selected_session === "string" &&
+            data.selected_session.trim().length > 0
+              ? data.selected_session.trim()
+              : null,
+          statusLabel: typeof data.status === "string" ? data.status : null,
+        }),
         approvals,
       };
     },

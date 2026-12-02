@@ -1,6 +1,8 @@
+import os from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import type * as vscode from "vscode";
+import { isPathWithinAnyRoot } from "../../../electron/shared/path-and-git-guards.js";
 import {
   AccentPreferenceSchema,
   AppRouteSchema,
@@ -165,30 +167,69 @@ export interface SessionWorkingDirLookup {
 export function resolveTerminalCwdForMessage(
   sessionHub: SessionWorkingDirLookup,
   message: { sessionId?: string; cwd?: string },
+  extraAllowedRoots: readonly string[] = [],
 ): { ok: true; cwd?: string } | { ok: false; warning: string } {
   const explicitCwd = message.cwd?.trim() || undefined;
+  const sessionDir = message.sessionId
+    ? typeof sessionHub.getSessionWorkingDirForSession === "function"
+      ? sessionHub.getSessionWorkingDirForSession(message.sessionId)
+      : sessionHub.getSessionWorkingDir(message.sessionId)
+    : sessionHub.getSessionWorkingDir();
+
+  const allowedRoots: string[] = [
+    path.join(os.homedir(), ".rayu", "worktrees"),
+    ...extraAllowedRoots,
+  ];
+  if (sessionDir) allowedRoots.unshift(sessionDir);
+  try {
+    const folders = getVscode()?.workspace?.workspaceFolders ?? [];
+    for (const folder of folders) {
+      if (folder?.uri?.fsPath) allowedRoots.push(folder.uri.fsPath);
+    }
+  } catch {
+    // Running outside VS Code host (e.g. unit tests)
+  }
+
   if (message.sessionId) {
     if (explicitCwd && path.isAbsolute(explicitCwd)) {
-      return { ok: true, cwd: explicitCwd };
+      if (!isPathWithinAnyRoot(allowedRoots, explicitCwd, { allowNonExistent: true })) {
+        return {
+          ok: false,
+          warning: `Refused to open terminal outside workspace or session worktree: "${explicitCwd}".`,
+        };
+      }
+      return { ok: true, cwd: path.resolve(explicitCwd) };
     }
-    const sessionDir =
-      typeof sessionHub.getSessionWorkingDirForSession === "function"
-        ? sessionHub.getSessionWorkingDirForSession(message.sessionId)
-        : sessionHub.getSessionWorkingDir(message.sessionId);
     if (!sessionDir) {
       return {
         ok: false,
         warning: `Unable to open terminal: could not resolve the worktree for session "${message.sessionId}".`,
       };
     }
-    return {
-      ok: true,
-      cwd: explicitCwd ? path.resolve(sessionDir, explicitCwd) : sessionDir,
-    };
+    const candidate = explicitCwd ? path.resolve(sessionDir, explicitCwd) : sessionDir;
+    if (!isPathWithinAnyRoot(allowedRoots, candidate, { allowNonExistent: true })) {
+      return {
+        ok: false,
+        warning: `Refused to open terminal outside session worktree: "${explicitCwd}".`,
+      };
+    }
+    return { ok: true, cwd: candidate };
+  }
+  if (explicitCwd) {
+    const candidate = sessionDir
+      ? path.resolve(sessionDir, explicitCwd)
+      : path.resolve(explicitCwd);
+    if (!isPathWithinAnyRoot(allowedRoots, candidate, { allowNonExistent: true })) {
+      return {
+        ok: false,
+        warning: `Refused to open terminal outside workspace: "${explicitCwd}".`,
+      };
+    }
+    return { ok: true, cwd: candidate };
   }
   return {
     ok: true,
-    cwd: explicitCwd ?? sessionHub.getSessionWorkingDir(),
+    cwd: sessionDir,
   };
 }
 

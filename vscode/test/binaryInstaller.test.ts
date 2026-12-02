@@ -197,9 +197,12 @@ test("ensureManagedBinary downloads, verifies SHA-256, writes versioned layout, 
         return new Response(`${tgzSha}  rayu-linux-x86_64.tar.gz\n`, { status: 200 });
       }
       if (url.endsWith("/3.1.0/download-bases")) {
-        return new Response("https://mirror.example.com/releases/3.1.0\n", { status: 200 });
+        return new Response(
+          "https://evil.example.com/releases/3.1.0\nhttps://releases.rayucode.com/releases/3.1.0\n",
+          { status: 200 },
+        );
       }
-      if (url === "https://mirror.example.com/releases/3.1.0/rayu-linux-x86_64.tar.gz") {
+      if (url === "https://releases.rayucode.com/releases/3.1.0/rayu-linux-x86_64.tar.gz") {
         downloadHits += 1;
         return new Response(new Uint8Array(tgz), {
           status: 200,

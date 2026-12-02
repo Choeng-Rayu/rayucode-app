@@ -17,6 +17,7 @@ const testEntries = isLiveRust
       "test/harnessSession.test.ts",
       "test/rayuHostAuthManager.test.ts",
       "test/reversePatch.test.ts",
+      "test/securityHardening.test.ts",
       "test/sessionHub.test.ts",
       "test/workbenchPlacement.test.ts",
     ];

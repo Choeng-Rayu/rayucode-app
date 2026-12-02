@@ -11,6 +11,7 @@ import {
   apiSocketPath as defaultSdkApiSocketPath,
   bundledRayuBinary,
 } from "@rayu-dev/rayucode-sdk";
+import { inspectEngineCapabilities } from "../../../electron/shared/engine-compat.js";
 import { ReconnectLoop, reconnectMessage } from "../../../electron/shared/reconnect.js";
 import type { DaemonStatusView } from "../../shared/vscodeProtocol.js";
 import {
@@ -1089,6 +1090,10 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
       await client.ping();
       if (this.client !== client) return { ok: false, latencyMs: 0 };
       const latencyMs = Math.max(1, Date.now() - startedAt);
+      const compat = inspectEngineCapabilities(client.capabilities, VSCODE_PRODUCT);
+      if (compat.warning) {
+        this.log(`[compat] ${compat.warning}`);
+      }
       this.updateStatus({
         state: "connected",
         latencyMs,

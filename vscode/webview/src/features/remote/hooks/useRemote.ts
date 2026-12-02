@@ -13,6 +13,7 @@ import type {
   TelegramStatusView,
 } from "@shared/vscodeProtocol";
 
+import { TELEGRAM_CHAT_COMMANDS } from "../../../../../../electron/shared/telegram-constants.js";
 import { useAppStore } from "@/lib/app-store";
 import { requireOperation } from "@/lib/operation-result";
 import { callRpc, postToHost } from "@/lib/rpc-client";
@@ -25,48 +26,8 @@ export interface TelegramCommandSpec {
   description: string;
 }
 
-export const TELEGRAM_COMMANDS: ReadonlyArray<TelegramCommandSpec> = [
-  {
-    command: "/sessions",
-    description: "List and pick which local RayuCode session to drive",
-  },
-  {
-    command: "/switch",
-    description: "Switch directly to another local RayuCode session",
-  },
-  {
-    command: "/status",
-    description: "Inspect active session, model route, and turn state",
-  },
-  {
-    command: "/model",
-    description: "Choose a configured provider model for the selected session",
-  },
-  {
-    command: "/provider",
-    description: "Browse configured providers on this host",
-  },
-  {
-    command: "/connect",
-    description: "Show local host sign-in instructions for a provider",
-  },
-  {
-    command: "/interrupt",
-    description: "Cancel the currently running Telegram turn",
-  },
-  {
-    command: "/answer",
-    description: "Reply to a pending interactive question from the agent",
-  },
-  {
-    command: "/stop",
-    description: "Disconnect Telegram remote control from this host",
-  },
-  {
-    command: "/uninstall",
-    description: "Remove managed CLI (guarded by Safety toggle + code)",
-  },
-];
+export const TELEGRAM_COMMANDS: ReadonlyArray<TelegramCommandSpec> =
+  TELEGRAM_CHAT_COMMANDS;
 
 export const CLOUD_26_OPERATIONS: ReadonlyArray<string> = [
   "env.list",
@@ -169,6 +130,7 @@ export function useRemote() {
   const sessionsQuery = useQuery(remoteSessionsQueryOptions());
 
   const prevLinkedRef = React.useRef<boolean | undefined>(undefined);
+  const autoBoundLinkRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     const prev = prevLinkedRef.current;
     const next = telegramQuery.data?.linked;
@@ -181,9 +143,28 @@ export function useRemote() {
         kind: "info",
         text: `Telegram connected (${handle}${telegramQuery.data.chatId ? ` · Chat ID ${telegramQuery.data.chatId}` : ""}).`,
       });
+      const bindKey = `${handle}:${telegramQuery.data.chatId ?? ""}:${activeSessionId ?? ""}`;
+      if (
+        !telegramQuery.data.boundSessionId &&
+        activeSessionId &&
+        autoBoundLinkRef.current !== bindKey
+      ) {
+        autoBoundLinkRef.current = bindKey;
+        void callRpc("remote.telegram.driveSession", {
+          sessionId: activeSessionId,
+        })
+          .then((res) => {
+            if (res.ok) {
+              void queryClient.invalidateQueries({
+                queryKey: telegramStatusQueryOptions().queryKey,
+              });
+            }
+          })
+          .catch(() => {});
+      }
     }
     prevLinkedRef.current = next;
-  }, [telegramQuery.data]);
+  }, [activeSessionId, queryClient, telegramQuery.data]);
 
   const effectiveSetupMode: TelegramSetupMode =
     setupMode ??

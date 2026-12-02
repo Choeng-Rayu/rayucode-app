@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import zlib from "node:zlib";
+import { isTrustedDownloadUrl } from "../../../electron/shared/path-and-git-guards.js";
 
 export const DEFAULT_GITHUB_REPO = "Choeng-Rayu/rayucode-v2";
 export const DEFAULT_UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
@@ -738,9 +739,11 @@ async function fetchSha256Sums(
   version: string,
   fetchImpl: FetchLike,
 ): Promise<Map<string, string>> {
+  // Prefer immutable GitHub Releases tag artifact first; fall back to
+  // release-metadata only if GitHub Releases is rate-limited or unreachable.
   const urls = [
-    `https://raw.githubusercontent.com/${repo}/release-metadata/releases/${encodeURIComponent(version)}/SHA256SUMS`,
     `https://github.com/${repo}/releases/download/${encodeURIComponent(version)}/SHA256SUMS`,
+    `https://raw.githubusercontent.com/${repo}/release-metadata/releases/${encodeURIComponent(version)}/SHA256SUMS`,
   ];
   let lastErr: unknown;
   for (const url of urls) {
@@ -771,7 +774,7 @@ async function fetchDownloadBases(
     );
     for (const line of raw.split(/\r?\n/)) {
       const trimmed = line.trim().replace(/\/+$/, "");
-      if (trimmed.startsWith("https://") && !bases.includes(trimmed)) {
+      if (isTrustedDownloadUrl(trimmed) && !bases.includes(trimmed)) {
         bases.push(trimmed);
       }
     }
@@ -951,7 +954,7 @@ async function installVersionLocked(options: {
 
   const bases = await fetchDownloadBases(repo, version, fetchImpl);
   const tempDownloadDir = path.join(storageDir, "tmp");
-  fs.mkdirSync(tempDownloadDir, { recursive: true });
+  fs.mkdirSync(tempDownloadDir, { recursive: true, mode: 0o700 });
 
   let installedAssetName: string | undefined;
   let installedSha: string | undefined;

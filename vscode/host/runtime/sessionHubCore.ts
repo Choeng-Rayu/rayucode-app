@@ -27,6 +27,10 @@ import {
   sessionSourceToFilterGroup,
 } from "@rayu-dev/rayucode-session-core/client";
 import {
+  isGlobalRuntimeCommand,
+  shouldUseGlobalRuntimeCommand,
+} from "../../../electron/shared/runtime-commands.js";
+import {
   fromHarnessPermissionMode,
   toHarnessPermissionMode,
   type AccountStatusView,
@@ -1454,6 +1458,12 @@ export class SessionHubCore extends EventEmitter {
         this.setActiveSwarm(mapped, raw);
         break;
       }
+      case "swarm_message": {
+        if (!this.activeSwarm) {
+          void this.refreshSwarmStatus().catch(() => {});
+        }
+        break;
+      }
       case "turn_done":
       case "turn_stopped":
       case "turn_aborted": {
@@ -2520,12 +2530,31 @@ export class SessionHubCore extends EventEmitter {
     data: unknown;
     message: string;
   }> {
+    const control = await this.bridgeManager.ensureConnected();
+    const supportsGlobal =
+      typeof control.globalRuntimeCommand === "function" &&
+      (shouldUseGlobalRuntimeCommand(command, control.capabilities, sessionId) ||
+        (!sessionId &&
+          isGlobalRuntimeCommand(command) &&
+          (!Array.isArray(control.capabilities) ||
+            control.capabilities.length === 0)));
+    if (supportsGlobal) {
+      const res = await control.globalRuntimeCommand(command, args);
+      return {
+        ...res,
+        session_id: res.session_id ?? "",
+      };
+    }
+
     let targetSessionId = sessionId ?? this.activeSessionId;
     if (!targetSessionId) {
-      const control = await this.bridgeManager.ensureConnected();
       const listed = await control.listSessions({ limit: 1 }).catch(() => []);
       if (listed[0]) {
         targetSessionId = listed[0].session_id;
+      } else if (isGlobalRuntimeCommand(command)) {
+        throw new Error(
+          `Daemon does not support global_runtime_commands and has no active session for "${command}".`,
+        );
       } else {
         const created = await this.createSession();
         targetSessionId = created.sessionId;

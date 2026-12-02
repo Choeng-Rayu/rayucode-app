@@ -10,6 +10,10 @@ import type {
   FileReviewDecision,
 } from "../../shared/vscodeProtocol.js";
 import {
+  isSafeGitBranchRef,
+  resolveSafePath,
+} from "../../../electron/shared/path-and-git-guards.js";
+import {
   computeUnifiedDiff,
   tryReversePatch,
   type ReviewHunk,
@@ -183,7 +187,11 @@ export class GitChangesBridge {
   }
 
   async checkoutBranch(workspacePath: string, branch: string): Promise<{ ok: boolean; branch: string }> {
-    await this.runGit(["checkout", branch], workspacePath);
+    const trimmed = branch.trim();
+    if (!isSafeGitBranchRef(trimmed)) {
+      throw new Error(`Invalid Git branch name: "${branch}"`);
+    }
+    await this.runGit(["checkout", trimmed], workspacePath);
     const current = await this.getBranch(workspacePath);
     return { ok: true, branch: current };
   }
@@ -344,7 +352,7 @@ export class GitChangesBridge {
     const relPath = path.isAbsolute(options.path)
       ? path.relative(root, options.path).replace(/\\/g, "/")
       : options.path.replace(/\\/g, "/");
-    const absPath = path.resolve(root, relPath);
+    const absPath = resolveSafePath(root, relPath, { allowNonExistent: true });
 
     let modifiedContent = "";
     let isBinary = false;
@@ -432,7 +440,7 @@ export class GitChangesBridge {
     const relPath = path.isAbsolute(options.path)
       ? path.relative(root, options.path).replace(/\\/g, "/")
       : options.path.replace(/\\/g, "/");
-    const absPath = path.resolve(root, relPath);
+    const absPath = resolveSafePath(root, relPath, { allowNonExistent: true });
 
     let currentContent = "";
     try {
