@@ -1138,6 +1138,17 @@ export class RayuAuthManager extends EventEmitter {
       throw new Error(`Could not verify Rayu API key (HTTP ${res.status}).`)
     }
 
+    this.authGeneration += 1
+    this.refreshInFlight = null
+    this.cancelBrowserSignIn()
+    try {
+      fs.unlinkSync(sessionFilePath())
+    } catch {
+      // ignore if absent
+    }
+    purgeRayuAccountCaches(getRayuConfigDir(), false)
+    this.cachedCredits = null
+    this.cachedModels = []
     saveApiKeyToEnvFile(key)
     process.env.RAYU_API_KEY = key
     return this.refreshAccountDetails()

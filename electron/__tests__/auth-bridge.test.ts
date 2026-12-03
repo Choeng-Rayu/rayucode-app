@@ -1036,4 +1036,98 @@ describe("Desktop per-product Rayu sign-in isolation", () => {
       fs.rmSync(tmpHome, { recursive: true, force: true })
     }
   })
+
+  it("signInWithApiKey clears Desktop OAuth session and pending browser sign-in without touching CLI session so gateway uses the API key", async () => {
+    const mock = await startMockRayuServer()
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-apikey-switch-"))
+    const manager = new RayuAuthManager()
+    try {
+      process.env.RAYU_HOME = tmpHome
+      process.env.RAYU_AUTH_CONFIG_DIR = tmpHome
+      process.env.XDG_CONFIG_HOME = path.join(tmpHome, "xdg")
+      process.env.RAYU_API_URL = `${mock.baseUrl}/api`
+      process.env.RAYU_WEB_URL = mock.baseUrl
+      process.env.RAYU_GATEWAY_URL = mock.baseUrl
+      delete process.env.RAYU_API_KEY
+
+      // Seed both CLI session (must be preserved under Desktop isolation) and Desktop session (must be cleared)
+      const cliSessionPath = path.join(tmpHome, "rayu-auth.json")
+      const cliContent = JSON.stringify({
+        accessToken: "cli_oauth_token",
+        refreshToken: "cli_refresh",
+        expiresAt: Date.now() + 3_600_000,
+        user: {
+          id: 7,
+          email: "cli@example.com",
+          displayName: "CLI",
+          avatarUrl: null,
+          role: "user",
+        },
+      })
+      fs.writeFileSync(cliSessionPath, cliContent, { mode: 0o600 })
+
+      const desktopSessionPath = path.join(tmpHome, "auth", "desktop.json")
+      fs.mkdirSync(path.dirname(desktopSessionPath), { recursive: true, mode: 0o700 })
+      fs.writeFileSync(
+        desktopSessionPath,
+        JSON.stringify({
+          accessToken: "desktop_oauth_token",
+          refreshToken: "desktop_refresh",
+          expiresAt: Date.now() + 3_600_000,
+          user: {
+            id: 42,
+            email: "desktop@example.com",
+            displayName: "Desktop",
+            avatarUrl: null,
+            role: "user",
+          },
+        }),
+        { mode: 0o600 }
+      )
+
+      manager.setProductIsolation(true)
+      expect(manager.getState().method).toBe("oauth")
+
+      // Start a pending browser sign-in, then switch to an API key instead
+      let pendingUrl = ""
+      manager.on("auth-changed", (s) => {
+        if (s.pendingAuthUrl) pendingUrl = s.pendingAuthUrl
+      })
+      const pendingBrowser = manager.signInWithBrowser()
+      await vi.waitFor(() => expect(pendingUrl).toBeTruthy())
+      expect(manager.getActiveLoopbackPorts().length).toBe(1)
+
+      const apiKey = `rayu_sk_live_${"a".repeat(32)}`
+      const state = await manager.signInWithApiKey(apiKey)
+
+      expect(state.signedIn).toBe(true)
+      expect(state.method).toBe("apiKey")
+      expect(state.signingIn).toBe(false)
+      expect(state.pendingAuthUrl).toBeNull()
+      expect(manager.getActiveLoopbackPorts()).toEqual([])
+      expect(fs.existsSync(desktopSessionPath)).toBe(false)
+      expect(fs.readFileSync(cliSessionPath, "utf8")).toBe(cliContent)
+
+      const cancelledState = await pendingBrowser
+      expect(cancelledState.signingIn).toBe(false)
+      expect(cancelledState.pendingAuthUrl).toBeNull()
+
+      // Gateway stream must send the API key bearer token, NOT the old OAuth JWT
+      await manager.streamCloudChat({
+        sessionId: "ses_apikey_after_oauth",
+        model: "claude-sonnet-4-6",
+        messages: [{ role: "user", content: "hello" }],
+        onEvent: () => {},
+      })
+      const gatewayReq = mock.requests.find(
+        (r) => r.path === "/anthropic/v1/messages"
+      )
+      expect(gatewayReq?.headers.authorization).toBe(`Bearer ${apiKey}`)
+    } finally {
+      manager.setProductIsolation(false)
+      manager.dispose()
+      await mock.close()
+      fs.rmSync(tmpHome, { recursive: true, force: true })
+    }
+  })
 })

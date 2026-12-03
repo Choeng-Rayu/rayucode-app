@@ -1393,3 +1393,58 @@ test("parseHostedModelsPayload synthesizes fallback requestUrl from configured w
   );
   assert.equal(entries[1]?.requestUrl, undefined);
 });
+
+test("signInWithApiKey clears prior VS Code OAuth session and pending browser sign-in so API key is active immediately", async () => {
+  const mock = await startMockRayuServer();
+  try {
+    await withIsolatedAuthEnv(mock.baseUrl, async ({ rayuHome }) => {
+      const manager = new RayuHostAuthManager();
+      try {
+        // 1. Sign in via OAuth first
+        const started = await manager.startBrowserSignIn("vscode");
+        const state = new URL(started.authUrl).searchParams.get("state")!;
+        const oauthStatus = await manager.handleUriCallback(
+          `vscode://rayucode.rayucode/auth?code=vscode_switch_code&state=${state}`,
+        );
+        assert.equal(oauthStatus.signedIn, true);
+        assert.equal(oauthStatus.authMethod, "oauth");
+        const sessionPath = path.join(rayuHome, "rayu-auth.json");
+        assert.equal(fs.existsSync(sessionPath), true);
+
+        // 2. Also start a pending browser sign-in to verify signInWithApiKey cancels it
+        const pending = await manager.startBrowserSignIn("vscode");
+        assert.equal(pending.state.signingIn, true);
+        assert.ok(pending.state.pendingAuthUrl);
+
+        // 3. Switch to API key
+        const apiKey = "rayu_sk_live_switch_over_oauth_999";
+        const afterSwitch = await manager.signInWithApiKey(apiKey);
+        assert.equal(afterSwitch.signedIn, true);
+        assert.equal(afterSwitch.authMethod, "apiKey");
+        assert.equal(afterSwitch.signingIn, false);
+        assert.equal(afterSwitch.pendingAuthUrl, null);
+        assert.equal(fs.existsSync(sessionPath), false);
+
+        // 4. Subsequent OAuth-only operations must recognize OAuth is no longer active
+        await assert.rejects(
+          manager.setBypassPacing(true),
+          /requires an active Rayu account \(OAuth\)/,
+        );
+
+        // 5. Subsequent model discovery uses /v1/models with API key, NOT /api/me/entitlements with old JWT
+        const entBefore = mock.requests.filter((r) => r.path === "/api/me/entitlements").length;
+        await manager.fetchHostedModels(true);
+        assert.equal(
+          mock.requests.filter((r) => r.path === "/api/me/entitlements").length,
+          entBefore,
+        );
+        const lastModelsReq = [...mock.requests].reverse().find((r) => r.path === "/v1/models");
+        assert.equal(lastModelsReq?.auth, `Bearer ${apiKey}`);
+      } finally {
+        manager.dispose();
+      }
+    });
+  } finally {
+    await mock.close();
+  }
+});

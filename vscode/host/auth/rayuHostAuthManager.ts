@@ -1411,7 +1411,16 @@ export class RayuHostAuthManager extends EventEmitter {
       // credits will be re-fetched below
     }
 
+    this.authGeneration += 1;
+    this.refreshInFlight = null;
+    this.cleanupPendingSignIn();
     this.markSelfWrite();
+    try {
+      fs.unlinkSync(getSessionFilePath());
+    } catch {
+      // ignore if absent
+    }
+    purgeRayuAccountCaches(false);
     saveApiKeyToEnvFile(key);
     process.env.RAYU_API_KEY = key;
     this.resetHostedCatalogState();
