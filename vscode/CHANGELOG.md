@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.7
+
+### Added
+
+- **Folder `@` Mentions & File/Folder Drag-and-Drop:** Tag both files and folders directly in the composer using `@` (supporting quoted `@"..."` paths, fuzzy and shallow-first ranking, `.github`/`.agents`/`.vscode` dot-config folders, and direct `@dist`/`@dist/` drill-down). Drag and drop OS folders, files, and images directly into the composer (or hold `Shift` while dragging from VS Code Explorer), and format Explorer context-menu folder mentions cleanly.
+- **In-App Governance Policy Modals & Recorded Indicators:** Added in-app policy acceptance modals, no-permission dialogs, and `Recorded` indicators for restricted models.
+
+### Fixed
+
+- **Workspace Folder Fallback & Drop Handling:** Fixed `workspace.findFiles` losing folders when an active session had an unmapped working directory, prevented 0-byte directory handles from failing drop uploads, normalized trailing-slash `file://` drop URIs, and unified file scoring via shared composer helpers.
+- **Rayu API Key Switching & Bridge Hardening:** Cleared stale OAuth sessions and pending browser sign-in flows when switching to a Rayu API key, and aligned global runtime commands, `swarm_message`, Telegram UX, and webview/editor security guards with the Rust engine.
+
 ## 3.0.6
 
 ### Added
