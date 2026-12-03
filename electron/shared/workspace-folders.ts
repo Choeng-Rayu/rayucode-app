@@ -3,10 +3,12 @@ import path from "node:path"
 
 import { matchWorkspaceMentions, type WorkspaceMention } from "./composer-context.js"
 
-const IGNORED_FOLDERS = new Set([
+export const IGNORED_WORKSPACE_DIRS = new Set([
   "node_modules",
   "vendor",
   "dist",
+  "dist-electron",
+  "release",
   "target",
   "build",
   "coverage",
@@ -15,9 +17,10 @@ const IGNORED_FOLDERS = new Set([
   ".cache",
   "__pycache__",
   ".venv",
+  "venv",
 ])
 
-const IGNORED_DOT_FOLDERS = new Set([".git", ".hg", ".svn"])
+export const IGNORED_VCS_DIRS = new Set([".git", ".hg", ".svn"])
 
 function isWithinRoot(resolvedRoot: string, candidate: string): boolean {
   const relative = path.relative(resolvedRoot, candidate)
@@ -29,29 +32,40 @@ function toPosixRelative(resolvedRoot: string, absolutePath: string): string {
 }
 
 function shouldSkipDirectoryName(name: string): boolean {
-  return IGNORED_FOLDERS.has(name) || IGNORED_DOT_FOLDERS.has(name)
+  return IGNORED_WORKSPACE_DIRS.has(name) || IGNORED_VCS_DIRS.has(name)
 }
 
 /**
- * Inspect a specific directory targeted by a slash-containing `@dir/...` query
- * so users can still drill into ignored directories (e.g. `@dist/`, `@target/`)
- * or deep directories beyond the walk budget.
+ * Inspect a specific directory targeted by a `@dir` or `@dir/...` query so
+ * users can still tag or drill into ignored directories (e.g. `@dist`,
+ * `@dist/`, `@target/debug`) or deep directories beyond the walk budget.
  */
 async function collectDirectTargetEntries(
   resolvedRoot: string,
   query: string,
 ): Promise<WorkspaceMention[]> {
   const normalized = query.trim().replace(/\\/g, "/").replace(/^\/+/, "")
-  if (!normalized.includes("/")) return []
-
-  const candidates = new Set<string>()
   const trimmed = normalized.replace(/\/+$/, "")
-  if (trimmed) candidates.add(trimmed)
-  const parent = path.posix.dirname(trimmed)
-  if (parent && parent !== ".") candidates.add(parent)
+  if (!trimmed) return []
+
+  const hasSlash = normalized.includes("/")
+  const candidates = new Set<string>()
+  if (hasSlash) {
+    candidates.add(trimmed)
+    const parent = path.posix.dirname(trimmed)
+    if (parent && parent !== ".") candidates.add(parent)
+  } else if (IGNORED_WORKSPACE_DIRS.has(trimmed)) {
+    // Allow directly tagging top-level ignored folders like `@dist` or `@target`
+    // without requiring the user to type a trailing slash first.
+    candidates.add(trimmed)
+  } else {
+    return []
+  }
 
   const results: WorkspaceMention[] = []
   for (const relDir of candidates) {
+    const baseSegment = relDir.split("/").pop() ?? ""
+    if (IGNORED_VCS_DIRS.has(baseSegment)) continue
     const absDir = path.resolve(resolvedRoot, relDir)
     if (!isWithinRoot(resolvedRoot, absDir) || absDir === resolvedRoot) continue
     const info = await stat(absDir).catch(() => null)
@@ -64,9 +78,11 @@ async function collectDirectTargetEntries(
       isDirectory: true,
     })
 
+    if (!hasSlash) continue
+
     const children = await readdir(absDir, { withFileTypes: true }).catch(() => [])
     for (const child of children) {
-      if (child.isSymbolicLink() || IGNORED_DOT_FOLDERS.has(child.name)) continue
+      if (child.isSymbolicLink() || IGNORED_VCS_DIRS.has(child.name)) continue
       const childAbs = path.join(absDir, child.name)
       const childRel = toPosixRelative(resolvedRoot, childAbs)
       if (child.isDirectory()) {

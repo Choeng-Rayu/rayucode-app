@@ -444,7 +444,16 @@ test("workspace.findFiles falls back to workspace root for folders when session 
     assert.ok(dotFolderMentions.folders?.includes(".github"));
     assert.ok(dotFolderMentions.folders?.includes(".github/workflows"));
 
-    // Direct slash-targeted drill-down discovers subfolders & files inside ignored dirs like dist/.
+    // Direct top-level ignored folder lookup works even without trailing slash,
+    // and slash-targeted drill-down discovers subfolders & files inside dist/.
+    const directDist = await router.call("workspace.findFiles", {
+      sessionId: "sess_unmapped_99",
+      workspacePath: root,
+      query: "dist",
+      includeFolders: true,
+    });
+    assert.ok(directDist.folders?.includes("dist"));
+
     const directDrillDown = await router.call("workspace.findFiles", {
       sessionId: "sess_unmapped_99",
       workspacePath: root,
@@ -453,6 +462,14 @@ test("workspace.findFiles falls back to workspace root for folders when session 
     });
     assert.ok(directDrillDown.folders?.includes("dist/assets"));
     assert.ok(directDrillDown.files.includes("dist/assets/bundle.js"));
+
+    // resolveDroppedReferences normalizes trailing slashes so file:// URI and raw path dedupe.
+    const folderPath = path.join(root, "src", "Empty Folder");
+    const folderUri = `file://${encodeURI(folderPath)}/`;
+    const deduped = await router.call("workspace.resolveDroppedReferences", {
+      paths: [folderUri, folderPath],
+    });
+    assert.deepEqual(deduped, [{ path: folderPath, isDirectory: true }]);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

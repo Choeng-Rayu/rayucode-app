@@ -340,6 +340,27 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
       "workspace.importDroppedFiles",
       expect.anything(),
     );
+
+    // Even when webkitGetAsEntry is unavailable, a 0-byte typeless directory File handle
+    // matching a resolved directory URI must NOT be uploaded as a 0-byte file blob.
+    const noEntryTransfer = {
+      types: ["Files", "text/uri-list"],
+      files: [new File([], "components", { type: "" })],
+      getData: (type: string) =>
+        type === "text/uri-list"
+          ? "file:///tmp/my%20workspace/src/components/\n"
+          : "",
+    };
+    fireEvent.drop(surface, { dataTransfer: noEntryTransfer });
+    await waitFor(() =>
+      expect(rpc).toHaveBeenCalledWith("workspace.resolveDroppedReferences", {
+        paths: ["file:///tmp/my%20workspace/src/components/"],
+      }),
+    );
+    expect(rpc).not.toHaveBeenCalledWith(
+      "workspace.importDroppedFiles",
+      expect.anything(),
+    );
   });
 
   it("renders ActiveSelectionPill with file:L10-L42 when editorSelection is active in useAppStore, supporting toggle and dismiss", () => {

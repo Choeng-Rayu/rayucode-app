@@ -15,8 +15,9 @@ export async function resolveDroppedReferences(
   const references = await Promise.all(
     uniqueValues.map(async (value) => {
       try {
-        const filePath = /^file:/i.test(value) ? fileURLToPath(value) : value
-        if (!path.isAbsolute(filePath)) return null
+        const rawPath = /^file:/i.test(value) ? fileURLToPath(value) : value
+        if (!path.isAbsolute(rawPath)) return null
+        const filePath = path.resolve(rawPath)
         const info = await stat(filePath)
         if (!info.isFile() && !info.isDirectory()) return null
         return { path: filePath, isDirectory: info.isDirectory() }

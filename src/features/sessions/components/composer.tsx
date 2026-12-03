@@ -810,6 +810,10 @@ export function SessionComposer({
     staleTime: 15_000,
   })
   const filteredWorkspaceFiles = matchWorkspaceMentions(workspaceFilesQuery.data ?? [], activeMentionQuery, 8)
+  const clampedMentionIndex =
+    filteredWorkspaceFiles.length > 0
+      ? Math.min(mentionIndex, filteredWorkspaceFiles.length - 1)
+      : 0
 
   const conversations = sessionsQuery.data ?? []
   const filteredConversations = activeMentionQuery
@@ -943,8 +947,12 @@ export function SessionComposer({
       return
     }
 
+    const normalizePathKey = (targetPath: string) => {
+      const stripped = targetPath.replace(/[\\/]+$/, "")
+      return stripped || targetPath
+    }
     const pathBaseName = (targetPath: string) =>
-      targetPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || targetPath
+      normalizePathKey(targetPath).split(/[\\/]/).pop() || targetPath
 
     const { files, directoryFiles } = partitionDroppedFiles(data)
     const nativeUris = droppedFileUris(data)
@@ -957,15 +965,16 @@ export function SessionComposer({
       : []
     if (!isCurrent()) return
 
-    const resolvedByPath = new Map(resolved.map((ref) => [ref.path, ref]))
+    const resolvedByPath = new Map(resolved.map((ref) => [normalizePathKey(ref.path), ref]))
     const handledPaths = new Set<string>()
 
     const entries: Array<ComposerAttachment | null> = []
     for (const file of files) {
       const filePath = ipcClient.workspace.getDroppedFilePath(file)
-      const resolvedRef = filePath ? resolvedByPath.get(filePath) : undefined
+      const pathKey = filePath ? normalizePathKey(filePath) : undefined
+      const resolvedRef = pathKey ? resolvedByPath.get(pathKey) : undefined
       if (resolvedRef?.isDirectory) {
-        handledPaths.add(resolvedRef.path)
+        handledPaths.add(normalizePathKey(resolvedRef.path))
         entries.push({
           id: crypto.randomUUID(),
           kind: "folder",
@@ -978,44 +987,47 @@ export function SessionComposer({
         const image = await readComposerImage(file)
         if (!isCurrent()) return
         if (image) {
-          if (filePath) handledPaths.add(filePath)
+          if (pathKey) handledPaths.add(pathKey)
           entries.push({
             id: crypto.randomUUID(),
             kind: "image",
             name: image.name,
-            path: filePath,
+            path: resolvedRef?.path ?? filePath,
             dataUrl: image.data,
             mediaType: image.mediaType,
           })
           continue
         }
-        if (!filePath) {
+        if (!filePath && !resolved.some((ref) => pathBaseName(ref.path) === file.name)) {
           entries.push(null)
           continue
         }
       }
-      if (filePath) {
-        handledPaths.add(filePath)
+      if (filePath && pathKey) {
+        const canonicalPath = resolvedRef?.path ?? filePath
+        handledPaths.add(normalizePathKey(canonicalPath))
         entries.push({
           id: crypto.randomUUID(),
           kind: "file",
-          name: file.name || pathBaseName(filePath),
-          path: filePath,
+          name: file.name || pathBaseName(canonicalPath),
+          path: canonicalPath,
         })
-      } else {
+      } else if (!resolved.some((ref) => pathBaseName(ref.path) === file.name)) {
         entries.push(null)
       }
     }
 
     for (const dirFile of directoryFiles) {
       const dirPath = ipcClient.workspace.getDroppedFilePath(dirFile)
-      if (dirPath) {
-        handledPaths.add(dirPath)
+      const dirKey = dirPath ? normalizePathKey(dirPath) : undefined
+      if (dirPath && dirKey) {
+        const canonicalPath = resolvedByPath.get(dirKey)?.path ?? dirPath
+        handledPaths.add(normalizePathKey(canonicalPath))
         entries.push({
           id: crypto.randomUUID(),
           kind: "folder",
-          name: dirFile.name || pathBaseName(dirPath),
-          path: dirPath,
+          name: dirFile.name || pathBaseName(canonicalPath),
+          path: canonicalPath,
         })
       } else if (!resolved.some((ref) => ref.isDirectory && pathBaseName(ref.path) === dirFile.name)) {
         entries.push(null)
@@ -1023,8 +1035,9 @@ export function SessionComposer({
     }
 
     for (const ref of resolved) {
-      if (handledPaths.has(ref.path)) continue
-      handledPaths.add(ref.path)
+      const refKey = normalizePathKey(ref.path)
+      if (handledPaths.has(refKey)) continue
+      handledPaths.add(refKey)
       entries.push({
         id: crypto.randomUUID(),
         kind: ref.isDirectory ? "folder" : "file",
@@ -1115,7 +1128,12 @@ export function SessionComposer({
   const closeMentionMenu = () => {
     if (plusMenuView === "mention" && mentionTrigger) {
       const { tokenStart, tokenEnd } = mentionTrigger
-      setTextValue(textValue.slice(0, tokenStart) + textValue.slice(tokenEnd))
+      const before = textValue.slice(0, tokenStart)
+      const after = textValue.slice(tokenEnd)
+      const collapsed = before.endsWith(" ") && after.startsWith(" ")
+        ? before + after.slice(1)
+        : before + after
+      setTextValue(collapsed)
       restoreCaret(tokenStart)
     }
     setFilesAndChatsSearch("")
@@ -1824,12 +1842,17 @@ export function SessionComposer({
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         event.preventDefault()
         const offset = event.key === "ArrowDown" ? 1 : -1
-        setMentionIndex((index) => (index + offset + filteredWorkspaceFiles.length) % filteredWorkspaceFiles.length)
+        setMentionIndex(
+          (clampedMentionIndex + offset + filteredWorkspaceFiles.length) %
+            filteredWorkspaceFiles.length
+        )
         return
       }
       if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
         event.preventDefault()
-        handleAttachWorkspaceFile(filteredWorkspaceFiles[mentionIndex] ?? filteredWorkspaceFiles[0])
+        handleAttachWorkspaceFile(
+          filteredWorkspaceFiles[clampedMentionIndex] ?? filteredWorkspaceFiles[0]
+        )
         return
       }
     }
@@ -2651,7 +2674,7 @@ export function SessionComposer({
                         <WorkspaceMentionRow
                           key={file.path}
                           entry={file}
-                          active={index === mentionIndex}
+                          active={index === clampedMentionIndex}
                           onSelect={() => handleAttachWorkspaceFile(file)}
                         />
                       ))}

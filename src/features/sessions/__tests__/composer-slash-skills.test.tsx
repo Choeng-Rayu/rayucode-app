@@ -148,17 +148,31 @@ describe("SessionComposer v1.16 live slash commands & skills", () => {
     const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })
     const surface = screen.getByTestId("composer-inner")
 
-    // 1. OS folder drop resolved via native stat -> kind: "folder"
+    // 1. OS folder drop resolved via native stat -> kind: "folder" (handles trailing-slash mismatch too)
     const folderDrop = {
       types: ["Files", "text/uri-list"],
       files: [new File([], "components", { type: "" })],
       getData: (type: string) =>
-        type === "text/uri-list" ? "file:///tmp/projects/src/components\n" : "",
+        type === "text/uri-list" ? "file:///tmp/projects/src/components/\n" : "",
     }
     fireEvent.dragEnter(surface, { dataTransfer: folderDrop })
     expect(screen.getByText("Drop images, files, or folders to attach")).toBeInTheDocument()
     fireEvent.drop(surface, { dataTransfer: folderDrop })
     expect(await screen.findByText("components")).toBeInTheDocument()
+
+    // 1b. URI-only OS drop when getDroppedFilePath returns empty still attaches once without error
+    vi.spyOn(ipcClient.workspace, "getDroppedFilePath").mockReturnValue(undefined)
+    vi.spyOn(ipcClient.workspace, "resolveDroppedReferences").mockResolvedValue([
+      { path: "/tmp/projects/docs", isDirectory: true },
+    ])
+    const uriOnlyDrop = {
+      types: ["Files", "text/uri-list"],
+      files: [new File([], "docs", { type: "" })],
+      getData: (type: string) =>
+        type === "text/uri-list" ? "file:///tmp/projects/docs/\n" : "",
+    }
+    fireEvent.drop(surface, { dataTransfer: uriOnlyDrop })
+    expect(await screen.findByText("docs")).toBeInTheDocument()
 
     // 2. Internal Desktop Files tree drag (folder + file)
     const treeDrag = {
@@ -181,6 +195,7 @@ describe("SessionComposer v1.16 live slash commands & skills", () => {
     expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
       prompt:
         "[Attached folder: /tmp/projects/src/components]\n" +
+        "[Attached folder: /tmp/projects/docs]\n" +
         "[Attached folder: packages/ui]\n" +
         "[Attached file: src/index.ts]\n\nAudit",
     }))

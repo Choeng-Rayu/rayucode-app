@@ -10,6 +10,10 @@ import {
 } from "@rayu-dev/rayucode-session-core/host"
 
 import { getRayuAppConfigDir, getRayuConfigDir } from "./auth-bridge.js"
+import {
+  IGNORED_VCS_DIRS,
+  IGNORED_WORKSPACE_DIRS,
+} from "./shared/workspace-folders.js"
 
 export interface PersistedDesktopPreferences {
   notificationsEnabled: boolean
@@ -180,20 +184,6 @@ const DEFAULT_PREFERENCES: PersistedDesktopPreferences = {
   fontScale: "default",
   reduceMotion: false,
 }
-
-const IGNORED_DIRS = new Set([
-  ".git",
-  "node_modules",
-  "target",
-  "dist",
-  "dist-electron",
-  ".next",
-  "release",
-  ".turbo",
-  "__pycache__",
-  ".venv",
-  "venv",
-])
 
 export class MalformedJsonConfigError extends Error {
   readonly filePath: string
@@ -539,10 +529,8 @@ export function listWorkspaceFiles(
       if (entry.isSymbolicLink()) continue
       if (entry.isDirectory()) {
         if (
-          IGNORED_DIRS.has(entry.name) ||
-          entry.name === ".git" ||
-          entry.name === ".hg" ||
-          entry.name === ".svn"
+          IGNORED_WORKSPACE_DIRS.has(entry.name) ||
+          IGNORED_VCS_DIRS.has(entry.name)
         ) {
           continue
         }

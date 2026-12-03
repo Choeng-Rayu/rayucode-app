@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type * as vscode from "vscode";
+import { matchWorkspaceMentions } from "../../../electron/shared/composer-context.js";
 import { isPathWithinAnyRoot } from "../../../electron/shared/path-and-git-guards.js";
 import type { EditorSelectionView } from "../../shared/vscodeProtocol.js";
 
@@ -1081,29 +1082,19 @@ export class EditorBridge implements vscode.Disposable {
       1500,
     );
     const relativePaths = uris.map((u) =>
-      root ? path.relative(root, u.fsPath).split(path.sep).join("/") : vscodeApi.workspace.asRelativePath(u, false),
+      root
+        ? path.relative(root, u.fsPath).split(path.sep).join("/")
+        : vscodeApi.workspace.asRelativePath(u, false).replace(/\\/g, "/"),
     );
-    const q = query.trim().toLowerCase();
-    if (!q) {
-      return relativePaths.sort().slice(0, limit);
-    }
-
-    const scored: Array<{ path: string; score: number }> = [];
-    for (const rel of relativePaths) {
-      const lower = rel.toLowerCase();
-      const base = path.basename(lower);
-      if (base === q) {
-        scored.push({ path: rel, score: 100 });
-      } else if (base.startsWith(q)) {
-        scored.push({ path: rel, score: 80 });
-      } else if (base.includes(q)) {
-        scored.push({ path: rel, score: 60 });
-      } else if (lower.includes(q)) {
-        scored.push({ path: rel, score: 40 });
-      }
-    }
-    scored.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
-    return scored.slice(0, limit).map((item) => item.path);
+    return matchWorkspaceMentions(
+      relativePaths.map((rel) => ({
+        path: rel,
+        name: path.posix.basename(rel),
+        isDirectory: false,
+      })),
+      query,
+      limit,
+    ).map((entry) => entry.path);
   }
 
   dispose(): void {

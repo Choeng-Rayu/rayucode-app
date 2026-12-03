@@ -1159,8 +1159,22 @@ export function SessionComposer({
   };
 
   const attachDrop = (data: DataTransfer) => runAttachmentTask(async (isCurrent) => {
-    const { files, directoryNames } = partitionDroppedFiles(data);
     const workspaceMentions = droppedWorkspaceMentions(data);
+    if (workspaceMentions.length > 0) {
+      if (!isCurrent()) return;
+      const mentions = workspaceMentions.map(({ path, isDirectory }) =>
+        formatWorkspaceMention(path, isDirectory),
+      );
+      const textarea = textareaRef.current;
+      if (mentions.length && textarea) {
+        const next = mergeComposerInjection(textarea.value, { id: "file-drop", mentions });
+        setTextValue(next);
+        setPendingCaret((prev) => ({ pos: next.length, seq: (prev?.seq ?? 0) + 1 }));
+      }
+      return;
+    }
+
+    const { files, directoryNames } = partitionDroppedFiles(data);
     const nativePaths = droppedFileUris(data);
     const imageFiles = files.filter(inferImageMediaType);
     if (imageFiles.length) void attachImages(imageFiles);
@@ -1179,17 +1193,18 @@ export function SessionComposer({
       let skipped = 0;
       for (const file of files) {
         if (inferImageMediaType(file)) continue;
+        // Browsers without webkitGetAsEntry may surface dropped folders in
+        // data.files as 0-byte typeless File handles alongside text/uri-list.
+        // Skip before FileReader so we never upload a bogus 0-byte blob.
+        if (file.size === 0 && !file.type && resolvedDirNames.has(file.name)) {
+          continue;
+        }
         if (file.size > remainingBytes || imports.length >= MAX_DROPPED_FILES) {
           skipped++;
           continue;
         }
         const url = await readFileDataUrl(file);
         if (url === null) {
-          // Browsers without webkitGetAsEntry may surface dropped folders in
-          // data.files as unreadable 0-byte File handles alongside text/uri-list.
-          if (file.size === 0 && !file.type && resolvedDirNames.has(file.name)) {
-            continue;
-          }
           skipped++;
           continue;
         }
@@ -1215,7 +1230,6 @@ export function SessionComposer({
         );
       }
       const mentions = [
-        ...workspaceMentions.map(({ path, isDirectory }) => formatWorkspaceMention(path, isDirectory)),
         ...references.map(({ path, isDirectory }) => formatWorkspaceMention(path, isDirectory)),
         ...result.paths.map((path) => formatWorkspaceMention(path)),
       ];
