@@ -35,6 +35,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
+import { setWorkspaceMentionDragData } from "@/lib/composer-drop"
 import {
   classifyFilePreviewCategory,
   openFileInPreview,
@@ -427,7 +428,15 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
           <div key={node.path}>
             <button
               type="button"
+              draggable
               aria-expanded={isExpanded}
+              onDragStart={(event) =>
+                setWorkspaceMentionDragData(
+                  event.dataTransfer,
+                  { path: node.path, name: node.name, isDirectory: true },
+                  activeWorkspacePath
+                )
+              }
               onClick={() => toggleDir(node.path)}
               style={{ paddingLeft: `${10 + depth * 14}px` }}
               className="flex h-7 w-full cursor-pointer items-center gap-1.5 pr-3 text-left text-[12.5px] transition-colors hover:bg-hover"
@@ -474,6 +483,14 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
         <button
           key={node.path}
           type="button"
+          draggable
+          onDragStart={(event) =>
+            setWorkspaceMentionDragData(
+              event.dataTransfer,
+              { path: node.path, name: node.name, isDirectory: false },
+              activeWorkspacePath
+            )
+          }
           onClick={() => handleSelectFile(node.path)}
           style={{ paddingLeft: `${14 + depth * 14}px` }}
           className={cn(

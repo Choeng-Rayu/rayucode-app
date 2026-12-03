@@ -176,6 +176,8 @@ const rayuApi = {
     pickFolder: () => ipcRenderer.invoke("rayu:workspace:pick-folder"),
     pickFiles: () => ipcRenderer.invoke("rayu:workspace:pick-files"),
     getDroppedFilePath: (file) => webUtils.getPathForFile(file),
+    resolveDroppedReferences: (paths) =>
+      ipcRenderer.invoke("rayu:workspace:resolve-dropped", { paths }),
     findMentions: (query, sessionId) =>
       ipcRenderer.invoke("rayu:workspace:list-files", { query, sessionId }),
     captureAppshot: () => ipcRenderer.invoke("rayu:workspace:capture-appshot"),

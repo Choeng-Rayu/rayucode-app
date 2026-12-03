@@ -87,6 +87,10 @@ export const WorkspaceFindMentionsPayloadSchema = z.object({
   sessionId: z.string().optional(),
 })
 
+export const WorkspaceResolveDroppedPayloadSchema = z.object({
+  paths: z.array(z.string().min(1).max(4096)).max(100),
+})
+
 export const WorkspaceSetPayloadSchema = z.object({
   path: z.string().min(1),
 })

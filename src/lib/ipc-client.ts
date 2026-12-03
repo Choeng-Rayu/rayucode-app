@@ -1,5 +1,9 @@
 import type { ReconnectProgress } from "../../electron/shared/reconnect.js"
-import type { WorkspaceMention } from "../../electron/shared/composer-context.js"
+import {
+  deriveWorkspaceFoldersFromFiles,
+  type DroppedReference,
+  type WorkspaceMention,
+} from "../../electron/shared/composer-context.js"
 // Comprehensive typed IPC client with Live Electron + RayuCode Harness SDK wiring
 // Shared contract between Electron window.rayu.*, Vite browser preview, and Vitest
 
@@ -3720,6 +3724,7 @@ export interface RayuBridgeApi {
       error?: string
     }>
     getDroppedFilePath?: (file: File) => string
+    resolveDroppedReferences?: (paths: string[]) => Promise<DroppedReference[]>
     findMentions?: (query: string, sessionId?: string) => Promise<WorkspaceMention[]>
     listFiles?: () => Promise<
       Array<{ path: string; name: string; sizeBytes: number; language: string }>
@@ -6933,9 +6938,28 @@ export const ipcClient = {
         return undefined
       }
     },
+    async resolveDroppedReferences(paths: string[]): Promise<DroppedReference[]> {
+      const bridge = getBridge()
+      if (!bridge?.workspace?.resolveDroppedReferences || paths.length === 0) {
+        return []
+      }
+      try {
+        return await bridge.workspace.resolveDroppedReferences(paths)
+      } catch {
+        return []
+      }
+    },
     async findMentions(query: string, sessionId?: string): Promise<WorkspaceMention[]> {
       const workspace = getBridge()?.workspace
-      return workspace?.findMentions?.(query, sessionId) ?? ipcClient.workspace.listFiles()
+      if (workspace?.findMentions) {
+        return workspace.findMentions(query, sessionId)
+      }
+      const files = await ipcClient.workspace.listFiles()
+      const folders = deriveWorkspaceFoldersFromFiles(files.map((file) => file.path))
+      return [
+        ...folders,
+        ...files.map(({ path, name }) => ({ path, name, isDirectory: false })),
+      ]
     },
     async listFiles(): Promise<
       Array<{ path: string; name: string; sizeBytes: number; language: string }>

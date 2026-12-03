@@ -1,5 +1,12 @@
 import { deriveTelegramHealthWarning } from "../../../electron/shared/telegram-constants.js";
-import { findWorkspaceFolders } from "../../../electron/shared/workspace-folders.js";
+import {
+  deriveWorkspaceFoldersFromFiles,
+  matchWorkspaceMentions,
+} from "../../../electron/shared/composer-context.js";
+import {
+  findDirectWorkspaceFiles,
+  findWorkspaceFolders,
+} from "../../../electron/shared/workspace-folders.js";
 import { resolveDroppedReferences, saveDroppedFile } from "../bridges/composerDrop.js";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -2996,13 +3003,18 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     "workspace.findFiles": async (params) => {
       const limit = params.limit ?? 50;
       const sid = params.sessionId ?? (params.includeFolders ? undefined : deps.sessionHub.getActiveSessionId());
-      const root = sid
+      const matchedWorkspacePath = params.workspacePath
+        ? (await deps.getWorkspaceFolders()).find((folder) => folder.path === params.workspacePath)?.path
+        : undefined;
+      const sessionRoot = sid
         ? deps.sessionHub.getSessionWorkingDirForSession?.(sid) ?? deps.sessionHub.getSessionWorkingDir?.(sid)
-        : (params.workspacePath
-            ? (await deps.getWorkspaceFolders()).find((folder) => folder.path === params.workspacePath)?.path
-            : undefined) ?? await getPrimaryWorkspaceDir();
+        : undefined;
+      const root = sessionRoot ?? matchedWorkspacePath ?? await getPrimaryWorkspaceDir();
       const folderSearch = params.includeFolders && root
         ? findWorkspaceFolders(root, params.query, limit)
+        : Promise.resolve([]);
+      const directFileSearch = params.includeFolders && root
+        ? findDirectWorkspaceFiles(root, params.query)
         : Promise.resolve([]);
       const fileSearch = async () => {
         if (sid) {
@@ -3016,8 +3028,17 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         }
         return deps.editorBridge.findWorkspaceFiles(params.query, limit, params.includeFolders ? root : undefined);
       };
-      const [files, folders] = await Promise.all([fileSearch(), folderSearch]);
-      return { files, ...(params.includeFolders ? { folders: folders.map((folder) => folder.path) } : {}) };
+      const [files, folders, directFiles] = await Promise.all([fileSearch(), folderSearch, directFileSearch]);
+      const mergedFiles = directFiles.length > 0
+        ? [...new Set([...files, ...directFiles.map((file) => file.path)])]
+        : files;
+      const resolvedFolders = params.includeFolders
+        ? (folders.length > 0
+            ? folders
+            : matchWorkspaceMentions(deriveWorkspaceFoldersFromFiles(mergedFiles), params.query, limit)
+          ).map((folder) => folder.path)
+        : undefined;
+      return { files: mergedFiles, ...(resolvedFolders ? { folders: resolvedFolders } : {}) };
     },
     "workspace.resolveDroppedReferences": ({ paths }) => resolveDroppedReferences(paths),
     "workspace.importDroppedFiles": async ({ files }) => {

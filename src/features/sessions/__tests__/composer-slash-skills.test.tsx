@@ -137,6 +137,55 @@ describe("SessionComposer v1.16 live slash commands & skills", () => {
     }))
   })
 
+  it("attaches dropped OS folders as folders and accepts file-tree drags", async () => {
+    vi.spyOn(ipcClient.workspace, "getDroppedFilePath").mockReturnValue("/tmp/projects/src/components")
+    vi.spyOn(ipcClient.workspace, "resolveDroppedReferences").mockResolvedValue([
+      { path: "/tmp/projects/src/components", isDirectory: true },
+    ])
+    const onSubmit = vi.fn()
+    renderComposer({ onSubmit })
+
+    const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })
+    const surface = screen.getByTestId("composer-inner")
+
+    // 1. OS folder drop resolved via native stat -> kind: "folder"
+    const folderDrop = {
+      types: ["Files", "text/uri-list"],
+      files: [new File([], "components", { type: "" })],
+      getData: (type: string) =>
+        type === "text/uri-list" ? "file:///tmp/projects/src/components\n" : "",
+    }
+    fireEvent.dragEnter(surface, { dataTransfer: folderDrop })
+    expect(screen.getByText("Drop images, files, or folders to attach")).toBeInTheDocument()
+    fireEvent.drop(surface, { dataTransfer: folderDrop })
+    expect(await screen.findByText("components")).toBeInTheDocument()
+
+    // 2. Internal Desktop Files tree drag (folder + file)
+    const treeDrag = {
+      types: ["application/x-rayu-workspace-mention", "text/uri-list"],
+      files: [],
+      getData: (type: string) =>
+        type === "application/x-rayu-workspace-mention"
+          ? JSON.stringify([
+              { path: "packages/ui", name: "ui", isDirectory: true },
+              { path: "src/index.ts", name: "index.ts", isDirectory: false },
+            ])
+          : "",
+    }
+    fireEvent.drop(surface, { dataTransfer: treeDrag })
+    expect(await screen.findByText("ui")).toBeInTheDocument()
+    expect(await screen.findByText("index.ts")).toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: "Audit" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(onSubmit).toHaveBeenCalledWith(expect.objectContaining({
+      prompt:
+        "[Attached folder: /tmp/projects/src/components]\n" +
+        "[Attached folder: packages/ui]\n" +
+        "[Attached file: src/index.ts]\n\nAudit",
+    }))
+  })
+
   it("renders two-group slash popover (Engine Commands + Skills) with arg_hint", async () => {
     renderComposer()
     const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })

@@ -1,6 +1,10 @@
+import type { WorkspaceMention } from "../../electron/shared/composer-context.js"
+
 export const MAX_ATTACHED_IMAGES = 10
 export const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 export const MAX_DROPPED_FILES = 10
+
+export const WORKSPACE_MENTION_DRAG_TYPE = "application/x-rayu-workspace-mention"
 
 const IMAGE_TYPES = {
   png: "image/png",
@@ -49,27 +53,139 @@ export async function readComposerImage(file: File) {
 
 const URI_LIST_TYPES = ["text/uri-list", "application/vnd.code.uri-list"]
 const VS_CODE_PATH_TYPES = ["codefiles", "resourceurls"]
+const ACCEPTED_URI_DRAG_TYPES = [
+  ...URI_LIST_TYPES,
+  ...VS_CODE_PATH_TYPES,
+  WORKSPACE_MENTION_DRAG_TYPE,
+]
+
+function toLocalFileUri(workspaceRoot: string, relativePath: string): string {
+  const cleanRoot = workspaceRoot.replace(/\\/g, "/").replace(/\/+$/, "")
+  const cleanRel = relativePath.replace(/\\/g, "/").replace(/^\/+/, "")
+  const joined = cleanRel ? `${cleanRoot}/${cleanRel}` : cleanRoot
+  const encoded = joined
+    .split("/")
+    .map((segment, index) => (index === 0 && /^[a-zA-Z]:$/.test(segment) ? segment : encodeURIComponent(segment)))
+    .join("/")
+  return encoded.startsWith("/") ? `file://${encoded}` : `file:///${encoded}`
+}
+
+export function setWorkspaceMentionDragData(
+  dataTransfer: DataTransfer,
+  mention: WorkspaceMention,
+  workspaceRoot?: string | null,
+): void {
+  const normalizedPath = mention.path.replace(/\\/g, "/").replace(/^\/+/, "")
+  const payload: WorkspaceMention = {
+    path: normalizedPath,
+    name: mention.name || normalizedPath.split("/").pop() || normalizedPath,
+    isDirectory: Boolean(mention.isDirectory),
+  }
+  dataTransfer.effectAllowed = "copy"
+  dataTransfer.setData(WORKSPACE_MENTION_DRAG_TYPE, JSON.stringify([payload]))
+  if (workspaceRoot?.trim()) {
+    dataTransfer.setData("text/uri-list", toLocalFileUri(workspaceRoot.trim(), normalizedPath))
+  }
+  dataTransfer.setData("text/plain", normalizedPath)
+}
+
+export function droppedWorkspaceMentions(data: DataTransfer): WorkspaceMention[] {
+  const raw = data.getData?.(WORKSPACE_MENTION_DRAG_TYPE)
+  if (!raw) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    const items = Array.isArray(parsed) ? parsed : [parsed]
+    const mentions: WorkspaceMention[] = []
+    for (const item of items) {
+      if (!item || typeof item !== "object") continue
+      const record = item as Record<string, unknown>
+      if (typeof record.path !== "string" || !record.path.trim()) continue
+      const cleanPath = record.path.trim()
+      const name = typeof record.name === "string" && record.name.trim()
+        ? record.name.trim()
+        : cleanPath.split(/[\\/]/).pop() ?? cleanPath
+      mentions.push({
+        path: cleanPath,
+        name,
+        isDirectory: Boolean(record.isDirectory),
+      })
+    }
+    return mentions
+  } catch {
+    return []
+  }
+}
 
 export function droppedFileUris(data: DataTransfer): string[] {
   const entries = new Set<string>()
   for (const type of URI_LIST_TYPES) {
-    for (const uri of data.getData(type).split(/\r?\n/)) {
-      if (uri.startsWith("file:")) entries.add(uri)
+    const raw = data.getData?.(type) ?? ""
+    for (const line of raw.split(/\r?\n/)) {
+      const uri = line.trim()
+      if (!uri || uri.startsWith("#")) continue
+      if (/^file:/i.test(uri)) entries.add(uri)
     }
   }
   // VS Code Explorer supplies paths or serialized URIs in these native formats.
   for (const type of VS_CODE_PATH_TYPES) {
     try {
-      const payload: unknown = JSON.parse(data.getData(type) || "[]")
+      const payload: unknown = JSON.parse((data.getData?.(type) ?? "") || "[]")
       if (!Array.isArray(payload)) continue
       for (const entry of payload) {
-        if (typeof entry === "string" && entry) entries.add(entry)
+        if (typeof entry === "string" && entry.trim()) entries.add(entry.trim())
       }
     } catch {
       // Ignore unrelated or malformed drag formats.
     }
   }
   return [...entries]
+}
+
+/**
+ * Separate dropped OS directory entries from readable File blobs when the
+ * browser exposes `DataTransferItem.webkitGetAsEntry()`.
+ */
+export function partitionDroppedFiles(data: DataTransfer): {
+  files: File[]
+  directoryFiles: File[]
+  directoryNames: Set<string>
+} {
+  const items = data.items ? Array.from(data.items) : []
+  const fileItems = items.filter((item) => item.kind === "file")
+  if (fileItems.length === 0) {
+    return {
+      files: Array.from(data.files ?? []),
+      directoryFiles: [],
+      directoryNames: new Set(),
+    }
+  }
+
+  const files: File[] = []
+  const directoryFiles: File[] = []
+  const directoryNames = new Set<string>()
+  for (const item of fileItems) {
+    const entry = typeof item.webkitGetAsEntry === "function" ? item.webkitGetAsEntry() : null
+    const file = typeof item.getAsFile === "function" ? item.getAsFile() : null
+    if (entry?.isDirectory) {
+      if (entry.name) directoryNames.add(entry.name)
+      if (file) {
+        if (file.name) directoryNames.add(file.name)
+        directoryFiles.push(file)
+      }
+      continue
+    }
+    if (file) {
+      files.push(file)
+    }
+  }
+  if (files.length === 0 && directoryFiles.length === 0 && data.files?.length) {
+    return {
+      files: Array.from(data.files),
+      directoryFiles: [],
+      directoryNames,
+    }
+  }
+  return { files, directoryFiles, directoryNames }
 }
 
 type DropEvent = {
@@ -88,7 +204,7 @@ export function handleComposerDrag(
 ): void {
   const { dataTransfer, type } = event
   const accepts = dataTransfer.types?.some((value) => value === "Files" ||
-    (acceptUris && [...URI_LIST_TYPES, ...VS_CODE_PATH_TYPES].includes(value.toLowerCase())))
+    (acceptUris && ACCEPTED_URI_DRAG_TYPES.includes(value.toLowerCase())))
   if (type === "drop") {
     depth.current = 0
     setDragging(false)

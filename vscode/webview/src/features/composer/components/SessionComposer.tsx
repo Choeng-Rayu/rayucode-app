@@ -2,10 +2,12 @@ import { useAttachmentTasks } from "../../../../../../src/lib/use-attachment-tas
 import {
   handleComposerDrag,
   droppedFileUris,
+  droppedWorkspaceMentions,
   inferImageMediaType,
   MAX_ATTACHED_IMAGES,
   MAX_ATTACHMENT_BYTES,
   MAX_DROPPED_FILES,
+  partitionDroppedFiles,
   readComposerImage,
   readFileDataUrl,
 } from "../../../../../../src/lib/composer-drop.js";
@@ -1157,7 +1159,8 @@ export function SessionComposer({
   };
 
   const attachDrop = (data: DataTransfer) => runAttachmentTask(async (isCurrent) => {
-    const files = Array.from(data.files ?? []);
+    const { files, directoryNames } = partitionDroppedFiles(data);
+    const workspaceMentions = droppedWorkspaceMentions(data);
     const nativePaths = droppedFileUris(data);
     const imageFiles = files.filter(inferImageMediaType);
     if (imageFiles.length) void attachImages(imageFiles);
@@ -1166,6 +1169,11 @@ export function SessionComposer({
       const references = nativePaths.length
         ? await callRpc("workspace.resolveDroppedReferences", { paths: nativePaths.slice(0, 100) })
         : [];
+      const resolvedDirNames = new Set(
+        references
+          .filter((ref) => ref.isDirectory)
+          .map((ref) => ref.path.split(/[\\/]/).filter(Boolean).pop() ?? ""),
+      );
       const imports: Array<{ name: string; base64: string }> = [];
       let remainingBytes = MAX_ATTACHMENT_BYTES;
       let skipped = 0;
@@ -1177,6 +1185,11 @@ export function SessionComposer({
         }
         const url = await readFileDataUrl(file);
         if (url === null) {
+          // Browsers without webkitGetAsEntry may surface dropped folders in
+          // data.files as unreadable 0-byte File handles alongside text/uri-list.
+          if (file.size === 0 && !file.type && resolvedDirNames.has(file.name)) {
+            continue;
+          }
           skipped++;
           continue;
         }
@@ -1188,10 +1201,21 @@ export function SessionComposer({
         ? await callRpc("workspace.importDroppedFiles", { files: imports })
         : { paths: [], failed: [] };
       if (!isCurrent()) return;
-      if (skipped || result.failed.length || (nativePaths.length > 0 && references.length === 0)) {
-        toast.error("Some dropped files could not be attached. File imports accept up to 10 files and 10 MB total.");
+      const unresolvedDirectories = directoryNames.size > 0 && references.every((ref) => !ref.isDirectory);
+      if (
+        skipped ||
+        result.failed.length ||
+        unresolvedDirectories ||
+        (nativePaths.length > 0 && references.length === 0)
+      ) {
+        toast.error(
+          unresolvedDirectories
+            ? "Dropped folders require a file path URI to attach. Hold Shift while dragging from VS Code Explorer, or drag from your file manager."
+            : "Some dropped files could not be attached. File imports accept up to 10 files and 10 MB total.",
+        );
       }
       const mentions = [
+        ...workspaceMentions.map(({ path, isDirectory }) => formatWorkspaceMention(path, isDirectory)),
         ...references.map(({ path, isDirectory }) => formatWorkspaceMention(path, isDirectory)),
         ...result.paths.map((path) => formatWorkspaceMention(path)),
       ];
@@ -1668,7 +1692,7 @@ export function SessionComposer({
           {/* Inner Surface (.composer-inner: bg-raised border-hairline rounded-[14px], ZERO focus glow ring) */}
           <div
             data-testid="composer-inner-surface"
-            title="Hold Shift while dragging files into this composer"
+            title="Hold Shift while dragging files or folders from Explorer into this composer"
             onDragEnter={handleDrag}
             onDragOver={handleDrag}
             onDragLeave={handleDrag}
@@ -1682,7 +1706,7 @@ export function SessionComposer({
               <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-[14px] bg-raised/90">
                 <span className="inline-flex items-center gap-2 text-xs font-medium text-brand-text">
                   <Paperclip className="size-3.5" aria-hidden="true" />
-                  Drop images or files to attach
+                  Drop images, files, or folders to attach
                 </span>
               </div>
             )}

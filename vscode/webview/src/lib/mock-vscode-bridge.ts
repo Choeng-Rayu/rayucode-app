@@ -1,3 +1,4 @@
+import { deriveWorkspaceFoldersFromFiles } from "../../../../electron/shared/composer-context.js";
 import type {
   AccentPreference,
   AccountStatusView,
@@ -1646,9 +1647,14 @@ export async function handleMockRpcCall<M extends RpcMethod>(
         "vscode/webview/src/features/shell/components/AppShell.tsx",
         "crates/rayu-harness/src/lib.rs",
       ];
-      return {
-        files: sample.filter((f) => !q || f.toLowerCase().includes(q)),
-      } as RpcResult<M>;
+      const files = sample.filter((f) => !q || f.toLowerCase().includes(q));
+      if (!params.includeFolders) {
+        return { files } as RpcResult<M>;
+      }
+      const folders = deriveWorkspaceFoldersFromFiles(sample)
+        .map((folder) => folder.path)
+        .filter((dir) => !q || dir.toLowerCase().includes(q));
+      return { files, folders } as RpcResult<M>;
     }
     case "workspace.resolveDroppedReferences":
       return [] as RpcResult<M>;

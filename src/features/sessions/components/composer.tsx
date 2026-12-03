@@ -82,7 +82,15 @@ import {
   parseImageDataUrl,
   type CommandDescriptor,
 } from "@/lib/ipc-client"
-import { handleComposerDrag, inferImageMediaType, MAX_ATTACHED_IMAGES, readComposerImage } from "@/lib/composer-drop"
+import {
+  droppedFileUris,
+  droppedWorkspaceMentions,
+  handleComposerDrag,
+  inferImageMediaType,
+  MAX_ATTACHED_IMAGES,
+  partitionDroppedFiles,
+  readComposerImage,
+} from "@/lib/composer-drop"
 import { activeMention, matchWorkspaceMentions, type WorkspaceMention } from "../../../../electron/shared/composer-context.js"
 import { useAttachmentTasks } from "@/lib/use-attachment-tasks"
 import { cn } from "@/lib/utils"
@@ -879,27 +887,7 @@ export function SessionComposer({
     toast(nextProject ? `Project: ${nextProject}` : "Cleared project selection")
   }
 
-  const attachDroppedOrPastedFiles = React.useCallback((files: File[]) => runAttachmentTask(async (isCurrent) => {
-    const entries = await Promise.all(files.map(async (file): Promise<ComposerAttachment | null> => {
-      const path = ipcClient.workspace.getDroppedFilePath(file)
-      if (inferImageMediaType(file)) {
-        const image = await readComposerImage(file)
-        if (image) {
-          return {
-            id: crypto.randomUUID(),
-            kind: "image",
-            name: image.name,
-            path,
-            dataUrl: image.data,
-            mediaType: image.mediaType,
-          }
-        }
-        if (!path) return null
-      }
-      if (!path) return null
-      return { id: crypto.randomUUID(), kind: "file", name: file.name, path }
-    }))
-    if (!isCurrent()) return
+  const appendAttachments = React.useCallback((entries: Array<ComposerAttachment | null>) => {
     if (entries.includes(null)) {
       toast.error("Some dropped or pasted files could not be attached.")
     }
@@ -914,7 +902,143 @@ export function SessionComposer({
       }
       return next
     })
-  }), [runAttachmentTask])
+  }, [])
+
+  const attachDroppedOrPastedFiles = React.useCallback((files: File[]) => runAttachmentTask(async (isCurrent) => {
+    const entries = await Promise.all(files.map(async (file): Promise<ComposerAttachment | null> => {
+      const filePath = ipcClient.workspace.getDroppedFilePath(file)
+      if (inferImageMediaType(file)) {
+        const image = await readComposerImage(file)
+        if (image) {
+          return {
+            id: crypto.randomUUID(),
+            kind: "image",
+            name: image.name,
+            path: filePath,
+            dataUrl: image.data,
+            mediaType: image.mediaType,
+          }
+        }
+        if (!filePath) return null
+      }
+      if (!filePath) return null
+      return { id: crypto.randomUUID(), kind: "file", name: file.name, path: filePath }
+    }))
+    if (!isCurrent()) return
+    appendAttachments(entries)
+  }), [appendAttachments, runAttachmentTask])
+
+  const attachDroppedData = React.useCallback((data: DataTransfer) => runAttachmentTask(async (isCurrent) => {
+    const internalMentions = droppedWorkspaceMentions(data)
+    if (internalMentions.length > 0) {
+      if (!isCurrent()) return
+      appendAttachments(
+        internalMentions.map((entry) => ({
+          id: crypto.randomUUID(),
+          kind: entry.isDirectory ? "folder" : "file",
+          name: entry.name,
+          path: entry.path,
+        }))
+      )
+      return
+    }
+
+    const pathBaseName = (targetPath: string) =>
+      targetPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || targetPath
+
+    const { files, directoryFiles } = partitionDroppedFiles(data)
+    const nativeUris = droppedFileUris(data)
+    const droppedFilePaths = [...files, ...directoryFiles]
+      .map((file) => ipcClient.workspace.getDroppedFilePath(file))
+      .filter((value): value is string => Boolean(value))
+    const candidatePaths = [...new Set([...nativeUris, ...droppedFilePaths])].slice(0, 100)
+    const resolved = candidatePaths.length > 0
+      ? await ipcClient.workspace.resolveDroppedReferences(candidatePaths)
+      : []
+    if (!isCurrent()) return
+
+    const resolvedByPath = new Map(resolved.map((ref) => [ref.path, ref]))
+    const handledPaths = new Set<string>()
+
+    const entries: Array<ComposerAttachment | null> = []
+    for (const file of files) {
+      const filePath = ipcClient.workspace.getDroppedFilePath(file)
+      const resolvedRef = filePath ? resolvedByPath.get(filePath) : undefined
+      if (resolvedRef?.isDirectory) {
+        handledPaths.add(resolvedRef.path)
+        entries.push({
+          id: crypto.randomUUID(),
+          kind: "folder",
+          name: file.name || pathBaseName(resolvedRef.path),
+          path: resolvedRef.path,
+        })
+        continue
+      }
+      if (inferImageMediaType(file)) {
+        const image = await readComposerImage(file)
+        if (!isCurrent()) return
+        if (image) {
+          if (filePath) handledPaths.add(filePath)
+          entries.push({
+            id: crypto.randomUUID(),
+            kind: "image",
+            name: image.name,
+            path: filePath,
+            dataUrl: image.data,
+            mediaType: image.mediaType,
+          })
+          continue
+        }
+        if (!filePath) {
+          entries.push(null)
+          continue
+        }
+      }
+      if (filePath) {
+        handledPaths.add(filePath)
+        entries.push({
+          id: crypto.randomUUID(),
+          kind: "file",
+          name: file.name || pathBaseName(filePath),
+          path: filePath,
+        })
+      } else {
+        entries.push(null)
+      }
+    }
+
+    for (const dirFile of directoryFiles) {
+      const dirPath = ipcClient.workspace.getDroppedFilePath(dirFile)
+      if (dirPath) {
+        handledPaths.add(dirPath)
+        entries.push({
+          id: crypto.randomUUID(),
+          kind: "folder",
+          name: dirFile.name || pathBaseName(dirPath),
+          path: dirPath,
+        })
+      } else if (!resolved.some((ref) => ref.isDirectory && pathBaseName(ref.path) === dirFile.name)) {
+        entries.push(null)
+      }
+    }
+
+    for (const ref of resolved) {
+      if (handledPaths.has(ref.path)) continue
+      handledPaths.add(ref.path)
+      entries.push({
+        id: crypto.randomUUID(),
+        kind: ref.isDirectory ? "folder" : "file",
+        name: pathBaseName(ref.path),
+        path: ref.path,
+      })
+    }
+
+    if (nativeUris.length > 0 && resolved.length === 0 && entries.length === 0) {
+      entries.push(null)
+    }
+
+    appendAttachments(entries)
+  }), [appendAttachments, runAttachmentTask])
 
   const handlePaste = React.useCallback(
     (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -951,9 +1075,9 @@ export function SessionComposer({
 
   const handleDrag = (event: React.DragEvent<HTMLDivElement>) => {
     handleComposerDrag(event, dragDepthRef, setIsDraggingOver, (data) => {
-      void attachDroppedOrPastedFiles(Array.from(data.files))
+      void attachDroppedData(data)
       localTextareaRef.current?.focus()
-    })
+    }, true)
   }
 
   const handleAttachFiles = async () => {
@@ -1679,6 +1803,12 @@ export function SessionComposer({
       !getActiveSlashTrigger(target.value, cursor)
     ) {
       setSlashOpen(false)
+    } else if (
+      slashOpen &&
+      plusMenuView === "mention" &&
+      !activeMention(target.value, cursor)
+    ) {
+      setSlashOpen(false)
     }
   }
 
@@ -2093,7 +2223,7 @@ export function SessionComposer({
               >
                 <span className="inline-flex items-center gap-2 rounded-full border border-brand bg-popover-solid px-3.5 py-1.5 text-xs font-medium text-brand-text shadow-rayu-1">
                   <Paperclip className="size-3.5" aria-hidden="true" />
-                  <span>Drop images or files to attach</span>
+                  <span>Drop images, files, or folders to attach</span>
                 </span>
               </div>
             ) : null}
@@ -2178,6 +2308,7 @@ export function SessionComposer({
                   ) : (
                     <span
                       key={att.id}
+                      title={att.path ?? att.name}
                       className="inline-flex max-w-[260px] items-center gap-1.5 rounded-lg border border-hairline bg-inset px-2 py-1 text-xs text-ink"
                     >
                       {att.kind === "folder" ? (

@@ -1,5 +1,7 @@
+import fs from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
+import { formatWorkspaceMention } from "../../electron/shared/composer-context.js";
 import {
   AppRouteSchema,
   type AccountStatusView,
@@ -105,9 +107,19 @@ function dedupeRelativeMentions(uris: readonly vscode.Uri[]): string[] {
   const mentions: string[] = [];
   for (const uri of uris) {
     const rel = normalizeRelativeMention(uri).trim();
-    if (!rel || seen.has(rel)) continue;
-    seen.add(rel);
-    mentions.push(rel);
+    if (!rel) continue;
+    let isDirectory = false;
+    if (uri.scheme === "file") {
+      try {
+        isDirectory = fs.statSync(uri.fsPath).isDirectory();
+      } catch {
+        // Leave as file when stat fails (e.g. unsaved or virtual URI).
+      }
+    }
+    const formatted = formatWorkspaceMention(rel, isDirectory);
+    if (seen.has(formatted)) continue;
+    seen.add(formatted);
+    mentions.push(formatted);
   }
   return mentions;
 }

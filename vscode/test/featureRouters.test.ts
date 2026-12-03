@@ -415,6 +415,49 @@ test("finds empty workspace folders and stores pathless drops with their exact b
   }
 });
 
+test("workspace.findFiles falls back to workspace root for folders when session working dir is unmapped", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-folders-fallback-"));
+  try {
+    fs.mkdirSync(path.join(root, "src", "Empty Folder"), { recursive: true });
+    fs.mkdirSync(path.join(root, ".github", "workflows"), { recursive: true });
+    fs.mkdirSync(path.join(root, "dist", "assets"), { recursive: true });
+    fs.writeFileSync(path.join(root, "dist", "assets", "bundle.js"), "console.log(1);\n");
+    const { router } = createTestFeatureRouter({ composerTestRoot: root });
+
+    // Even when an active sessionId has no mapped session working dir, folder search
+    // must fall back to workspacePath / primary workspace dir instead of returning [].
+    const activeSessionMentions = await router.call("workspace.findFiles", {
+      sessionId: "sess_unmapped_99",
+      workspacePath: root,
+      query: "src/empty",
+      includeFolders: true,
+    });
+    assert.deepEqual(activeSessionMentions.folders, ["src/Empty Folder"]);
+
+    // Useful dot-config folders like .github/workflows are discoverable.
+    const dotFolderMentions = await router.call("workspace.findFiles", {
+      sessionId: "sess_unmapped_99",
+      workspacePath: root,
+      query: ".github",
+      includeFolders: true,
+    });
+    assert.ok(dotFolderMentions.folders?.includes(".github"));
+    assert.ok(dotFolderMentions.folders?.includes(".github/workflows"));
+
+    // Direct slash-targeted drill-down discovers subfolders & files inside ignored dirs like dist/.
+    const directDrillDown = await router.call("workspace.findFiles", {
+      sessionId: "sess_unmapped_99",
+      workspacePath: root,
+      query: "dist/assets/",
+      includeFolders: true,
+    });
+    assert.ok(directDrillDown.folders?.includes("dist/assets"));
+    assert.ok(directDrillDown.files.includes("dist/assets/bundle.js"));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("featureRouters validates and dispatches RPC calls across all 11 domains", async () => {
   const { router, runtimeCommandsCalled } = createTestFeatureRouter();
 

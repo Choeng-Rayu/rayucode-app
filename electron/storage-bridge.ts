@@ -520,25 +520,39 @@ export function listWorkspaceFiles(
 ): LocalWorkspaceFileEntry[] {
   const resolvedRoot = path.resolve(rootDir)
   const results: LocalWorkspaceFileEntry[] = []
+  const queue: Array<{ dir: string; depth: number }> = [
+    { dir: resolvedRoot, depth: 0 },
+  ]
 
-  const walk = (dir: string, depth: number) => {
-    if (depth > maxDepth || results.length >= maxFiles) return
+  for (let index = 0; index < queue.length && results.length < maxFiles; index++) {
+    const { dir, depth } = queue[index]
+    if (depth > maxDepth) continue
     let entries: fs.Dirent[]
     try {
       entries = fs.readdirSync(dir, { withFileTypes: true })
     } catch {
-      return
+      continue
     }
     entries.sort((a, b) => a.name.localeCompare(b.name))
     for (const entry of entries) {
       if (results.length >= maxFiles) break
-      if (entry.name.startsWith(".") && entry.name !== ".env.example") continue
+      if (entry.isSymbolicLink()) continue
       if (entry.isDirectory()) {
-        if (IGNORED_DIRS.has(entry.name)) continue
-        walk(path.join(dir, entry.name), depth + 1)
+        if (
+          IGNORED_DIRS.has(entry.name) ||
+          entry.name === ".git" ||
+          entry.name === ".hg" ||
+          entry.name === ".svn"
+        ) {
+          continue
+        }
+        if (depth < maxDepth) {
+          queue.push({ dir: path.join(dir, entry.name), depth: depth + 1 })
+        }
       } else if (entry.isFile()) {
+        if (entry.name.startsWith(".") && entry.name !== ".env.example") continue
         const abs = path.join(dir, entry.name)
-        const rel = path.relative(resolvedRoot, abs)
+        const rel = path.relative(resolvedRoot, abs).split(path.sep).join("/")
         let sizeBytes = 0
         try {
           sizeBytes = fs.statSync(abs).size
@@ -556,7 +570,6 @@ export function listWorkspaceFiles(
     }
   }
 
-  walk(resolvedRoot, 0)
   return results
 }
 

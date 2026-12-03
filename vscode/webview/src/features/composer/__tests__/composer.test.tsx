@@ -280,7 +280,7 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
       getData: (type: string) => type === "resourceurls" ? '["file:///tmp/from%20explorer/notes.txt"]' : "",
     };
     fireEvent.dragEnter(surface, { dataTransfer });
-    expect(screen.getByText("Drop images or files to attach")).toBeTruthy();
+    expect(screen.getByText("Drop images, files, or folders to attach")).toBeTruthy();
     fireEvent.drop(surface, { dataTransfer });
     expect(screen.getByText("Attaching files…")).toBeTruthy();
     expect((screen.getByTestId("composer-submit-btn") as HTMLButtonElement).disabled).toBe(true);
@@ -296,6 +296,50 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
     expect(submit).toHaveBeenCalledWith(expect.objectContaining({
       prompt: 'Inspect @"src/Empty Folder/" @"/tmp/from explorer/notes.txt" @"/tmp/imported notes.txt"',
     }));
+  });
+
+  it("attaches dropped OS folders cleanly via URI without failing on directory File entries", async () => {
+    const realCall = rpcClient.callRpc;
+    const rpc = vi.spyOn(rpcClient, "callRpc").mockImplementation(async (method, params) => {
+      if (method === "workspace.resolveDroppedReferences") {
+        return [{ path: "/tmp/my workspace/src/components", isDirectory: true }];
+      }
+      if (method === "workspace.importDroppedFiles") {
+        throw new Error("Directory drops must not be uploaded as file blobs");
+      }
+      return realCall(method, params as never);
+    });
+
+    renderWithQuery(<SessionComposer mode="workspace" />);
+    const textarea = screen.getByTestId("composer-textarea") as HTMLTextAreaElement;
+    const surface = screen.getByTestId("composer-inner-surface");
+
+    const dirFile = new File([], "components", { type: "" });
+    const dataTransfer = {
+      types: ["Files", "text/uri-list"],
+      files: [dirFile],
+      items: [
+        {
+          kind: "file",
+          type: "",
+          getAsFile: () => dirFile,
+          webkitGetAsEntry: () => ({ isDirectory: true, name: "components" }),
+        },
+      ],
+      getData: (type: string) =>
+        type === "text/uri-list"
+          ? "# Finder drop\nfile:///tmp/my%20workspace/src/components\n"
+          : "",
+    };
+
+    fireEvent.drop(surface, { dataTransfer });
+    await waitFor(() =>
+      expect(textarea.value).toContain('@"/tmp/my workspace/src/components/"'),
+    );
+    expect(rpc).not.toHaveBeenCalledWith(
+      "workspace.importDroppedFiles",
+      expect.anything(),
+    );
   });
 
   it("renders ActiveSelectionPill with file:L10-L42 when editorSelection is active in useAppStore, supporting toggle and dismiss", () => {

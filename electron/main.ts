@@ -1,4 +1,8 @@
-import { findWorkspaceFolders } from "./shared/workspace-folders.js"
+import { resolveDroppedReferences } from "./shared/composer-drop-fs.js"
+import {
+  findDirectWorkspaceFiles,
+  findWorkspaceFolders,
+} from "./shared/workspace-folders.js"
 import { matchWorkspaceMentions } from "./shared/composer-context.js"
 import fs from "node:fs"
 import path from "node:path"
@@ -133,6 +137,7 @@ import {
   TerminalRunPayloadSchema,
   WorkspaceEnsurePayloadSchema,
   WorkspaceFindMentionsPayloadSchema,
+  WorkspaceResolveDroppedPayloadSchema,
   WorkspaceImportProjectGroupPayloadSchema,
   WorkspaceReadFilePayloadSchema,
   WorkspaceSetPayloadSchema,
@@ -770,13 +775,35 @@ function registerIpcHandlers(): void {
   handleTrusted("rayu:workspace:list-files", async (_event, payload?: unknown) => {
     if (payload === undefined) return listWorkspaceFiles(activeWorkspaceDir)
     const { query, sessionId } = WorkspaceFindMentionsPayloadSchema.parse(payload)
-    const root = sessionId
-      ? daemonClient.getWorkingDirForSession(sessionId)
-      : activeWorkspaceDir
-    const folders = await findWorkspaceFolders(root, query, 8)
-    const files = matchWorkspaceMentions(listWorkspaceFiles(root), query, 8)
-    return matchWorkspaceMentions([...folders, ...files.map(({ path, name }) => ({ path, name, isDirectory: false }))], query, 8)
+    const root =
+      (sessionId ? daemonClient.getWorkingDirForSession(sessionId) : undefined) ||
+      activeWorkspaceDir
+    const [folders, directFiles] = await Promise.all([
+      findWorkspaceFolders(root, query, 20),
+      findDirectWorkspaceFiles(root, query),
+    ])
+    const files = matchWorkspaceMentions(
+      [
+        ...listWorkspaceFiles(root).map(({ path, name }) => ({
+          path,
+          name,
+          isDirectory: false,
+        })),
+        ...directFiles,
+      ],
+      query,
+      20
+    )
+    return matchWorkspaceMentions([...folders, ...files], query, 16)
   })
+
+  handleTrusted(
+    "rayu:workspace:resolve-dropped",
+    async (_event, rawPayload: unknown) => {
+      const { paths } = WorkspaceResolveDroppedPayloadSchema.parse(rawPayload)
+      return resolveDroppedReferences(paths)
+    }
+  )
 
   handleTrusted("rayu:workspace:list-recent", async () => {
     return readRecentWorkspaces()
