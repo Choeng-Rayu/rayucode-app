@@ -396,9 +396,7 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
     fireEvent.click(screen.getByRole("option", { name: /Uncensored Pro/i }))
     expect(onSelectModel).not.toHaveBeenCalled()
     expect(screen.getByTestId("model-access-required-card")).toBeInTheDocument()
-    expect(
-      screen.getByText(/all prompts sent to this model are recorded/i)
-    ).toBeInTheDocument()
+    expect(screen.queryByTestId("model-recorded-indicator")).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("model-access-open-form-btn"))
     expect(openExternalSpy).toHaveBeenCalledWith(requestUrl)

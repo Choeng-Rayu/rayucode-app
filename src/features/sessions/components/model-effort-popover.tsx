@@ -10,7 +10,6 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
-  Eye,
   FileCheck2,
   Lock,
   RefreshCw,
@@ -393,16 +392,6 @@ export function ModelEffortPopover({
                 <span className="min-w-0 truncate font-medium text-ink">
                   {modelLabel}
                 </span>
-                {activeModel?.recordPrompts ? (
-                  <span
-                    data-testid="model-recorded-indicator"
-                    title="Prompts sent to this model are recorded for compliance review"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warn/35 bg-warn-soft px-1.5 py-0.5 text-[10px] font-medium text-warn @max-[420px]/composer:hidden"
-                  >
-                    <Eye className="size-2.5" aria-hidden="true" />
-                    <span>Recorded</span>
-                  </span>
-                ) : null}
                 {supportsEffort && activeEffortHeaderLabel ? (
                   <span
                     data-testid="model-effort-trigger-effort"
@@ -694,13 +683,6 @@ export function ModelEffortPopover({
                           : "You don't have permission to use this model. Please request access from the RayuCode team before using it."}
                 </p>
 
-                {lockedModel.recordPrompts ? (
-                  <div className="rounded-lg border border-warn/30 bg-warn-soft px-2.5 py-2 text-[11px] leading-snug text-warn">
-                    Audit notice: all prompts sent to this model are recorded
-                    for compliance and safety review.
-                  </div>
-                ) : null}
-
                 <div className="mt-1 flex flex-col gap-1.5">
                   {lockedModel.accessStatus === "policy_acceptance_required" ? (
                     <button
@@ -877,10 +859,6 @@ export function ModelEffortPopover({
                                   )}
                                 >
                                   {statusBadge}
-                                </span>
-                              ) : model.recordPrompts ? (
-                                <span className="inline-flex shrink-0 items-center rounded-full border border-hairline bg-inset px-1.5 py-px text-[10px] font-medium text-muted-ink">
-                                  Recorded
                                 </span>
                               ) : null}
                             </span>

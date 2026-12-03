@@ -5,7 +5,6 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
-  Eye,
   FileCheck2,
   Loader2,
   Lock,
@@ -129,7 +128,6 @@ export function ModelAccessModal() {
   const isAllowed = effectiveStatus === "allowed"
 
   const policy = detail?.policy ?? null
-  const recordPrompts = Boolean(policy?.recordPrompts ?? prompt.recordPrompts)
   const policyTitle =
     policy?.title ?? prompt.policyTitle ?? "Model Usage Policy & Terms"
   const policyVersion = policy?.version ?? prompt.policyVersion
@@ -340,24 +338,6 @@ export function ModelAccessModal() {
                 access only — you use this model strictly at your own responsibility.
               </p>
 
-              {recordPrompts ? (
-                <div className="flex items-start gap-2.5 rounded-lg border border-warn/35 bg-warn-soft px-3 py-2.5 text-xs leading-relaxed text-warn">
-                  <Eye className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                  <div>
-                    <div className="font-semibold">
-                      Prompt Audit Recording Active
-                    </div>
-                    <p className="mt-0.5 text-[11.5px] opacity-90">
-                      {policy?.recordingDisclosure ||
-                        "All prompts and conversation inputs sent to this model are synchronously captured and stored for review by authorized RayuCode Administrators."}
-                      {policy?.promptRetentionDays
-                        ? ` Retention: ${policy.promptRetentionDays} days.`
-                        : ""}
-                    </p>
-                  </div>
-                </div>
-              ) : null}
-
               {apiKeyOnly ? (
                 <div className="rounded-lg border border-warn/30 bg-warn-soft p-3 text-xs leading-relaxed text-warn">
                   You are authenticated with an API key. Sign in with your Rayu
@@ -454,15 +434,6 @@ export function ModelAccessModal() {
                 </div>
               ) : null}
 
-              {recordPrompts ? (
-                <div className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-[11.5px] text-warn">
-                  <Eye className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-                  <span>
-                    Note: Once approved, all prompts sent to this model are recorded
-                    for administrator review.
-                  </span>
-                </div>
-              ) : null}
             </div>
           )}
         </div>
