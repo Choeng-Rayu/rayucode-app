@@ -286,6 +286,7 @@ export interface ModelOption {
   supportedEfforts?: string[]
   defaultEffort?: string
   contextWindow?: number
+  accessMode?: string
   accessStatus?: string
   requestUrl?: string
   requiresPolicy?: boolean
@@ -3383,12 +3384,63 @@ export interface RayuCloudModelEntry {
   supportsReasoning?: boolean
   supportedEfforts?: string[]
   defaultEffort?: string
+  accessMode?: string
   accessStatus?: string
   requestUrl?: string
   requiresPolicy?: boolean
   recordPrompts?: boolean
   policyVersion?: number
   policyTitle?: string
+}
+
+export interface RayuModelAccessDetail {
+  model: {
+    id: number
+    code: string
+    label: string
+    description?: string | null
+    accessMode?: string
+    requestable?: boolean
+  }
+  userEmail?: string | null
+  accessStatus: string
+  effectiveAccess: boolean
+  hasActiveGrant: boolean
+  grantExpiresAt?: string | null
+  deniedReason?: string | null
+  policy?: {
+    id: number
+    slug: string
+    title: string
+    riskLevel: string
+    version: number
+    summary: string
+    content: string
+    recordingDisclosure?: string | null
+    requiresAdminApproval: boolean
+    requiresIdentityVerification: boolean
+    requiresPolicyAcceptance: boolean
+    recordPrompts: boolean
+    promptRetentionDays?: number | null
+  } | null
+  acceptance?: {
+    acceptedVersion: number
+    acceptedAt: string
+    acknowledgedRecording: boolean
+    source: string
+  } | null
+  latestRequest?: {
+    id: number
+    status: string
+    submittedEmail?: string | null
+    identityDocumentUrl?: string | null
+    purpose?: string | null
+    policyVersion: number
+    rejectionReason?: string | null
+    grantedExpiresAt?: string | null
+    createdAt?: string | null
+    reviewedAt?: string | null
+  } | null
 }
 
 export interface RayuAuthState {
@@ -3801,6 +3853,16 @@ export interface RayuBridgeApi {
   auth?: {
     getState?: () => Promise<RayuAuthState>
     refresh?: () => Promise<RayuAuthState>
+    getModelAccessDetail?: (modelCode: string) => Promise<RayuModelAccessDetail>
+    acceptModelPolicy?: (input: {
+      modelCode: string
+      acceptedPolicyVersion: number
+      agreeToPolicy: boolean
+      acknowledgeRecording?: boolean
+    }) => Promise<RayuModelAccessDetail>
+    cancelModelAccessRequest?: (
+      modelCode: string
+    ) => Promise<RayuModelAccessDetail>
     signInWithBrowser?: () => Promise<RayuAuthState>
     cancelSignIn?: () => Promise<RayuAuthState>
     signInWithApiKey?: (apiKey: string) => Promise<RayuAuthState>
@@ -4204,6 +4266,8 @@ const LOCKED_MODEL_STATUSES = new Set([
   "request_pending",
   "request_rejected",
   "policy_acceptance_required",
+  "permission_required",
+  "denied",
 ])
 
 function isLockedModelStatus(status?: string): boolean {
@@ -4240,6 +4304,7 @@ function mergeRayuCloudGovernance(
     const locked = isLockedModelStatus(cloud.accessStatus)
     return {
       ...opt,
+      ...(cloud.accessMode ? { accessMode: cloud.accessMode } : {}),
       ...(cloud.accessStatus ? { accessStatus: cloud.accessStatus } : {}),
       ...(cloud.requestUrl ? { requestUrl: cloud.requestUrl } : {}),
       ...(cloud.requiresPolicy !== undefined
@@ -4274,6 +4339,7 @@ function mergeRayuCloudGovernance(
       ...(effortMeta.defaultEffort
         ? { defaultEffort: effortMeta.defaultEffort }
         : {}),
+      ...(entry.accessMode ? { accessMode: entry.accessMode } : {}),
       ...(entry.accessStatus ? { accessStatus: entry.accessStatus } : {}),
       ...(entry.requestUrl ? { requestUrl: entry.requestUrl } : {}),
       ...(entry.requiresPolicy !== undefined
@@ -5856,6 +5922,7 @@ export const ipcClient = {
               ...(effortMeta.defaultEffort
                 ? { defaultEffort: effortMeta.defaultEffort }
                 : {}),
+              ...(m.accessMode ? { accessMode: m.accessMode } : {}),
               ...(m.accessStatus ? { accessStatus: m.accessStatus } : {}),
               ...(m.requestUrl ? { requestUrl: m.requestUrl } : {}),
               ...(m.requiresPolicy !== undefined
@@ -9054,6 +9121,42 @@ export const ipcClient = {
         }
       }
       return { ...DEFAULT_SIGNED_OUT_AUTH_STATE }
+    },
+    async getModelAccessDetail(
+      modelCode: string
+    ): Promise<RayuModelAccessDetail> {
+      const bridge = getBridge()
+      if (bridge?.auth?.getModelAccessDetail) {
+        return bridge.auth.getModelAccessDetail(modelCode)
+      }
+      throw new Error(
+        "Model access terms lookup requires the RayuCode Desktop app (Electron)."
+      )
+    },
+    async acceptModelPolicy(input: {
+      modelCode: string
+      acceptedPolicyVersion: number
+      agreeToPolicy: boolean
+      acknowledgeRecording?: boolean
+    }): Promise<RayuModelAccessDetail> {
+      const bridge = getBridge()
+      if (bridge?.auth?.acceptModelPolicy) {
+        return bridge.auth.acceptModelPolicy(input)
+      }
+      throw new Error(
+        "In-app policy acceptance requires the RayuCode Desktop app (Electron)."
+      )
+    },
+    async cancelModelAccessRequest(
+      modelCode: string
+    ): Promise<RayuModelAccessDetail> {
+      const bridge = getBridge()
+      if (bridge?.auth?.cancelModelAccessRequest) {
+        return bridge.auth.cancelModelAccessRequest(modelCode)
+      }
+      throw new Error(
+        "Cancelling a model access request requires the RayuCode Desktop app (Electron)."
+      )
     },
     async signInWithBrowser(): Promise<RayuAuthState> {
       const bridge = getBridge()

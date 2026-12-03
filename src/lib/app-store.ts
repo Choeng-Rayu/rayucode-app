@@ -119,6 +119,18 @@ export interface PendingPermission {
   description: string
 }
 
+export interface ModelAccessPromptState {
+  modelCode: string
+  modelLabel?: string
+  accessStatus: string
+  requestUrl?: string
+  policyTitle?: string
+  policyVersion?: number
+  recordPrompts?: boolean
+  message?: string
+  sessionId?: string
+}
+
 export interface PendingQuestionOption {
   label: string
   description: string
@@ -192,6 +204,7 @@ export interface AppStoreState {
   authLoaded: boolean
   authBypassed: boolean
   authDialogOpen: boolean
+  modelAccessPrompt: ModelAccessPromptState | null
   pendingPermission: PendingPermission | null
   pendingPermissionsBySession: Record<string, PendingPermission[]>
   pendingQuestion: PendingQuestion | null
@@ -263,6 +276,8 @@ export interface AppStoreState {
   setAuthLoaded: (loaded: boolean) => void
   setAuthBypassed: (bypassed: boolean) => void
   setAuthDialogOpen: (open: boolean) => void
+  openModelAccessPrompt: (prompt: ModelAccessPromptState) => void
+  clearModelAccessPrompt: () => void
   setPendingPermission: (permission: PendingPermission | null) => void
   clearPendingPermission: (sessionId: string, requestId?: string) => void
   setPendingQuestion: (question: PendingQuestion | null) => void
@@ -548,6 +563,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   authLoaded: false,
   authBypassed: false,
   authDialogOpen: false,
+  modelAccessPrompt: null,
   pendingPermission: null,
   pendingPermissionsBySession: {},
   pendingQuestion: null,
@@ -785,6 +801,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setAuthDialogOpen: (authDialogOpen) => {
     set({ authDialogOpen })
+  },
+
+  openModelAccessPrompt: (modelAccessPrompt) => {
+    set({ modelAccessPrompt })
+  },
+
+  clearModelAccessPrompt: () => {
+    set({ modelAccessPrompt: null })
   },
 
   setPendingPermission: (pendingPermission) => {

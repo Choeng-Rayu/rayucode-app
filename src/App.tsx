@@ -28,6 +28,7 @@ import {
 } from "@/features/execution-trace"
 import {
   HomeView,
+  ModelAccessModal,
   SessionComposer,
   type ComposerSubmitPayload,
 } from "@/features/sessions"
@@ -591,6 +592,7 @@ export function App() {
       <AuthQuerySync />
       <LiveTraceController />
       <AuthSignInDialog />
+      <ModelAccessModal />
       {showWelcomeGate ? (
         <AuthWelcomeScreen />
       ) : (

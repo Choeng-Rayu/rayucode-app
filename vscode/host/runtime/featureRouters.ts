@@ -237,36 +237,57 @@ export function mapModelRouteOption(raw: unknown): ModelRouteOptionView | null {
       : typeof r.pricingLabel === "string"
         ? r.pricingLabel
         : undefined;
+  const nestedAccess = asRecord(r.access);
+  const accessMode =
+    typeof nestedAccess.access_mode === "string" && nestedAccess.access_mode.trim()
+      ? nestedAccess.access_mode.trim()
+      : typeof r.access_mode === "string" && r.access_mode.trim()
+        ? r.access_mode.trim()
+        : typeof r.accessMode === "string" && r.accessMode.trim()
+          ? r.accessMode.trim()
+          : undefined;
   const accessStatus =
-    typeof r.access_status === "string" && r.access_status.trim()
-      ? r.access_status.trim()
-      : typeof r.accessStatus === "string" && r.accessStatus.trim()
-        ? r.accessStatus.trim()
-        : undefined;
+    typeof nestedAccess.access_status === "string" &&
+    nestedAccess.access_status.trim()
+      ? nestedAccess.access_status.trim()
+      : typeof r.access_status === "string" && r.access_status.trim()
+        ? r.access_status.trim()
+        : typeof r.accessStatus === "string" && r.accessStatus.trim()
+          ? r.accessStatus.trim()
+          : undefined;
   const requestUrl =
-    typeof r.request_url === "string" && r.request_url.trim()
-      ? r.request_url.trim()
-      : typeof r.requestUrl === "string" && r.requestUrl.trim()
-        ? r.requestUrl.trim()
-        : undefined;
+    typeof nestedAccess.request_url === "string" &&
+    nestedAccess.request_url.trim()
+      ? nestedAccess.request_url.trim()
+      : typeof r.request_url === "string" && r.request_url.trim()
+        ? r.request_url.trim()
+        : typeof r.requestUrl === "string" && r.requestUrl.trim()
+          ? r.requestUrl.trim()
+          : undefined;
   const requiresPolicy =
-    typeof r.requires_policy === "boolean"
-      ? r.requires_policy
-      : typeof r.requiresPolicy === "boolean"
-        ? r.requiresPolicy
-        : undefined;
+    typeof nestedAccess.requires_policy === "boolean"
+      ? nestedAccess.requires_policy
+      : typeof r.requires_policy === "boolean"
+        ? r.requires_policy
+        : typeof r.requiresPolicy === "boolean"
+          ? r.requiresPolicy
+          : undefined;
   const recordPrompts =
-    typeof r.record_prompts === "boolean"
-      ? r.record_prompts
-      : typeof r.recordPrompts === "boolean"
-        ? r.recordPrompts
-        : undefined;
+    typeof nestedAccess.record_prompts === "boolean"
+      ? nestedAccess.record_prompts
+      : typeof r.record_prompts === "boolean"
+        ? r.record_prompts
+        : typeof r.recordPrompts === "boolean"
+          ? r.recordPrompts
+          : undefined;
   const rawPolicyVersion =
-    typeof r.policy_version === "number"
-      ? r.policy_version
-      : typeof r.policyVersion === "number"
-        ? r.policyVersion
-        : undefined;
+    typeof nestedAccess.policy_version === "number"
+      ? nestedAccess.policy_version
+      : typeof r.policy_version === "number"
+        ? r.policy_version
+        : typeof r.policyVersion === "number"
+          ? r.policyVersion
+          : undefined;
   const policyVersion =
     rawPolicyVersion !== undefined &&
     Number.isInteger(rawPolicyVersion) &&
@@ -274,11 +295,14 @@ export function mapModelRouteOption(raw: unknown): ModelRouteOptionView | null {
       ? rawPolicyVersion
       : undefined;
   const policyTitle =
-    typeof r.policy_title === "string" && r.policy_title.trim()
-      ? r.policy_title.trim()
-      : typeof r.policyTitle === "string" && r.policyTitle.trim()
-        ? r.policyTitle.trim()
-        : undefined;
+    typeof nestedAccess.policy_title === "string" &&
+    nestedAccess.policy_title.trim()
+      ? nestedAccess.policy_title.trim()
+      : typeof r.policy_title === "string" && r.policy_title.trim()
+        ? r.policy_title.trim()
+        : typeof r.policyTitle === "string" && r.policyTitle.trim()
+          ? r.policyTitle.trim()
+          : undefined;
 
   return {
     id,
@@ -297,6 +321,7 @@ export function mapModelRouteOption(raw: unknown): ModelRouteOptionView | null {
     ...(supportsFast !== undefined ? { supportsFast } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(pricingLabel !== undefined ? { pricingLabel } : {}),
+    ...(accessMode !== undefined ? { accessMode } : {}),
     ...(accessStatus !== undefined ? { accessStatus } : {}),
     ...(requestUrl !== undefined ? { requestUrl } : {}),
     ...(requiresPolicy !== undefined ? { requiresPolicy } : {}),
@@ -311,6 +336,8 @@ const LOCKED_ROUTE_ACCESS_STATUSES = new Set([
   "request_pending",
   "request_rejected",
   "policy_acceptance_required",
+  "permission_required",
+  "denied",
 ]);
 
 function isLockedRouteAccessStatus(status?: string): boolean {
@@ -1835,6 +1862,18 @@ export interface FeatureRouterAuthManager {
     models: RayuCloudModelEntry[];
     status: "fresh" | "cached" | "stale" | "failed" | "unavailable";
   }>;
+  getModelAccessDetail?(
+    modelCode: string,
+  ): Promise<import("../../shared/vscodeProtocol.js").ModelAccessDetailView>;
+  acceptModelPolicy?(input: {
+    modelCode: string;
+    acceptedPolicyVersion: number;
+    agreeToPolicy: boolean;
+    acknowledgeRecording?: boolean;
+  }): Promise<import("../../shared/vscodeProtocol.js").ModelAccessDetailView>;
+  cancelModelAccessRequest?(
+    modelCode: string,
+  ): Promise<import("../../shared/vscodeProtocol.js").ModelAccessDetailView>;
 }
 
 export interface FeatureRouterGit {
@@ -5480,6 +5519,39 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         return deps.authManager.getAccountStatus(true);
       }
       return handlers["settings.account.get"](undefined);
+    },
+    "settings.account.getModelAccessDetail": async (params) => {
+      if (deps.authManager?.getModelAccessDetail) {
+        return deps.authManager.getModelAccessDetail(params.modelCode);
+      }
+      throw new HarnessError(
+        "internal",
+        "Host authentication manager is not configured for model access lookup.",
+      );
+    },
+    "settings.account.acceptModelPolicy": async (params) => {
+      if (deps.authManager?.acceptModelPolicy) {
+        const detail = await deps.authManager.acceptModelPolicy(params);
+        await deps.sessionHub.notifyDaemonAuthChanged?.("rayu").catch(() => {});
+        return detail;
+      }
+      throw new HarnessError(
+        "internal",
+        "Host authentication manager is not configured for policy acceptance.",
+      );
+    },
+    "settings.account.cancelModelAccessRequest": async (params) => {
+      if (deps.authManager?.cancelModelAccessRequest) {
+        const detail = await deps.authManager.cancelModelAccessRequest(
+          params.modelCode,
+        );
+        await deps.sessionHub.notifyDaemonAuthChanged?.("rayu").catch(() => {});
+        return detail;
+      }
+      throw new HarnessError(
+        "internal",
+        "Host authentication manager is not configured for cancelling access requests.",
+      );
     },
     "settings.account.signInBrowser": async (params) => {
       if (deps.authManager) {

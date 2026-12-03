@@ -98,12 +98,63 @@ export interface RayuCloudModelEntry {
   supportsReasoning?: boolean
   supportedEfforts?: string[]
   defaultEffort?: string
+  accessMode?: string
   accessStatus?: string
   requestUrl?: string
   requiresPolicy?: boolean
   recordPrompts?: boolean
   policyVersion?: number
   policyTitle?: string
+}
+
+export interface RayuModelAccessDetail {
+  model: {
+    id: number
+    code: string
+    label: string
+    description?: string | null
+    accessMode?: string
+    requestable?: boolean
+  }
+  userEmail?: string | null
+  accessStatus: string
+  effectiveAccess: boolean
+  hasActiveGrant: boolean
+  grantExpiresAt?: string | null
+  deniedReason?: string | null
+  policy?: {
+    id: number
+    slug: string
+    title: string
+    riskLevel: string
+    version: number
+    summary: string
+    content: string
+    recordingDisclosure?: string | null
+    requiresAdminApproval: boolean
+    requiresIdentityVerification: boolean
+    requiresPolicyAcceptance: boolean
+    recordPrompts: boolean
+    promptRetentionDays?: number | null
+  } | null
+  acceptance?: {
+    acceptedVersion: number
+    acceptedAt: string
+    acknowledgedRecording: boolean
+    source: string
+  } | null
+  latestRequest?: {
+    id: number
+    status: string
+    submittedEmail?: string | null
+    identityDocumentUrl?: string | null
+    purpose?: string | null
+    policyVersion: number
+    rejectionReason?: string | null
+    grantedExpiresAt?: string | null
+    createdAt?: string | null
+    reviewedAt?: string | null
+  } | null
 }
 
 /**
@@ -824,6 +875,11 @@ export class RayuAuthManager extends EventEmitter {
               rawDefaultEffort.trim().toLowerCase() !== "auto"
                 ? rawDefaultEffort.trim().toLowerCase()
                 : undefined
+            const rawAccessMode = item.accessMode ?? item.access_mode
+            const accessMode =
+              typeof rawAccessMode === "string" && rawAccessMode.trim()
+                ? rawAccessMode.trim()
+                : undefined
             const rawAccessStatus = item.accessStatus ?? item.access_status
             const accessStatus =
               typeof rawAccessStatus === "string" && rawAccessStatus.trim()
@@ -833,7 +889,9 @@ export class RayuAuthManager extends EventEmitter {
               accessStatus === "request_required" ||
               accessStatus === "request_pending" ||
               accessStatus === "request_rejected" ||
-              accessStatus === "policy_acceptance_required"
+              accessStatus === "policy_acceptance_required" ||
+              accessStatus === "permission_required" ||
+              accessStatus === "denied"
             const rawRequestUrl = item.requestUrl ?? item.request_url
             const requestUrl =
               typeof rawRequestUrl === "string" && rawRequestUrl.trim()
@@ -872,6 +930,7 @@ export class RayuAuthManager extends EventEmitter {
               ...(supportsReasoning !== undefined ? { supportsReasoning } : {}),
               ...(supportedEfforts !== undefined ? { supportedEfforts } : {}),
               ...(defaultEffort ? { defaultEffort } : {}),
+              ...(accessMode ? { accessMode } : {}),
               ...(accessStatus ? { accessStatus } : {}),
               ...(requestUrl ? { requestUrl } : {}),
               ...(requiresPolicy !== undefined ? { requiresPolicy } : {}),
@@ -1686,6 +1745,106 @@ export class RayuAuthManager extends EventEmitter {
       if (idleTimer) clearTimeout(idleTimer)
       this.activeStreams.delete(input.sessionId)
     }
+  }
+
+  private async fetchModelAccessApi<T>(
+    apiPath: string,
+    init: { method?: "GET" | "POST"; body?: Record<string, unknown> } = {}
+  ): Promise<T> {
+    let jwt = await this.getValidAccessToken()
+    if (!jwt) {
+      throw new Error(
+        "ACCOUNT_JWT_REQUIRED: Sign in with your Rayu account (browser login) to review or accept model terms in-app."
+      )
+    }
+    const base = getRayuApiBase()
+    if (!isSafeRayuBaseUrl(base)) {
+      throw new Error("Refusing to send Rayu token to an untrusted API URL.")
+    }
+    const url = `${base}${apiPath}`
+    const send = (token: string) =>
+      fetch(url, {
+        method: init.method ?? "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "x-rayu-client": "desktop",
+          ...(init.body ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(init.body ? { body: JSON.stringify(init.body) } : {}),
+        redirect: "manual",
+      })
+
+    let res = await send(jwt)
+    if (res.status === 401) {
+      const refreshed = await this.refreshAccessToken(jwt)
+      if (refreshed) {
+        jwt = refreshed
+        res = await send(jwt)
+      }
+    }
+    const parsed = (await res.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >
+    if (!res.ok) {
+      const rawMsg = parsed.message
+      const msg = Array.isArray(rawMsg)
+        ? rawMsg.join(", ")
+        : typeof rawMsg === "string" && rawMsg.trim()
+          ? rawMsg.trim()
+          : `Request failed (HTTP ${res.status})`
+      const err = new Error(
+        res.status === 409 ? `HTTP 409: ${msg}` : msg
+      ) as Error & { status?: number }
+      err.status = res.status
+      throw err
+    }
+    return parsed as T
+  }
+
+  async getModelAccessDetail(modelCode: string): Promise<RayuModelAccessDetail> {
+    const bare = modelCode.trim().replace(/^rayu[:/]/i, "")
+    return this.fetchModelAccessApi<RayuModelAccessDetail>(
+      `/me/model-access/${encodeURIComponent(bare)}`
+    )
+  }
+
+  async acceptModelPolicy(input: {
+    modelCode: string
+    acceptedPolicyVersion: number
+    agreeToPolicy: boolean
+    acknowledgeRecording?: boolean
+  }): Promise<RayuModelAccessDetail> {
+    const bare = input.modelCode.trim().replace(/^rayu[:/]/i, "")
+    const detail = await this.fetchModelAccessApi<RayuModelAccessDetail>(
+      `/me/model-access/${encodeURIComponent(bare)}/accept-policy`,
+      {
+        method: "POST",
+        body: {
+          acceptedPolicyVersion: input.acceptedPolicyVersion,
+          agreeToPolicy: input.agreeToPolicy,
+          acknowledgeRecording: Boolean(input.acknowledgeRecording),
+          source: "in_app_acceptance",
+        },
+      }
+    )
+    await this.refreshAccountDetails().catch(() => {})
+    return detail
+  }
+
+  async cancelModelAccessRequest(
+    modelCode: string
+  ): Promise<RayuModelAccessDetail> {
+    const bare = modelCode.trim().replace(/^rayu[:/]/i, "")
+    const detail = await this.fetchModelAccessApi<RayuModelAccessDetail>(
+      `/me/model-access/${encodeURIComponent(bare)}/cancel-request`,
+      {
+        method: "POST",
+        body: {},
+      }
+    )
+    await this.refreshAccountDetails().catch(() => {})
+    return detail
   }
 
   dispose(): void {

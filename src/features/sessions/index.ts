@@ -7,6 +7,7 @@ export {
   ModelEffortPopover,
   type ModelEffortPopoverProps,
 } from "./components/model-effort-popover"
+export { ModelAccessModal } from "./components/model-access-modal"
 export {
   PermissionPopover,
   type PermissionPopoverProps,

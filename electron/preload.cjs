@@ -275,6 +275,12 @@ const rayuApi = {
   auth: {
     getState: () => ipcRenderer.invoke("rayu:auth:state"),
     refresh: () => ipcRenderer.invoke("rayu:auth:refresh"),
+    getModelAccessDetail: (modelCode) =>
+      ipcRenderer.invoke("rayu:auth:model-access-detail", { modelCode }),
+    acceptModelPolicy: (input) =>
+      ipcRenderer.invoke("rayu:auth:accept-model-policy", input),
+    cancelModelAccessRequest: (modelCode) =>
+      ipcRenderer.invoke("rayu:auth:cancel-model-access-request", { modelCode }),
     signInWithBrowser: () => ipcRenderer.invoke("rayu:auth:sign-in-browser"),
     cancelSignIn: () => ipcRenderer.invoke("rayu:auth:cancel-sign-in"),
     signInWithApiKey: (apiKey) =>

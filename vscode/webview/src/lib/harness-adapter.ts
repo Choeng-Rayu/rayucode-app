@@ -238,6 +238,14 @@ export type MappedLiveTraceEvent =
       description: string;
       riskTier?: PermissionRiskTier;
     }
+  | {
+      type: "model-access-blocked";
+      sessionId?: string;
+      code: string;
+      modelCode?: string;
+      requestUrl?: string;
+      message: string;
+    }
   | { type: "answer-delta"; delta: string }
   | { type: "answer-replace"; text: string }
   | { type: "connection-phase"; phase: string | null }
@@ -2102,7 +2110,7 @@ export function mapHarnessFrameToLiveEvents(
       if (!settled) {
         return [];
       }
-      return [
+      const events: MappedLiveTraceEvent[] = [
         { type: "tool-status", label: null },
         { type: "connection-phase", phase: null },
         {
@@ -2117,6 +2125,17 @@ export function mapHarnessFrameToLiveEvents(
           timestamp: "Just now",
         },
       ];
+      const blocked = extractModelAccessBlockedFromFrame(frame, settled.message);
+      if (blocked) {
+        events.push({
+          type: "model-access-blocked",
+          ...(typeof frame.session_id === "string" && frame.session_id.trim()
+            ? { sessionId: frame.session_id.trim() }
+            : {}),
+          ...blocked,
+        });
+      }
+      return events;
     }
     case "turn_stopped": {
       if (tracker.turnCompleted || tracker.stoppedInTurn) {
@@ -2238,3 +2257,90 @@ export function mapHarnessFrameToLiveEvents(
 }
 
 export { formatDurationSeconds };
+
+const GOVERNANCE_DETAIL_CODES = new Set([
+  "model_access_request_required",
+  "model_access_request_pending",
+  "model_policy_acceptance_required",
+  "model_permission_required",
+]);
+
+export function extractModelAccessBlockedFromFrame(
+  frame: Record<string, unknown>,
+  settledMessage: string,
+): {
+  code: string;
+  modelCode?: string;
+  requestUrl?: string;
+  message: string;
+} | null {
+  const detailCode =
+    typeof frame.detail_code === "string" ? frame.detail_code.trim() : "";
+  const frameModelCode =
+    typeof frame.model_code === "string" && frame.model_code.trim()
+      ? frame.model_code.trim()
+      : undefined;
+  const frameRequestUrl =
+    typeof frame.request_url === "string" && frame.request_url.trim()
+      ? frame.request_url.trim()
+      : undefined;
+
+  const lower = settledMessage.toLowerCase();
+  const urlMatch = settledMessage.match(
+    /https?:\/\/[^\s"'<>)]+\/dashboard\/models\/request\/([^\s"'<>)?#]+)/i,
+  );
+  const inferredUrl = urlMatch?.[0];
+  let inferredModelCode: string | undefined;
+  if (urlMatch?.[1]) {
+    try {
+      inferredModelCode = decodeURIComponent(urlMatch[1]);
+    } catch {
+      inferredModelCode = urlMatch[1];
+    }
+  }
+  if (!inferredModelCode) {
+    const quoted = settledMessage.match(/model\s+["']([^"']+)["']/i);
+    if (quoted?.[1]) inferredModelCode = quoted[1].trim();
+  }
+
+  let code = GOVERNANCE_DETAIL_CODES.has(detailCode) ? detailCode : "";
+  if (!code) {
+    if (
+      lower.includes("model_policy_acceptance_required") ||
+      lower.includes("accept the active usage policy") ||
+      lower.includes("usage policy acceptance")
+    ) {
+      code = "model_policy_acceptance_required";
+    } else if (
+      lower.includes("model_access_request_pending") ||
+      lower.includes("pending administrator review") ||
+      lower.includes("pending rayucode team review")
+    ) {
+      code = "model_access_request_pending";
+    } else if (
+      lower.includes("model_access_request_required") ||
+      lower.includes("/dashboard/models/request/")
+    ) {
+      code = "model_access_request_required";
+    } else if (
+      lower.includes("model_permission_required") ||
+      lower.includes("don't have permission to use model") ||
+      lower.includes("request access from the rayucode team")
+    ) {
+      code = "model_permission_required";
+    }
+  }
+
+  if (!code) return null;
+
+  return {
+    code,
+    ...(frameModelCode || inferredModelCode
+      ? { modelCode: frameModelCode || inferredModelCode }
+      : {}),
+    ...(frameRequestUrl || inferredUrl
+      ? { requestUrl: frameRequestUrl || inferredUrl }
+      : {}),
+    message: settledMessage,
+  };
+}

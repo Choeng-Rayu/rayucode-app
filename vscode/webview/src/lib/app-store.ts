@@ -104,6 +104,18 @@ export interface SessionComposerPrefs {
   cacheTtl?: CacheTtl;
 }
 
+export interface ModelAccessPromptState {
+  modelCode: string;
+  modelLabel?: string;
+  accessStatus: string;
+  requestUrl?: string;
+  policyTitle?: string;
+  policyVersion?: number;
+  recordPrompts?: boolean;
+  message?: string;
+  sessionId?: string;
+}
+
 export interface MidTurnMessageItem {
   id: string;
   sessionId: string;
@@ -169,6 +181,7 @@ export interface AppStoreState {
   authLoaded: boolean;
   authBypassed: boolean;
   authDialogOpen: boolean;
+  modelAccessPrompt: ModelAccessPromptState | null;
   pendingPermission: PendingPermissionRequest | null;
   pendingPermissionBySession: Record<string, PendingPermissionRequest | null>;
   pendingPermissionsBySession: Record<string, PendingPermissionRequest[]>;
@@ -292,6 +305,8 @@ export interface AppStoreState {
   setAuthLoaded: (loaded: boolean) => void;
   setAuthBypassed: (bypassed: boolean) => void;
   setAuthDialogOpen: (open: boolean) => void;
+  openModelAccessPrompt: (prompt: ModelAccessPromptState) => void;
+  clearModelAccessPrompt: () => void;
   setPendingPermission: (
     perm: PendingPermissionRequest | null,
     sessionId?: string,
@@ -559,6 +574,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   authLoaded: false,
   authBypassed: false,
   authDialogOpen: false,
+  modelAccessPrompt: null,
   pendingPermission: null,
   pendingPermissionBySession: {},
   pendingPermissionsBySession: {},
@@ -1248,6 +1264,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setAuthBypassed: (authBypassed) => set({ authBypassed }),
 
   setAuthDialogOpen: (authDialogOpen) => set({ authDialogOpen }),
+
+  openModelAccessPrompt: (modelAccessPrompt) => set({ modelAccessPrompt }),
+
+  clearModelAccessPrompt: () => set({ modelAccessPrompt: null }),
 
   setPendingPermission: (pendingPermission, explicitSessionId) =>
     set((state) => {

@@ -2416,6 +2416,62 @@ export async function handleMockRpcCall<M extends RpcMethod>(
     case "settings.account.get":
     case "settings.account.refresh":
       return cloneAccount(mockState.account) as RpcResult<M>;
+    case "settings.account.getModelAccessDetail":
+      return {
+        model: {
+          id: 1,
+          code: String(params.modelCode ?? "restricted-model"),
+          label: String(params.modelCode ?? "Restricted Model"),
+          accessMode: "restricted",
+          requestable: true,
+        },
+        accessStatus: "policy_acceptance_required",
+        effectiveAccess: false,
+        hasActiveGrant: true,
+        policy: {
+          id: 1,
+          slug: "uncensored-model-default",
+          title: "Uncensored & Unrestricted Model Terms of Use",
+          riskLevel: "uncensored",
+          version: 1,
+          summary:
+            "RayuCode provides technical model access only — you use this model strictly at your own responsibility.",
+          content: "1. Unfiltered Model Behavior\n2. Sole User Responsibility",
+          recordingDisclosure:
+            "All prompts sent to this model are recorded for compliance review.",
+          requiresAdminApproval: true,
+          requiresIdentityVerification: true,
+          requiresPolicyAcceptance: true,
+          recordPrompts: true,
+          promptRetentionDays: 90,
+        },
+      } as RpcResult<M>;
+    case "settings.account.acceptModelPolicy":
+      return {
+        model: {
+          id: 1,
+          code: String(params.modelCode ?? "restricted-model"),
+          label: String(params.modelCode ?? "Restricted Model"),
+          accessMode: "restricted",
+          requestable: true,
+        },
+        accessStatus: "allowed",
+        effectiveAccess: true,
+        hasActiveGrant: true,
+      } as RpcResult<M>;
+    case "settings.account.cancelModelAccessRequest":
+      return {
+        model: {
+          id: 1,
+          code: String(params.modelCode ?? "restricted-model"),
+          label: String(params.modelCode ?? "Restricted Model"),
+          accessMode: "restricted",
+          requestable: true,
+        },
+        accessStatus: "request_required",
+        effectiveAccess: false,
+        hasActiveGrant: false,
+      } as RpcResult<M>;
     case "settings.account.signInBrowser": {
       const mode = params.mode === "loopback" ? "loopback" : "vscode";
       const webBase = mockState.account.webBase ?? "https://rayucode.com";

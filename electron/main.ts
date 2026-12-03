@@ -46,6 +46,8 @@ import {
 import {
   AuthApiKeyPayloadSchema,
   AuthCallbackUrlPayloadSchema,
+  AuthModelAccessCodePayloadSchema,
+  AuthAcceptModelPolicyPayloadSchema,
   BrowserCdpClickSchema,
   BrowserCdpNavigateSchema,
   BrowserCdpTypeSchema,
@@ -1061,6 +1063,34 @@ function registerIpcHandlers(): void {
   handleTrusted("rayu:auth:refresh", async () => {
     return authManager.refreshAccountDetails()
   })
+
+  handleTrusted(
+    "rayu:auth:model-access-detail",
+    async (_event, rawPayload: unknown) => {
+      const parsed = AuthModelAccessCodePayloadSchema.parse(rawPayload)
+      return authManager.getModelAccessDetail(parsed.modelCode)
+    }
+  )
+
+  handleTrusted(
+    "rayu:auth:accept-model-policy",
+    async (_event, rawPayload: unknown) => {
+      const parsed = AuthAcceptModelPolicyPayloadSchema.parse(rawPayload)
+      const detail = await authManager.acceptModelPolicy(parsed)
+      await daemonClient.notifyAuthChanged("rayu").catch(() => {})
+      return detail
+    }
+  )
+
+  handleTrusted(
+    "rayu:auth:cancel-model-access-request",
+    async (_event, rawPayload: unknown) => {
+      const parsed = AuthModelAccessCodePayloadSchema.parse(rawPayload)
+      const detail = await authManager.cancelModelAccessRequest(parsed.modelCode)
+      await daemonClient.notifyAuthChanged("rayu").catch(() => {})
+      return detail
+    }
+  )
 
   handleTrusted("rayu:auth:sign-in-browser", async () => {
     const state = await authManager.signInWithBrowser()

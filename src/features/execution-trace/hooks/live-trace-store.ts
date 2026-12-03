@@ -1257,6 +1257,24 @@ export function processHarnessFrame(
   const store = useAppStore.getState()
   const traceEvents: LiveTraceEvent[] = []
   for (const ev of mapped) {
+    if (ev.type === "model-access-blocked") {
+      const accessStatus =
+        ev.code === "model_policy_acceptance_required"
+          ? "policy_acceptance_required"
+          : ev.code === "model_access_request_pending"
+            ? "request_pending"
+            : ev.code === "model_permission_required"
+              ? "permission_required"
+              : "request_required"
+      store.openModelAccessPrompt({
+        modelCode: ev.modelCode || "restricted-model",
+        accessStatus,
+        ...(ev.requestUrl ? { requestUrl: ev.requestUrl } : {}),
+        message: ev.message,
+        sessionId: ev.sessionId || targetSessionId,
+      })
+      continue
+    }
     if (ev.type === "permission-request") {
       store.setPendingPermission({
         sessionId: ev.sessionId || targetSessionId,

@@ -40,6 +40,7 @@ export const ModelOptionSchema = z.object({
   supportedEfforts: z.array(z.string()).optional(),
   defaultEffort: z.string().nullable().optional(),
   contextWindow: z.number().int().positive().optional(),
+  accessMode: z.string().optional(),
   accessStatus: z.string().optional(),
   requestUrl: z.string().optional(),
   requiresPolicy: z.boolean().optional(),

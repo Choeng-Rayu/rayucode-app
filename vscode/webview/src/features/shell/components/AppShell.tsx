@@ -1,6 +1,7 @@
 import * as React from "react";
 
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
+import { ModelAccessModal } from "@/features/composer";
 import { useAppStore } from "@/lib/app-store";
 import { cn } from "@/lib/utils";
 
@@ -215,6 +216,9 @@ export function AppShell({
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Restricted Model Terms & Access Governance Modal */}
+      <ModelAccessModal />
     </div>
   );
 }

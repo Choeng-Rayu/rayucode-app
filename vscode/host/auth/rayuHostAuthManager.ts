@@ -121,6 +121,7 @@ export interface RayuCloudModelEntry {
   description?: string;
   supportsEffort?: boolean;
   supportsFast?: boolean;
+  accessMode?: string;
   accessStatus?: string;
   requestUrl?: string;
   requiresPolicy?: boolean;
@@ -345,6 +346,8 @@ const LOCKED_HOSTED_ACCESS_STATUSES = new Set([
   "request_pending",
   "request_rejected",
   "policy_acceptance_required",
+  "permission_required",
+  "denied",
 ]);
 
 export function parseHostedModelsPayload(
@@ -398,6 +401,7 @@ export function parseHostedModelsPayload(
           : typeof obj.supports_fast === "boolean"
             ? obj.supports_fast
             : undefined;
+      const accessMode = readStr(obj, "accessMode", "access_mode") ?? undefined;
       const accessStatus = readStr(obj, "accessStatus", "access_status") ?? undefined;
       const rawRequestUrl = readStr(obj, "requestUrl", "request_url") ?? undefined;
       const requestUrl =
@@ -437,6 +441,7 @@ export function parseHostedModelsPayload(
         ...(description !== undefined ? { description } : {}),
         ...(supportsEffort !== undefined ? { supportsEffort } : {}),
         ...(supportsFast !== undefined ? { supportsFast } : {}),
+        ...(accessMode !== undefined ? { accessMode } : {}),
         ...(accessStatus !== undefined ? { accessStatus } : {}),
         ...(requestUrl !== undefined ? { requestUrl } : {}),
         ...(requiresPolicy !== undefined ? { requiresPolicy } : {}),
@@ -1610,6 +1615,104 @@ export class RayuHostAuthManager extends EventEmitter {
       }
     }
     this.watchers = [];
+  }
+
+  private async fetchModelAccessApi<T>(
+    apiPath: string,
+    init: { method?: "GET" | "POST"; body?: Record<string, unknown> } = {},
+  ): Promise<T> {
+    let jwt = await this.getValidAccessToken();
+    if (!jwt) {
+      throw new Error(
+        "ACCOUNT_JWT_REQUIRED: Sign in with your Rayu account (browser login) to review or accept model terms in-app.",
+      );
+    }
+    const base = getRayuApiBase();
+    if (!isSafeRayuBaseUrl(base)) {
+      throw new Error("Refusing to send Rayu token to an untrusted API URL.");
+    }
+    const url = `${base}${apiPath}`;
+    const send = (token: string) =>
+      fetch(url, {
+        method: init.method ?? "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "x-rayu-client": "vscode",
+          ...(init.body ? { "Content-Type": "application/json" } : {}),
+        },
+        ...(init.body ? { body: JSON.stringify(init.body) } : {}),
+        redirect: "manual",
+      });
+
+    let res = await send(jwt);
+    if (res.status === 401) {
+      const refreshed = await this.refreshAccessToken(jwt);
+      if (refreshed) {
+        jwt = refreshed;
+        res = await send(jwt);
+      }
+    }
+    const parsed = (await res.json().catch(() => ({}))) as Record<
+      string,
+      unknown
+    >;
+    if (!res.ok) {
+      const rawMsg = parsed.message;
+      const msg = Array.isArray(rawMsg)
+        ? rawMsg.join(", ")
+        : typeof rawMsg === "string" && rawMsg.trim()
+          ? rawMsg.trim()
+          : `Request failed (HTTP ${res.status})`;
+      throw new Error(res.status === 409 ? `HTTP 409: ${msg}` : msg);
+    }
+    return parsed as T;
+  }
+
+  async getModelAccessDetail(
+    modelCode: string,
+  ): Promise<import("../../shared/vscodeProtocol.js").ModelAccessDetailView> {
+    const bare = modelCode.trim().replace(/^rayu[:/]/i, "");
+    return this.fetchModelAccessApi(
+      `/me/model-access/${encodeURIComponent(bare)}`,
+    );
+  }
+
+  async acceptModelPolicy(input: {
+    modelCode: string;
+    acceptedPolicyVersion: number;
+    agreeToPolicy: boolean;
+    acknowledgeRecording?: boolean;
+  }): Promise<import("../../shared/vscodeProtocol.js").ModelAccessDetailView> {
+    const bare = input.modelCode.trim().replace(/^rayu[:/]/i, "");
+    const detail = await this.fetchModelAccessApi<
+      import("../../shared/vscodeProtocol.js").ModelAccessDetailView
+    >(`/me/model-access/${encodeURIComponent(bare)}/accept-policy`, {
+      method: "POST",
+      body: {
+        acceptedPolicyVersion: input.acceptedPolicyVersion,
+        agreeToPolicy: input.agreeToPolicy,
+        acknowledgeRecording: Boolean(input.acknowledgeRecording),
+        source: "in_app_acceptance",
+      },
+    });
+    await this.getAccountStatus(true).catch(() => {});
+    await this.fetchHostedModels(true).catch(() => {});
+    return detail;
+  }
+
+  async cancelModelAccessRequest(
+    modelCode: string,
+  ): Promise<import("../../shared/vscodeProtocol.js").ModelAccessDetailView> {
+    const bare = modelCode.trim().replace(/^rayu[:/]/i, "");
+    const detail = await this.fetchModelAccessApi<
+      import("../../shared/vscodeProtocol.js").ModelAccessDetailView
+    >(`/me/model-access/${encodeURIComponent(bare)}/cancel-request`, {
+      method: "POST",
+      body: {},
+    });
+    await this.getAccountStatus(true).catch(() => {});
+    await this.fetchHostedModels(true).catch(() => {});
+    return detail;
   }
 
   dispose(): void {

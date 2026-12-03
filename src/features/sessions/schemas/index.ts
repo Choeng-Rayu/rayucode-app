@@ -22,6 +22,13 @@ export const modelOptionSchema = z.object({
   supportedEfforts: z.array(z.string()).optional(),
   defaultEffort: z.string().optional(),
   contextWindow: z.number().optional(),
+  accessMode: z.string().optional(),
+  accessStatus: z.string().optional(),
+  requestUrl: z.string().optional(),
+  requiresPolicy: z.boolean().optional(),
+  recordPrompts: z.boolean().optional(),
+  policyVersion: z.number().optional(),
+  policyTitle: z.string().optional(),
 })
 
 export const permissionModeOptionSchema = z.object({

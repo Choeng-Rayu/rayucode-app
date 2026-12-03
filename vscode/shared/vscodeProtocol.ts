@@ -1240,6 +1240,7 @@ export const ModelRouteOptionViewSchema = z.object({
   supportsFast: z.boolean().optional(),
   contextWindow: z.number().int().positive().optional(),
   pricingLabel: z.string().optional(),
+  accessMode: z.string().optional(),
   accessStatus: z.string().optional(),
   requestUrl: z.string().optional(),
   requiresPolicy: z.boolean().optional(),
@@ -1248,6 +1249,66 @@ export const ModelRouteOptionViewSchema = z.object({
   policyTitle: z.string().optional(),
 });
 export type ModelRouteOptionView = z.infer<typeof ModelRouteOptionViewSchema>;
+
+export const ModelAccessDetailViewSchema = z.object({
+  model: z.object({
+    id: z.number().int(),
+    code: z.string(),
+    label: z.string(),
+    description: z.string().nullable().optional(),
+    accessMode: z.string().optional(),
+    requestable: z.boolean().optional(),
+  }),
+  userEmail: z.string().nullable().optional(),
+  accessStatus: z.string(),
+  effectiveAccess: z.boolean(),
+  hasActiveGrant: z.boolean(),
+  grantExpiresAt: z.string().nullable().optional(),
+  deniedReason: z.string().nullable().optional(),
+  policy: z
+    .object({
+      id: z.number().int(),
+      slug: z.string(),
+      title: z.string(),
+      riskLevel: z.string(),
+      version: z.number().int(),
+      summary: z.string(),
+      content: z.string(),
+      recordingDisclosure: z.string().nullable().optional(),
+      requiresAdminApproval: z.boolean(),
+      requiresIdentityVerification: z.boolean(),
+      requiresPolicyAcceptance: z.boolean(),
+      recordPrompts: z.boolean(),
+      promptRetentionDays: z.number().int().nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+  acceptance: z
+    .object({
+      acceptedVersion: z.number().int(),
+      acceptedAt: z.string(),
+      acknowledgedRecording: z.boolean(),
+      source: z.string(),
+    })
+    .nullable()
+    .optional(),
+  latestRequest: z
+    .object({
+      id: z.number().int(),
+      status: z.string(),
+      submittedEmail: z.string().nullable().optional(),
+      identityDocumentUrl: z.string().nullable().optional(),
+      purpose: z.string().nullable().optional(),
+      policyVersion: z.number().int(),
+      rejectionReason: z.string().nullable().optional(),
+      grantedExpiresAt: z.string().nullable().optional(),
+      createdAt: z.string().nullable().optional(),
+      reviewedAt: z.string().nullable().optional(),
+    })
+    .nullable()
+    .optional(),
+});
+export type ModelAccessDetailView = z.infer<typeof ModelAccessDetailViewSchema>;
 
 // --- v1.16 Engine Capabilities & Canonical config.toml Schemas ---
 
@@ -2472,6 +2533,23 @@ export const RpcContractSchemas = {
   "settings.account.refresh": {
     params: EmptyParamsSchema,
     result: AccountStatusViewSchema,
+  },
+  "settings.account.getModelAccessDetail": {
+    params: z.object({ modelCode: z.string().min(1).max(256) }),
+    result: ModelAccessDetailViewSchema,
+  },
+  "settings.account.acceptModelPolicy": {
+    params: z.object({
+      modelCode: z.string().min(1).max(256),
+      acceptedPolicyVersion: z.number().int().positive(),
+      agreeToPolicy: z.boolean(),
+      acknowledgeRecording: z.boolean().optional(),
+    }),
+    result: ModelAccessDetailViewSchema,
+  },
+  "settings.account.cancelModelAccessRequest": {
+    params: z.object({ modelCode: z.string().min(1).max(256) }),
+    result: ModelAccessDetailViewSchema,
   },
   "settings.account.signInBrowser": {
     params: z

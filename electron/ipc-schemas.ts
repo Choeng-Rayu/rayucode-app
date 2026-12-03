@@ -379,6 +379,17 @@ export const AuthCallbackUrlPayloadSchema = z.object({
   callbackUrl: z.string().trim().min(8).max(4096),
 })
 
+export const AuthModelAccessCodePayloadSchema = z.object({
+  modelCode: z.string().trim().min(1).max(256),
+})
+
+export const AuthAcceptModelPolicyPayloadSchema = z.object({
+  modelCode: z.string().trim().min(1).max(256),
+  acceptedPolicyVersion: z.number().int().positive(),
+  agreeToPolicy: z.boolean(),
+  acknowledgeRecording: z.boolean().optional(),
+})
+
 export const CloudStreamChatPayloadSchema = z.object({
   sessionId: z.string().min(1),
   model: z.string().min(1).max(256),

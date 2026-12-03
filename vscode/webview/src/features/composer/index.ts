@@ -6,6 +6,7 @@ export * from "./components/MentionMenu";
 export * from "./components/SlashCommandMenu";
 export * from "./components/VoiceMicButton";
 export * from "./components/ModelEffortPopover";
+export * from "./components/ModelAccessModal";
 export * from "./components/PermissionPopover";
 export * from "./components/SessionComposer";
 export * from "./components/HomePage";
