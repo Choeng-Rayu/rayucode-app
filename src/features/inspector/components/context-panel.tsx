@@ -1,5 +1,5 @@
 import * as React from "react"
-import { useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   ChevronRight,
   FileDiff,
@@ -23,6 +23,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { changesStateQueryOptions } from "@/features/changes"
 import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
@@ -90,6 +91,12 @@ export function ContextPanel({ className }: ContextPanelProps) {
     primaryConnectors,
     secondaryConnectors,
   } = useContextStats()
+  const { data: changes } = useQuery(changesStateQueryOptions())
+  const canCreatePr = Boolean(
+    (changes?.totalChangedFiles ?? changes?.files.length ?? 0) > 0 ||
+      (changes?.aheadOfPullRequestBase ?? 0) > 0 ||
+      (inspector?.changesSummary.changedFilesCount ?? 0) > 0
+  )
 
   const [expandedRowIds, setExpandedRowIds] = React.useState<
     Record<string, boolean>
@@ -507,15 +514,26 @@ export function ContextPanel({ className }: ContextPanelProps) {
             >
               Inspect
             </button>
-            <Button
-              type="button"
-              variant="default"
-              size="xs"
-              onClick={() => setActiveRoute("changes")}
-              className="ml-auto"
-            >
-              Create PR
-            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="ml-auto inline-flex">
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="xs"
+                    disabled={!canCreatePr}
+                    onClick={() => setActiveRoute("changes")}
+                  >
+                    Create PR
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent side="top">
+                {canCreatePr
+                  ? "Review changes and open a Pull Request"
+                  : "No ahead commits or changes to open a PR"}
+              </TooltipContent>
+            </Tooltip>
           </div>
         </section>
       </div>

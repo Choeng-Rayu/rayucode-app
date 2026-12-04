@@ -69,13 +69,29 @@ const DEFAULT_INTERNET_URL = "https://www.google.com/"
 const DEFAULT_DEMO_URL = "http://localhost:3000/credits-dashboard"
 
 const QUICK_SITES = [
-  { label: "Google", url: "https://www.google.com/" },
-  { label: "GitHub", url: "https://github.com/" },
-  { label: "RayuCode", url: "https://rayucode.com/" },
-  { label: "W3C Validator", url: "https://jigsaw.w3.org/css-validator/" },
   { label: "localhost:3000", url: "http://localhost:3000/" },
   { label: "localhost:5173", url: "http://localhost:5173/" },
+  { label: "localhost:8080", url: "http://localhost:8080/" },
+  { label: "RayuCode", url: "https://rayucode.com/" },
+  { label: "GitHub", url: "https://github.com/" },
+  { label: "Google", url: "https://www.google.com/" },
 ]
+
+function isLocalPreviewUrl(rawUrl: string): boolean {
+  if (!rawUrl.trim()) return true
+  try {
+    const parsed = new URL(rawUrl)
+    return (
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "::1" ||
+      parsed.hostname === "[::1]" ||
+      parsed.hostname.endsWith(".localhost")
+    )
+  } catch {
+    return /^(localhost|127\.0\.0\.1)/i.test(rawUrl.trim())
+  }
+}
 
 interface BrowserTabItem {
   id: string
@@ -89,6 +105,7 @@ interface BrowserTabItem {
 }
 
 function formatUrlHost(rawUrl: string): string {
+  if (!rawUrl.trim()) return "Local Preview"
   try {
     const parsed = new URL(rawUrl)
     return parsed.host.replace(/^www\./, "") || rawUrl
@@ -99,7 +116,11 @@ function formatUrlHost(rawUrl: string): string {
 
 function normalizeAddressInput(raw: string): string {
   const trimmed = raw.trim()
-  if (!trimmed) return DEFAULT_INTERNET_URL
+  if (!trimmed) return "http://localhost:3000/"
+  if (/^:?\d{2,5}(\/.*)?$/.test(trimmed)) {
+    const cleanPort = trimmed.replace(/^:/, "")
+    return `http://localhost:${cleanPort}`
+  }
   if (/^https?:\/\//i.test(trimmed)) return trimmed
   if (/^(localhost|127\.0\.0\.1)(:\d+)?(\/.*)?$/i.test(trimmed)) {
     return `http://${trimmed}`
@@ -138,12 +159,15 @@ export function BrowserPane({ className }: BrowserPaneProps) {
   const isElectronRuntime =
     typeof window !== "undefined" && Boolean(window.rayu)
 
-  const initialUrl = IS_TEST_ENV ? DEFAULT_DEMO_URL : DEFAULT_INTERNET_URL
+  const initialUrl = IS_TEST_ENV ? DEFAULT_DEMO_URL : ""
+  const [launchpadDraft, setLaunchpadDraft] = React.useState(
+    "http://localhost:3000"
+  )
 
   const [tabs, setTabs] = React.useState<BrowserTabItem[]>(() => [
     createInitialTab(
       initialUrl,
-      IS_TEST_ENV ? "localhost:3000" : "Google"
+      IS_TEST_ENV ? "localhost:3000" : "Local Preview"
     ),
   ])
   const [activeTabId, setActiveTabId] = React.useState<string>(
@@ -158,9 +182,9 @@ export function BrowserPane({ className }: BrowserPaneProps) {
   const [findOpen, setFindOpen] = React.useState(false)
   const [findQuery, setFindQuery] = React.useState("")
   const [liveWebMode] = React.useState<boolean>(!IS_TEST_ENV)
-  const [visitedHistory, setVisitedHistory] = React.useState<string[]>([
-    initialUrl,
-  ])
+  const [visitedHistory, setVisitedHistory] = React.useState<string[]>(() =>
+    initialUrl ? [initialUrl] : []
+  )
   const [chatMinimized, setChatMinimized] = React.useState(false)
   const [localMessages, setLocalMessages] = React.useState<BrowserChatMessage[]>(
     []
@@ -1038,50 +1062,162 @@ export function BrowserPane({ className }: BrowserPaneProps) {
         )}
       >
         {liveWebMode ? (
-          <div
-            data-testid="browser-live-viewport"
-            className={cn(
-              "flex min-h-0 flex-1 justify-center overflow-auto",
-              (deviceMode === "mobile" || tabletFrame) && "bg-inset p-4"
-            )}
-          >
+          !activeTab.url ? (
             <div
+              data-testid="browser-local-launchpad"
+              className="flex min-h-0 w-full flex-1 flex-col items-center justify-center overflow-y-auto p-6"
+            >
+              <div className="rayu-card-bevel w-full max-w-[460px] rounded-2xl border border-premium bg-pane p-6">
+                <div className="flex items-center gap-3">
+                  <div className="grid size-10 shrink-0 place-items-center rounded-xl border border-hairline bg-inset text-brand-text">
+                    <Globe className="size-5" strokeWidth={1.65} aria-hidden="true" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="m-0 text-sm font-semibold tracking-tight text-ink">
+                      Local Web Preview
+                    </h2>
+                    <p className="m-0 mt-0.5 text-xs text-muted-ink">
+                      Enter a localhost port or dev server URL to inspect live UI.
+                    </p>
+                  </div>
+                </div>
+
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault()
+                    navigateActiveTab(launchpadDraft)
+                  }}
+                  className="mt-4 flex items-center gap-2"
+                >
+                  <input
+                    type="text"
+                    value={launchpadDraft}
+                    onChange={(event) => setLaunchpadDraft(event.target.value)}
+                    placeholder="Enter localhost port (3000) or URL..."
+                    aria-label="Local preview port or URL"
+                    data-testid="browser-launchpad-input"
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-hairline-strong bg-inset px-3 font-mono text-xs text-ink placeholder:text-muted-ink focus:border-brand focus:outline-none"
+                  />
+                  <button
+                    type="submit"
+                    data-testid="browser-launchpad-open-btn"
+                    className="rayu-primary-bevel inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-lg bg-brand px-3.5 text-xs font-semibold text-brand-ink transition-colors hover:bg-brand-bright"
+                  >
+                    <span>Open</span>
+                  </button>
+                </form>
+
+                <div className="mt-4">
+                  <div className="mb-2 text-[11px] font-medium text-muted-ink">
+                    Quick local ports
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      { label: ":3000", url: "http://localhost:3000/" },
+                      { label: ":5173", url: "http://localhost:5173/" },
+                      { label: ":5174", url: "http://localhost:5174/" },
+                      { label: ":8080", url: "http://localhost:8080/" },
+                    ].map((preset) => (
+                      <button
+                        key={preset.url}
+                        type="button"
+                        onClick={() => navigateActiveTab(preset.url)}
+                        className="cursor-pointer rounded-full border border-hairline bg-raised px-2.5 py-1 font-mono text-[11px] text-body transition-colors hover:border-premium hover:bg-active hover:text-ink"
+                      >
+                        localhost{preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div
+              data-testid="browser-live-viewport"
               className={cn(
-                "flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas",
-                deviceMode === "mobile"
-                  ? "max-w-[375px] rounded-2xl border border-hairline-strong shadow-rayu-2"
-                  : tabletFrame
-                    ? "max-w-[768px] rounded-2xl border border-hairline-strong shadow-rayu-2"
-                    : "w-full"
+                "flex min-h-0 w-full flex-1 flex-col items-center overflow-auto",
+                (deviceMode === "mobile" || tabletFrame) && "bg-inset p-4"
               )}
             >
-              {isElectronRuntime ? (
-                <webview
-                  ref={webviewRef}
-                  key={activeTab.id}
-                  src={activeTab.initialUrl}
-                  partition="persist:rayu-browser"
-                  allowpopups
-                  className="h-full w-full flex-1 border-0 bg-canvas"
-                />
-              ) : (
-                <iframe
-                  ref={iframeRef}
-                  key={`${activeTab.id}-${activeTab.url}`}
-                  src={activeTab.url}
-                  title={`Live preview of ${activeTab.url}`}
-                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
-                  style={{
-                    transform: zoom === 100 ? undefined : `scale(${zoom / 100})`,
-                    transformOrigin: "top left",
-                    width: zoom === 100 ? "100%" : `${10000 / zoom}%`,
-                    height: zoom === 100 ? "100%" : `${10000 / zoom}%`,
-                  }}
-                  className="h-full w-full flex-1 border-0 bg-canvas"
-                />
-              )}
+              {!isElectronRuntime && !isLocalPreviewUrl(activeTab.url) ? (
+                <div
+                  data-testid="browser-iframe-embed-notice"
+                  className="flex w-full shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline bg-pane px-3.5 py-2 text-xs text-muted-ink"
+                >
+                  <span>
+                    External sites like{" "}
+                    <strong className="font-mono text-ink">
+                      {formatUrlHost(activeTab.url)}
+                    </strong>{" "}
+                    may block iframe embedding (X-Frame-Options) outside the Electron shell.
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTabs((prev) =>
+                          prev.map((t) =>
+                            t.id === activeTab.id
+                              ? { ...t, url: "", title: "Local Preview", isLoading: false }
+                              : t
+                          )
+                        )
+                        setUrlDraft("")
+                      }}
+                      className="cursor-pointer rounded-md border border-hairline bg-raised px-2 py-1 text-[11px] font-medium text-body hover:bg-hover hover:text-ink"
+                    >
+                      Local preview
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void openUrlInSystemBrowser(activeTab.url)}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-md bg-brand px-2.5 py-1 text-[11px] font-semibold text-brand-ink hover:bg-brand-bright"
+                    >
+                      <span>Open in browser</span>
+                      <ExternalLink className="size-3" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <div
+                className={cn(
+                  "flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas",
+                  deviceMode === "mobile"
+                    ? "w-full max-w-[375px] rounded-2xl border border-hairline-strong shadow-rayu-2"
+                    : tabletFrame
+                      ? "w-full max-w-[768px] rounded-2xl border border-hairline-strong shadow-rayu-2"
+                      : "w-full"
+                )}
+              >
+                {isElectronRuntime ? (
+                  <webview
+                    ref={webviewRef}
+                    key={activeTab.id}
+                    src={activeTab.initialUrl || activeTab.url}
+                    partition="persist:rayu-browser"
+                    allowpopups
+                    className="h-full w-full flex-1 border-0 bg-canvas"
+                  />
+                ) : (
+                  <iframe
+                    ref={iframeRef}
+                    key={`${activeTab.id}-${activeTab.url}`}
+                    src={activeTab.url}
+                    title={`Live preview of ${activeTab.url}`}
+                    sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+                    style={{
+                      transform: zoom === 100 ? undefined : `scale(${zoom / 100})`,
+                      transformOrigin: "top left",
+                      width: zoom === 100 ? "100%" : `${10000 / zoom}%`,
+                      height: zoom === 100 ? "100%" : `${10000 / zoom}%`,
+                    }}
+                    className="h-full w-full flex-1 border-0 bg-canvas"
+                  />
+                )}
+              </div>
             </div>
-          </div>
+          )
         ) : (
           <ScrollArea className="min-h-0 flex-1">
             <div className={cn("p-4", fullView && "p-6")}>

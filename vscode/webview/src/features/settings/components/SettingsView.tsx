@@ -444,11 +444,23 @@ export function SettingsView({ initialSection, className }: SettingsViewProps) {
                 </button>
               </div>
 
+              {filteredSections.length > 0 && (
+                <select
+                  aria-label="Settings category"
+                  value={activeSection}
+                  onChange={(event) => setActiveSection(event.target.value as SettingsSectionId)}
+                  className="min-h-7 w-full rounded-md border border-hairline bg-control px-2 text-xs text-ink @min-[420px]/settings-stage:hidden"
+                >
+                  {filteredSections.map(({ id, label }) => (
+                    <option key={id} value={id}>{label}</option>
+                  ))}
+                </select>
+              )}
               {/* Horizontal Category Strip for Compact Mode */}
               <div
                 role="tablist"
                 aria-label="Settings categories"
-                className="flex gap-1 overflow-x-auto pb-0.5"
+                className="hidden flex-wrap gap-1 pb-0.5 @min-[420px]/settings-stage:flex"
               >
                 {filteredSections.map((sec) => (
                   <button

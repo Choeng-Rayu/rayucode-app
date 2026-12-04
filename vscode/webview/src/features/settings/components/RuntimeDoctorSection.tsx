@@ -370,6 +370,7 @@ export function RuntimeDoctorSection({
             <input
               id="runtime-socket-path"
               type="text"
+              placeholder="Auto-detect from the Rayu runtime"
               value={socketPath}
               onChange={(e) => setSocketPath(e.target.value)}
               data-testid="runtime-socket-path-input"

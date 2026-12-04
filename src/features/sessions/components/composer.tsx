@@ -116,6 +116,7 @@ import type {
 } from "../types"
 import { ClarifyingQuestionCard } from "./clarifying-question-card"
 import { ModelEffortPopover } from "./model-effort-popover"
+import { VoiceInputButton } from "./voice-input-button"
 import { PermissionPopover } from "./permission-popover"
 import { SketchDialog } from "./sketch-dialog"
 import { TemplateCarousel, TemplateCreatorDialog } from "./template-carousel"
@@ -527,7 +528,8 @@ export function SessionComposer({
   const setMidTurnSendMode = useAppStore((s) => s.setMidTurnSendMode)
   const composerFocusNonce = useAppStore((s) => s.composerFocusNonce)
   const isWorkspaceMidTurn = mode === "workspace" && isSubmitting
-  const { models, refreshModels, isRefreshing } = useModelCatalog()
+  const { models, stale: modelsStale, refreshModels, isRefreshing } =
+    useModelCatalog()
   const { modes } = usePermissionModes()
   const capabilitiesQuery = useCapabilities(activeSessionId)
   const persisted = usePersistedInferenceSettings(models)
@@ -705,6 +707,7 @@ export function SessionComposer({
 
   const textValue = controlledValue ?? internalValue
   const activeProject = controlledProject ?? internalProject
+  const voiceInputEnabled = useAppStore((s) => s.voiceInputEnabled)
   const hasSelectedProject = activeProject.trim().length > 0
   const activeCheckout = controlledCheckout ?? internalCheckout
   const activeModelId = controlledModelId ?? persisted.modelId
@@ -2169,7 +2172,12 @@ export function SessionComposer({
                     </button>
                   </PopoverContent>
                 </Popover>
-              ) : null}
+              ) : (
+                <span className="inline-flex min-w-0 items-center gap-1.5 px-1.5 text-faint">
+                  <GitBranch className="size-[13px] shrink-0" aria-hidden="true" />
+                  <span className="truncate">{DEFAULT_CHECKOUT}</span>
+                </span>
+              )}
             </div>
           ) : null}
 
@@ -3135,6 +3143,7 @@ export function SessionComposer({
                 modelLabel={activeModelLabel}
                 effort={activeEffort}
                 models={models}
+                stale={modelsStale}
                 onSelectModel={handleModelSelect}
                 onSelectEffort={handleEffortSelect}
                 onRefreshModels={refreshModels}
@@ -3155,6 +3164,14 @@ export function SessionComposer({
               ) : null}
 
               <span className="flex-1" />
+
+              {voiceInputEnabled && !disabled && !isSubmitting ? (
+                <VoiceInputButton
+                  onTranscript={(transcript) => {
+                    setTextValue(`${textValue}${textValue && !/\s$/.test(textValue) ? " " : ""}${transcript}`)
+                  }}
+                />
+              ) : null}
 
               {/* 5 Local Permission Modes Popover (Shift+Tab cycle) */}
               <PermissionPopover

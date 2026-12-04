@@ -13,6 +13,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { EngineRecoveryButton } from "@/components/shell/EngineRecoveryButton"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -631,16 +632,17 @@ export function AutomationsView({ className }: AutomationsViewProps) {
               {data.unavailableReason ??
                 "Overnight missions and recurring schedules are not enabled in this daemon build."}
             </span>
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => {
-                void refetch()
-              }}
-            >
-              Check again
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              <EngineRecoveryButton onStarted={refetch} />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => void refetch()}
+              >
+                Check again
+              </Button>
+            </div>
           </div>
         ) : null}
 

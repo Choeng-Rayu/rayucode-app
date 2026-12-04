@@ -328,57 +328,60 @@ export function TopBar() {
         </div>
       )}
 
-      {/* Session / Route Title Dropdown */}
-      <DropdownMenu>
-        <DropdownMenuTrigger asChild>
-          <button
-            type="button"
-            data-testid="topbar-session-title"
-            className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-[13.5px] font-medium tracking-tight text-ink transition-colors hover:bg-hover"
-          >
-            {activeRoute === "workspace" && (
+      {activeRoute === "workspace" && activeSessionId ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              data-testid="topbar-session-title"
+              className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-[13.5px] font-medium tracking-tight text-ink transition-colors hover:bg-hover"
+            >
               <Folder
                 className="size-[15px] shrink-0 text-muted-ink"
                 strokeWidth={1.6}
                 aria-hidden="true"
               />
-            )}
-            <span className="truncate">{displayTitle}</span>
-            <ChevronDown className="size-3 shrink-0 text-muted-ink" />
-          </button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent
-          align="start"
-          className="w-[min(13rem,calc(100vw-16px))]"
-        >
-          <DropdownMenuItem
-            onClick={() => {
-              openNewChatDraft({ workingDir: activeProjectPath });
-              requestComposerFocus();
-            }}
+              <span className="truncate">{displayTitle}</span>
+              <ChevronDown className="size-3 shrink-0 text-muted-ink" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="start"
+            className="w-[min(13rem,calc(100vw-16px))]"
           >
-            <Plus className="size-3.5" />
-            <span>New session</span>
-          </DropdownMenuItem>
-          {activeSessionId && (
-            <>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem onClick={() => void handleForkCurrent()}>
-                <GitFork className="size-3.5" />
-                <span>Fork session</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => void handleCompactCurrent()}>
-                <Sparkles className="size-3.5" />
-                <span>Compact context</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => void handleExportCurrent()}>
-                <FileDown className="size-3.5" />
-                <span>Copy Markdown export</span>
-              </DropdownMenuItem>
-            </>
-          )}
-        </DropdownMenuContent>
-      </DropdownMenu>
+            <DropdownMenuItem
+              onClick={() => {
+                openNewChatDraft({ workingDir: activeProjectPath });
+                requestComposerFocus();
+              }}
+            >
+              <Plus className="size-3.5" />
+              <span>New session</span>
+            </DropdownMenuItem>
+            {activeSessionId && (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem onClick={() => void handleForkCurrent()}>
+                  <GitFork className="size-3.5" />
+                  <span>Fork session</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void handleCompactCurrent()}>
+                  <Sparkles className="size-3.5" />
+                  <span>Compact context</span>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => void handleExportCurrent()}>
+                  <FileDown className="size-3.5" />
+                  <span>Copy Markdown export</span>
+                </DropdownMenuItem>
+              </>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : (
+        <span className="min-w-0 truncate px-1.5 text-[13.5px] font-medium tracking-tight text-ink">
+          {displayTitle}
+        </span>
+      )}
 
       <div className="min-w-0 flex-1" />
 

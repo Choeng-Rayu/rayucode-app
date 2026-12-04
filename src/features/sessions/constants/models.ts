@@ -14,10 +14,75 @@ export const DEFAULT_PROJECT = "rayucode-v2"
 export const DEFAULT_CHECKOUT = "Local Checkout"
 
 /**
- * Empty offline fallback: models come strictly from live daemon discovery
- * (`ipcClient.models.list()` / `refresh()`).
+ * Curated offline preview catalog matching `rayucode-v2` engine effort ladders
+ * (`crates/rayucode-provider-core/src/models.rs`) when the daemon is offline.
  */
-export const FALLBACK_MODELS: readonly ModelOption[] = [] as const
+export const FALLBACK_MODELS: readonly ModelOption[] = [
+  {
+    id: "claude-opus-5-5",
+    label: "Claude Opus 5.5",
+    subtitle: "Rayu Cloud · Flagship reasoning",
+    provider: "rayu",
+    apiMethod: "rayu",
+    recommended: true,
+    contextWindow: 200_000,
+    supportedEfforts: ["none", "low", "medium", "high", "xhigh", "max"],
+    defaultEffort: "medium",
+  },
+  {
+    id: "claude-sonnet-4-6",
+    label: "Claude Sonnet 4.6",
+    subtitle: "Rayu Cloud · Fast daily driver",
+    provider: "rayu",
+    apiMethod: "rayu",
+    contextWindow: 200_000,
+    supportedEfforts: ["none", "low", "medium", "high", "max"],
+    defaultEffort: "medium",
+  },
+  {
+    id: "gpt-5.2",
+    label: "GPT-5.2",
+    subtitle: "OpenAI · High-precision coding",
+    provider: "openai",
+    contextWindow: 400_000,
+    supportedEfforts: [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+    ],
+    defaultEffort: "medium",
+  },
+  {
+    id: "gemini-3.1-pro-preview",
+    label: "Gemini 3.1 Pro",
+    subtitle: "Google · 1M context reasoning",
+    provider: "gemini",
+    contextWindow: 1_000_000,
+    supportedEfforts: ["low", "medium", "high"],
+    defaultEffort: "medium",
+  },
+  {
+    id: "claude-haiku-4-5",
+    label: "Claude Haiku 4.5",
+    subtitle: "Anthropic · Fast lightweight",
+    provider: "anthropic",
+    contextWindow: 200_000,
+    supportedEfforts: [],
+  },
+  {
+    id: "deepseek-r1",
+    label: "DeepSeek R1",
+    subtitle: "DeepSeek · Open-weights reasoning",
+    provider: "deepseek",
+    contextWindow: 128_000,
+    supportedEfforts: ["none", "low", "medium", "high", "max"],
+    defaultEffort: "medium",
+  },
+] as const
 
 /**
  * Minimal offline fallback for Local Permission Modes when daemon capabilities

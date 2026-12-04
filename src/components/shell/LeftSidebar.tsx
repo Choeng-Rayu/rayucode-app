@@ -252,10 +252,11 @@ export function IconRail() {
   const desktopVersionLabel = versionInfoQuery.data?.appVersion
     ? `v${versionInfoQuery.data.appVersion}`
     : "dev"
-  const engineVersionLabel = daemonStatusQuery.data?.version
-    ? formatDaemonVersionLabel(daemonStatusQuery.data.version) ||
-      daemonStatusQuery.data.version
-    : "offline"
+  const engineVersionLabel =
+    daemonStatusQuery.data?.connected && daemonStatusQuery.data?.version
+      ? formatDaemonVersionLabel(daemonStatusQuery.data.version) ||
+        daemonStatusQuery.data.version
+      : "offline"
 
   React.useEffect(() => {
     if (!usageOpen || !isSignedIn) return
@@ -965,10 +966,13 @@ export function SessionPane() {
     versionInfoQuery.data.pinnedEngineVersion !== "unknown"
       ? versionInfoQuery.data.pinnedEngineVersion
       : null
-  const engineVersionLabel = daemonStatusQuery.data?.version
-    ? formatDaemonVersionLabel(daemonStatusQuery.data.version) ||
-      daemonStatusQuery.data.version
-    : pinnedEngineLabel ?? "offline"
+  const engineVersionLabel =
+    daemonStatusQuery.data?.connected && daemonStatusQuery.data?.version
+      ? formatDaemonVersionLabel(daemonStatusQuery.data.version) ||
+        daemonStatusQuery.data.version
+      : daemonStatusQuery.data?.connected
+        ? (pinnedEngineLabel ?? "connected")
+        : "offline"
   const hasPendingUpdate =
     updaterState?.status === "ready" || updaterState?.status === "available"
 

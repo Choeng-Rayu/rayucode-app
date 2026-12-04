@@ -646,4 +646,76 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
       rpcSpy.mockRestore();
     }
   });
+
+  it("preserves mounted child component state when resizing across 560px and 960px form-factor breakpoints (C4)", () => {
+    let mountCount = 0;
+    function StatefulProbe() {
+      const [value, setValue] = React.useState("initial");
+      React.useEffect(() => {
+        mountCount += 1;
+      }, []);
+      return (
+        <button
+          type="button"
+          data-testid="stateful-probe"
+          onClick={() => setValue("dirty-plan-mode")}
+        >
+          {value}
+        </button>
+      );
+    }
+
+    Object.defineProperty(window, "innerWidth", {
+      writable: true,
+      configurable: true,
+      value: 360,
+    });
+
+    renderWithQuery(
+      <AppShell>
+        <StatefulProbe />
+      </AppShell>,
+    );
+
+    expect(
+      screen.getByTestId("app-shell").getAttribute("data-form-factor"),
+    ).toBe("compact");
+    fireEvent.click(screen.getByTestId("stateful-probe"));
+    expect(screen.getByTestId("stateful-probe").textContent).toBe(
+      "dirty-plan-mode",
+    );
+    expect(mountCount).toBe(1);
+
+    act(() => {
+      Object.defineProperty(window, "innerWidth", {
+        writable: true,
+        configurable: true,
+        value: 720,
+      });
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(
+      screen.getByTestId("app-shell").getAttribute("data-form-factor"),
+    ).toBe("medium");
+    expect(screen.getByTestId("stateful-probe").textContent).toBe(
+      "dirty-plan-mode",
+    );
+    expect(mountCount).toBe(1);
+
+    act(() => {
+      Object.defineProperty(window, "innerWidth", {
+        writable: true,
+        configurable: true,
+        value: 1280,
+      });
+      window.dispatchEvent(new Event("resize"));
+    });
+    expect(
+      screen.getByTestId("app-shell").getAttribute("data-form-factor"),
+    ).toBe("wide");
+    expect(screen.getByTestId("stateful-probe").textContent).toBe(
+      "dirty-plan-mode",
+    );
+    expect(mountCount).toBe(1);
+  });
 });

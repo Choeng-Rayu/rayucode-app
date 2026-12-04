@@ -87,89 +87,53 @@ export function AppShell({
         !isFullPageSettings && sidebarCollapsed ? "bg-canvas" : "bg-chrome",
       )}
     >
-      {isFullPageSettings ? (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
+      {/* Persistent Left Chrome Slot — keeps main stage fiber stable across 560px / 960px */}
+      {!isFullPageSettings && formFactor === "wide" ? (
+        <LeftSidebar />
+      ) : !isFullPageSettings && formFactor === "medium" ? (
+        <IconRail
+          onOpenSessionsDrawer={() => setMobileSidebarOpen(!mobileSidebarOpen)}
+        />
+      ) : null}
+
+      {/* Persistent Main Stage — never unmounts {children} across form factors */}
+      <div
+        data-slot={
+          !isFullPageSettings && formFactor === "wide"
+            ? "workspace-split-stage"
+            : "app-main-stage"
+        }
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      >
+        <main
+          className={cn(
+            "@container/main relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas",
+            !isFullPageSettings &&
+              formFactor === "wide" &&
+              !sidebarCollapsed &&
+              "rounded-tl-[14px] border-t border-l border-hairline",
+          )}
+        >
           <DaemonBanner />
-          <TopBar />
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          {!isFullPageSettings && formFactor === "compact" ? (
+            <CompactTopBar
+              onOpenSessionsDrawer={() => setMobileSidebarOpen(true)}
+            />
+          ) : (
+            <TopBar />
+          )}
+          <div
+            data-slot="route-viewport"
+            className={cn(
+              "flex min-h-0 flex-1 flex-col",
+              routeManagesOwnScroll ? "overflow-hidden" : "overflow-y-auto",
+            )}
+          >
             {children}
           </div>
-        </div>
-      ) : formFactor === "compact" ? (
-        /* ============ Mode C: Compact Docked Sidebar (< 560px) ============ */
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
-          <DaemonBanner />
-          <CompactTopBar
-            onOpenSessionsDrawer={() => setMobileSidebarOpen(true)}
-          />
-          <main className="@container/main relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            <div
-              className={cn(
-                "flex min-h-0 flex-1 flex-col",
-                routeManagesOwnScroll ? "overflow-hidden" : "overflow-y-auto",
-              )}
-            >
-              {children}
-            </div>
-            {backgroundDockSlot}
-          </main>
-        </div>
-      ) : formFactor === "medium" ? (
-        /* ============ Mode B: Medium Split (560px–959px) ============ */
-        <>
-          <IconRail
-            onOpenSessionsDrawer={() => setMobileSidebarOpen(!mobileSidebarOpen)}
-          />
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas">
-            <DaemonBanner />
-            <TopBar />
-            <main className="@container/main relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-              <div
-                className={cn(
-                  "flex min-h-0 flex-1 flex-col",
-                  routeManagesOwnScroll ? "overflow-hidden" : "overflow-y-auto",
-                )}
-              >
-                {children}
-              </div>
-              {backgroundDockSlot}
-            </main>
-          </div>
-        </>
-      ) : (
-        /* ============ Mode A: Wide Editor Panel (>= 960px) ============ */
-        <>
-          <LeftSidebar />
-          <div
-            data-slot="workspace-split-stage"
-            className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
-          >
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-              <main
-                className={cn(
-                  "@container/main relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas",
-                  !sidebarCollapsed &&
-                    "rounded-tl-[14px] border-t border-l border-hairline",
-                )}
-              >
-                <DaemonBanner />
-                <TopBar />
-                <div
-                  className={cn(
-                    "flex min-h-0 flex-1 flex-col",
-                    routeManagesOwnScroll
-                      ? "overflow-hidden"
-                      : "overflow-y-auto",
-                  )}
-                >
-                  {children}
-                </div>
-                {backgroundDockSlot}
-              </main>
-            </div>
-          </div>
-        </>
-      )}
+          {!isFullPageSettings ? backgroundDockSlot : null}
+        </main>
+      </div>
 
       {/* Slide-Over Sessions & Projects Drawer for Compact & Medium Form Factors */}
       {formFactor !== "wide" && mobileSidebarOpen && (

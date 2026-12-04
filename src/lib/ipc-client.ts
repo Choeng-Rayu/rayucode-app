@@ -1058,6 +1058,8 @@ export interface ChangedFileDiff {
 
 export interface ChangesState {
   branch: string
+  pullRequestBase?: string
+  aheadOfPullRequestBase?: number
   totalChangedFiles?: number
   truncatedDiffCount?: number
   totalAdditions: number
@@ -9093,6 +9095,25 @@ export const ipcClient = {
           lastKnownDaemonLive = false
         }
       }
+      if (IS_DEV_SERVER) {
+        try {
+          const status = await devAuthFetch<
+            DaemonStatus & { mode?: "live" | "demo" }
+          >("daemon/status")
+          lastKnownDaemonLive = Boolean(status.connected)
+          return { ...status, mode: status.connected ? "live" : "demo" }
+        } catch {
+          lastKnownDaemonLive = false
+          return {
+            connected: false,
+            reconnecting: false,
+            socketPath: "~/.rayu/rayu.sock",
+            version: "",
+            latencyMs: 0,
+            mode: "demo",
+          }
+        }
+      }
       return { ...mockDaemonStatus, mode: "demo" }
     },
     async launch(): Promise<DaemonStatus & { mode?: "live" | "demo" }> {
@@ -9103,6 +9124,25 @@ export const ipcClient = {
           status.connected && status.mode !== "demo"
         )
         return status
+      }
+      if (IS_DEV_SERVER) {
+        try {
+          const status = await devAuthFetch<
+            DaemonStatus & { mode?: "live" | "demo" }
+          >("daemon/launch", { method: "POST" })
+          lastKnownDaemonLive = Boolean(status.connected)
+          return { ...status, mode: status.connected ? "live" : "demo" }
+        } catch {
+          lastKnownDaemonLive = false
+          return {
+            connected: false,
+            reconnecting: false,
+            socketPath: "~/.rayu/rayu.sock",
+            version: "",
+            latencyMs: 0,
+            mode: "demo",
+          }
+        }
       }
       return { ...mockDaemonStatus, mode: "demo" }
     },

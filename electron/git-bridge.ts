@@ -56,6 +56,8 @@ export interface GitChangedFile {
 
 export interface GitChangesPayload {
   branch: string
+  pullRequestBase?: string
+  aheadOfPullRequestBase?: number
   totalChangedFiles: number
   truncatedDiffCount?: number
   totalAdditions: number
@@ -524,11 +526,37 @@ export async function getGitChanges(
     }
   )
 
+  let pullRequestBase: string | undefined
+  let aheadOfPullRequestBase: number | undefined
+  if (entries.length === 0 && branch !== "HEAD") {
+    const remoteHead = await runGit(cwd, [
+      "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD",
+    ]).then((ref) => ref.trim(), () => "")
+    const refs = [
+      remoteHead && `refs/remotes/${remoteHead}`,
+      "refs/remotes/origin/main",
+      "refs/heads/main",
+      "refs/remotes/origin/master",
+      "refs/heads/master",
+    ].filter(Boolean)
+
+    for (const ref of new Set(refs)) {
+      const count = await runGit(cwd, ["rev-list", "--count", `${ref}..HEAD`])
+        .then((value) => Number(value.trim()), () => undefined)
+      if (count === undefined) continue
+      pullRequestBase = ref.replace(/^refs\/(?:remotes\/origin|heads)\//, "")
+      aheadOfPullRequestBase = branch === pullRequestBase ? 0 : count
+      break
+    }
+  }
+
   const totalAdditions = files.reduce((sum, f) => sum + f.additions, 0)
   const totalDeletions = files.reduce((sum, f) => sum + f.deletions, 0)
 
   return {
     branch,
+    pullRequestBase,
+    aheadOfPullRequestBase,
     totalChangedFiles: entries.length,
     ...(entries.length > MAX_EAGER_DIFF_FILES
       ? { truncatedDiffCount: entries.length - MAX_EAGER_DIFF_FILES }

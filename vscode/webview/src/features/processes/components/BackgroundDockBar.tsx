@@ -148,7 +148,10 @@ export function BackgroundDockBar({
 
   const swarmHeadline = () => {
     if (!primarySwarm) return "";
-    const detail = primarySwarm.liveStatus || primarySwarm.currentIntent || primarySwarm.taskLabel;
+    const detail =
+      primarySwarm.liveStatus ||
+      primarySwarm.currentIntent ||
+      primarySwarm.taskLabel;
     return detail ? `${primarySwarm.label}: ${detail}` : primarySwarm.label;
   };
 
@@ -172,7 +175,10 @@ export function BackgroundDockBar({
       return (
         <span className="inline-flex shrink-0 items-center gap-1">
           <AlertTriangle className="size-3.5 text-warn" />
-          <RunStatusPulse status="warn" label="Background activity needs attention" />
+          <RunStatusPulse
+            status="warn"
+            label="Background activity needs attention"
+          />
         </span>
       );
     }
@@ -189,6 +195,8 @@ export function BackgroundDockBar({
 
   return (
     <div
+      role="region"
+      aria-label="Background processes"
       ref={containerRef}
       data-slot="background-dock-bar"
       data-testid="background-dock-bar"
@@ -201,77 +209,72 @@ export function BackgroundDockBar({
         className,
       )}
     >
-      <div
-        role="button"
-        tabIndex={0}
-        aria-expanded={isDrawerOpen}
-        aria-label="Toggle Background Process Viewer"
-        onClick={handleToggleDrawer}
-        onKeyDown={(event) => {
-          if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            handleToggleDrawer();
-          }
-        }}
-        className="mx-auto flex h-[32px] w-full max-w-[732px] cursor-pointer items-center gap-2 text-xs text-body transition-colors select-none hover:text-ink"
-      >
-        {renderLeadIndicator()}
-
-        {/* Active count */}
-        <span
-          data-testid="dock-active-count"
-          className="shrink-0 font-medium text-ink tabular-nums"
+      <div className="mx-auto flex min-h-8 w-full max-w-[732px] items-center gap-1.5">
+        <button
+          type="button"
+          aria-expanded={isDrawerOpen}
+          aria-label="Toggle Background Process Viewer"
+          onClick={handleToggleDrawer}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-sm py-1 text-left text-xs text-body transition-colors hover:text-ink focus-visible:ring-2 focus-visible:ring-ring"
         >
-          {countSummaryLabel()}
-        </span>
+          {renderLeadIndicator()}
 
-        {/* Primary process or swarm summary */}
-        {primaryTask ? (
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 truncate tabular-nums">
-            <span className="text-faint">·</span>
-            <span
-              data-testid="dock-latest-process"
-              className="truncate font-mono text-xs text-ink"
-            >
-              {primaryTask.displayName || primaryTask.toolName}
-            </span>
-            {formFactor !== "compact" && primaryProgressLabel() && (
-              <span className="truncate text-[11px] text-muted-ink">
-                {primaryProgressLabel()}
+          {/* Active count */}
+          <span
+            data-testid="dock-active-count"
+            className="shrink-0 font-medium text-ink tabular-nums"
+          >
+            {countSummaryLabel()}
+          </span>
+
+          {/* Primary process or swarm summary */}
+          {primaryTask ? (
+            <span className="flex min-w-0 flex-1 items-center gap-1.5 truncate tabular-nums">
+              <span className="text-faint">·</span>
+              <span
+                data-testid="dock-latest-process"
+                className="truncate font-mono text-xs text-ink"
+              >
+                {primaryTask.displayName || primaryTask.toolName}
               </span>
-            )}
-          </div>
-        ) : primarySwarm ? (
-          <div className="flex min-w-0 flex-1 items-center gap-2 truncate tabular-nums">
-            <span className="text-faint">·</span>
-            <span
-              data-testid="dock-latest-process"
-              className="truncate text-xs text-ink"
-            >
-              {swarmHeadline()}
-            </span>
-            {swarmSummary.percent !== null && (
-              <div className="hidden shrink-0 items-center gap-1.5 @min-[420px]/dock:inline-flex">
-                <div
-                  role="progressbar"
-                  aria-label="Swarm progress"
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                  aria-valuenow={swarmSummary.percent}
-                  className="h-1.5 w-14 overflow-hidden rounded-full bg-inset"
-                >
-                  <div
-                    className="h-full rounded-full bg-brand transition-[width] duration-300"
-                    style={{ width: `${swarmSummary.percent}%` }}
-                  />
-                </div>
-                <span className="font-mono text-[10.5px] text-muted-ink">
-                  {swarmSummary.percent}%
+              {formFactor !== "compact" && primaryProgressLabel() && (
+                <span className="truncate text-[11px] text-muted-ink">
+                  {primaryProgressLabel()}
                 </span>
-              </div>
-            )}
-          </div>
-        ) : null}
+              )}
+            </span>
+          ) : primarySwarm ? (
+            <span className="flex min-w-0 flex-1 items-center gap-2 truncate tabular-nums">
+              <span className="text-faint">·</span>
+              <span
+                data-testid="dock-latest-process"
+                className="truncate text-xs text-ink"
+              >
+                {swarmHeadline()}
+              </span>
+              {swarmSummary.percent !== null && (
+                <span className="hidden shrink-0 items-center gap-1.5 @min-[420px]/dock:inline-flex">
+                  <span
+                    role="progressbar"
+                    aria-label="Swarm progress"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={swarmSummary.percent}
+                    className="h-1.5 w-14 overflow-hidden rounded-full bg-inset"
+                  >
+                    <span
+                      className="block h-full rounded-full bg-brand transition-[width] duration-300"
+                      style={{ width: `${swarmSummary.percent}%` }}
+                    />
+                  </span>
+                  <span className="font-mono text-[10.5px] text-muted-ink">
+                    {swarmSummary.percent}%
+                  </span>
+                </span>
+              )}
+            </span>
+          ) : null}
+        </button>
 
         {/* Companion Swarm Progress Pill when BOTH shell processes and swarm agents are present */}
         {hasShellTasks && hasSwarm && (
@@ -279,13 +282,19 @@ export function BackgroundDockBar({
             type="button"
             data-testid="dock-swarm-progress"
             onClick={handleInspectSwarm}
+            aria-label="Inspect background swarm agents"
             title="Inspect background swarm agents"
             className="inline-flex h-5 shrink-0 cursor-pointer items-center gap-1 rounded-full border border-info/30 bg-info-soft px-2 text-[10.5px] font-medium text-info tabular-nums transition-colors hover:border-info/50"
           >
             <Network className="size-2.5 shrink-0" />
-            <span>
-              Swarm {swarmSummary.active > 0 ? `${swarmSummary.active}/${swarmSummary.total}` : `${swarmSummary.completed}/${swarmSummary.total}`}
-              {swarmSummary.percent !== null ? ` · ${swarmSummary.percent}%` : ""}
+            <span className="hidden @min-[360px]/dock:inline">
+              Swarm{" "}
+              {swarmSummary.active > 0
+                ? `${swarmSummary.active}/${swarmSummary.total}`
+                : `${swarmSummary.completed}/${swarmSummary.total}`}
+              {swarmSummary.percent !== null
+                ? ` · ${swarmSummary.percent}%`
+                : ""}
             </span>
           </button>
         )}
@@ -297,10 +306,8 @@ export function BackgroundDockBar({
             variant="ghost"
             size="xs"
             data-testid="dock-open-swarm-button"
-            onClick={(event) => {
-              event.stopPropagation();
-              openSwarmView();
-            }}
+            aria-label="Open Swarm"
+            onClick={openSwarmView}
             className="h-5 shrink-0 gap-1 rounded-sm px-1.5 text-[11px] text-info hover:bg-info-soft"
           >
             <Network className="size-3" />
@@ -338,10 +345,7 @@ export function BackgroundDockBar({
             size="xs"
             data-testid="dock-stop-button"
             aria-label={`Stop ${primaryTask.displayName}`}
-            onClick={(event) => {
-              event.stopPropagation();
-              void cancelProcess(primaryTask.taskId);
-            }}
+            onClick={() => void cancelProcess(primaryTask.taskId)}
             className="h-5 shrink-0 gap-1 rounded-sm px-1.5 text-[11px] text-muted-ink hover:bg-danger-soft hover:text-danger"
           >
             <Square className="size-2.5 fill-current" />
@@ -360,13 +364,10 @@ export function BackgroundDockBar({
               ? "Hide Background Processes"
               : "Inspect Background Processes"
           }
-          onClick={(event) => {
-            event.stopPropagation();
-            handleToggleDrawer();
-          }}
+          onClick={handleToggleDrawer}
           className="h-5 shrink-0 gap-1 rounded-sm px-1.5 text-[11px] font-medium text-body hover:bg-active hover:text-ink"
         >
-          <span className="hidden @min-[280px]/dock:inline">Inspect</span>
+          <span className="hidden @min-[360px]/dock:inline">Inspect</span>
           {isDrawerOpen ? (
             <ChevronDown className="size-3" />
           ) : (

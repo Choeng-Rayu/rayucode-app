@@ -1,6 +1,6 @@
 import * as React from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -37,6 +37,8 @@ describe("Remote Access Feature (Real Telegram & Gateway)", () => {
       route: "remote",
       activeRoute: "remote",
       activeSessionId: "ses_vscode_shell",
+      authLoaded: true,
+      accountStatus: null,
     });
   });
 
@@ -69,6 +71,12 @@ describe("Remote Access Feature (Real Telegram & Gateway)", () => {
     fireEvent.mouseDown(hostedTab);
     fireEvent.click(hostedTab);
     const generateBtn = await screen.findByTestId("tg-generate-qr-btn");
+    expect((generateBtn as HTMLButtonElement).disabled).toBe(true);
+    act(() => {
+      useAppStore.setState({
+        accountStatus: { signedIn: true, windows: [] },
+      });
+    });
     fireEvent.click(generateBtn);
     await waitFor(() => {
       const qr = screen.getByTestId("tg-qr-matrix");

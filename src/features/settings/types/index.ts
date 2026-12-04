@@ -13,6 +13,7 @@ export type SettingsPreferences = SettingsState["preferences"]
 export type SettingsSectionId =
   | "account"
   | "appearance"
+  | "voice"
   | "models"
   | "connections"
   | "shortcuts"

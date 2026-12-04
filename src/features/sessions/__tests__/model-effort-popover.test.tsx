@@ -450,4 +450,39 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
     expect(onRefreshModels).toHaveBeenCalledTimes(1)
     await screen.findByTestId("model-list-card")
   })
+
+  it("falls back to FALLBACK_MODELS when live models is [] so Stage 1 effort slider and Stage 2 catalog work offline (C5)", () => {
+    const onSelectModel = vi.fn()
+    const onSelectEffort = vi.fn()
+
+    renderWithProviders(
+      <ModelEffortPopover
+        modelId="default"
+        modelLabel="Default"
+        effort=""
+        models={[]}
+        onSelectModel={onSelectModel}
+        onSelectEffort={onSelectEffort}
+      />
+    )
+
+    const trigger = screen.getByTestId("model-effort-trigger")
+    expect(trigger).toHaveTextContent("Claude Opus 5.5")
+    expect(screen.getByTestId("model-effort-trigger-effort")).toHaveTextContent(
+      "Medium"
+    )
+
+    fireEvent.click(trigger)
+    expect(screen.getByTestId("effort-stage-card")).toBeInTheDocument()
+    expect(screen.getByTestId("effort-slider")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("open-model-list-btn"))
+    expect(screen.getByTestId("model-list-card")).toBeInTheDocument()
+    expect(
+      screen.getByTestId("offline-preview-catalog-banner")
+    ).toHaveTextContent("Offline preview catalog")
+    expect(
+      screen.getByRole("option", { name: /Claude Opus 5\.5/i })
+    ).toBeInTheDocument()
+  })
 })

@@ -70,7 +70,9 @@ describe("workspace-bridge security and language detection", () => {
   })
 
   it("writes text files atomically with revision conflict protection and blocks symlink/binary writes", async () => {
-    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-ws-write-"))
+    const tmpRoot = fs.mkdtempSync(
+      path.join(fs.realpathSync(os.tmpdir()), "rayu-ws-write-")
+    )
     const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-ws-out2-"))
     try {
       const srcDir = path.join(tmpRoot, "src")

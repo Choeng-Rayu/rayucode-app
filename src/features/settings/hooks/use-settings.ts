@@ -91,6 +91,7 @@ export function usePingDaemon() {
 export function useEngineConfig() {
   const queryClient = useQueryClient()
   const query = useQuery(engineConfigQueryOptions())
+  const daemonQuery = useDaemonStatus()
   const [requiresRestart, setRequiresRestart] = React.useState(false)
   const [fieldErrors, setFieldErrors] = React.useState<Record<string, string>>(
     {}
@@ -185,10 +186,14 @@ export function useEngineConfig() {
     })
   }, [])
 
+  const isOffline = daemonQuery.data?.connected === false
+  const isLoading = query.isLoading || (query.data === null && daemonQuery.isPending)
+
   return {
     config: query.data ?? null,
-    isLoading: query.isLoading,
-    isUnsupported: !query.isLoading && query.data === null,
+    isLoading,
+    isOffline,
+    isUnsupported: !isLoading && query.data === null && daemonQuery.data?.connected === true,
     isPatching: patchMutation.isPending,
     patchField: (key: string, value: unknown) =>
       patchMutation.mutateAsync({ key, value }),

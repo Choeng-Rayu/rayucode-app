@@ -47,6 +47,7 @@ export interface ModelEffortPopoverProps {
   onSelectEffort: (effort: ReasoningEffort) => void
   onRefreshModels?: () => void | Promise<unknown>
   isRefreshing?: boolean
+  stale?: boolean
   deferredNotice?: string | null
   defaultOpen?: boolean
   initialStage?: "effort" | "list"
@@ -125,22 +126,37 @@ export function ModelEffortPopover({
   onSelectEffort,
   onRefreshModels,
   isRefreshing = false,
+  stale = false,
   deferredNotice = null,
   defaultOpen = false,
   initialStage = "effort",
   disabled = false,
   className,
 }: ModelEffortPopoverProps) {
-  const catalog = models
+  const isOfflineFallback = Boolean(stale || models.length === 0)
+  const catalog = models.length > 0 ? models : FALLBACK_MODELS
   const activeModel = React.useMemo<ModelOption | undefined>(() => {
     const exact = catalog.find((m) => m.id === modelId)
     if (exact) return exact
     const normalized = modelId.trim().replace(/^rayu[:/]/i, "").toLowerCase()
-    if (!normalized) return undefined
-    return catalog.find(
-      (m) => m.id.trim().replace(/^rayu[:/]/i, "").toLowerCase() === normalized
-    )
-  }, [catalog, modelId])
+    if (normalized && normalized !== "default") {
+      const matched = catalog.find(
+        (m) => m.id.trim().replace(/^rayu[:/]/i, "").toLowerCase() === normalized
+      )
+      if (matched) return matched
+    }
+    if (isOfflineFallback || !normalized || normalized === "default") {
+      return catalog.find((m) => m.recommended) ?? catalog[0]
+    }
+    return undefined
+  }, [catalog, isOfflineFallback, modelId])
+  const displayModelLabel =
+    activeModel &&
+    (!modelLabel.trim() ||
+      (modelLabel.trim().toLowerCase() === "default" &&
+        activeModel.id !== "default"))
+      ? activeModel.label
+      : modelLabel
   const ladder = React.useMemo(
     () => resolveEffortLadder(activeModel),
     [activeModel]
@@ -369,8 +385,8 @@ export function ModelEffortPopover({
 
   const tooltipLabel =
     supportsEffort && activeEffortHeaderLabel
-      ? `${modelLabel} · ${activeEffortHeaderLabel}`
-      : modelLabel
+      ? `${displayModelLabel} · ${activeEffortHeaderLabel}`
+      : displayModelLabel
 
   return (
     <TooltipProvider delayDuration={120}>
@@ -393,7 +409,7 @@ export function ModelEffortPopover({
                 )}
               >
                 <span className="min-w-0 truncate font-medium text-ink">
-                  {modelLabel}
+                  {displayModelLabel}
                 </span>
                 {supportsEffort && activeEffortHeaderLabel ? (
                   <span
@@ -471,7 +487,7 @@ export function ModelEffortPopover({
                     data-testid="open-model-list-btn"
                     className="group inline-flex cursor-pointer items-center gap-0.5 rounded-full py-0.5 pr-2 pl-2.5 text-[13.5px] font-normal text-body transition-colors hover:bg-hover hover:text-ink"
                   >
-                    <span>{modelLabel}</span>
+                    <span>{displayModelLabel}</span>
                     <ChevronRight
                       className="size-3.5 text-muted-ink transition-transform group-hover:translate-x-0.5 group-hover:text-ink"
                       aria-hidden="true"
@@ -805,6 +821,18 @@ export function ModelEffortPopover({
                   </Tooltip>
                 ) : null}
               </div>
+
+              {isOfflineFallback ? (
+                <div
+                  data-testid="offline-preview-catalog-banner"
+                  className="mx-1.5 mb-1.5 flex items-center justify-between gap-2 rounded-lg border border-hairline-soft bg-inset px-2.5 py-1.5 text-[11px] text-muted-ink"
+                >
+                  <span>Offline preview catalog</span>
+                  <span className="font-mono text-[10px] text-faint">
+                    cached
+                  </span>
+                </div>
+              ) : null}
 
               <ScrollArea className="h-[326px]">
                 <div

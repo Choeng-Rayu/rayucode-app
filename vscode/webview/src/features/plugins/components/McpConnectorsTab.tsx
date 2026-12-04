@@ -422,7 +422,10 @@ export function McpConnectorsTab() {
 
         {/* Search + Scope Filter + Category Filter Row */}
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <label className="flex h-8 min-w-0 flex-1 items-center gap-2 rounded-lg border border-hairline bg-inset px-3 focus-within:border-premium-hi @min-[480px]/plugins-stage:min-w-[220px]">
+          <label
+            data-testid="mcp-search-label"
+            className="flex h-8 w-full basis-full items-center gap-2 rounded-lg border border-hairline bg-inset px-3 focus-within:border-premium-hi @min-[520px]/plugins-stage:w-auto @min-[520px]/plugins-stage:min-w-[220px] @min-[520px]/plugins-stage:flex-1 @min-[520px]/plugins-stage:basis-auto"
+          >
             <Search
               className="size-3.5 shrink-0 text-muted-ink"
               aria-hidden="true"

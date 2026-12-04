@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/tooltip"
 import { useSessions } from "@/features/sessions"
 import { useAppStore } from "@/lib/app-store"
+import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
 import {
@@ -505,9 +506,18 @@ export function TelegramView({ className }: TelegramViewProps) {
   }
 
   const handleToggleRemoteUninstall = async (checked: boolean) => {
+    if (!data?.linked || data.daemonConnected === false || data.bridgeRunning === false) {
+      toast.error("Connect the Telegram bot before changing remote uninstall access.")
+      return
+    }
     const result = await setRemoteUninstallMutation.mutateAsync(checked)
     if (!result.ok) {
-      toast.error(result.error)
+      const msg = /connect_failed|no harness API socket|ENOENT|ECONNREFUSED/i.test(
+        result.error
+      )
+        ? "Rayu Engine is not running — click Start Engine to connect."
+        : result.error
+      toast.error(msg)
       return
     }
     toast.info(
@@ -640,20 +650,40 @@ export function TelegramView({ className }: TelegramViewProps) {
             <div className="flex items-center gap-2">
               <AlertCircle className="size-4 shrink-0" aria-hidden="true" />
               <span>
-                {data.daemonError ??
-                  "Local Rust daemon is offline. Sign in to Rayu Cloud or start the daemon to pair Telegram."}
+                {data.daemonError &&
+                /connect_failed|no harness API socket|ENOENT|ECONNREFUSED/i.test(
+                  data.daemonError
+                )
+                  ? "Rayu Engine is not running — click Start Engine to pair Telegram and approve remote tool requests."
+                  : (data.daemonError ??
+                    "Local Rust daemon is offline. Sign in to Rayu Cloud or start the daemon to pair Telegram.")}
               </span>
             </div>
-            <Button
-              type="button"
-              variant="default"
-              size="sm"
-              onClick={() => {
-                void refetch()
-              }}
-            >
-              Retry
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="tg-start-engine-btn"
+                onClick={() => {
+                  void ipcClient.daemon.launch().then(() => refetch()).catch(() => {
+                    toast.error("Rayu Engine couldn’t start. Try again from Connections & Daemon.")
+                  })
+                }}
+              >
+                Start Engine
+              </Button>
+              <Button
+                type="button"
+                variant="default"
+                size="sm"
+                onClick={() => {
+                  void refetch()
+                }}
+              >
+                Retry
+              </Button>
+            </div>
           </div>
         ) : null}
 
@@ -1519,7 +1549,7 @@ export function TelegramView({ className }: TelegramViewProps) {
 
               <Switch
                 checked={data.remoteUninstallEnabled}
-                disabled={setRemoteUninstallMutation.isPending}
+                disabled={setRemoteUninstallMutation.isPending || !isListening}
                 onCheckedChange={(checked) => {
                   void handleToggleRemoteUninstall(checked)
                 }}

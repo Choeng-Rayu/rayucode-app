@@ -205,6 +205,7 @@ export function ChangesView({ className }: ChangesViewProps) {
 
   const handleOpenPrDialog = () => {
     setPrFormError(null)
+    setPrBaseBranch(changes?.pullRequestBase ?? "main")
     if (!prTitle.trim() && changes?.branch) {
       setPrTitle(`Merge ${changes.branch}`)
     }
@@ -251,6 +252,7 @@ export function ChangesView({ className }: ChangesViewProps) {
   const allStaged =
     summary.fileCount > 0 && summary.stagedCount === summary.fileCount
   const activePath = selectedFile?.path ?? changes.files[0]?.path ?? "."
+  const canCreatePr = summary.fileCount > 0 || (changes.aheadOfPullRequestBase ?? 0) > 0
 
   return (
     <TooltipProvider delayDuration={120}>
@@ -352,19 +354,24 @@ export function ChangesView({ className }: ChangesViewProps) {
 
           <Tooltip>
             <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                onClick={handleOpenPrDialog}
-                data-testid="create-pr-btn"
-              >
-                <GitPullRequest className="size-3.5" aria-hidden="true" />
-                <span>Create PR</span>
-              </Button>
+              <span className="inline-flex">
+                <Button
+                  type="button"
+                  variant="primary"
+                  size="sm"
+                  disabled={!canCreatePr}
+                  onClick={handleOpenPrDialog}
+                  data-testid="create-pr-btn"
+                >
+                  <GitPullRequest className="size-3.5" aria-hidden="true" />
+                  <span>Create PR</span>
+                </Button>
+              </span>
             </TooltipTrigger>
             <TooltipContent side="bottom">
-              Create PR (requires explicit confirmation)
+              {canCreatePr
+                ? "Create PR (requires explicit confirmation)"
+                : "No ahead commits or changes to open a PR"}
             </TooltipContent>
           </Tooltip>
         </header>

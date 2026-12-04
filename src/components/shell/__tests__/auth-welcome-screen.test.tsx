@@ -131,4 +131,16 @@ describe("AuthWelcomeScreen", () => {
       )
     )
   })
+
+  it("keeps Choose your plan scrollable from top without justify-center clipping (C2)", () => {
+    render(<AuthWelcomeScreen />)
+    fireEvent.click(screen.getByTestId("welcome-signup-btn"))
+
+    const choosePlan = screen.getByTestId("signup-choose-plan")
+    expect(choosePlan.className).toContain("my-auto")
+    const scrollParent = choosePlan.parentElement
+    expect(scrollParent).not.toBeNull()
+    expect(scrollParent?.className).toContain("overflow-y-auto")
+    expect(scrollParent?.className).not.toContain("justify-center")
+  })
 })

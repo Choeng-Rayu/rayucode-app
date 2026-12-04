@@ -1,5 +1,19 @@
 # Changelog
 
+## 3.0.8
+
+### Added
+
+- **Shared Message UI & Rolling 3-Line Thinking Preview:** Unified VS Code message rendering onto the shared `@rayu-dev/rayucode-message-ui` package for 1:1 visual parity with RayuCode Desktop. Thinking blocks now collapse by default with a live rolling 3-line streaming preview and expand on click to inspect the full trace.
+- **Voice Dictation & Shell/UI Polish:** Added improved voice dictation controls (`VoiceMicButton`) in the Composer, refreshed brand logos, Background Dock Bar, Plugins, Settings/Appearance, Auth Welcome, TopBar, and AppShell polish, and pinned the shared engine packages to `v3.0.38`.
+- **Swarm Git Worktree Isolation:** Wired real `git worktree add` isolation (`~/.rayu/worktrees`) when launching Swarm workers with worktree mode enabled, defaulting worker models to `inherit` and threading `coordinator_working_dir` and `swarm_id` across preset launches.
+
+### Fixed
+
+- **Long-Running Session Stability:** Raised bridge RPC timeouts to `45s`, preserved active per-session streaming sockets across control-channel disconnect/reconnect cycles, removed redundant full `getHistory()` fetches before every `send_message`, and hardened NDJSON streaming UTF-8 decoding.
+- **Tasks (`todos`) Live Sync & Cancellation Display:** Closed the `todo_state` push vs. in-flight `get_todo_state` microtask race, allowed live empty hydration to clear stale tasks on session switch, and fixed all-cancelled task checklists so they collapse cleanly with a dismiss button and lane pills.
+- **Model Governance & Picker Polish:** Recognized `identity_verification_required` policy status across the model picker and modals, and removed the deprecated `Recorded` status badge.
+
 ## 3.0.7
 
 ### Added

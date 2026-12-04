@@ -255,8 +255,8 @@ describe("AppearancePanel & SettingsView", () => {
       "Synced with ~/.rayu/config.toml"
     )
 
-    // Unbacked Voice & Audio section is removed
-    expect(screen.queryByTestId("settings-nav-voice")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("settings-nav-voice"))
+    expect(screen.getByRole("switch", { name: "Show microphone in the composer" })).toBeInTheDocument()
 
     // 4. Connections & Daemon section
     fireEvent.click(screen.getByTestId("settings-nav-connections"))

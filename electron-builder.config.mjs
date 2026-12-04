@@ -72,6 +72,9 @@ const config = {
 
   mac: {
     category: "public.app-category.developer-tools",
+    extendInfo: {
+      NSMicrophoneUsageDescription: "RayuCode uses the microphone when you start voice dictation.",
+    },
     icon: "build/icon.icns",
     artifactName: "RayuCode-${version}-mac-${arch}.${ext}",
     ...(hasMacCert

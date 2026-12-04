@@ -18,6 +18,8 @@ import {
   protocol,
   screen,
   session,
+  systemPreferences,
+  type WebContents,
 } from "electron"
 import type { RuntimeCommand, ServerFrame } from "@rayu-dev/rayucode-sdk"
 
@@ -33,6 +35,7 @@ import type { DesktopArtifactEvent } from "./desktop-tools.js"
 import {
   assertTrustedSender,
   isAllowedWebviewUrl,
+  isTrustedRendererUrl,
 } from "./ipc-security.js"
 import {
   checkoutGitBranch,
@@ -1880,13 +1883,59 @@ app.whenReady().then(async () => {
     "clipboard-sanitized-write",
     "fullscreen",
   ])
+  const microphoneGrants = new WeakSet<WebContents>()
+  const isComposerFrame = (
+    contents: WebContents | null,
+    isMainFrame: boolean,
+    url: string | undefined
+  ) =>
+    contents !== null &&
+    contents === mainWindow?.webContents &&
+    isMainFrame &&
+    isTrustedRendererUrl(url ?? "", trustedOriginOptions)
+
   session.defaultSession.setPermissionRequestHandler(
-    (_wc, permission, callback) => {
-      callback(SAFE_APP_PERMISSIONS.has(permission))
+    (contents, permission, callback, details) => {
+      if (
+        permission !== "media" ||
+        !("mediaTypes" in details) ||
+        details.mediaTypes?.length !== 1 ||
+        details.mediaTypes[0] !== "audio" ||
+        !isComposerFrame(contents, details.isMainFrame, details.requestingUrl)
+      ) {
+        callback(SAFE_APP_PERMISSIONS.has(permission))
+        return
+      }
+
+      if (microphoneGrants.has(contents)) {
+        callback(true)
+        return
+      }
+
+      const request = process.platform === "darwin"
+        ? systemPreferences.askForMediaAccess("microphone")
+        : dialog.showMessageBox(mainWindow!, {
+            type: "question",
+            message: "Allow microphone access for RayuCode dictation?",
+            buttons: ["Allow", "Cancel"],
+            defaultId: 1,
+            cancelId: 1,
+          }).then(({ response }) => response === 0)
+
+      void request.then((allowed) => {
+        if (allowed) microphoneGrants.add(contents)
+        callback(allowed)
+      }, () => callback(false))
     }
   )
-  session.defaultSession.setPermissionCheckHandler((_wc, permission) =>
-    SAFE_APP_PERMISSIONS.has(permission)
+  session.defaultSession.setPermissionCheckHandler(
+    (contents, permission, _origin, details) =>
+      SAFE_APP_PERMISSIONS.has(permission) ||
+      (permission === "media" &&
+        details.mediaType === "audio" &&
+        contents !== null &&
+        microphoneGrants.has(contents) &&
+        isComposerFrame(contents, details.isMainFrame, details.requestingUrl))
   )
   const browserPartition = session.fromPartition("persist:rayu-browser")
   browserPartition.setPermissionRequestHandler((_wc, permission, callback) => {

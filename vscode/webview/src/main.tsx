@@ -54,12 +54,41 @@ function bootstrapWebview(): void {
   // immediate `rayucode.host.init` replies are never missed.
   onHostMessage((msg) => {
     useAppStore.getState().applyHostMessage(msg);
+    if (msg.type === "rayucode.account.changed") {
+      void queryClient.invalidateQueries({ queryKey: ["settings", "account"] });
+      void queryClient.invalidateQueries({
+        queryKey: ["shell", "account", "status"],
+      });
+    }
   });
 
   signalWebviewReady(initialSurface);
 }
 
 bootstrapWebview();
+
+function ThemedToaster() {
+  const resolvedTheme = useAppStore((s) => s.resolvedTheme);
+  return (
+    <Toaster
+      position="top-right"
+      offset={48}
+      theme={resolvedTheme}
+      toastOptions={{
+        classNames: {
+          toast:
+            "rounded-lg border border-premium-hi bg-popover-solid text-ink shadow-popover text-xs",
+          title: "font-medium text-ink",
+          description: "text-xs text-muted-ink",
+          actionButton:
+            "rounded-md bg-brand px-2.5 py-1 text-xs font-medium text-brand-ink",
+          cancelButton:
+            "rounded-md bg-control px-2.5 py-1 text-xs font-medium text-ink",
+        },
+      }}
+    />
+  );
+}
 
 const rootEl = document.getElementById("root");
 if (rootEl) {
@@ -68,21 +97,7 @@ if (rootEl) {
       <QueryClientProvider client={queryClient}>
         <TooltipProvider delayDuration={120}>
           <App />
-          <Toaster
-            position="bottom-right"
-            toastOptions={{
-              classNames: {
-                toast:
-                  "rounded-lg border border-premium-hi bg-popover-solid text-ink shadow-popover text-xs",
-                title: "font-medium text-ink",
-                description: "text-xs text-muted-ink",
-                actionButton:
-                  "rounded-md bg-brand px-2.5 py-1 text-xs font-medium text-brand-ink",
-                cancelButton:
-                  "rounded-md bg-control px-2.5 py-1 text-xs font-medium text-ink",
-              },
-            }}
-          />
+          <ThemedToaster />
         </TooltipProvider>
       </QueryClientProvider>
     </React.StrictMode>,

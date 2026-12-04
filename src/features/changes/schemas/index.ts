@@ -27,6 +27,8 @@ export const changedFileDiffSchema = z.object({
 
 export const changesStateSchema = z.object({
   branch: z.string().min(1),
+  pullRequestBase: z.string().optional(),
+  aheadOfPullRequestBase: z.number().int().nonnegative().optional(),
   totalChangedFiles: z.number().int().nonnegative().optional(),
   truncatedDiffCount: z.number().int().nonnegative().optional(),
   totalAdditions: z.number().int().nonnegative(),

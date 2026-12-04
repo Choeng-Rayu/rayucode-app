@@ -219,12 +219,18 @@ export function AuthWelcomeScreen() {
     try {
       const next = await ipcClient.auth.signInWithBrowser()
       setAuthState(next)
-      setAuthBypassed(false)
-      toast.success(
-        next.user?.displayName || next.user?.email
-          ? `Welcome back, ${next.user.displayName || next.user.email}`
-          : "Signed in to Rayu Cloud"
-      )
+      if (next.signedIn) {
+        setAuthBypassed(false)
+        toast.success(
+          next.user?.displayName || next.user?.email
+            ? `Welcome back, ${next.user.displayName || next.user.email}`
+            : "Signed in to Rayu Cloud"
+        )
+      } else if (!next.signingIn) {
+        setErrorMessage(
+          next.error ?? "Browser sign-in did not complete. Please try again."
+        )
+      }
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Rayu Cloud sign-in failed"
@@ -265,6 +271,15 @@ export function AuthWelcomeScreen() {
         ? await ipcClient.auth.signInWithApiKey(trimmed)
         : await ipcClient.auth.completeCallback(trimmed)
       setAuthState(next)
+      if (!next.signedIn) {
+        setErrorMessage(
+          next.error ??
+            (isApiKey
+              ? "Invalid Rayu API key. Verify the key and try again."
+              : "Callback verification failed. Check the callback URL and try again.")
+        )
+        return
+      }
       setAuthBypassed(false)
       setManualInput("")
       toast.success(
@@ -386,10 +401,10 @@ export function AuthWelcomeScreen() {
       </div>
 
       {/* Main Centered Stage */}
-      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-6 py-8">
+      <div className="relative z-10 flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-6 py-8">
         {/* ==================== STEP 1: WELCOME (DEVIN + ANTIGRAVITY MOTION) ==================== */}
         {step === "welcome" && (
-          <div className="flex w-full max-w-[360px] flex-col items-center text-center">
+          <div className="my-auto flex w-full max-w-[360px] flex-col items-center text-center">
             {/* Motion Stage 1: Logo appears first */}
             <div className="rayu-auth-logo-enter mb-5 flex flex-col items-center">
               <img
@@ -416,17 +431,16 @@ export function AuthWelcomeScreen() {
                   data-testid="auth-waiting-card"
                   className="flex flex-col items-center gap-3.5 rounded-2xl border border-premium bg-pane p-5 text-center shadow-bevel-card"
                 >
-                  <button
-                    type="button"
-                    disabled
-                    className="flex h-[40px] w-full items-center justify-center gap-2 rounded-full border border-brand bg-brand-soft px-4 text-[13px] font-medium text-brand-text opacity-90"
+                  <div
+                    role="status"
+                    className="flex h-[38px] w-full items-center justify-center gap-2 rounded-full border border-brand/40 bg-brand-soft px-4 text-[13px] font-medium text-brand-text"
                   >
                     <Loader2
                       className="size-3.5 shrink-0 animate-spin"
                       aria-hidden="true"
                     />
-                    <span>Continue with RayuCode</span>
-                  </button>
+                    <span>Waiting for browser...</span>
+                  </div>
 
                   <div className="flex flex-col items-center gap-2.5 pt-0.5 text-xs">
                     <button
@@ -470,9 +484,9 @@ export function AuthWelcomeScreen() {
                       type="button"
                       data-testid="waiting-back-btn"
                       onClick={() => void handleCancelLogin()}
-                      className="cursor-pointer pt-0.5 text-muted-ink transition-colors hover:text-ink"
+                      className="cursor-pointer rounded-full border border-hairline bg-raised px-3.5 py-1 text-xs font-medium text-body transition-colors hover:bg-hover hover:text-ink"
                     >
-                      Back
+                      Cancel
                     </button>
                   </div>
                 </div>
@@ -514,22 +528,29 @@ export function AuthWelcomeScreen() {
               )}
 
               <div className="mt-3 flex flex-col items-center gap-2 text-xs">
-                <button
-                  type="button"
-                  data-testid="welcome-manual-key-btn"
-                  onClick={() => {
-                    setErrorMessage(null)
-                    setManualMode("apikey")
-                    setStep("manual-key")
-                  }}
-                  className="cursor-pointer text-body underline decoration-hairline-strong underline-offset-4 transition-colors hover:text-ink"
-                >
-                  Having trouble? Enter your Rayu API key manually
-                </button>
+                {!isWaitingForBrowser && (
+                  <button
+                    type="button"
+                    data-testid="welcome-manual-key-btn"
+                    onClick={() => {
+                      setErrorMessage(null)
+                      setManualMode("apikey")
+                      setStep("manual-key")
+                    }}
+                    className="cursor-pointer text-body underline decoration-hairline-strong underline-offset-4 transition-colors hover:text-ink"
+                  >
+                    Having trouble? Enter your Rayu API key manually
+                  </button>
+                )}
                 <button
                   type="button"
                   data-testid="welcome-open-offline-btn"
-                  onClick={() => setAuthBypassed(true)}
+                  onClick={() => {
+                    if (isWaitingForBrowser) {
+                      void handleCancelLogin()
+                    }
+                    setAuthBypassed(true)
+                  }}
                   className="cursor-pointer text-muted-ink transition-colors hover:text-ink"
                 >
                   Open workspace
@@ -543,7 +564,7 @@ export function AuthWelcomeScreen() {
         {step === "manual-key" && (
           <div
             data-testid="manual-auth-panel"
-            className="flex w-full max-w-[448px] flex-col items-center"
+            className="my-auto flex w-full max-w-[448px] flex-col items-center"
           >
             {/* Brand Header matching Welcome cadence */}
             <div className="rayu-auth-logo-enter mb-5 flex flex-col items-center text-center">
@@ -734,7 +755,7 @@ export function AuthWelcomeScreen() {
         {step === "choose-plan" && (
           <div
             data-testid="signup-choose-plan"
-            className="w-full max-w-[820px] space-y-6"
+            className="my-auto w-full max-w-[820px] space-y-6"
           >
             <div className="flex flex-col items-center text-center">
               <div className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-hairline bg-pane px-2.5 py-0.5 text-[11px] font-medium text-muted-ink">
@@ -872,7 +893,7 @@ export function AuthWelcomeScreen() {
         {step === "onboarding" && (
           <div
             data-testid="signup-onboarding"
-            className="w-full max-w-[560px] space-y-5 rounded-2xl border border-premium bg-pane p-6 shadow-bevel-card"
+            className="my-auto w-full max-w-[560px] space-y-5 rounded-2xl border border-premium bg-pane p-6 shadow-bevel-card"
           >
             <div>
               <div className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-hairline bg-inset px-2.5 py-0.5 text-[11px] font-medium text-muted-ink">
@@ -1020,7 +1041,7 @@ export function AuthWelcomeScreen() {
         {step === "connect-account" && (
           <div
             data-testid="signup-connect-account"
-            className="w-full max-w-[440px] space-y-4 rounded-2xl border border-premium bg-pane p-6 text-center shadow-bevel-card"
+            className="my-auto w-full max-w-[440px] space-y-4 rounded-2xl border border-premium bg-pane p-6 text-center shadow-bevel-card"
           >
             <div className="mx-auto grid size-11 place-items-center rounded-2xl bg-brand-soft text-brand-text">
               <ShieldCheck className="size-5" aria-hidden="true" />

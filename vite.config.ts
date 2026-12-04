@@ -286,6 +286,16 @@ function rayuDevAuthPlugin(): Plugin {
             return
           }
 
+          if (req.method === "GET" && urlPath === "/__rayu_dev/daemon/status") {
+            sendJson(res, 200, await daemonClient.getOrProbeStatus(workspaceDir))
+            return
+          }
+
+          if (req.method === "POST" && urlPath === "/__rayu_dev/daemon/launch") {
+            sendJson(res, 200, await daemonClient.launchOrRetry(workspaceDir))
+            return
+          }
+
           if (req.method === "GET" && urlPath === "/__rayu_dev/telegram/state") {
             sendJson(res, 200, await telegramManager.getState())
             return

@@ -47,7 +47,8 @@ const THEME_OPTIONS: ReadonlyArray<{
   {
     id: "vscode",
     label: "Match VS Code Theme",
-    description: "Inherits active VS Code editor and sidebar CSS variables directly",
+    description:
+      "Inherits active VS Code editor and sidebar CSS variables directly",
   },
 ];
 
@@ -195,14 +196,25 @@ export function AppearanceSection({ className }: AppearanceSectionProps) {
                 )}
               >
                 <div
-                  data-theme={opt.id === "light" ? "light" : undefined}
-                  className="flex h-14 gap-1.5 rounded-lg border border-hairline bg-canvas p-2"
+                  className="flex overflow-hidden rounded-lg border border-hairline"
+                  aria-hidden="true"
                 >
-                  <div className="w-4 shrink-0 rounded-[4px] bg-pane" />
-                  <div className="flex flex-1 flex-col justify-center gap-1.5 px-1">
-                    <div className="h-1.5 w-[75%] rounded-full bg-active" />
-                    <div className="h-1.5 w-[45%] rounded-full bg-brand" />
-                  </div>
+                  {(opt.id === "auto" ? ["dark", "light"] : [opt.id]).map(
+                    (mode) => (
+                      <div
+                        key={mode}
+                        data-theme={mode}
+                        data-accent={accent}
+                        className="flex h-14 min-w-0 flex-1 gap-1.5 bg-canvas p-2"
+                      >
+                        <div className="w-4 shrink-0 rounded-[4px] bg-pane" />
+                        <div className="flex flex-1 flex-col justify-center gap-1.5 px-1">
+                          <div className="h-1.5 w-[75%] rounded-full bg-active" />
+                          <div className="h-1.5 w-[45%] rounded-full bg-brand" />
+                        </div>
+                      </div>
+                    ),
+                  )}
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <div>

@@ -163,10 +163,29 @@ export function AuthWelcomeScreen({
 
   const handleCancelSignIn = async () => {
     setErrorMsg(null);
+    const clearedFallback = accountStatus
+      ? {
+          ...accountStatus,
+          signingIn: false,
+          pendingAuthUrl: null,
+          pendingMode: null,
+          error: null,
+        }
+      : undefined;
+    if (clearedFallback) {
+      setAccountStatus(clearedFallback);
+      invalidateAuthQueries(clearedFallback);
+    }
     try {
       const next = await callRpc("settings.account.cancelSignIn");
-      setAccountStatus(next);
-      invalidateAuthQueries(next);
+      const normalized = {
+        ...next,
+        signingIn: false,
+        pendingAuthUrl: null,
+        pendingMode: null,
+      };
+      setAccountStatus(normalized);
+      invalidateAuthQueries(normalized);
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : "Failed to cancel sign-in",
@@ -361,6 +380,9 @@ export function AuthWelcomeScreen({
   };
 
   const handleOpenWorkspace = () => {
+    if (isWaitingForBrowser) {
+      void handleCancelSignIn();
+    }
     setAuthBypassed(true);
     setAuthDialogOpen(false);
     onContinue?.();
