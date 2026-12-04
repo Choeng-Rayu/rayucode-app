@@ -338,6 +338,20 @@ function resolveLocalRayuBinary(): string | undefined {
   return candidates.find((candidate) => fs.existsSync(candidate))
 }
 
+const SYNTHETIC_EXTERNAL_SESSION_RE =
+  /^(claude_code|claude_desktop|codex|codex_desktop|cursor|opencode|pi|antigravity):(.+)$/
+
+export function parseSyntheticExternalSessionId(
+  sessionId: string
+): { source: string; externalSessionId: string } | null {
+  const match = SYNTHETIC_EXTERNAL_SESSION_RE.exec(sessionId.trim())
+  if (!match) return null
+  const source = match[1]
+  const externalSessionId = match[2]?.trim() ?? ""
+  if (!externalSessionId) return null
+  return { source, externalSessionId }
+}
+
 export interface DaemonConnectionStatus {
   connected: boolean
   reconnecting: boolean
@@ -429,6 +443,12 @@ export class RayuDaemonClient extends EventEmitter {
   private desktopRuntime: DesktopToolDeps | null = null
   private activeWorkingDir: string | null = null
   private readonly sessionWorkingDirs = new Map<string, string>()
+  private readonly sessionInfoCache = new Map<string, SessionInfo>()
+  private readonly resolvedExternalSessionIds = new Map<string, string>()
+  private readonly resolvingExternalSessionPromises = new Map<
+    string,
+    Promise<string>
+  >()
   /** Mode the user picked per session. Replayed when that session re-attaches
    * (reconnect, pool eviction). Never applied to other sessions: picking Plan
    * in one chat must not put the next chat in Plan. */
@@ -944,6 +964,17 @@ export class RayuDaemonClient extends EventEmitter {
         // ~/.rayu/auth/desktop.json without ever creating a stale CLI symlink.
         syncRayuCredentialsToInstanceHome(instanceHome, { isolated: true })
 
+        const defaultRayuHome = path.join(os.homedir(), ".rayu")
+        const explicitRayuHome = process.env.RAYU_HOME?.trim()
+        // When using the canonical ~/.rayu home without an explicit RAYU_HOME
+        // override, omit RAYU_HOME from the spawned env so older <= v3.0.38
+        // engines do not enter test-sandbox mode (`~/.rayu/external/...`) and
+        // discover real ~/.codex, ~/.claude, and ~/.gemini/antigravity-cli
+        // stores alongside ~/.rayu/sessions.
+        const forwardRayuHome =
+          Boolean(explicitRayuHome) ||
+          path.resolve(canonicalHome) !== path.resolve(defaultRayuHome)
+
         const launched = await RayucodeClient.launch({
           binary,
           workingDir,
@@ -955,7 +986,7 @@ export class RayuDaemonClient extends EventEmitter {
           // provider credentials while protocol 1.17+ engines keep Desktop's
           // own Rayu sign-in under auth/desktop.json.
           env: {
-            RAYU_HOME: canonicalHome,
+            RAYU_HOME: forwardRayuHome ? canonicalHome : undefined,
             RAYU_AUTH_CONFIG_DIR: canonicalHome,
             RAYU_ENABLE_MERMAID: process.env.RAYU_ENABLE_MERMAID ?? "false",
           },
@@ -982,11 +1013,12 @@ export class RayuDaemonClient extends EventEmitter {
       } catch (error) {
         const reason =
           error instanceof Error ? error.message : String(error)
+        const compactReason = reason.replace(/\s+/g, " ").trim()
         return this.updateStatus({
           connected: false,
           reconnecting: false,
           socketPath: instanceSocket,
-          version: `offline (${reason.slice(0, 96)})`,
+          version: `offline (${compactReason.slice(0, 240)})`,
           latencyMs: 0,
           mode: "demo",
           lastError: reason,
@@ -1015,6 +1047,8 @@ export class RayuDaemonClient extends EventEmitter {
     const startedAt = Date.now()
 
     this.checking = (async () => {
+      const canAutoLaunch = Boolean(this.resolveBinary())
+      let connectedViaConnect = false
       try {
         const current = this.client
         if (current) {
@@ -1032,10 +1066,10 @@ export class RayuDaemonClient extends EventEmitter {
           })
         }
 
-        const canAutoLaunch = Boolean(this.resolveBinary())
         const client = await this.connect(workingDir, {
           autoLaunch: canAutoLaunch,
         })
+        connectedViaConnect = true
         await client.ping()
         if (this.client !== client) return this.getStatus()
         return this.updateStatus({
@@ -1050,6 +1084,12 @@ export class RayuDaemonClient extends EventEmitter {
         })
       } catch (connectErr) {
         if (this.reconnectLoop.progress) return this.getStatus()
+        // If `connect()` already attempted `launchAndConnect()` (canAutoLaunch
+        // was true) and failed, return its recorded offline status instead of
+        // spawning the bridge a second time back-to-back.
+        if (canAutoLaunch && !connectedViaConnect) {
+          return this.getStatus()
+        }
         // Auto-launch a private local rayu engine even before sign-in so
         // signed-out inspection routes work against real Rust metadata.
         if (this.resolveBinary()) {
@@ -1280,12 +1320,90 @@ export class RayuDaemonClient extends EventEmitter {
       : supportsAntigravity
         ? ["all", "antigravity"]
         : undefined
-    return client.listSessions({
+    const sessions = await client.listSessions({
       includeArchived,
       limit: 200,
       ...(includeExternal ? { includeExternal: true } : {}),
       ...(includeExternal && sources ? { sources } : {}),
     })
+    for (const info of sessions) {
+      this.sessionInfoCache.set(info.session_id, info)
+      if (info.working_dir) {
+        this.sessionWorkingDirs.set(info.session_id, info.working_dir)
+      }
+    }
+    return sessions
+  }
+
+  async resolveAttachableSessionId(sessionId: string): Promise<string> {
+    const trimmed = sessionId.trim()
+    if (!trimmed) return trimmed
+    const alreadyMapped = this.resolvedExternalSessionIds.get(trimmed)
+    if (alreadyMapped) return alreadyMapped
+
+    const cached = this.sessionInfoCache.get(trimmed)
+    const parsed = parseSyntheticExternalSessionId(trimmed)
+    const isUnimportedCached = Boolean(
+      cached &&
+        cached.imported === false &&
+        typeof cached.external_session_id === "string" &&
+        cached.external_session_id.trim().length > 0
+    )
+    if (!parsed && !isUnimportedCached) {
+      return trimmed
+    }
+
+    const inFlight = this.resolvingExternalSessionPromises.get(trimmed)
+    if (inFlight) return inFlight
+
+    const task = (async (): Promise<string> => {
+      const source =
+        (typeof cached?.source === "string" && cached.source.trim()) ||
+        parsed?.source ||
+        "claude_code"
+      const externalSessionId =
+        (typeof cached?.external_session_id === "string" &&
+          cached.external_session_id.trim()) ||
+        parsed?.externalSessionId ||
+        trimmed
+      const res = await this.importExternalSessions([
+        {
+          source,
+          external_session_id: externalSessionId,
+          ...(cached?.external_path
+            ? { external_path: cached.external_path }
+            : {}),
+          ...(cached?.working_dir ? { working_dir: cached.working_dir } : {}),
+        },
+      ])
+      const imported = res.sessions[0]
+      if (imported?.session_id) {
+        this.resolvedExternalSessionIds.set(trimmed, imported.session_id)
+        return imported.session_id
+      }
+      const skippedWithExisting = res.skipped.find((s) =>
+        Boolean(s.existing_session_id)
+      )
+      if (skippedWithExisting?.existing_session_id) {
+        this.resolvedExternalSessionIds.set(
+          trimmed,
+          skippedWithExisting.existing_session_id
+        )
+        return skippedWithExisting.existing_session_id
+      }
+      const skipDetail = res.skipped[0]?.message || res.skipped[0]?.reason
+      throw new HarnessError(
+        "not_found",
+        skipDetail
+          ? `Could not import external session '${trimmed}': ${skipDetail}`
+          : `Could not import external session '${trimmed}'. Ensure the RayuCode daemon is up to date and the source transcript exists on disk.`
+      )
+    })().finally(() => {
+      this.resolvingExternalSessionPromises.delete(trimmed)
+    })
+
+    this.resolvingExternalSessionPromises.set(trimmed, task)
+    return task
   }
 
   async listExternalProjects(source?: string) {
@@ -1320,7 +1438,22 @@ export class RayuDaemonClient extends EventEmitter {
     ) {
       return { sessions: [], skipped: [] }
     }
-    return client.importExternalSessions(items, options)
+    const result = await client.importExternalSessions(items, options)
+    for (const info of result.sessions) {
+      this.sessionInfoCache.set(info.session_id, info)
+      if (info.working_dir) {
+        this.sessionWorkingDirs.set(info.session_id, info.working_dir)
+      }
+      // Evict any idle pooled socket for a newly imported / re-synced session
+      // so the next attachSession / getHistory re-attaches cleanly and loads
+      // fresh history from disk instead of serving stale in-memory turns.
+      if (this.pool.evictSession(info.session_id)) {
+        if (this.attachedSessionId === info.session_id) {
+          this.attachedSessionId = null
+        }
+      }
+    }
+    return result
   }
 
   async createSession(
@@ -1368,7 +1501,8 @@ export class RayuDaemonClient extends EventEmitter {
     })
   }
 
-  async attachSession(sessionId: string): Promise<SessionInfo> {
+  async attachSession(rawSessionId: string): Promise<SessionInfo> {
+    const sessionId = await this.resolveAttachableSessionId(rawSessionId)
     return this.runSerialized(async () => {
       const pooled = this.pool.get(sessionId)
       if (pooled) {
@@ -1508,8 +1642,9 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   async getHistory(
-    sessionId: string
+    rawSessionId: string
   ): Promise<{ messages: HistoryMessage[]; images: RenderedImage[] }> {
+    const sessionId = await this.resolveAttachableSessionId(rawSessionId)
     const seq = ++this.historyRequestSeq
     this.latestHistorySessionId = sessionId
     // Fast path: when this session already owns a pooled socket, read history
@@ -2362,6 +2497,8 @@ export class RayuDaemonClient extends EventEmitter {
     this.knownSessionIds.clear()
     this.configuredToolSessions.clear()
     this.sessionWorkingDirs.clear()
+    this.sessionInfoCache.clear()
+    this.resolvedExternalSessionIds.clear()
     this.pool.closeAll()
     for (const c of extraClients) {
       try {

@@ -3,6 +3,7 @@ import {
   deriveSidebarTree,
   formatSessionSourceLabel,
   pathComparisonKey,
+  sessionSourceToFilterGroup,
   type SessionSourceFilter,
   type SidebarSessionLike,
   type SidebarWorkspaceLike,
@@ -17,6 +18,7 @@ import {
   Download,
   FolderOpen,
   GitFork,
+  Loader2,
   MoreHorizontal,
   Pencil,
   Pin,
@@ -175,6 +177,10 @@ export function SidebarProjectsPane({
     message: string;
   } | null>(null);
   const [importError, setImportError] = React.useState<string | null>(null);
+  const [openingSessionId, setOpeningSessionId] = React.useState<string | null>(
+    null,
+  );
+  const openingSessionRef = React.useRef<string | null>(null);
   const [organizeMode, setOrganizeMode] =
     React.useState<OrganizeMode>("project");
   const [sortMode, setSortMode] = React.useState<SortMode>("updated");
@@ -194,6 +200,22 @@ export function SidebarProjectsPane({
         includeArchived: true,
         includeExternal: true,
       }),
+    staleTime: 15_000,
+  });
+
+  const sourceSessionsQuery = useQuery({
+    queryKey: [
+      "sessions",
+      "list",
+      { includeArchived: true, includeExternal: true, sources: [sourceFilter] },
+    ],
+    queryFn: () =>
+      callRpc("sessions.list", {
+        includeArchived: true,
+        includeExternal: true,
+        sources: [sourceFilter],
+      }),
+    enabled: sourceFilter !== "all" && sourceFilter !== "rayu",
     staleTime: 15_000,
   });
 
@@ -248,10 +270,23 @@ export function SidebarProjectsPane({
 
   const effectiveLedger = storeLedger ?? ledgerQuery.data ?? null;
 
-  const allSessions = React.useMemo(
-    () => sessionsQuery.data?.sessions ?? [],
-    [sessionsQuery.data?.sessions],
-  );
+  const allSessions = React.useMemo(() => {
+    const base = sessionsQuery.data?.sessions ?? [];
+    const extra =
+      sourceFilter !== "all" && sourceFilter !== "rayu"
+        ? (sourceSessionsQuery.data?.sessions ?? [])
+        : [];
+    if (extra.length === 0) return base;
+    const byId = new Map(base.map((session) => [session.sessionId, session]));
+    for (const session of extra) {
+      byId.set(session.sessionId, session);
+    }
+    return Array.from(byId.values());
+  }, [
+    sessionsQuery.data?.sessions,
+    sourceFilter,
+    sourceSessionsQuery.data?.sessions,
+  ]);
 
   const resolvedFolders: WorkspaceFolderView[] = React.useMemo(() => {
     if (workspaces.length > 0) return workspaces;
@@ -402,6 +437,34 @@ export function SidebarProjectsPane({
     ],
   );
 
+  const archivedSet = React.useMemo(
+    () => new Set(archivedSessionIds),
+    [archivedSessionIds],
+  );
+
+  // Global source counts across all loaded sessions (including other projects)
+  // so external coding-agent pills stay discoverable even when the current
+  // workspace folder itself has no external sessions yet.
+  const globalSourceCounts = React.useMemo(() => {
+    const counts: Record<SessionSourceFilter, number> = {
+      all: 0,
+      rayu: 0,
+      claude: 0,
+      codex: 0,
+      cursor: 0,
+      opencode: 0,
+      pi: 0,
+      antigravity: 0,
+    };
+    for (const session of adaptedSessions) {
+      if (session.archived || archivedSet.has(session.id)) continue;
+      counts.all += 1;
+      const group = sessionSourceToFilterGroup(session.source);
+      counts[group] += 1;
+    }
+    return counts;
+  }, [adaptedSessions, archivedSet]);
+
   const pinnedSet = React.useMemo(
     () => new Set(pinnedSessionIds),
     [pinnedSessionIds],
@@ -455,10 +518,23 @@ export function SidebarProjectsPane({
   const handleSelectSession = async (
     session: SessionSummaryView | ExternalSessionOpenTarget,
   ) => {
+    if (openingSessionRef.current === session.sessionId) return;
     setSyncConflict(null);
     setImportError(null);
+    openingSessionRef.current = session.sessionId;
+    setOpeningSessionId(session.sessionId);
 
-    const resolved = await resolveSessionForOpen(session);
+    let resolved: Awaited<ReturnType<typeof resolveSessionForOpen>>;
+    try {
+      resolved = await resolveSessionForOpen(session);
+    } finally {
+      if (openingSessionRef.current === session.sessionId) {
+        openingSessionRef.current = null;
+      }
+      setOpeningSessionId((prev) =>
+        prev === session.sessionId ? null : prev,
+      );
+    }
     if (resolved.kind === "error") {
       setImportError(resolved.message);
       return;
@@ -694,6 +770,7 @@ export function SidebarProjectsPane({
     const session = adapted.raw;
     const isActive = activeSessionId === session.sessionId;
     const isPinned = pinnedSet.has(session.sessionId) || Boolean(session.pinned);
+    const isOpening = openingSessionId === session.sessionId;
     const effectiveStatus = adapted.isLive ? "running" : session.status;
     const tone =
       effectiveStatus === "running"
@@ -719,12 +796,21 @@ export function SidebarProjectsPane({
           >
             <button
               type="button"
+              disabled={isOpening}
+              aria-busy={isOpening || undefined}
               onClick={() => void handleSelectSession(session)}
-              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none"
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none disabled:cursor-wait disabled:opacity-75"
             >
               <RunStatusPulse status={tone} />
               <AgentSourceBadge source={session.source ?? session.sourceTool} />
               <span className="min-w-0 flex-1 truncate">{session.title}</span>
+              {isOpening && (
+                <Loader2
+                  data-testid={`session-row-loading-${session.sessionId}`}
+                  aria-label="Loading external session"
+                  className="size-3 shrink-0 animate-spin text-muted-ink"
+                />
+              )}
             </button>
 
             {isPinned && (
@@ -1051,7 +1137,8 @@ export function SidebarProjectsPane({
       )}
 
       {/* Coding Agent Source Filter Bar (shown whenever external sessions exist or filter active) */}
-      {(sidebarTree.sourceCounts.all > sidebarTree.sourceCounts.rayu ||
+      {(globalSourceCounts.all > globalSourceCounts.rayu ||
+        sidebarTree.sourceCounts.all > sidebarTree.sourceCounts.rayu ||
         sourceFilter !== "all") && (
         <div
           role="group"
@@ -1064,17 +1151,32 @@ export function SidebarProjectsPane({
               key === "all" ||
               key === "rayu" ||
               sidebarTree.sourceCounts[key] > 0 ||
+              globalSourceCounts[key] > 0 ||
               sourceFilter === key,
           ).map((key) => {
             const active = sourceFilter === key;
-            const count = sidebarTree.sourceCounts[key];
+            const scopedCount = sidebarTree.sourceCounts[key];
+            const globalCount = globalSourceCounts[key];
+            const count =
+              showAllProjects || scopedCount > 0 ? scopedCount : globalCount;
             return (
               <button
                 key={key}
                 type="button"
                 data-testid={`sidebar-source-filter-${key}`}
                 aria-pressed={active}
-                onClick={() => setSourceFilter(key)}
+                onClick={() => {
+                  setSourceFilter(key);
+                  if (
+                    key !== "all" &&
+                    key !== "rayu" &&
+                    !showAllProjects &&
+                    scopedCount === 0 &&
+                    globalCount > 0
+                  ) {
+                    setShowAllProjects(true);
+                  }
+                }}
                 className={cn(
                   "inline-flex cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] transition-colors",
                   active
@@ -1092,6 +1194,13 @@ export function SidebarProjectsPane({
               </button>
             );
           })}
+          {sourceSessionsQuery.isFetching && (
+            <Loader2
+              data-testid="sidebar-source-filter-loading"
+              aria-label="Loading sessions"
+              className="ml-0.5 size-3 shrink-0 animate-spin text-muted-ink"
+            />
+          )}
         </div>
       )}
 

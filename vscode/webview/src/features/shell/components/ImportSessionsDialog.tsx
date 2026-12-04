@@ -4,7 +4,7 @@ import {
   type SessionSourceId,
 } from "@rayu-dev/rayucode-session-core/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Check, Download, FolderGit2, Loader2 } from "lucide-react";
+import { AlertCircle, Check, Download, FolderGit2, Loader2, RefreshCw } from "lucide-react";
 import type {
   ExternalProjectView,
   SessionSummaryView,
@@ -21,7 +21,7 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { useAppStore } from "@/lib/app-store";
 import { callRpc } from "@/lib/rpc-client";
-import { cn, formatRelativeTime } from "@/lib/utils";
+import { basenameOf, cn, formatRelativeTime } from "@/lib/utils";
 
 import { AgentSourceIcon } from "./AgentSourceBadge";
 
@@ -66,6 +66,7 @@ export function ImportSessionsDialog({
       callRpc("sessions.listExternalProjects", { source: selectedTool }),
     enabled: open,
     staleTime: 10_000,
+    retry: false,
   });
 
   const projects: ExternalProjectView[] = projectsQuery.data?.projects ?? [];
@@ -109,6 +110,16 @@ export function ImportSessionsDialog({
         workingDir: s.workingDir ?? project.workingDir ?? undefined,
       }));
       const result = await callRpc("sessions.importExternal", { items });
+      if (result.sessions.length === 0) {
+        const skipReason =
+          result.skipped[0]?.message || result.skipped[0]?.reason;
+        setStatusMessage(
+          skipReason
+            ? `Could not import ${project.name}: ${skipReason}`
+            : `No sessions could be imported from ${project.name}.`,
+        );
+        return;
+      }
       const importedIds = result.sessions.map((s) => s.sessionId);
       const targetPath =
         project.workingDir ??
@@ -155,6 +166,16 @@ export function ImportSessionsDialog({
         workingDir: s.workingDir,
       }));
       const result = await callRpc("sessions.importExternal", { items });
+      if (result.sessions.length === 0) {
+        const skipReason =
+          result.skipped[0]?.message || result.skipped[0]?.reason;
+        setStatusMessage(
+          skipReason
+            ? `Could not import selected sessions: ${skipReason}`
+            : "No selected sessions could be imported.",
+        );
+        return;
+      }
       await refreshAfterImport();
       if (result.sessions[0]) {
         onImported?.(result.sessions[0]);
@@ -219,10 +240,37 @@ export function ImportSessionsDialog({
 
         {/* Discovered Projects / Sessions */}
         <ScrollArea className="max-h-72 rounded-md border border-hairline-soft bg-inset p-2">
-          {projectsQuery.isLoading ? (
+          {projectsQuery.isPending ||
+          (projectsQuery.isFetching && projects.length === 0) ? (
             <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-ink">
               <Loader2 className="size-3.5 animate-spin" />
               <span>Scanning {toolMeta.label} sessions...</span>
+            </div>
+          ) : projectsQuery.isError ? (
+            <div
+              role="alert"
+              data-testid="import-sessions-error"
+              className="flex flex-col items-center justify-center gap-2 py-6 text-center text-xs text-danger"
+            >
+              <div className="flex items-center gap-1.5">
+                <AlertCircle className="size-3.5 shrink-0" />
+                <span>
+                  {projectsQuery.error instanceof Error
+                    ? projectsQuery.error.message
+                    : `Could not scan ${toolMeta.label} sessions.`}
+                </span>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="import-sessions-retry"
+                onClick={() => void projectsQuery.refetch()}
+                className="h-7 gap-1.5 px-2.5 text-xs"
+              >
+                <RefreshCw className="size-3" />
+                <span>Retry</span>
+              </Button>
             </div>
           ) : projects.length === 0 ? (
             <div className="py-8 text-center text-xs text-muted-ink">
@@ -327,6 +375,12 @@ export function ImportSessionsDialog({
                       {checked && <Check className="size-2.5" />}
                     </span>
                     <span className="min-w-0 flex-1 truncate">{s.title}</span>
+                    {(s.externalProjectName || s.workingDir) && (
+                      <span className="max-w-[110px] shrink-0 truncate font-mono text-[10px] text-muted-ink">
+                        {s.externalProjectName ||
+                          (s.workingDir ? basenameOf(s.workingDir) : "")}
+                      </span>
+                    )}
                     <span className="shrink-0 font-mono text-[10px] text-muted-ink">
                       {formatRelativeTime(s.updatedAtMs)}
                     </span>

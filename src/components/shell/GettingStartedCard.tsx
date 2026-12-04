@@ -1,4 +1,5 @@
 import * as React from "react"
+import { formatSessionSourceLabel } from "@rayu-dev/rayucode-session-core/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   Check,
@@ -128,7 +129,23 @@ export function GettingStartedCard() {
 
   const externalProjectsQuery = useQuery({
     queryKey: ["sessions", "external-projects"],
-    queryFn: () => ipcClient.sessions.listExternalProjects(),
+    queryFn: async () => {
+      const [defaultResult, antigravityResult] = await Promise.allSettled([
+        ipcClient.sessions.listExternalProjects(),
+        ipcClient.sessions.listExternalProjects("antigravity"),
+      ])
+      const merged: ExternalProjectSummary[] = []
+      const seen = new Set<string>()
+      for (const res of [defaultResult, antigravityResult]) {
+        if (res.status !== "fulfilled") continue
+        for (const proj of res.value) {
+          if (seen.has(proj.id)) continue
+          seen.add(proj.id)
+          merged.push(proj)
+        }
+      }
+      return merged
+    },
     enabled: importDialogOpen && !IS_TEST_ENV,
     staleTime: 30_000,
   })
@@ -150,18 +167,10 @@ export function GettingStartedCard() {
           (proj.sessionCount || proj.sessions.length)
       )
     }
-    const labels: Record<string, string> = {
-      claude: "Claude Code",
-      codex: "OpenAI Codex",
-      cursor: "Cursor",
-      opencode: "OpenCode",
-      pi: "Pi",
-      antigravity: "Antigravity",
-    }
     return Array.from(sourceCounts.entries()).map(([src, count]) => ({
       id: src,
-      name: `${labels[src] ?? src} (${count} ${count === 1 ? "session" : "sessions"})`,
-      icon: src === "claude" ? "code" : "cowork",
+      name: `${formatSessionSourceLabel(src)} (${count} ${count === 1 ? "session" : "sessions"})`,
+      icon: src.startsWith("claude") ? "code" : "cowork",
       enabled: !disabledExternalSources[src],
     }))
   }, [disabledExternalSources, discoveredProjects, importState.sources])

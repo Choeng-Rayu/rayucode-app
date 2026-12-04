@@ -1,10 +1,17 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { GitChangesBridge } from "../host/bridges/gitChangesBridge.js";
 import { resolveTerminalCwdForMessage } from "../host/panel/workspacePanelManager.js";
+import {
+  isBridgeLockContentionStderr,
+  isUnixSocketListening,
+  reclaimOrphanedBridgeLock,
+} from "../host/runtime/bridgeSocketGuard.js";
 import {
   SessionHubCore,
   type SessionHubBridgeLike,
@@ -163,3 +170,71 @@ test("T3: SessionHubCore dispatches telegram via globalRuntimeCommand without cr
     legacyHub.dispose();
   }
 });
+
+test(
+  "BridgeSocketGuard detects live Unix listeners, never reclaims live sockets, and reclaims orphaned dead-socket lock holders",
+  { skip: process.platform === "win32" },
+  async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-vsc-sock-guard-"));
+    const liveSocket = path.join(tmp, "live-api.sock");
+    const deadSocket = path.join(tmp, "dead-api.sock");
+    const server = net.createServer();
+    await new Promise<void>((resolve) => server.listen(liveSocket, resolve));
+
+    const orphanScript = path.join(tmp, "orphan.mjs");
+    fs.writeFileSync(orphanScript, "setInterval(() => {}, 1000);\n", {
+      mode: 0o700,
+    });
+    const orphan = spawn(
+      process.execPath,
+      [orphanScript, "api-bridge", "--api-socket", deadSocket],
+      { stdio: "ignore" },
+    );
+
+    try {
+      assert.equal(
+        isBridgeLockContentionStderr(
+          0,
+          "Starting server...\nharness API bridge: another bridge already owns /tmp/x.sock; exiting",
+        ),
+        true,
+      );
+      assert.equal(
+        isBridgeLockContentionStderr(
+          1,
+          "harness API bridge: lock /tmp/x.lock is held by pid 123 but socket /tmp/x.sock is unreachable",
+        ),
+        true,
+      );
+
+      assert.equal(await isUnixSocketListening(liveSocket), true);
+      assert.equal(await isUnixSocketListening(deadSocket), false);
+
+      // Must NEVER disturb a live listening bridge.
+      assert.equal(await reclaimOrphanedBridgeLock(liveSocket), false);
+      assert.equal(fs.existsSync(liveSocket), true);
+
+      // Orphaned dead-socket lock holder (even with 0-byte legacy lock file) is reclaimed cleanly.
+      fs.writeFileSync(path.join(tmp, "dead-api.lock"), "");
+      const reclaimed = await reclaimOrphanedBridgeLock(deadSocket);
+      assert.equal(reclaimed, true);
+      assert.ok(orphan.pid);
+      let alive = false;
+      try {
+        process.kill(orphan.pid, 0);
+        alive = true;
+      } catch {
+        alive = false;
+      }
+      assert.equal(alive, false);
+    } finally {
+      try {
+        orphan.kill("SIGKILL");
+      } catch {
+        // already dead
+      }
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  },
+);

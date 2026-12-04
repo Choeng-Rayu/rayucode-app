@@ -9,6 +9,7 @@ import {
 
 import {
   normalizeTodoItems,
+  sessionSourceToFilterGroup,
   type SessionTodoItem,
   type SwarmActivityModel,
 } from "@rayu-dev/rayucode-session-core/client"
@@ -210,6 +211,12 @@ export interface ProjectGroupSessionItem {
   updatedAt?: string
   connection?: "local" | "cloud"
   saved?: boolean
+  source?: string
+  externalSessionId?: string
+  externalPath?: string
+  externalProjectName?: string
+  imported?: boolean
+  syncStale?: boolean
 }
 
 export interface ProjectGroup {
@@ -5393,17 +5400,41 @@ let inFlightSessionsList: Promise<SessionSummary[]> | null = null
 
 export const ipcClient = {
   sessions: {
-    async list(): Promise<SessionSummary[]> {
-      if (inFlightSessionsList) {
+    async list(options?: {
+      includeExternal?: boolean
+      sources?: string[]
+    }): Promise<SessionSummary[]> {
+      const requestedSources = options?.sources?.filter(Boolean)
+      const isFilteredRequest = Boolean(
+        (requestedSources && requestedSources.length > 0) ||
+          options?.includeExternal === false
+      )
+      if (!isFilteredRequest && inFlightSessionsList) {
         return inFlightSessionsList
       }
-      inFlightSessionsList = (async () => {
+      const matchesRequestedSources = (session: SessionSummary): boolean => {
+        if (!requestedSources || requestedSources.length === 0) return true
+        const rawSource = (session.source ?? "rayu").toLowerCase()
+        const group = sessionSourceToFilterGroup(rawSource)
+        return requestedSources.some((src) => {
+          const normalized = src.trim().toLowerCase()
+          return (
+            normalized === "all" ||
+            normalized === rawSource ||
+            normalized === group
+          )
+        })
+      }
+      const runFetch = (async () => {
         await ensureRuntimeSessionsHydrated()
         const bridge = getBridge()
         if (bridge?.harness?.listSessions && !IS_TEST_ENV && (await isHarnessLive())) {
           try {
             const liveSessions = await bridge.harness.listSessions({
-              includeExternal: true,
+              includeExternal: options?.includeExternal ?? true,
+              ...(requestedSources && requestedSources.length > 0
+                ? { sources: requestedSources }
+                : {}),
             })
             lastKnownDaemonLive = true
             const mappedLive = liveSessions.map((info) => {
@@ -5438,7 +5469,7 @@ export const ipcClient = {
               }
             })
             mappedLive.sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
-            if (!lastActiveHarnessSessionId) {
+            if (!isFilteredRequest && !lastActiveHarnessSessionId) {
               const firstLive = mappedLive.find(
                 (s) => isLiveHarnessSessionId(s.id) && !s.archived && !s.imported
               )
@@ -5453,12 +5484,16 @@ export const ipcClient = {
         }
         if (!IS_TEST_ENV) {
           return runtimeSessions
-            .filter((s) => !s.archived)
+            .filter((s) => !s.archived && matchesRequestedSources(s))
             .slice()
             .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
         }
-        return [...mockSessions]
-      })().finally(() => {
+        return mockSessions.filter(matchesRequestedSources)
+      })()
+      if (isFilteredRequest) {
+        return runFetch
+      }
+      inFlightSessionsList = runFetch.finally(() => {
         inFlightSessionsList = null
       })
       return inFlightSessionsList
@@ -5467,27 +5502,24 @@ export const ipcClient = {
       source?: string
     ): Promise<ExternalProjectSummary[]> {
       const bridge = getBridge()
-      if (
-        !bridge?.harness?.listExternalProjects ||
-        IS_TEST_ENV ||
-        !(await isHarnessLive())
-      ) {
+      if (!bridge?.harness?.listExternalProjects || IS_TEST_ENV) {
         return []
       }
-      try {
-        const raw = await bridge.harness.listExternalProjects(source)
-        return raw.map((proj) => ({
-          id: proj.id,
-          source: proj.source,
-          name: proj.name,
-          workingDir: proj.working_dir ?? null,
-          sessionCount: proj.session_count,
-          updatedAtMs: proj.updated_at_ms,
-          sessions: proj.sessions.map((s) => mapSessionInfoToSummary(s)),
-        }))
-      } catch {
-        return []
+      if (!(await isHarnessLive())) {
+        throw new Error(
+          "Rayu daemon is offline. Reconnect the daemon to scan external sessions."
+        )
       }
+      const raw = await bridge.harness.listExternalProjects(source)
+      return raw.map((proj) => ({
+        id: proj.id,
+        source: proj.source,
+        name: proj.name,
+        workingDir: proj.working_dir ?? null,
+        sessionCount: proj.session_count,
+        updatedAtMs: proj.updated_at_ms,
+        sessions: proj.sessions.map((s) => mapSessionInfoToSummary(s)),
+      }))
     },
     async importExternal(
       items: ImportExternalSessionInput[],
@@ -5574,6 +5606,12 @@ export const ipcClient = {
             updatedAt: s.updatedAt,
             connection: s.connection,
             saved: s.saved,
+            source: s.source,
+            externalSessionId: s.externalSessionId,
+            externalPath: s.externalPath,
+            externalProjectName: s.externalProjectName,
+            imported: s.imported,
+            syncStale: s.syncStale,
           })
         }
       }
@@ -5599,6 +5637,12 @@ export const ipcClient = {
             updatedAt: s.updatedAt,
             connection: s.connection,
             saved: s.saved,
+            source: s.source,
+            externalSessionId: s.externalSessionId,
+            externalPath: s.externalPath,
+            externalProjectName: s.externalProjectName,
+            imported: s.imported,
+            syncStale: s.syncStale,
           }))
       }
       const createdRecents = mockSessions

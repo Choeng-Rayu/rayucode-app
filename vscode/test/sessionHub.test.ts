@@ -1876,6 +1876,30 @@ test("SessionHubCore auto-imports synthetic codex_desktop sessions on attachSess
       /Codex rollout file no longer exists/.test(err.message),
   );
   assert.equal(sharedClient.attachCalls.includes(missingSyntheticId), false);
+
+  // Re-syncing an already-attached external session via importExternalSessions
+  // must evict its idle pooled socket so the next attachSession re-attaches
+  // fresh and triggers daemon history refresh instead of reusing stale state.
+  assert.ok(hub.getSocketPool().has(materializedId));
+  const attachCallsBeforeResync = sharedClient.attachCalls.filter(
+    (id) => id === materializedId,
+  ).length;
+  await hub.importExternalSessions(
+    [
+      {
+        source: "codex_desktop",
+        externalSessionId: "01a20cda-5903-7ce3-978b-9c5b6a3938f0",
+        externalPath: "/home/rayu/.codex/sessions/rollout-1.jsonl",
+      },
+    ],
+    { forceResync: true },
+  );
+  assert.equal(hub.getSocketPool().has(materializedId), false);
+  await hub.attachSession(materializedId);
+  const attachCallsAfterResync = sharedClient.attachCalls.filter(
+    (id) => id === materializedId,
+  ).length;
+  assert.equal(attachCallsAfterResync, attachCallsBeforeResync + 1);
 });
 
 test("SessionHubCore syncs permissions on attach/eviction, caches FIFO pending permissions, marks waiting status, defers on busy, and broadcasts modeSync", async (t) => {

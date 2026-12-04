@@ -2153,6 +2153,10 @@ export class SessionHubCore extends EventEmitter {
       if (info.working_dir) {
         this.sessionWorkingDirs.set(info.session_id, info.working_dir);
       }
+      // Evict any idle pooled socket for a newly imported / re-synced session
+      // so the next attach reloads fresh history from disk instead of serving
+      // stale in-memory turns.
+      this.socketPool.evictSession(info.session_id);
     }
     return {
       sessions: result.sessions.map((info) =>
