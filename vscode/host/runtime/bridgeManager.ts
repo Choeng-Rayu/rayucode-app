@@ -20,6 +20,11 @@ import {
   readManagedBinaryInfo,
   type InstallProgressEvent,
 } from "./binaryInstaller.js";
+import {
+  isBridgeLockContentionStderr,
+  isUnixSocketListening,
+  reclaimOrphanedBridgeLock,
+} from "./bridgeSocketGuard.js";
 
 const FATAL_COOLDOWN_MS = 15_000;
 const INITIAL_UPDATE_CHECK_DELAY_MS = 800;
@@ -920,18 +925,27 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
           return;
         }
 
-        // Clean up stale socket file if nothing is listening
+        // Clean up stale socket file ONLY if nothing is listening on the raw
+        // Unix socket. Never unlink a socket that accepts connections — doing
+        // so orphans the live bridge on an unlinked inode while it still holds
+        // `rayu-api.lock`, bricking every subsequent spawn.
         if (process.platform !== "win32" && fs.existsSync(socketPath)) {
-          try {
-            const probe = await this.dialClient(socketPath);
-            await probe.close();
-            return;
-          } catch {
+          const listening = await isUnixSocketListening(socketPath);
+          if (listening) {
             try {
-              fs.unlinkSync(socketPath);
+              const probe = await this.dialClient(socketPath);
+              await probe.close();
+              return;
             } catch {
-              // ignore
+              // Live listener exists (possibly busy); wait for it instead of unlinking.
+              await this.waitForSocketConnectable(socketPath, 5_000);
+              return;
             }
+          }
+          try {
+            fs.unlinkSync(socketPath);
+          } catch {
+            // ignore
           }
         }
 
@@ -948,70 +962,97 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
         } catch {
           // ignore rotation failure
         }
-        const offsetBefore = fs.existsSync(bridgeLogPath)
-          ? fs.statSync(bridgeLogPath).size
-          : 0;
-        logFd = fs.openSync(bridgeLogPath, "a", 0o600);
 
         const cwd = this.getWorkspacePaths()[0] ?? os.homedir();
-        this.log(
-          `Spawning bridge (${this.binarySource ?? "system"}): ${binary} --no-update api-bridge --api-socket ${socketPath}`,
-        );
-        let childExitedError: Error | null = null;
-        const child = spawn(
-          binary,
-          ["--no-update", "api-bridge", "--api-socket", socketPath],
-          {
-            cwd,
-            env: engineSpawnEnv({ RAYU_API_SOCKET: socketPath }),
-            stdio: ["ignore", logFd, logFd],
-            detached: true,
-            windowsHide: true,
-          },
-        );
-        child.unref();
-        this.bridgeProcess = child;
-        if (this.storageDir && child.pid) {
-          try {
-            fs.mkdirSync(this.storageDir, { recursive: true, mode: 0o700 });
-            fs.writeFileSync(
-              path.join(this.storageDir, "api-bridge.pid"),
-              JSON.stringify({
-                pid: child.pid,
-                socketPath,
-                binaryPath: binary,
-                version: this.managedVersion,
-              }),
-              "utf8",
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const offsetBefore = fs.existsSync(bridgeLogPath)
+            ? fs.statSync(bridgeLogPath).size
+            : 0;
+          if (logFd !== undefined) {
+            try {
+              fs.closeSync(logFd);
+            } catch {
+              // ignore
+            }
+          }
+          logFd = fs.openSync(bridgeLogPath, "a", 0o600);
+
+          this.log(
+            `Spawning bridge (${this.binarySource ?? "system"}): ${binary} --no-update api-bridge --api-socket ${socketPath}`,
+          );
+          let childExitedError: Error | null = null;
+          let lockContentionDetected = false;
+          const child = spawn(
+            binary,
+            ["--no-update", "api-bridge", "--api-socket", socketPath],
+            {
+              cwd,
+              env: engineSpawnEnv({ RAYU_API_SOCKET: socketPath }),
+              stdio: ["ignore", logFd, logFd],
+              detached: true,
+              windowsHide: true,
+            },
+          );
+          child.unref();
+          this.bridgeProcess = child;
+          if (this.storageDir && child.pid) {
+            try {
+              fs.mkdirSync(this.storageDir, { recursive: true, mode: 0o700 });
+              fs.writeFileSync(
+                path.join(this.storageDir, "api-bridge.pid"),
+                JSON.stringify({
+                  pid: child.pid,
+                  socketPath,
+                  binaryPath: binary,
+                  version: this.managedVersion,
+                }),
+                "utf8",
+              );
+            } catch {
+              // best-effort PID metadata for cross-window upgrade cleanup
+            }
+          }
+
+          child.once("exit", (code, signal) => {
+            const tail = readLogTailSince(bridgeLogPath, offsetBefore);
+            if (tail) {
+              this.log(`Bridge startup stderr/stdout:\n${tail}`);
+            }
+            this.log(`Bridge process exited (code=${code}, signal=${signal})`);
+            lockContentionDetected = isBridgeLockContentionStderr(code, tail);
+            const suffix = tail ? `: ${tail.split(/\r?\n/).slice(-3).join(" | ")}` : "";
+            const baseMessage = `Rayu api-bridge exited before socket became ready (code=${code}, signal=${signal})${suffix}`;
+            childExitedError = isLegacyCliStderr(tail)
+              ? new LegacyBridgeCliError(baseMessage)
+              : new FatalBridgeSpawnError(baseMessage);
+            if (this.bridgeProcess === child) {
+              this.bridgeProcess = null;
+            }
+          });
+          child.once("error", (err) => {
+            this.log(`Bridge spawn error: ${err.message}`);
+            childExitedError = new FatalBridgeSpawnError(
+              `Failed to start Rayu api-bridge (${binary}): ${err.message}`,
             );
-          } catch {
-            // best-effort PID metadata for cross-window upgrade cleanup
+          });
+
+          try {
+            await this.waitForSocketConnectable(socketPath, 15_000, () => childExitedError);
+            return;
+          } catch (spawnErr) {
+            if (
+              attempt === 0 &&
+              lockContentionDetected &&
+              (await reclaimOrphanedBridgeLock(socketPath, this.storageDir))
+            ) {
+              this.log(
+                `Reclaimed orphaned dead-socket bridge lock for ${socketPath}; retrying api-bridge spawn...`,
+              );
+              continue;
+            }
+            throw spawnErr;
           }
         }
-
-        child.once("exit", (code, signal) => {
-          const tail = readLogTailSince(bridgeLogPath, offsetBefore);
-          if (tail) {
-            this.log(`Bridge startup stderr/stdout:\n${tail}`);
-          }
-          this.log(`Bridge process exited (code=${code}, signal=${signal})`);
-          const suffix = tail ? `: ${tail.split(/\r?\n/).slice(-3).join(" | ")}` : "";
-          const baseMessage = `Rayu api-bridge exited before socket became ready (code=${code}, signal=${signal})${suffix}`;
-          childExitedError = isLegacyCliStderr(tail)
-            ? new LegacyBridgeCliError(baseMessage)
-            : new FatalBridgeSpawnError(baseMessage);
-          if (this.bridgeProcess === child) {
-            this.bridgeProcess = null;
-          }
-        });
-        child.once("error", (err) => {
-          this.log(`Bridge spawn error: ${err.message}`);
-          childExitedError = new FatalBridgeSpawnError(
-            `Failed to start Rayu api-bridge (${binary}): ${err.message}`,
-          );
-        });
-
-        await this.waitForSocketConnectable(socketPath, 15_000, () => childExitedError);
       } finally {
         if (logFd !== undefined) {
           try {

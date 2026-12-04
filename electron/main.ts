@@ -373,7 +373,7 @@ function registerIpcHandlers(): void {
       const parsed = HarnessListExternalProjectsPayloadSchema.parse(rawPayload)
       const status = await daemonClient.getOrProbeStatus(activeWorkspaceDir)
       if (!status.connected) {
-        return []
+        throw new Error(status.lastError || "Rayu daemon is offline.")
       }
       return await daemonClient.listExternalProjects(parsed?.source)
     }
@@ -1821,7 +1821,26 @@ async function createMainWindow(): Promise<void> {
   }
 }
 
+const hasSingleInstanceLock =
+  process.env.RAYU_ALLOW_MULTI_INSTANCE === "1" ||
+  app.requestSingleInstanceLock()
+
+if (!hasSingleInstanceLock) {
+  app.quit()
+} else {
+  app.on("second-instance", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) {
+        mainWindow.restore()
+      }
+      mainWindow.show()
+      mainWindow.focus()
+    }
+  })
+}
+
 app.whenReady().then(async () => {
+  if (!hasSingleInstanceLock) return
   const iconPath = resolveAppIconPath()
   ensureLinuxDesktopIconIntegration({
     isPackaged: app.isPackaged,
@@ -1994,7 +2013,7 @@ app.whenReady().then(async () => {
 let quitCleanupDone = false
 
 app.on("before-quit", (event) => {
-  if (quitCleanupDone) {
+  if (quitCleanupDone || !hasSingleInstanceLock) {
     return
   }
   event.preventDefault()
@@ -2003,7 +2022,7 @@ app.on("before-quit", (event) => {
   browserCdp.detachAll()
   void Promise.race([
     daemonClient.shutdown(),
-    new Promise<void>((resolve) => setTimeout(resolve, 3000)),
+    new Promise<void>((resolve) => setTimeout(resolve, 4500)),
   ])
     .catch(() => {})
     .finally(() => {

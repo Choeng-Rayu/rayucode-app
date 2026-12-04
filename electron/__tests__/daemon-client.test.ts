@@ -1471,4 +1471,206 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     syncRayuCredentialsToInstanceHome(instanceHome, { isolated: true })
     expect(fs.existsSync(instDesktopAuth)).toBe(false)
   })
+
+  it("omits RAYU_HOME on launchAndConnect when using canonical ~/.rayu so older engines do not sandbox external stores", async () => {
+    delete process.env.RAYU_HOME
+    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-realhome-"))
+    const homedirSpy = vi.spyOn(os, "homedir").mockReturnValue(fakeHome)
+    const launchedClient = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-v1",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+    const launchSpy = vi
+      .spyOn(RayucodeClient, "launch")
+      .mockResolvedValueOnce(launchedClient)
+
+    const daemon = new RayuDaemonClient("/tmp/canonical-home-test.sock", {
+      resolveBinary: () => "/usr/local/bin/rayu",
+    })
+    try {
+      await daemon.launchAndConnect("/tmp")
+      expect(launchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          env: expect.objectContaining({
+            RAYU_HOME: undefined,
+            RAYU_AUTH_CONFIG_DIR: path.join(fakeHome, ".rayu"),
+          }),
+        })
+      )
+    } finally {
+      await daemon.shutdown()
+      homedirSpy.mockRestore()
+      fs.rmSync(fakeHome, { recursive: true, force: true })
+    }
+  })
+
+  it("resolves synthetic external IDs on attachSession/getHistory and evicts stale pooled sockets on importExternalSessions re-sync", async () => {
+    const syntheticId = "codex_desktop:01a20cda-5903-7ce3-978b-9c5b6a3938f0"
+    const materializedId =
+      "imported_codex_desktop_01a20cda-5903-7ce3-978b-9c5b6a3938f0"
+
+    let attachCount = 0
+    const detachMock = vi.fn().mockResolvedValue(undefined)
+    const primaryClient = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-v1",
+      capabilities: ["external_sessions", "external_sessions_antigravity"],
+      supports: (cap: string) =>
+        cap === "external_sessions" || cap === "external_sessions_antigravity",
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+      detachSession: detachMock,
+      listSessions: vi.fn().mockResolvedValue([
+        {
+          session_id: syntheticId,
+          title: "Codex Desktop Sync",
+          working_dir: "/workspace/demo",
+          status: "idle",
+          source: "codex_desktop",
+          external_session_id: "01a20cda-5903-7ce3-978b-9c5b6a3938f0",
+          external_path: "/tmp/rollout.jsonl.zst",
+          imported: false,
+        },
+      ]),
+      importExternalSessions: vi.fn().mockResolvedValue({
+        sessions: [
+          {
+            session_id: materializedId,
+            title: "Codex Desktop Sync",
+            working_dir: "/workspace/demo",
+            status: "idle",
+            source: "codex_desktop",
+            external_session_id: "01a20cda-5903-7ce3-978b-9c5b6a3938f0",
+            external_path: "/tmp/rollout.jsonl.zst",
+            imported: true,
+          },
+        ],
+        skipped: [],
+      }),
+      attachSession: vi.fn().mockImplementation(async (sid: string) => {
+        attachCount += 1
+        return {
+          session_id: sid,
+          title: "Codex Desktop Sync",
+          working_dir: "/workspace/demo",
+          status: "idle",
+        }
+      }),
+      getHistoryWithImages: vi.fn().mockResolvedValue({
+        messages: [{ role: "user", content: "hello" }],
+        images: [],
+      }),
+      registerTools: vi.fn().mockResolvedValue(undefined),
+      setPermissionMode: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+
+    vi.spyOn(RayucodeClient, "connect").mockResolvedValue(primaryClient)
+    const daemon = new RayuDaemonClient("/tmp/ext-sync-test.sock", {
+      resolveBinary: () => undefined,
+    })
+
+    try {
+      await daemon.listSessions(false, { includeExternal: true })
+      const attached = await daemon.attachSession(syntheticId)
+      expect(attached.session_id).toBe(materializedId)
+      expect(attachCount).toBe(1)
+
+      // Re-syncing the already-pooled imported session must evict its idle
+      // pooled socket so the next attachSession re-attaches and refreshes history.
+      await daemon.importExternalSessions(
+        [
+          {
+            source: "codex_desktop",
+            external_session_id: "01a20cda-5903-7ce3-978b-9c5b6a3938f0",
+            external_path: "/tmp/rollout.jsonl.zst",
+          },
+        ],
+        { forceResync: true }
+      )
+      expect(detachMock).toHaveBeenCalledWith(materializedId)
+
+      await daemon.attachSession(materializedId)
+      expect(attachCount).toBe(2)
+    } finally {
+      await daemon.shutdown()
+    }
+  })
+
+  it("checkConnection attempts launchAndConnect only once on failure and preserves full compact error text without 96-char truncation", async () => {
+    vi.spyOn(RayucodeClient, "connect").mockRejectedValue(
+      new Error("ENOENT: no shared socket")
+    )
+    const detailedErr =
+      "startup_failed: rayu exited during startup (code 0, signal null):\nStarting server...\nharness API bridge: another bridge already owns /home/rayu/.rayu/desktop-instance/run/rayu-api.sock; exiting"
+    const launchSpy = vi
+      .spyOn(RayucodeClient, "launch")
+      .mockRejectedValue(new Error(detailedErr))
+
+    const daemon = new RayuDaemonClient("/tmp/no-double-launch.sock", {
+      resolveBinary: () => "/usr/local/bin/rayu",
+    })
+    try {
+      const status = await daemon.checkConnection("/tmp")
+      expect(launchSpy).toHaveBeenCalledTimes(1)
+      expect(status.connected).toBe(false)
+      expect(status.lastError).toBe(detailedErr)
+      expect(status.version).toContain("another bridge already owns")
+    } finally {
+      await daemon.shutdown()
+    }
+  })
+
+  it("shutdown awaits ownedLauncher.close() to completion even when ownedLauncher is bound in SessionSocketPool", async () => {
+    vi.spyOn(RayucodeClient, "connect").mockRejectedValue(
+      new Error("ENOENT: no shared socket")
+    )
+    let resolveClose!: () => void
+    let closeFinished = false
+    let cachedClosePromise: Promise<void> | undefined
+    const launchedClient = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-v1",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      attachSession: vi.fn().mockResolvedValue({
+        session_id: "sess_owned_1",
+        status: "idle",
+      }),
+      detachSession: vi.fn().mockResolvedValue(undefined),
+      registerTools: vi.fn().mockResolvedValue(undefined),
+      setPermissionMode: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockImplementation(() => {
+        if (!cachedClosePromise) {
+          cachedClosePromise = new Promise<void>((resolve) => {
+            resolveClose = () => {
+              closeFinished = true
+              resolve()
+            }
+          })
+        }
+        return cachedClosePromise
+      }),
+    }) as unknown as RayucodeClient
+
+    vi.spyOn(RayucodeClient, "launch").mockResolvedValueOnce(launchedClient)
+    const daemon = new RayuDaemonClient("/tmp/await-owned-shutdown.sock", {
+      resolveBinary: () => "/usr/local/bin/rayu",
+    })
+
+    await daemon.checkConnection("/tmp")
+    await daemon.attachSession("sess_owned_1")
+
+    let shutdownResolved = false
+    const shutdownPromise = daemon.shutdown().then(() => {
+      shutdownResolved = true
+    })
+    await new Promise((r) => setTimeout(r, 15))
+    expect(shutdownResolved).toBe(false)
+    expect(closeFinished).toBe(false)
+
+    resolveClose()
+    await shutdownPromise
+    expect(closeFinished).toBe(true)
+    expect(shutdownResolved).toBe(true)
+  })
 })

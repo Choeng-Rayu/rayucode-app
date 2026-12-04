@@ -33,8 +33,13 @@ export const sessionsQueryKeys = {
     [...sessionsQueryKeys.all, "capabilities", sessionId ?? "global"] as const,
 }
 
-export async function fetchSessions(): Promise<SessionSummary[]> {
-  const raw = await ipcClient.sessions.list()
+export async function fetchSessions(options?: {
+  includeExternal?: boolean
+  sources?: string[]
+}): Promise<SessionSummary[]> {
+  const raw = options
+    ? await ipcClient.sessions.list(options)
+    : await ipcClient.sessions.list()
   return z.array(sessionSummarySchema).parse(raw)
 }
 
@@ -110,7 +115,7 @@ export async function createSession(
 export function sessionsQueryOptions() {
   return queryOptions({
     queryKey: sessionsQueryKeys.list(),
-    queryFn: fetchSessions,
+    queryFn: () => fetchSessions(),
     staleTime: 30_000,
   })
 }

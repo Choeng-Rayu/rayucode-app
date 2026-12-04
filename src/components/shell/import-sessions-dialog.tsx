@@ -4,7 +4,7 @@ import {
   type SessionSourceId,
 } from "@rayu-dev/rayucode-session-core/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { Check, Download, FolderGit2, Loader2 } from "lucide-react"
+import { AlertCircle, Check, Download, FolderGit2, Loader2, RefreshCw } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
@@ -60,6 +60,7 @@ export function ImportSessionsDialog({
     queryFn: () => ipcClient.sessions.listExternalProjects(selectedTool),
     enabled: open,
     staleTime: 10_000,
+    retry: false,
   })
 
   const projects = React.useMemo<ExternalProjectSummary[]>(
@@ -112,6 +113,15 @@ export function ImportSessionsDialog({
         working_dir: s.workingDir ?? project.workingDir ?? undefined,
       }))
       const result = await ipcClient.sessions.importExternal(items)
+      if (result.sessions.length === 0) {
+        const skipReason = result.skipped[0]?.message || result.skipped[0]?.reason
+        toast.error(
+          skipReason
+            ? `Could not import ${project.name}: ${skipReason}`
+            : `No chats could be imported from ${project.name}.`
+        )
+        return
+      }
       const importedIds = result.sessions.map((s) => s.id)
       const targetPath =
         project.workingDir ??
@@ -154,6 +164,15 @@ export function ImportSessionsDialog({
         working_dir: s.workingDir,
       }))
       const result = await ipcClient.sessions.importExternal(items)
+      if (result.sessions.length === 0) {
+        const skipReason = result.skipped[0]?.message || result.skipped[0]?.reason
+        toast.error(
+          skipReason
+            ? `Could not import selected chats: ${skipReason}`
+            : "No selected chats could be imported."
+        )
+        return
+      }
       await refreshAll()
       toast(
         `Imported ${result.sessions.length} chat${result.sessions.length === 1 ? "" : "s"}`
@@ -214,10 +233,37 @@ export function ImportSessionsDialog({
         </div>
 
         <div className="max-h-72 overflow-y-auto rounded-md border border-hairline bg-inset p-2">
-          {projectsQuery.isLoading ? (
+          {projectsQuery.isPending ||
+          (projectsQuery.isFetching && projects.length === 0) ? (
             <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted">
               <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
               <span>Scanning {toolMeta.label} chats...</span>
+            </div>
+          ) : projectsQuery.isError ? (
+            <div
+              role="alert"
+              data-testid="desktop-import-sessions-error"
+              className="flex flex-col items-center justify-center gap-2 py-6 text-center text-xs text-danger"
+            >
+              <div className="flex items-center gap-1.5">
+                <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {projectsQuery.error instanceof Error
+                    ? projectsQuery.error.message
+                    : `Could not scan ${toolMeta.label} chats.`}
+                </span>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                data-testid="desktop-import-sessions-retry"
+                onClick={() => void projectsQuery.refetch()}
+                className="h-7 gap-1.5 px-2.5 text-xs"
+              >
+                <RefreshCw className="size-3" aria-hidden="true" />
+                <span>Retry</span>
+              </Button>
             </div>
           ) : projects.length === 0 ? (
             <div className="py-8 text-center text-xs text-muted">
@@ -328,6 +374,11 @@ export function ImportSessionsDialog({
                       )}
                     </span>
                     <span className="min-w-0 flex-1 truncate">{s.title}</span>
+                    {(s.externalProjectName || (s.project && s.project !== "workspace")) && (
+                      <span className="max-w-[110px] shrink-0 truncate font-mono text-[10px] text-muted">
+                        {s.externalProjectName || s.project}
+                      </span>
+                    )}
                     <span className="shrink-0 font-mono text-[10px] text-muted">
                       {s.updatedAt}
                     </span>

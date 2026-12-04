@@ -3225,14 +3225,10 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       { includeExternal: params?.includeExternal ?? true, sources: params?.sources },
     ),
     "sessions.listExternalProjects": async (params) => {
-      try {
-        if (typeof deps.sessionHub.listExternalProjects === "function") {
-          return await deps.sessionHub.listExternalProjects(params?.source);
-        }
-        return { projects: [] };
-      } catch {
-        return { projects: [] };
+      if (typeof deps.sessionHub.listExternalProjects === "function") {
+        return await deps.sessionHub.listExternalProjects(params?.source);
       }
+      return { projects: [] };
     },
     "sessions.importExternal": async (params) => {
       if (typeof deps.sessionHub.importExternalSessions === "function") {

@@ -23,6 +23,7 @@ import {
   GripVertical,
   Laptop,
   List,
+  Loader2,
   MessageCircle,
   Monitor,
   MoreHorizontal,
@@ -52,7 +53,7 @@ import {
   traceKeys,
   useLiveTraceStore,
 } from "@/features/execution-trace"
-import { sessionsQueryOptions } from "@/features/sessions"
+import { fetchSessions, sessionsQueryOptions } from "@/features/sessions"
 import { useAppStore } from "@/lib/app-store"
 import { formatRelativeTimestamp, isTempDirectoryPath } from "@/lib/harness-adapter"
 import {
@@ -91,6 +92,19 @@ const SOURCE_FILTER_LABELS: Record<SessionSourceFilter, string> = {
   opencode: "OpenCode",
   pi: "Pi",
   antigravity: "Antigravity",
+}
+
+const SYNTHETIC_EXTERNAL_SESSION_RE =
+  /^(claude_code|claude_desktop|codex|codex_desktop|cursor|opencode|pi|antigravity):(.+)$/
+
+function parseSyntheticExternalId(
+  sessionId: string
+): { source: string; externalSessionId: string } | null {
+  const match = SYNTHETIC_EXTERNAL_SESSION_RE.exec(sessionId.trim())
+  if (!match) return null
+  const externalSessionId = match[2]?.trim() ?? ""
+  if (!externalSessionId) return null
+  return { source: match[1], externalSessionId }
 }
 
 interface ChatListItem {
@@ -216,6 +230,15 @@ export function SidebarProjectsPane({
   const [importDialogOpen, setImportDialogOpen] = React.useState(false)
   const [sourceFilter, setSourceFilter] =
     React.useState<SessionSourceFilter>("all")
+  const sourceSessionsQuery = useQuery({
+    queryKey: ["sessions", "list", "source", sourceFilter, daemonMode],
+    queryFn: () =>
+      fetchSessions({ includeExternal: true, sources: [sourceFilter] }),
+    enabled: sourceFilter !== "all" && sourceFilter !== "rayu",
+    staleTime: 15_000,
+  })
+  const [openingChatId, setOpeningChatId] = React.useState<string | null>(null)
+  const openingChatRef = React.useRef<string | null>(null)
   const [creatingSection, setCreatingSection] = React.useState(false)
   const [newSectionName, setNewSectionName] = React.useState("")
   const [renamingChatId, setRenamingChatId] = React.useState<string | null>(
@@ -273,39 +296,33 @@ export function SidebarProjectsPane({
     []
   )
 
-  const clearHoverTimer = React.useCallback(() => {
+  const clearHoverTimer = () => {
     if (hoverTimerRef.current !== null) {
       window.clearTimeout(hoverTimerRef.current)
       hoverTimerRef.current = null
     }
-  }, [])
+  }
 
-  const scheduleHideHoverCard = React.useCallback(() => {
+  const scheduleHideHoverCard = () => {
     clearHoverTimer()
     hoverTimerRef.current = window.setTimeout(() => {
       setHoverCard(null)
     }, 140)
-  }, [clearHoverTimer])
+  }
 
-  const showHoverCard = React.useCallback(
-    (card: ActiveHoverCard) => {
-      if (menuOpenCount > 0) return
+  const showHoverCard = (card: ActiveHoverCard) => {
+    if (menuOpenCount > 0) return
+    clearHoverTimer()
+    setHoverCard(card)
+  }
+
+  const handleMenuOpenChange = (open: boolean) => {
+    if (open) {
       clearHoverTimer()
-      setHoverCard(card)
-    },
-    [clearHoverTimer, menuOpenCount]
-  )
-
-  const handleMenuOpenChange = React.useCallback(
-    (open: boolean) => {
-      if (open) {
-        clearHoverTimer()
-        setHoverCard(null)
-      }
-      setMenuOpenCount((c) => Math.max(0, c + (open ? 1 : -1)))
-    },
-    [clearHoverTimer]
-  )
+      setHoverCard(null)
+    }
+    setMenuOpenCount((c) => Math.max(0, c + (open ? 1 : -1)))
+  }
 
   const baseProjects: ProjectGroup[] = React.useMemo(
     () => projectsQuery.data ?? [],
@@ -315,10 +332,19 @@ export function SidebarProjectsPane({
     () => recentsQuery.data ?? [],
     [recentsQuery.data]
   )
-  const liveSessions = React.useMemo(
-    () => sessionsQuery.data ?? [],
-    [sessionsQuery.data]
-  )
+  const liveSessions = React.useMemo(() => {
+    const base = sessionsQuery.data ?? []
+    const extra =
+      sourceFilter !== "all" && sourceFilter !== "rayu"
+        ? (sourceSessionsQuery.data ?? [])
+        : []
+    if (extra.length === 0) return base
+    const byId = new Map(base.map((session) => [session.id, session]))
+    for (const session of extra) {
+      byId.set(session.id, session)
+    }
+    return Array.from(byId.values())
+  }, [sessionsQuery.data, sourceFilter, sourceSessionsQuery.data])
   const runningSessionIds = React.useMemo(() => {
     const running = new Set<string>()
     for (const [sid, turn] of Object.entries(liveTurnsBySession)) {
@@ -529,6 +555,13 @@ export function SidebarProjectsPane({
           ),
           updatedAtMs,
           saved: raw.saved ?? live?.saved,
+          source: raw.source ?? live?.source ?? "rayu",
+          externalSessionId: raw.externalSessionId ?? live?.externalSessionId,
+          externalPath: raw.externalPath ?? live?.externalPath,
+          externalProjectName:
+            raw.externalProjectName ?? live?.externalProjectName,
+          imported: raw.imported ?? live?.imported,
+          syncStale: raw.syncStale ?? live?.syncStale,
         })
       }
     }
@@ -568,6 +601,13 @@ export function SidebarProjectsPane({
         ),
         updatedAtMs,
         saved: raw.saved ?? live?.saved,
+        source: raw.source ?? live?.source ?? "rayu",
+        externalSessionId: raw.externalSessionId ?? live?.externalSessionId,
+        externalPath: raw.externalPath ?? live?.externalPath,
+        externalProjectName:
+          raw.externalProjectName ?? live?.externalProjectName,
+        imported: raw.imported ?? live?.imported,
+        syncStale: raw.syncStale ?? live?.syncStale,
       })
     }
 
@@ -953,6 +993,7 @@ export function SidebarProjectsPane({
     chat: ChatListItem,
     parentProj: MergedProject | null
   ) => {
+    if (openingChatRef.current === chat.id) return
     const targetDir = chat.workingDir ?? parentProj?.folders[0]
     if (
       targetDir &&
@@ -968,16 +1009,25 @@ export function SidebarProjectsPane({
       })
     }
 
+    const parsedSynthetic = parseSyntheticExternalId(chat.id)
+    const externalSessionId =
+      chat.externalSessionId ?? parsedSynthetic?.externalSessionId
+    const isUnimportedExternal =
+      chat.imported === false || parsedSynthetic !== null
     const needsImportOrSync =
-      Boolean(chat.externalSessionId) &&
-      (chat.imported === false || Boolean(chat.syncStale))
+      Boolean(externalSessionId) &&
+      (isUnimportedExternal || Boolean(chat.syncStale))
 
-    if (needsImportOrSync && chat.externalSessionId) {
+    if (needsImportOrSync && externalSessionId) {
+      openingChatRef.current = chat.id
+      setOpeningChatId(chat.id)
+      const resolvedSource =
+        chat.source ?? parsedSynthetic?.source ?? "claude_code"
       try {
         const result = await ipcClient.sessions.importExternal([
           {
-            source: chat.source ?? "claude_code",
-            external_session_id: chat.externalSessionId,
+            source: resolvedSource,
+            external_session_id: externalSessionId,
             external_path: chat.externalPath,
             working_dir: targetDir,
           },
@@ -994,8 +1044,7 @@ export function SidebarProjectsPane({
         const conflict = result.skipped.find((s) => s.reason === "conflict")
         if (conflict) {
           const existingId = conflict.existingSessionId ?? chat.id
-          const externalId = chat.externalSessionId
-          const sourceLabel = formatSessionSourceLabel(chat.source)
+          const sourceLabel = formatSessionSourceLabel(resolvedSource)
           toast(`Newer messages detected in ${sourceLabel}`, {
             action: {
               label: "Open synced copy",
@@ -1004,8 +1053,8 @@ export function SidebarProjectsPane({
                   .importExternal(
                     [
                       {
-                        source: chat.source ?? "claude_code",
-                        external_session_id: externalId,
+                        source: resolvedSource,
+                        external_session_id: externalSessionId,
                         external_path: chat.externalPath,
                         working_dir: targetDir,
                       },
@@ -1021,14 +1070,48 @@ export function SidebarProjectsPane({
                       onOpenSession(copy.id, chat.route, copy.title)
                     }
                   })
+                  .catch((forkErr) => {
+                    toast.error(
+                      forkErr instanceof Error
+                        ? forkErr.message
+                        : "Failed to open synced copy."
+                    )
+                  })
               },
             },
           })
-          onOpenSession(existingId, chat.route, chat.title)
+          if (!parseSyntheticExternalId(existingId)) {
+            onOpenSession(existingId, chat.route, chat.title)
+          }
           return
         }
-      } catch {
-        // Fall through to opening existing session id
+        const firstSkip = result.skipped[0]
+        if (isUnimportedExternal) {
+          toast.error(
+            firstSkip?.message ||
+              `Could not load ${formatSessionSourceLabel(resolvedSource)} session from disk.`
+          )
+          return
+        }
+      } catch (err) {
+        if (isUnimportedExternal) {
+          toast.error(
+            err instanceof Error
+              ? err.message
+              : `Failed to import ${formatSessionSourceLabel(resolvedSource)} session.`
+          )
+          return
+        }
+        toast.error(
+          err instanceof Error
+            ? `Could not sync latest messages: ${err.message}`
+            : "Could not sync latest messages; opening last synced copy."
+        )
+      } finally {
+        if (openingChatRef.current === chat.id) {
+          openingChatRef.current = null
+        }
+        setOpeningChatId((prev) => (prev === chat.id ? null : prev))
       }
     }
 
@@ -1124,6 +1207,9 @@ export function SidebarProjectsPane({
     const isActive = activeRoute === "workspace" && activeSessionId === chat.id
     const isPinned = pinnedChatSet.has(chat.id)
     const isRunning = runningSessionIds.has(chat.id)
+    const isOpening = openingChatId === chat.id
+    const isUnimportedExternal =
+      chat.imported === false || parseSyntheticExternalId(chat.id) !== null
     const queuedCount = midTurnMessagesBySession[chat.id]?.length ?? 0
     const isRenaming = renamingChatId === chat.id
     const parentProj = chat.projectId
@@ -1166,6 +1252,7 @@ export function SidebarProjectsPane({
         data-chat-id={chat.id}
         onMouseEnter={(e) => {
           if (
+            !isUnimportedExternal &&
             !useAppStore.getState().isStreamActive &&
             !liveTurnsBySession[chat.id]?.isLive &&
             chat.id !== activeSessionId &&
@@ -1195,13 +1282,15 @@ export function SidebarProjectsPane({
       >
         <button
           type="button"
+          disabled={isOpening}
+          aria-busy={isOpening || undefined}
           onClick={() => {
             clearHoverTimer()
             setHoverCard(null)
             void handleOpenChat(chat, parentProj)
           }}
           className={cn(
-            "flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 py-[6px] text-left text-[13.5px] leading-[1.38]",
+            "flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 py-[6px] text-left text-[13.5px] leading-[1.38] disabled:cursor-wait disabled:opacity-75",
             isActive && "font-medium"
           )}
         >
@@ -1219,6 +1308,13 @@ export function SidebarProjectsPane({
           >
             {chat.title}
           </span>
+          {isOpening ? (
+            <Loader2
+              data-testid={`sidebar-chat-loading-${chat.id}`}
+              aria-label="Loading external session"
+              className="size-3 shrink-0 animate-spin text-muted-ink"
+            />
+          ) : null}
           {queuedCount > 0 ? (
             <span
               data-testid={`sidebar-chat-queued-${chat.id}`}
@@ -1742,6 +1838,13 @@ export function SidebarProjectsPane({
                 </button>
               )
             })}
+            {sourceSessionsQuery.isFetching ? (
+              <Loader2
+                data-testid="desktop-source-filter-loading"
+                aria-label="Loading sessions"
+                className="ml-0.5 size-3 shrink-0 animate-spin text-muted-ink"
+              />
+            ) : null}
           </div>
         )}
 

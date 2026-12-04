@@ -64,7 +64,7 @@ export const sessionSummarySchema = z.object({
   externalProjectName: z.string().optional(),
   imported: z.boolean().optional(),
   syncStale: z.boolean().optional(),
-  modelId: z.string().min(1),
+  modelId: z.string(),
   modelLabel: z.string().min(1),
   effort: reasoningEffortSchema,
   permissionMode: permissionModeIdSchema,

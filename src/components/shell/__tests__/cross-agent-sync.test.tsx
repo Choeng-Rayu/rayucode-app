@@ -1,8 +1,10 @@
 import * as React from "react"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
+import { fetchSessions } from "@/features/sessions"
 import { ipcClient, type SessionSummary } from "@/lib/ipc-client"
 
 import { ImportSessionsDialog } from "../import-sessions-dialog"
@@ -210,6 +212,142 @@ describe("Desktop Cross-Agent Sync, Logos & Source Filter", () => {
         ["imported_claude_code_cl_1"],
         "Payments API"
       )
+    })
+  })
+
+  it("fetchSessions accepts live daemon sessions with empty modelId without failing Zod validation", async () => {
+    vi.spyOn(ipcClient.sessions, "list").mockResolvedValue([
+      {
+        ...mockSessions[1],
+        modelId: "",
+        modelLabel: "Default",
+      },
+    ])
+
+    const parsed = await fetchSessions()
+    expect(parsed).toHaveLength(1)
+    expect(parsed[0].id).toBe("codex:cx_1")
+    expect(parsed[0].source).toBe("codex")
+    expect(parsed[0].modelId).toBe("")
+  })
+
+  it("queries engine with sources filter when selecting an external source pill and merges extra sessions", async () => {
+    const extraCodex: SessionSummary = {
+      ...mockSessions[1],
+      id: "codex:cx_older",
+      title: "Older Codex deep session",
+      externalSessionId: "cx_older",
+      updatedAtMs: 1200,
+    }
+    const listSpy = vi
+      .spyOn(ipcClient.sessions, "list")
+      .mockImplementation(async (options) => {
+        if (options?.sources?.includes("codex")) {
+          return [mockSessions[1], extraCodex]
+        }
+        return mockSessions
+      })
+
+    renderWithQuery(
+      <SidebarProjectsPane searchQuery="" onOpenSession={vi.fn()} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByTestId("desktop-source-filter-codex")).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByTestId("desktop-source-filter-codex"))
+
+    await waitFor(() => {
+      expect(listSpy).toHaveBeenCalledWith({
+        includeExternal: true,
+        sources: ["codex"],
+      })
+      expect(screen.getByText("Older Codex deep session")).toBeTruthy()
+    })
+  })
+
+  it("shows row loading indicator during import and NEVER opens synthetic external ID when import fails", async () => {
+    let resolveImport!: (value: {
+      sessions: SessionSummary[]
+      skipped: Array<{
+        externalSessionId: string
+        source: string
+        reason: string
+        message: string
+      }>
+    }) => void
+    vi.spyOn(ipcClient.sessions, "importExternal").mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveImport = resolve
+        })
+    )
+    const toastErrSpy = vi.spyOn(toast, "error").mockImplementation(() => "")
+    const onOpenSession = vi.fn()
+
+    renderWithQuery(
+      <SidebarProjectsPane searchQuery="" onOpenSession={onOpenSession} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText("Codex bugfix chat")).toBeTruthy()
+    })
+
+    fireEvent.click(screen.getByText("Codex bugfix chat"))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("sidebar-chat-loading-codex:cx_1")).toBeTruthy()
+    })
+
+    resolveImport({
+      sessions: [],
+      skipped: [
+        {
+          externalSessionId: "cx_1",
+          source: "codex",
+          reason: "not_found",
+          message: "Rollout file missing on disk",
+        },
+      ],
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("sidebar-chat-loading-codex:cx_1")).toBeNull()
+      expect(toastErrSpy).toHaveBeenCalledWith("Rollout file missing on disk")
+    })
+    expect(onOpenSession).not.toHaveBeenCalled()
+  })
+
+  it("surfaces listExternalProjects failure with a Retry button in ImportSessionsDialog", async () => {
+    const listProjectsSpy = vi
+      .spyOn(ipcClient.sessions, "listExternalProjects")
+      .mockRejectedValueOnce(new Error("Daemon bridge timed out"))
+      .mockResolvedValueOnce([
+        {
+          id: "proj_codex",
+          source: "claude_desktop",
+          name: "Recovered Project",
+          workingDir: "/workspace/recovered",
+          sessionCount: 1,
+          sessions: [mockSessions[2]],
+        },
+      ])
+
+    renderWithQuery(
+      <ImportSessionsDialog open={true} onOpenChange={vi.fn()} />
+    )
+
+    const errorEl = await screen.findByTestId("desktop-import-sessions-error")
+    expect(errorEl.textContent).toContain("Daemon bridge timed out")
+
+    fireEvent.click(screen.getByTestId("desktop-import-sessions-retry"))
+
+    await waitFor(() => {
+      expect(listProjectsSpy).toHaveBeenCalledTimes(2)
+      expect(
+        screen.getByTestId("desktop-import-whole-project-Recovered Project")
+      ).toBeTruthy()
     })
   })
 })
