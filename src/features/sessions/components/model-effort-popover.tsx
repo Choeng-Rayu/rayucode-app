@@ -70,6 +70,7 @@ const LOCKED_ACCESS_STATUSES = new Set([
   "request_pending",
   "request_rejected",
   "policy_acceptance_required",
+  "identity_verification_required",
   "permission_required",
   "denied",
 ])
@@ -106,6 +107,8 @@ function accessStatusBadgeLabel(status?: string): string | null {
       return "Pending"
     case "policy_acceptance_required":
       return "Accept terms"
+    case "identity_verification_required":
+      return "Verify ID"
     case "denied":
       return "Revoked"
     default:
