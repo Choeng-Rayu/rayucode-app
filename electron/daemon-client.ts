@@ -59,6 +59,7 @@ import {
 import { inspectEngineCapabilities } from "./shared/engine-compat.js"
 import { GLOBAL_RUNTIME_COMMANDS } from "./shared/runtime-commands.js"
 import { ReconnectLoop, reconnectMessage, type ReconnectProgress } from "./shared/reconnect.js"
+import { evictPooledSession } from "./shared/session-pool-compat.js"
 
 /**
  * Desktop's product id. Passed to `RayucodeClient.launch({ product })` and
@@ -1447,7 +1448,7 @@ export class RayuDaemonClient extends EventEmitter {
       // Evict any idle pooled socket for a newly imported / re-synced session
       // so the next attachSession / getHistory re-attaches cleanly and loads
       // fresh history from disk instead of serving stale in-memory turns.
-      if (this.pool.evictSession(info.session_id)) {
+      if (evictPooledSession(this.pool, info.session_id)) {
         if (this.attachedSessionId === info.session_id) {
           this.attachedSessionId = null
         }

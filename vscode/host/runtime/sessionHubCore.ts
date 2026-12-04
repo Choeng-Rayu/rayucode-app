@@ -30,6 +30,7 @@ import {
   isGlobalRuntimeCommand,
   shouldUseGlobalRuntimeCommand,
 } from "../../../electron/shared/runtime-commands.js";
+import { evictPooledSession } from "../../../electron/shared/session-pool-compat.js";
 import {
   fromHarnessPermissionMode,
   toHarnessPermissionMode,
@@ -2156,7 +2157,7 @@ export class SessionHubCore extends EventEmitter {
       // Evict any idle pooled socket for a newly imported / re-synced session
       // so the next attach reloads fresh history from disk instead of serving
       // stale in-memory turns.
-      this.socketPool.evictSession(info.session_id);
+      evictPooledSession(this.socketPool, info.session_id);
     }
     return {
       sessions: result.sessions.map((info) =>
