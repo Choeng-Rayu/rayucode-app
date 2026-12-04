@@ -1,10 +1,12 @@
-import { Folder, ListTodo, MessagesSquare } from "lucide-react"
+import { Folder, ListTodo, MessagesSquare, Moon, Sun } from "lucide-react"
 import { toast } from "sonner"
 
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
@@ -113,6 +115,11 @@ export function MoreOptionsMenu({
 }: {
   triggerClassName?: string
 }) {
+  const theme = useAppStore((s) => s.theme)
+  const toggleTheme = useAppStore((s) => s.toggleTheme)
+  const accent = useAppStore((s) => s.accent)
+  const setAccent = useAppStore((s) => s.setAccent)
+  const ThemeIcon = theme === "light" ? Moon : Sun
   const keepAwake = useAppStore((s) => s.keepAwake)
   const setKeepAwake = useAppStore((s) => s.setKeepAwake)
   const toggleSideChat = useAppStore((s) => s.toggleSideChat)
@@ -210,6 +217,20 @@ export function MoreOptionsMenu({
           <span>Plan</span>
         </DropdownMenuItem>
 
+        <DropdownMenuSeparator className="my-2" />
+
+        <DropdownMenuItem onSelect={toggleTheme}>
+          <ThemeIcon aria-hidden="true" />
+          Switch to {theme === "light" ? "dark" : "light"} theme
+        </DropdownMenuItem>
+        <DropdownMenuRadioGroup
+          aria-label="Accent color"
+          value={accent}
+          onValueChange={(value) => setAccent(value === "blue" ? "blue" : "green")}
+        >
+          <DropdownMenuRadioItem value="green">Rayu Green accent</DropdownMenuRadioItem>
+          <DropdownMenuRadioItem value="blue">Ocean Blue accent</DropdownMenuRadioItem>
+        </DropdownMenuRadioGroup>
         <DropdownMenuSeparator className="my-2" />
 
         <div className="flex items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 transition-colors hover:bg-hover">
@@ -473,32 +494,68 @@ export function TopBar() {
         </div>
       )}
 
-      <button
-        type="button"
-        onClick={() => toast(`Session: ${sessionTitle}`)}
-        className="inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-[7px] px-1.5 py-1 text-[13.5px] font-medium tracking-tight text-ink transition-colors hover:bg-hover"
-      >
-        {activeRoute === "workspace" && (
-          <Folder
-            className="size-[15px] shrink-0 text-muted-ink"
-            strokeWidth={1.6}
-            aria-hidden="true"
-          />
-        )}
-        <span className="truncate">{sessionTitle}</span>
-        {!leftCollapsed && (
-          <svg
-            className="size-3 shrink-0 text-muted-ink"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.65"
-            aria-hidden="true"
+      {activeRoute === "home" || activeRoute === "workspace" ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              className="inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-[7px] px-1.5 py-1 text-[13.5px] font-medium tracking-tight text-ink transition-colors hover:bg-hover data-[state=open]:bg-active"
+            >
+              {activeRoute === "workspace" && (
+                <Folder
+                  className="size-[15px] shrink-0 text-muted-ink"
+                  strokeWidth={1.6}
+                  aria-hidden="true"
+                />
+              )}
+              <span className="truncate">{sessionTitle}</span>
+              {!leftCollapsed && (
+                <svg
+                  className="size-3 shrink-0 text-muted-ink"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.65"
+                  aria-hidden="true"
+                >
+                  <path d="m6 9 6 6 6-6" />
+                </svg>
+              )}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            align="start"
+            sideOffset={6}
+            className="w-[210px] rounded-[14px] border border-premium bg-popover-solid p-1.5 shadow-rayu-2"
           >
-            <path d="m6 9 6 6 6-6" />
-          </svg>
-        )}
-      </button>
+            <DropdownMenuItem
+              onSelect={() => {
+                setActiveSession(null)
+                setActiveRoute("home")
+              }}
+              className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+            >
+              <span>New chat</span>
+              <span className="ml-auto font-mono text-[11px] text-muted-ink">
+                ⌘N
+              </span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              onSelect={() => useAppStore.getState().toggleSideChat()}
+              className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+            >
+              <span>Side chat</span>
+              <span className="ml-auto font-mono text-[11px] text-muted-ink">
+                ⌘;
+              </span>
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : (
+        <span className="truncate px-1.5 py-1 text-[13.5px] font-medium tracking-tight text-ink">
+          {sessionTitle}
+        </span>
+      )}
 
       <div className="min-w-0 flex-1" />
 

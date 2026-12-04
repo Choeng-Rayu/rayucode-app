@@ -12,7 +12,7 @@ export interface BrandLogoProps {
 interface LogoSpec {
   tileBg?: string
   isCircular?: boolean
-  renderSvg: (uid: string) => React.ReactNode
+  renderSvg: (uid: string, variant: "tile" | "glyph") => React.ReactNode
 }
 
 function normalizeLogoKey(name: string): string {
@@ -25,13 +25,17 @@ const OBSIDIAN = "rgb(17, 17, 14)"
 const DARK_TILE = "rgb(31, 31, 34)"
 const SLATE_TILE = "rgb(15, 15, 17)"
 
+function monoGlyphInk(variant: "tile" | "glyph"): string {
+  return variant === "glyph" ? "currentColor" : WHITE
+}
+
 const LOGO_SPECS: Record<string, LogoSpec> = {
   github: {
     tileBg: INK_DARK,
-    renderSvg: () => (
+    renderSvg: (_uid, variant) => (
       <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
         <path
-          fill={WHITE}
+          fill={monoGlyphInk(variant)}
           d="M20 8.5A11.5 11.5 0 0 0 8.5 20c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55v-1.95c-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.76 2.7 1.25 3.36.96.1-.75.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.68 0-1.26.45-2.28 1.18-3.08-.12-.29-.51-1.46.11-3.04 0 0 .97-.31 3.16 1.18a11 11 0 0 1 5.76 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.18 1.82 1.18 3.08 0 4.41-2.69 5.39-5.26 5.67.42.36.79 1.07.79 2.15v3.19c0 .31.21.67.8.55A11.5 11.5 0 0 0 31.5 20 11.5 11.5 0 0 0 20 8.5Z"
         />
       </svg>
@@ -73,15 +77,18 @@ const LOGO_SPECS: Record<string, LogoSpec> = {
   },
   notion: {
     tileBg: "rgb(28, 28, 26)",
-    renderSvg: () => (
+    renderSvg: (_uid, variant) => (
       <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
         <path
-          fill={WHITE}
+          fill={monoGlyphInk(variant)}
           d="M10.8 10.6 25 9.2c1.1-.1 1.6.2 2.4.8l3.2 2.2c.4.3.6.6.6 1.1v16.4c0 1-.4 1.6-1.5 1.7l-15.6.9c-1 .1-1.5-.1-2-.8l-2.6-3.4c-.4-.6-.6-1-.6-1.7V12.2c0-.9.5-1.5 1.9-1.6Z"
         />
-        <path fill={OBSIDIAN} d="M14.2 14.3h13.2v14.8l-13.2.8V14.3Z" />
         <path
-          fill={WHITE}
+          fill={variant === "glyph" ? "var(--bg-raised)" : OBSIDIAN}
+          d="M14.2 14.3h13.2v14.8l-13.2.8V14.3Z"
+        />
+        <path
+          fill={monoGlyphInk(variant)}
           d="M16.6 16.6h2.7l5.2 8.1v-8.1h2.1v11.1h-2.5l-5.4-8.4v8.4h-2.1V16.6Z"
         />
       </svg>
@@ -89,10 +96,10 @@ const LOGO_SPECS: Record<string, LogoSpec> = {
   },
   sentry: {
     tileBg: "rgb(54, 45, 89)",
-    renderSvg: () => (
+    renderSvg: (_uid, variant) => (
       <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
         <path
-          fill={WHITE}
+          fill={monoGlyphInk(variant)}
           d="M21.4 10.2a1.7 1.7 0 0 0-2.9 0l-9.2 15.9a1.7 1.7 0 0 0 1.4 2.5h3.5a11.3 11.3 0 0 0-1.4-4.7l-1.5 2.6 8.6-14.9 8.6 14.9h-2.6a15 15 0 0 1-.5 2.1h4.6a1.7 1.7 0 0 0 1.4-2.5l-10-15.9Zm-1.4 7.7a7.8 7.8 0 0 0-3.3 10.7h2.4a5.4 5.4 0 0 1 2.2-7.3l-1.3-3.4Z"
         />
       </svg>
@@ -155,31 +162,37 @@ const LOGO_SPECS: Record<string, LogoSpec> = {
   },
   postgresql: {
     tileBg: "rgb(51, 103, 145)",
-    renderSvg: () => (
-      <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
-        <path
-          fill="none"
-          stroke={WHITE}
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          d="M24.2 12.2c2.8 0 5.3 2.1 5.6 5.4.3 3.4-1.2 6.8-3.4 8.2-.7.4-1.2 1.2-1.2 2.4v2.4a1.6 1.6 0 0 1-3.2 0v-4.2m-4-14.2c-3.2 0-6.2 2.2-6.5 5.8-.3 3.4 1.3 6.5 3.6 7.4m3-13.2a5.8 5.8 0 0 1 6.1 0M17.5 18.2v6.6c0 2.5 1.8 4.4 4.1 4.4"
-        />
-        <circle cx="17.5" cy="16.5" r="1.2" fill={WHITE} />
-        <circle cx="23.5" cy="16.5" r="1.2" fill={WHITE} />
-      </svg>
-    ),
+    renderSvg: (_uid, variant) => {
+      const ink = monoGlyphInk(variant)
+      return (
+        <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
+          <path
+            fill="none"
+            stroke={ink}
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            d="M24.2 12.2c2.8 0 5.3 2.1 5.6 5.4.3 3.4-1.2 6.8-3.4 8.2-.7.4-1.2 1.2-1.2 2.4v2.4a1.6 1.6 0 0 1-3.2 0v-4.2m-4-14.2c-3.2 0-6.2 2.2-6.5 5.8-.3 3.4 1.3 6.5 3.6 7.4m3-13.2a5.8 5.8 0 0 1 6.1 0M17.5 18.2v6.6c0 2.5 1.8 4.4 4.1 4.4"
+          />
+          <circle cx="17.5" cy="16.5" r="1.2" fill={ink} />
+          <circle cx="23.5" cy="16.5" r="1.2" fill={ink} />
+        </svg>
+      )
+    },
   },
   stripe: {
     tileBg: "rgb(99, 91, 255)",
-    renderSvg: () => (
+    renderSvg: (_uid, variant) => (
       <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
         <path
           fill="rgb(138, 133, 255)"
           d="M0 24.5 40 16v24H0V24.5Z"
-          opacity="0.42"
+          opacity={variant === "glyph" ? "0.24" : "0.42"}
         />
-        <path fill={WHITE} d="M11 16.4 29 11.8v11.8L11 28.2V16.4Z" />
+        <path
+          fill={variant === "glyph" ? "rgb(99, 91, 255)" : WHITE}
+          d="M11 16.4 29 11.8v11.8L11 28.2V16.4Z"
+        />
       </svg>
     ),
   },
@@ -223,9 +236,9 @@ const LOGO_SPECS: Record<string, LogoSpec> = {
   },
   vercel: {
     tileBg: SLATE_TILE,
-    renderSvg: () => (
+    renderSvg: (_uid, variant) => (
       <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
-        <polygon fill={WHITE} points="20,10.5 30.5,28.5 9.5,28.5" />
+        <polygon fill={monoGlyphInk(variant)} points="20,10.5 30.5,28.5 9.5,28.5" />
       </svg>
     ),
   },
@@ -403,19 +416,22 @@ const LOGO_SPECS: Record<string, LogoSpec> = {
   },
   "remote-desktop-commander": {
     tileBg: "rgb(26, 26, 29)",
-    renderSvg: () => (
-      <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
-        <path
-          fill={WHITE}
-          d="M8.5 13h6.2c4 0 6.8 2.7 6.8 7s-2.8 7-6.8 7H8.5V13Zm3.4 3v8h2.6c2.2 0 3.5-1.5 3.5-4s-1.3-4-3.5-4h-2.6Z"
-        />
-        <path
-          fill={WHITE}
-          d="M28.6 15.8c-2 0-3.3 1.6-3.3 4.2s1.3 4.2 3.3 4.2c1.2 0 2.1-.5 2.7-1.4l2.4 1.8c-1.1 1.6-2.8 2.6-5.2 2.6-4.1 0-6.8-2.9-6.8-7.2s2.7-7.2 6.8-7.2c2.4 0 4.1 1 5.2 2.6l-2.4 1.8c-.6-.9-1.5-1.4-2.7-1.4Z"
-        />
-        <rect x="27.5" y="18.7" width="4.2" height="2.6" rx="0.6" fill={WHITE} />
-      </svg>
-    ),
+    renderSvg: (_uid, variant) => {
+      const ink = monoGlyphInk(variant)
+      return (
+        <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
+          <path
+            fill={ink}
+            d="M8.5 13h6.2c4 0 6.8 2.7 6.8 7s-2.8 7-6.8 7H8.5V13Zm3.4 3v8h2.6c2.2 0 3.5-1.5 3.5-4s-1.3-4-3.5-4h-2.6Z"
+          />
+          <path
+            fill={ink}
+            d="M28.6 15.8c-2 0-3.3 1.6-3.3 4.2s1.3 4.2 3.3 4.2c1.2 0 2.1-.5 2.7-1.4l2.4 1.8c-1.1 1.6-2.8 2.6-5.2 2.6-4.1 0-6.8-2.9-6.8-7.2s2.7-7.2 6.8-7.2c2.4 0 4.1 1 5.2 2.6l-2.4 1.8c-.6-.9-1.5-1.4-2.7-1.4Z"
+          />
+          <rect x="27.5" y="18.7" width="4.2" height="2.6" rx="0.6" fill={ink} />
+        </svg>
+      )
+    },
   },
   "writing-style": {
     tileBg: WHITE,
@@ -487,12 +503,15 @@ const LOGO_SPECS: Record<string, LogoSpec> = {
   },
   elevenlabs: {
     tileBg: SLATE_TILE,
-    renderSvg: () => (
-      <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
-        <rect x="15.5" y="12.5" width="3.2" height="15" rx="0.6" fill={WHITE} />
-        <rect x="21.3" y="12.5" width="3.2" height="15" rx="0.6" fill={WHITE} />
-      </svg>
-    ),
+    renderSvg: (_uid, variant) => {
+      const ink = monoGlyphInk(variant)
+      return (
+        <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
+          <rect x="15.5" y="12.5" width="3.2" height="15" rx="0.6" fill={ink} />
+          <rect x="21.3" y="12.5" width="3.2" height="15" rx="0.6" fill={ink} />
+        </svg>
+      )
+    },
   },
   tripsy: {
     tileBg: WHITE,
@@ -527,13 +546,13 @@ const LOGO_SPECS: Record<string, LogoSpec> = {
   },
   sonos: {
     tileBg: SLATE_TILE,
-    renderSvg: () => (
+    renderSvg: (_uid, variant) => (
       <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
         <text
           x="20"
           y="22.4"
           textAnchor="middle"
-          fill={WHITE}
+          fill={monoGlyphInk(variant)}
           fontFamily="Inter, -apple-system, sans-serif"
           fontSize="7.4"
           fontWeight="700"
@@ -546,11 +565,11 @@ const LOGO_SPECS: Record<string, LogoSpec> = {
   },
   hevy: {
     tileBg: "rgb(20, 20, 23)",
-    renderSvg: () => (
+    renderSvg: (_uid, variant) => (
       <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
         <path
           fill="none"
-          stroke={WHITE}
+          stroke={monoGlyphInk(variant)}
           strokeWidth="2.1"
           strokeLinecap="round"
           strokeLinejoin="round"
@@ -658,7 +677,7 @@ export function BrandLogo({
   const spec = LOGO_SPECS[key]
 
   const svgNode = spec ? (
-    spec.renderSvg(safeUid)
+    spec.renderSvg(safeUid, variant)
   ) : (
     <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
       <rect width="40" height="40" rx="10" fill="var(--bg-active)" />
@@ -680,7 +699,10 @@ export function BrandLogo({
     return (
       <span
         data-brand-logo={key}
-        className={cn("inline-flex size-full items-center justify-center", className)}
+        className={cn(
+          "inline-flex size-full items-center justify-center text-ink",
+          className
+        )}
       >
         {svgNode}
       </span>

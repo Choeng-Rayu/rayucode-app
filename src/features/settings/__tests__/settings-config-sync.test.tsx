@@ -195,14 +195,14 @@ describe("SettingsView v1.16 ~/.rayu/config.toml sync & local preference separat
     expect(ttlSwitch).toHaveAttribute("aria-checked", "true")
   })
 
-  it("renders graceful v1.15 read-only info banner when getConfig returns null while keeping Appearance local", async () => {
+  it("shows that configuration is unavailable without guessing the daemon version", async () => {
     vi.spyOn(ipcClient.harness, "getConfig").mockResolvedValue(null)
 
     renderSettings("models")
 
     expect(
-      await screen.findByTestId("settings-v115-fallback-banner")
-    ).toHaveTextContent("Connected to an older Rayu daemon (v1.15)")
+      await screen.findByTestId("settings-config-unavailable-banner")
+    ).toHaveTextContent("Engine configuration is unavailable")
 
     // Switch to Appearance -> Local to Desktop badge + persisted Appearance controls
     fireEvent.click(screen.getByTestId("settings-nav-appearance"))

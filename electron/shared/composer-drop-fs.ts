@@ -42,8 +42,10 @@ export async function saveDroppedFile(
 ): Promise<DroppedReference> {
   // Preserve the user's extension without allowing a submitted name to escape
   // the import directory or address a Windows device or alternate data stream.
-  const safeName = name
-    .replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_")
+  const safeName = Array.from(name, (ch) =>
+    ch.charCodeAt(0) < 0x20 || '<>:"/\\|?*'.includes(ch) ? "_" : ch,
+  )
+    .join("")
     .replace(/[. ]+$/, "")
   if (
     !safeName ||

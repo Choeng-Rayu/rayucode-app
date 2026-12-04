@@ -88,6 +88,7 @@ import type {
 import { ActiveSelectionPill } from "./ActiveSelectionPill";
 import { MentionMenu } from "./MentionMenu";
 import { ModelEffortPopover } from "./ModelEffortPopover";
+import { VoiceMicButton } from "./VoiceMicButton";
 import { PermissionPopover } from "./PermissionPopover";
 import { SlashCommandMenu } from "./SlashCommandMenu";
 
@@ -2056,6 +2057,14 @@ export function SessionComposer({
                   Pending
                 </span>
               ) : null}
+
+              {!disabled && !isSubmitting && (
+                <VoiceMicButton
+                  onTranscript={(transcript) => {
+                    setTextValue(`${textValue}${textValue && !/\s$/.test(textValue) ? " " : ""}${transcript}`);
+                  }}
+                />
+              )}
 
               <PermissionPopover
                 value={activePermissionMode}

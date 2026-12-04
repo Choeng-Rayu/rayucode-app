@@ -12,7 +12,7 @@ const buttonVariants = cva(
         default:
           "rayu-surface-bevel bg-raised text-ink hover:border-premium-hi hover:bg-active active:translate-y-[0.5px]",
         primary:
-          "rayu-primary-bevel bg-brand font-semibold text-brand-ink hover:bg-brand-bright active:translate-y-[0.5px]",
+          "rayu-primary-bevel bg-brand font-semibold text-brand-ink hover:bg-brand-bright active:translate-y-[0.5px] disabled:border disabled:border-hairline disabled:bg-control disabled:text-muted-ink disabled:opacity-75 disabled:shadow-none",
         destructive:
           "border border-danger/30 bg-danger-soft text-danger shadow-bevel-surface hover:border-danger/50 hover:bg-danger/20",
         outline:

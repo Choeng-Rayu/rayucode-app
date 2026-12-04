@@ -397,4 +397,23 @@ describe("PluginsView (Spec 06 — 7-Layer MCP, Skills, Memory Graph, Workspace 
     expect(nameInput.value).toBe("___");
     expect(descInput.value).toBe("Attempt path traversal");
   });
+
+  it("wraps MCP search input full-width in compact sidebars and renders monochrome glyph BrandLogos with currentColor + text-ink (C1 & C3)", async () => {
+    const { container } = renderWithQuery(<PluginsView initialTab="mcp" />);
+
+    const searchLabel = await screen.findByTestId("mcp-search-label");
+    expect(searchLabel.className).toContain("w-full");
+    expect(searchLabel.className).toContain("basis-full");
+    expect(searchLabel.className).toContain("@min-[520px]/plugins-stage:flex-1");
+
+    for (const brand of ["github", "sentry", "postgresql"]) {
+      const tileBtn = screen.getByTestId(`featured-tile-${brand}`);
+      const glyph = tileBtn.querySelector(`[data-brand-logo="${brand}"]`);
+      expect(glyph).not.toBeNull();
+      expect(glyph?.className).toContain("text-ink");
+      expect(glyph?.innerHTML).toContain("currentColor");
+      expect(glyph?.innerHTML).not.toContain("rgb(255, 255, 255)");
+    }
+    expect(container).toBeTruthy();
+  });
 });

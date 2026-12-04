@@ -10,6 +10,7 @@ import { ipcClient } from "@/lib/ipc-client"
 import {
   capabilitiesQueryOptions,
   createSession,
+  isLastModelsCatalogFallback,
   modelsQueryOptions,
   permissionModesQueryOptions,
   refreshModelsCatalog,
@@ -147,7 +148,9 @@ export function useModelCatalog() {
 
   return {
     ...query,
-    models: query.data ?? [...FALLBACK_MODELS],
+    models:
+      query.data && query.data.length > 0 ? query.data : [...FALLBACK_MODELS],
+    stale: !query.data || query.data.length === 0 || isLastModelsCatalogFallback(),
     refreshModels: refreshMutation.mutateAsync,
     isRefreshing: refreshMutation.isPending,
   }

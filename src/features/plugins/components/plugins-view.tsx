@@ -454,30 +454,30 @@ export function PluginsView({
   const isSearching = searchQuery.trim().length > 0
   const showShowcase = !isSearching && publicFilter === "public"
   const selectedDetailPlugin = selectedDetailId
-    ? (data.plugins.find((p) => p.id === selectedDetailId) ?? null)
+    ? (data.plugins.find(
+        (p) => p.id.toLowerCase() === selectedDetailId.toLowerCase()
+      ) ?? null)
     : null
 
-  if (selectedDetailPlugin && activeTab === "plugins") {
-    return (
-      <PluginDetailView
-        key={selectedDetailPlugin.id}
-        plugin={selectedDetailPlugin}
-        onBack={() => setSelectedDetailId(null)}
-        onInstallOrConfigure={handleInstallOrConfigure}
-        onSavedMcp={async () => {
-          await queryClient.invalidateQueries({ queryKey: ["plugins"] })
-          await queryClient.invalidateQueries({ queryKey: ["inspector"] })
-        }}
-        isPending={toggleInstallMutation.isPending}
-      />
-    )
-  }
-
   return (
-    <Tabs
-      value={activeTab}
-      onValueChange={handleTabChange}
-      orientation="vertical"
+    <>
+      {selectedDetailPlugin && activeTab === "plugins" ? (
+        <PluginDetailView
+          key={selectedDetailPlugin.id}
+          plugin={selectedDetailPlugin}
+          onBack={() => setSelectedDetailId(null)}
+          onInstallOrConfigure={handleInstallOrConfigure}
+          onSavedMcp={async () => {
+            await queryClient.invalidateQueries({ queryKey: ["plugins"] })
+            await queryClient.invalidateQueries({ queryKey: ["inspector"] })
+          }}
+          isPending={toggleInstallMutation.isPending}
+        />
+      ) : (
+        <Tabs
+          value={activeTab}
+          onValueChange={handleTabChange}
+          orientation="vertical"
       data-testid="plugins-view"
       className={cn(
         "flex h-full min-h-0 w-full flex-col gap-0 md:flex-row",
@@ -588,13 +588,13 @@ export function PluginsView({
               <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
                   <h1 className="m-0 text-2xl leading-tight font-semibold tracking-tight text-ink">
-                    {IS_TEST_ENV ? "Plugins" : "Customizations"}
+                    Plugins
                   </h1>
-                  {IS_TEST_ENV && (
-                    <p className="mt-1.5 text-[13px] text-muted-ink">
-                      Connect plugins to let RayuCode work across your tools
-                    </p>
-                  )}
+                  <p className="mt-1.5 text-[13px] text-muted-ink">
+                    {IS_TEST_ENV
+                      ? "Connect plugins to let RayuCode work across your tools"
+                      : "Connect MCP servers, skills, and workspace instructions across your tools"}
+                  </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -656,6 +656,7 @@ export function PluginsView({
                       <Button
                         type="button"
                         variant="default"
+                        data-testid="plugins-add-menu-trigger"
                         className="h-[32px] rounded-full px-3.5 text-xs font-medium"
                       >
                         <Plus className="size-3.5" />
@@ -663,9 +664,16 @@ export function PluginsView({
                         <ChevronDown className="size-3 text-muted-ink" />
                       </Button>
                     </DropdownMenuTrigger>
-                    <DropdownMenuContent align="end">
+                    <DropdownMenuContent
+                      align="end"
+                      data-testid="plugins-add-menu-content"
+                    >
                       <DropdownMenuLabel>Add MCP Integration</DropdownMenuLabel>
-                      <DropdownMenuItem onClick={openCustomMcpDialog}>
+                      <DropdownMenuItem
+                        onSelect={() => {
+                          window.setTimeout(openCustomMcpDialog, 0)
+                        }}
+                      >
                         <Plug className="size-3.5" />
                         <span>Connect custom MCP server</span>
                         <span className="ml-auto font-mono text-[10px] text-muted-ink">
@@ -673,7 +681,7 @@ export function PluginsView({
                         </span>
                       </DropdownMenuItem>
                       <DropdownMenuItem
-                        onClick={() => {
+                        onSelect={() => {
                           void ipcClient.native.openInVSCode("~/.rayu/mcp.json")
                           toast("Opened ~/.rayu/mcp.json in editor")
                         }}
@@ -686,7 +694,7 @@ export function PluginsView({
                       </DropdownMenuItem>
                       <DropdownMenuSeparator />
                       <DropdownMenuItem
-                        onClick={() => setActiveRoute("settings")}
+                        onSelect={() => setActiveRoute("settings")}
                       >
                         <Settings className="size-3.5" />
                         <span>Daemon &amp; connections</span>
@@ -1422,6 +1430,8 @@ export function PluginsView({
           </TabsContent>
         </div>
       </ScrollArea>
+        </Tabs>
+      )}
 
       {/* Real MCP Server Configuration Dialog */}
       <Dialog open={mcpModalOpen} onOpenChange={setMcpModalOpen}>
@@ -1724,6 +1734,6 @@ export function PluginsView({
           </form>
         </DialogContent>
       </Dialog>
-    </Tabs>
+    </>
   )
 }

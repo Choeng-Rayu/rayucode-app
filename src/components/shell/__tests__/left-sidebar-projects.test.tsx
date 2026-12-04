@@ -90,16 +90,28 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
     })
   })
 
-  it("shows mini chat hover card and supports inline pin and archive actions", async () => {
+  it("only reveals truncated Recents titles and supports inline pin and archive actions", async () => {
     renderPane()
 
     const chatRows = await screen.findAllByTestId("sidebar-chat-row")
     expect(chatRows.length).toBeGreaterThan(0)
     const firstChatId = chatRows[0].getAttribute("data-chat-id")!
 
-    // Hover shows mini chat hover card
-    fireEvent.mouseEnter(chatRows[0])
-    expect(await screen.findByTestId("chat-hover-card")).toBeInTheDocument()
+    const title = chatRows[0].querySelector<HTMLElement>(".truncate")!
+    Object.defineProperties(title, {
+      clientWidth: { configurable: true, value: 200 },
+      scrollWidth: { configurable: true, value: 200 },
+    })
+    fireEvent.pointerEnter(title)
+    expect(title).toHaveAttribute("title", "")
+    expect(screen.queryByTestId("chat-hover-card")).not.toBeInTheDocument()
+
+    Object.defineProperty(title, "scrollWidth", { value: 250 })
+    fireEvent.pointerLeave(title)
+    fireEvent.pointerEnter(title)
+    expect(title).toHaveAttribute("title", title.textContent)
+    fireEvent.pointerLeave(title)
+    expect(title).not.toHaveAttribute("title")
 
     // Pin & archive controls exist and work
     const pinBtn = screen.getAllByTestId(`chat-pin-btn-${firstChatId}`)[0]

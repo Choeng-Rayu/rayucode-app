@@ -64,6 +64,9 @@ export function AppShell({
   const queryClient = useQueryClient()
   const activeRoute = useAppStore((s) => s.activeRoute)
   const leftCollapsed = useAppStore((s) => s.leftCollapsed)
+  const rightMode = useAppStore((s) => s.rightMode)
+  const activeRightTab = useAppStore((s) => s.activeRightTab)
+  const setLeftCollapsed = useAppStore((s) => s.setLeftCollapsed)
   const rightCollapsed = useAppStore((s) => s.rightCollapsed)
   const chatCollapsedByRight = useAppStore((s) => s.chatCollapsedByRight)
   const toggleLeftSidebar = useAppStore((s) => s.toggleLeftSidebar)
@@ -175,10 +178,24 @@ export function AppShell({
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [goBack, goForward, setChatCollapsedByRight, toggleLeftSidebar, toggleSideChat])
 
+  const fullView = useAppStore((s) => s.fullView)
   const routeMeta = ROUTES[activeRoute] ?? ROUTES.home
   const isFullPageSettings = activeRoute === "settings"
+  React.useEffect(() => {
+    if (
+      routeMeta.hasRightInspector &&
+      !rightCollapsed &&
+      rightMode === "document" &&
+      window.innerWidth < 1280
+    ) {
+      setLeftCollapsed(true)
+    }
+  }, [activeRightTab, rightCollapsed, rightMode, routeMeta.hasRightInspector, setLeftCollapsed])
+
   const isChatClipped =
-    routeMeta.hasRightInspector && !rightCollapsed && chatCollapsedByRight
+    routeMeta.hasRightInspector &&
+    !rightCollapsed &&
+    (chatCollapsedByRight || fullView)
 
   return (
     <div

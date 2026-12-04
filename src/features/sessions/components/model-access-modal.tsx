@@ -44,15 +44,33 @@ function safeRequestUrl(raw: string | undefined, modelCode: string): string {
   return `https://rayucode.com/dashboard/models/request/${encodeURIComponent(bare)}`
 }
 
+type ActiveModelAccessPrompt = NonNullable<
+  ReturnType<typeof useAppStore.getState>["modelAccessPrompt"]
+>
+
 export function ModelAccessModal() {
-  const queryClient = useQueryClient()
   const prompt = useAppStore((s) => s.modelAccessPrompt)
+  if (!prompt?.modelCode) return null
+  return (
+    <ModelAccessModalContent
+      key={`${prompt.modelCode}:${prompt.accessStatus}`}
+      prompt={prompt}
+    />
+  )
+}
+
+function ModelAccessModalContent({
+  prompt,
+}: {
+  prompt: ActiveModelAccessPrompt
+}) {
+  const queryClient = useQueryClient()
   const clearPrompt = useAppStore((s) => s.clearModelAccessPrompt)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
   const setAuthState = useAppStore((s) => s.setAuthState)
 
   const [detail, setDetail] = React.useState<RayuModelAccessDetail | null>(null)
-  const [loading, setLoading] = React.useState(false)
+  const [loading, setLoading] = React.useState(true)
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [apiKeyOnly, setApiKeyOnly] = React.useState(false)
   const [agreeToPolicy, setAgreeToPolicy] = React.useState(false)
@@ -63,7 +81,7 @@ export function ModelAccessModal() {
   const [actionError, setActionError] = React.useState<string | null>(null)
   const [actionNotice, setActionNotice] = React.useState<string | null>(null)
 
-  const modelCode = prompt?.modelCode ?? ""
+  const modelCode = prompt.modelCode
   const loadSeqRef = React.useRef(0)
 
   const loadDetail = React.useCallback(async (code: string) => {
@@ -93,30 +111,32 @@ export function ModelAccessModal() {
   }, [])
 
   React.useEffect(() => {
-    if (!prompt?.modelCode) {
-      loadSeqRef.current += 1
-      setDetail(null)
-      setLoadError(null)
-      setActionError(null)
-      setActionNotice(null)
-      setAgreeToPolicy(false)
-      setAcknowledgeRecording(false)
-      setApiKeyOnly(false)
-      setLoading(false)
-      return
-    }
-    setDetail(null)
-    setAgreeToPolicy(false)
-    setAcknowledgeRecording(false)
-    setActionError(null)
-    setActionNotice(null)
-    void loadDetail(prompt.modelCode)
+    const seq = ++loadSeqRef.current
+    void ipcClient.auth
+      .getModelAccessDetail(modelCode)
+      .then((fetched) => {
+        if (loadSeqRef.current !== seq) return
+        setDetail(fetched)
+      })
+      .catch((err: unknown) => {
+        if (loadSeqRef.current !== seq) return
+        const msg =
+          err instanceof Error ? err.message : "Could not load model access details."
+        if (msg.includes("ACCOUNT_JWT_REQUIRED")) {
+          setApiKeyOnly(true)
+        } else {
+          setLoadError(msg)
+        }
+      })
+      .finally(() => {
+        if (loadSeqRef.current === seq) {
+          setLoading(false)
+        }
+      })
     return () => {
       loadSeqRef.current += 1
     }
-  }, [prompt?.modelCode, prompt?.accessStatus, loadDetail])
-
-  if (!prompt) return null
+  }, [modelCode])
 
   const effectiveStatus = (
     detail?.accessStatus ?? prompt.accessStatus

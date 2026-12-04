@@ -340,7 +340,7 @@ const mockState: MockBridgeState = {
     version: "2.4.0-dev",
     bridgeVersion: "1.14.0",
     protocolVersion: "1.14",
-    socketPath: "/run/user/1000/rayu-daemon.sock",
+    socketPath: "~/.rayu/rayu.sock",
     latencyMs: 4,
     pid: 41092,
     capabilities: [
@@ -2327,6 +2327,11 @@ export async function handleMockRpcCall<M extends RpcMethod>(
         approvals: mockState.telegram.approvals.map((a) => ({ ...a })),
       } as RpcResult<M>;
     case "remote.telegram.linkHosted":
+      if (!mockState.account.signedIn) {
+        throw new Error(
+          "Rayu Cloud sign-in is required to generate a Hosted Telegram QR. Sign in under Settings → Account & Providers or use a @BotFather token.",
+        );
+      }
       mockState.telegram = {
         ...mockState.telegram,
         linked: false,
@@ -2931,7 +2936,7 @@ export async function handleMockRpcCall<M extends RpcMethod>(
     }
     case "settings.runtime.get":
       return {
-        socketPath: mockState.daemon.socketPath ?? "/run/user/1000/rayu-daemon.sock",
+        socketPath: mockState.daemon.socketPath ?? "~/.rayu/rayu.sock",
         binaryPath: "~/.local/bin/rayu",
         autoStart: true,
         transport: mockState.modelSettings.transport,

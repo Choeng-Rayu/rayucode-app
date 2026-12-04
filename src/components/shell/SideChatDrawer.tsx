@@ -113,7 +113,7 @@ export function SideChatDrawer() {
     <section
       aria-label="Side chat"
       data-testid="side-chat-drawer"
-      className="absolute right-4 bottom-24 z-30 flex w-[348px] max-w-[calc(100%-32px)] flex-col overflow-hidden rounded-xl border border-premium bg-popover-solid shadow-rayu-2"
+      className="absolute top-[54px] right-4 z-30 flex max-h-[max(96px,calc(100%-190px))] w-[348px] max-w-[calc(100%-32px)] flex-col overflow-hidden rounded-xl border border-premium bg-popover-solid shadow-rayu-2"
     >
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3 select-none">
         <MessageSquareDashed
@@ -135,7 +135,7 @@ export function SideChatDrawer() {
         </button>
       </div>
 
-      <div className="flex max-h-[240px] min-h-[120px] flex-col gap-2.5 overflow-y-auto px-3 py-3 text-xs">
+      <div className="flex max-h-[240px] min-h-0 flex-col gap-2.5 overflow-y-auto px-3 py-3 text-xs">
         {messages.length === 0 ? (
           <p className="my-auto text-center text-muted-ink">
             Ask a quick side question without adding noise to the main thread.

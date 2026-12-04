@@ -18,6 +18,7 @@ import type {
 } from "./ipc-client"
 
 export type ThemeMode = "dark" | "light"
+export type ThemePreference = ThemeMode | "system"
 export type AccentColor = "green" | "blue"
 export type AppRoute =
   | "home"
@@ -191,6 +192,8 @@ export interface SessionModelInfoSnapshot {
 
 export interface AppStoreState {
   theme: ThemeMode
+  themePreference: ThemePreference
+  voiceInputEnabled: boolean
   accent: AccentColor
   activeRoute: AppRoute
   activeSessionId: string | null
@@ -254,7 +257,8 @@ export interface AppStoreState {
   sessionModelInfoBySession: Record<string, SessionModelInfoSnapshot>
   selectedDiffFilePath: string | null
 
-  setTheme: (theme: ThemeMode) => void
+  setVoiceInputEnabled: (enabled: boolean) => void
+  setTheme: (theme: ThemePreference) => void
   toggleTheme: () => void
   setAccent: (accent: AccentColor) => void
   setActiveRoute: (route: AppRoute) => void
@@ -491,13 +495,21 @@ const DEFAULT_DIAGRAM_STATE: ActiveDiagramState = {
   Batch --> UI`,
 }
 
-function readInitialTheme(): ThemeMode {
+function readInitialTheme(): ThemePreference {
   if (typeof window === "undefined") return "dark"
   try {
     const saved = window.localStorage.getItem("rayu-theme")
-    return saved === "light" ? "light" : "dark"
+    return saved === "light" || saved === "system" ? saved : "dark"
   } catch {
     return "dark"
+  }
+}
+
+function readInitialVoiceInput(): boolean {
+  try {
+    return window.localStorage.getItem("rayu-voice-input") !== "false"
+  } catch {
+    return true
   }
 }
 
@@ -520,16 +532,25 @@ function readInitialGettingStartedHidden(): boolean {
   }
 }
 
+function resolveTheme(preference: ThemePreference): ThemeMode {
+  if (preference !== "system") return preference
+  return typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-color-scheme: light)").matches
+    ? "light"
+    : "dark"
+}
+
 export function syncThemeToDom(theme: ThemeMode): void {
   if (typeof document !== "undefined") {
     document.documentElement.setAttribute("data-theme", theme)
   }
-  if (typeof window !== "undefined") {
-    try {
-      window.localStorage.setItem("rayu-theme", theme)
-    } catch {
-      // ignore storage errors in restricted contexts
-    }
+}
+
+function persistThemePreference(preference: ThemePreference) {
+  try {
+    window.localStorage.setItem("rayu-theme", preference)
+  } catch {
+    // Storage can be unavailable in restricted contexts.
   }
 }
 
@@ -549,7 +570,9 @@ export function syncAccentToDom(accent: AccentColor): void {
 const IS_TEST_ENV = import.meta.env.MODE === "test"
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
-  theme: readInitialTheme(),
+  theme: resolveTheme(readInitialTheme()),
+  themePreference: readInitialTheme(),
+  voiceInputEnabled: readInitialVoiceInput(),
   accent: readInitialAccent(),
   activeRoute: "home",
   activeSessionId: null,
@@ -617,15 +640,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   sessionModelInfoBySession: {},
   selectedDiffFilePath: null,
 
-  setTheme: (theme) => {
+  setVoiceInputEnabled: (voiceInputEnabled) => {
+    try {
+      window.localStorage.setItem("rayu-voice-input", String(voiceInputEnabled))
+    } catch {
+      // The preference still applies for this session.
+    }
+    set({ voiceInputEnabled })
+  },
+
+  setTheme: (themePreference) => {
+    const theme = resolveTheme(themePreference)
     syncThemeToDom(theme)
-    set({ theme })
+    persistThemePreference(themePreference)
+    set({ theme, themePreference })
   },
 
   toggleTheme: () => {
-    const next: ThemeMode = get().theme === "light" ? "dark" : "light"
-    syncThemeToDom(next)
-    set({ theme: next })
+    get().setTheme(get().theme === "light" ? "dark" : "light")
   },
 
   setAccent: (accent) => {

@@ -46,7 +46,7 @@ export function AppearancePanel({
   onUpdateAppearance,
   className,
 }: AppearancePanelProps) {
-  const theme = useAppStore((s) => s.theme)
+  const theme = useAppStore((s) => s.themePreference)
   const accent = useAppStore((s) => s.accent)
   const setTheme = useAppStore((s) => s.setTheme)
   const setAccent = useAppStore((s) => s.setAccent)
@@ -158,10 +158,10 @@ export function AppearancePanel({
               : "border-hairline hover:border-hairline-strong"
           )}
         >
-          <div className="flex h-[70px] gap-1.5 rounded-lg border border-hairline bg-ink p-2 dark:bg-canvas">
-            <div className="w-4.5 shrink-0 rounded-[4px] bg-body/25 dark:bg-pane" />
+          <div data-theme="dark" data-accent={accent} className="flex h-[70px] gap-1.5 rounded-lg border border-hairline bg-canvas p-2">
+            <div className="w-4.5 shrink-0 rounded-[4px] bg-pane" />
             <div className="flex flex-1 flex-col justify-center gap-1.5 px-1">
-              <div className="h-1.5 w-[78%] rounded-full bg-hairline/30 dark:bg-active" />
+              <div className="h-1.5 w-[78%] rounded-full bg-active" />
               <div className="h-1.5 w-[48%] rounded-full bg-brand opacity-90" />
             </div>
           </div>
@@ -221,6 +221,21 @@ export function AppearancePanel({
               </span>
             ) : null}
           </div>
+        </button>
+        <button
+          type="button"
+          data-testid="theme-card-system"
+          aria-pressed={theme === "system"}
+          onClick={() => setTheme("system")}
+          className={cn(
+            "cursor-pointer rounded-xl border bg-pane p-3 text-left transition-colors hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring",
+            theme === "system" ? "border-brand" : "border-hairline"
+          )}
+        >
+          <span className="block text-sm font-medium text-ink">Match System</span>
+          <span className="mt-1 block text-xs text-muted-ink">
+            Follow your operating system’s appearance.
+          </span>
         </button>
       </div>
 

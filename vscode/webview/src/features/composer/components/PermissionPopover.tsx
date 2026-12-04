@@ -173,6 +173,7 @@ export function PermissionPopover({
                 disabled={disabled}
                 data-testid="permission-mode-trigger"
                 data-permission-mode={activeMode.id}
+                aria-label={`Local permissions: ${activeMode.label}`}
                 aria-haspopup="listbox"
                 aria-expanded={open}
                 className={cn(

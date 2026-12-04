@@ -88,6 +88,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     keywords: "appearance theme dark light graphite paper accent green blue font",
   },
   {
+    id: "voice",
+    label: "Voice",
+    group: "App",
+    description: "Microphone dictation in the composer",
+    keywords: "voice audio microphone speech dictation",
+  },
+  {
     id: "models",
     label: "Models & Inference",
     group: "App",

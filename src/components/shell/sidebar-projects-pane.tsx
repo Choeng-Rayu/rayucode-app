@@ -1120,7 +1120,7 @@ export function SidebarProjectsPane({
     }))
   }
 
-  const renderChatRow = (chat: ChatListItem, indented: boolean) => {
+  const renderChatRow = (chat: ChatListItem, indented: boolean, inRecents = false) => {
     const isActive = activeRoute === "workspace" && activeSessionId === chat.id
     const isPinned = pinnedChatSet.has(chat.id)
     const isRunning = runningSessionIds.has(chat.id)
@@ -1174,6 +1174,7 @@ export function SidebarProjectsPane({
           ) {
             void prefetchTraceTurns(queryClient, chat.id)
           }
+          if (inRecents) return
           const rect = e.currentTarget.getBoundingClientRect()
           showHoverCard({
             kind: "chat",
@@ -1194,14 +1195,30 @@ export function SidebarProjectsPane({
       >
         <button
           type="button"
-          onClick={() => void handleOpenChat(chat, parentProj)}
+          onClick={() => {
+            clearHoverTimer()
+            setHoverCard(null)
+            void handleOpenChat(chat, parentProj)
+          }}
           className={cn(
             "flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 py-[6px] text-left text-[13.5px] leading-[1.38]",
             isActive && "font-medium"
           )}
         >
           <AgentSourceBadge source={chat.source} />
-          <span className="min-w-0 flex-1 truncate">{chat.title}</span>
+          <span
+            className="min-w-0 flex-1 truncate"
+            onPointerEnter={inRecents ? ({ currentTarget }) => {
+              currentTarget.title = currentTarget.scrollWidth > currentTarget.clientWidth
+                ? chat.title
+                : ""
+            } : undefined}
+            onPointerLeave={inRecents ? ({ currentTarget }) => {
+              currentTarget.removeAttribute("title")
+            } : undefined}
+          >
+            {chat.title}
+          </span>
           {queuedCount > 0 ? (
             <span
               data-testid={`sidebar-chat-queued-${chat.id}`}
@@ -1941,7 +1958,7 @@ export function SidebarProjectsPane({
                 <span className="truncate">New chat</span>
               </button>
             ) : null}
-            {filteredRecentChats.map((c) => renderChatRow(c, false))}
+            {filteredRecentChats.map((c) => renderChatRow(c, false, true))}
           </div>
         )}
       </div>

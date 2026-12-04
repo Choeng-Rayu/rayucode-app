@@ -577,7 +577,7 @@ export function ModelsAgentsSection({
                 <SelectTrigger
                   aria-label={`${row.label} model`}
                   data-testid={`role-override-select-${row.role}`}
-                  className="w-full @min-[520px]/settings-stage:w-[250px]"
+                  className="w-full min-w-0 pr-2 [&>[data-slot=select-value]]:min-w-0 @min-[520px]/settings-stage:w-[250px]"
                 >
                   <SelectValue />
                 </SelectTrigger>

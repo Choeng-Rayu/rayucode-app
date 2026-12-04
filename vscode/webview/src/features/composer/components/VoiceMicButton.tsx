@@ -11,6 +11,12 @@ import {
 import { callRpc, cn, useAppStore } from "@/lib";
 import { operationAvailable, requireOperation } from "@/lib/operation-result";
 
+import {
+  createSpeechRecognition,
+  getSpeechRecognition,
+  type SpeechRecognitionSession,
+} from "../../../../../../src/lib/speech-recognition";
+
 import { voiceFeaturesQueryOptions } from "../hooks/useComposerData";
 
 export interface VoiceMicButtonProps {
@@ -26,6 +32,7 @@ export function VoiceMicButton({
   supported: controlledSupported,
   enabled: controlledEnabled,
   onToggleCapture,
+  onTranscript,
   disabled = false,
   className,
 }: VoiceMicButtonProps) {
@@ -33,11 +40,27 @@ export function VoiceMicButton({
   const capabilities = useAppStore((s) => s.capabilities);
   const voiceQuery = useQuery(voiceFeaturesQueryOptions());
 
+  const recognitionRef = React.useRef<SpeechRecognitionSession | null>(null);
+  const transcriptRef = React.useRef(onTranscript);
+  const Recognition = getSpeechRecognition();
+  React.useEffect(() => {
+    transcriptRef.current = onTranscript;
+  }, [onTranscript]);
+  React.useEffect(() => () => {
+    const recognition = recognitionRef.current;
+    if (!recognition) return;
+    recognitionRef.current = null;
+    recognition.onresult = null;
+    recognition.onerror = null;
+    recognition.onend = null;
+    recognition.abort();
+  }, []);
+
   const voiceStatus = voiceQuery.data?.voice;
   const hostAllowsVoice = operationAvailable("settings.voice.update");
   // Voice is only offered when the engine/host explicitly reports support; an
   // unknown capability list is NOT treated as supported.
-  const isSupported =
+  const hostSupportsVoice =
     controlledSupported !== undefined
       ? controlledSupported && hostAllowsVoice
       : Boolean(
@@ -47,17 +70,20 @@ export function VoiceMicButton({
               capabilities.includes("rayucode-voice")),
         );
 
+  const useBrowserDictation = onTranscript !== undefined;
+  const isSupported = useBrowserDictation ? Boolean(Recognition) : hostSupportsVoice;
   const [isRecording, setIsRecording] = React.useState(
-    Boolean(controlledEnabled ?? voiceStatus?.enabled),
+    !useBrowserDictation && Boolean(controlledEnabled ?? voiceStatus?.enabled),
   );
 
   React.useEffect(() => {
+    if (useBrowserDictation) return;
     if (controlledEnabled !== undefined) {
       setIsRecording(controlledEnabled);
     } else if (voiceStatus?.enabled !== undefined) {
       setIsRecording(voiceStatus.enabled);
     }
-  }, [controlledEnabled, voiceStatus?.enabled]);
+  }, [controlledEnabled, useBrowserDictation, voiceStatus?.enabled]);
 
   const updateVoiceMutation = useMutation({
     mutationFn: (nextEnabled: boolean) =>
@@ -88,6 +114,29 @@ export function VoiceMicButton({
       );
       return;
     }
+    if (useBrowserDictation && Recognition) {
+      if (recognitionRef.current) {
+        recognitionRef.current.stop();
+        return;
+      }
+      const recognition = createSpeechRecognition(
+        Recognition,
+        (transcript) => transcriptRef.current?.(transcript),
+        () => toast.error("Voice input couldn’t start or finish. Check microphone access and try again."),
+        () => {
+          recognitionRef.current = null;
+          setIsRecording(false);
+        },
+      );
+      try {
+        recognition.start();
+        recognitionRef.current = recognition;
+        setIsRecording(true);
+      } catch {
+        toast.error("Voice input couldn’t start.");
+      }
+      return;
+    }
     const next = !isRecording;
     setIsRecording(next);
     void updateVoiceMutation
@@ -99,12 +148,12 @@ export function VoiceMicButton({
       });
   };
 
-  const hotkeyLabel = voiceStatus?.hotkeyHint ?? "Alt+V";
+  const captureLabel = isRecording ? "Stop voice capture" : "Voice dictation";
   const tooltipText = !isSupported
-    ? "Voice dictation is unavailable in this VS Code host or engine"
-    : isRecording
-      ? `Stop voice capture (${hotkeyLabel})`
-      : `Voice dictation (${hotkeyLabel})`;
+    ? "Voice dictation is unavailable in this VS Code host"
+    : useBrowserDictation
+      ? captureLabel
+      : `${captureLabel} (${voiceStatus?.hotkeyHint ?? "Alt+V"})`;
 
   return (
     <Tooltip>

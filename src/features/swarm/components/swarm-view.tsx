@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { ErrorState } from "@/components/ui/error-state"
 import { SwarmSkeleton } from "@/components/ui/page-skeletons"
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { EngineRecoveryButton } from "@/components/shell/EngineRecoveryButton"
 import { cn } from "@/lib/utils"
 
 import { useSwarm } from "../hooks/use-swarm"
@@ -102,7 +103,8 @@ export function SwarmView({ className }: SwarmViewProps) {
             {swarm.unavailableReason ??
               "Swarm worker coordination is not enabled in the connected Rayu daemon."}
           </p>
-          <div className="pt-1">
+          <div className="flex flex-wrap gap-2 pt-1">
+            <EngineRecoveryButton onStarted={refetch} />
             <Button
               type="button"
               variant="outline"

@@ -38,6 +38,12 @@ export async function fetchSessions(): Promise<SessionSummary[]> {
   return z.array(sessionSummarySchema).parse(raw)
 }
 
+let lastModelsCatalogFallback = false
+
+export function isLastModelsCatalogFallback(): boolean {
+  return lastModelsCatalogFallback
+}
+
 export async function fetchModels(
   sessionId?: string | null
 ): Promise<ModelOption[]> {
@@ -46,8 +52,14 @@ export async function fetchModels(
       ? await ipcClient.models.list(sessionId)
       : await ipcClient.models.list()
     const parsed = z.array(modelOptionSchema).parse(raw)
-    return parsed.length > 0 ? parsed : [...FALLBACK_MODELS]
+    if (parsed.length > 0) {
+      lastModelsCatalogFallback = false
+      return parsed
+    }
+    lastModelsCatalogFallback = true
+    return [...FALLBACK_MODELS]
   } catch {
+    lastModelsCatalogFallback = true
     return [...FALLBACK_MODELS]
   }
 }

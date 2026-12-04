@@ -430,4 +430,28 @@ describe("PluginsView", () => {
       ).not.toBeNull()
     }
   })
+
+  it("renders BrandLogo variant='glyph' with currentColor + text-ink for monochrome brands while keeping white ink inside dark tiles (C1)", () => {
+    const { container } = render(
+      <div>
+        {(["github", "sentry", "postgresql", "notion"] as const).map((id) => (
+          <div key={id}>
+            <BrandLogo name={id} variant="glyph" />
+            <BrandLogo name={id} variant="tile" />
+          </div>
+        ))}
+      </div>
+    )
+
+    for (const id of ["github", "sentry", "postgresql", "notion"]) {
+      const logos = container.querySelectorAll(`[data-brand-logo="${id}"]`)
+      expect(logos).toHaveLength(2)
+      const glyph = logos[0] as HTMLElement
+      const tile = logos[1] as HTMLElement
+      expect(glyph.className).toContain("text-ink")
+      expect(glyph.innerHTML).toContain("currentColor")
+      expect(glyph.innerHTML).not.toContain("rgb(255, 255, 255)")
+      expect(tile.innerHTML).toContain("rgb(255, 255, 255)")
+    }
+  })
 })

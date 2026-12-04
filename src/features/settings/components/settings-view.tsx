@@ -13,6 +13,7 @@ import {
   Keyboard,
   LogIn,
   LogOut,
+  Mic,
   Moon,
   PanelLeft,
   Plug,
@@ -56,6 +57,7 @@ import {
   type DesktopUpdateChannel,
   type DesktopUpdateState,
 } from "@/lib/ipc-client"
+import { getSpeechRecognition } from "@/lib/speech-recognition"
 import { cn } from "@/lib/utils"
 
 import {
@@ -90,6 +92,7 @@ const SECTION_ICONS: Record<
 > = {
   account: UserCircle,
   appearance: Sun,
+  voice: Mic,
   models: SlidersHorizontal,
   connections: Plug,
   shortcuts: Keyboard,
@@ -159,6 +162,8 @@ export function SettingsView({
   initialSection = "account",
   className,
 }: SettingsViewProps) {
+  const voiceInputEnabled = useAppStore((s) => s.voiceInputEnabled)
+  const setVoiceInputEnabled = useAppStore((s) => s.setVoiceInputEnabled)
   const theme = useAppStore((s) => s.theme)
   const toggleTheme = useAppStore((s) => s.toggleTheme)
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
@@ -1263,6 +1268,27 @@ export function SettingsView({
             ) : null}
 
             {/* ==================== 3. MODELS & INFERENCE ==================== */}
+            {activeSection === "voice" ? (
+              <section data-testid="settings-panel-voice" aria-labelledby="settings-voice-title">
+                <h1 id="settings-voice-title" className="text-xl font-semibold text-ink">Voice</h1>
+                <div className="mt-4 flex items-start justify-between gap-4 rounded-xl border border-hairline bg-pane p-4">
+                  <div>
+                    <p className="text-sm font-medium text-ink">Composer microphone</p>
+                    <p className="mt-1 text-xs text-muted-ink">
+                      {getSpeechRecognition()
+                        ? "Dictation uses the runtime’s speech recognition service. Review the transcript before sending."
+                        : "Speech recognition is unavailable in this runtime."}
+                    </p>
+                  </div>
+                  <Switch
+                    aria-label="Show microphone in the composer"
+                    checked={voiceInputEnabled}
+                    onCheckedChange={setVoiceInputEnabled}
+                  />
+                </div>
+              </section>
+            ) : null}
+
             {activeSection === "models" ? (
               <section
                 data-testid="settings-panel-models"
@@ -1312,10 +1338,50 @@ export function SettingsView({
                   </div>
                 ) : null}
 
-                {engineConfig.isUnsupported ? (
+                {engineConfig.isOffline ? (
                   <div
                     role="status"
-                    data-testid="settings-v115-fallback-banner"
+                    data-testid="settings-daemon-offline-banner"
+                    className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warn/30 bg-warn-soft px-4 py-3 text-xs"
+                  >
+                    <div className="flex min-w-0 items-start gap-3">
+                      <AlertTriangle
+                        className="mt-0.5 size-4 shrink-0 text-warn"
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0">
+                        <div className="font-medium text-ink">
+                          Rayu Engine is offline
+                        </div>
+                        <p className="mt-0.5 text-body">
+                          Start the local Rayu daemon to inspect and edit live{" "}
+                          ~/.rayu/config.toml engine settings. Local UI
+                          preferences remain editable.
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={pingDaemonMutation.isPending}
+                      onClick={() => {
+                        void ipcClient.daemon.launch().then(() => {
+                          void queryClient.invalidateQueries({
+                            queryKey: ["settings"],
+                          })
+                          void queryClient.invalidateQueries({
+                            queryKey: ["daemon"],
+                          })
+                        })
+                      }}
+                    >
+                      Start Engine
+                    </Button>
+                  </div>
+                ) : engineConfig.isUnsupported ? (
+                  <div
+                    role="status"
+                    data-testid="settings-config-unavailable-banner"
                     className="mb-6 flex items-start gap-3 rounded-xl border border-info/30 bg-info-soft px-4 py-3 text-xs"
                   >
                     <Info
@@ -1324,7 +1390,7 @@ export function SettingsView({
                     />
                     <div className="min-w-0">
                       <div className="font-medium text-ink">
-                        Connected to an older Rayu daemon (v1.15)
+                        Engine configuration is unavailable
                       </div>
                       <p className="mt-0.5 text-body">
                         Live ~/.rayu/config.toml sync requires daemon v1.16+.
@@ -1492,7 +1558,7 @@ export function SettingsView({
                         : field.default_value
                     const fieldError = engineConfig.fieldErrors[field.key]
                     const isDisabled =
-                      engineConfig.isUnsupported || engineConfig.isPatching
+                      engineConfig.isOffline || engineConfig.isUnsupported || engineConfig.isPatching
 
                     if (field.kind === "boolean") {
                       return (
@@ -1670,12 +1736,15 @@ export function SettingsView({
                       <div
                         className={cn(
                           "rounded-xl border border-hairline bg-pane px-4 py-4 text-xs text-muted-ink",
-                          engineConfig.isUnsupported && "opacity-60"
+                          (engineConfig.isUnsupported || engineConfig.isOffline) &&
+                            "opacity-60"
                         )}
                       >
                         {engineConfig.isLoading
                           ? "Loading engine configuration from ~/.rayu/config.toml..."
-                          : "Engine configuration schema unavailable while daemon is offline or running v1.15."}
+                          : engineConfig.isOffline
+                            ? "Engine configuration schema is unavailable while the local Rayu daemon is offline."
+                            : "The local Rayu daemon did not return a configuration schema."}
                       </div>
                     )
                   }

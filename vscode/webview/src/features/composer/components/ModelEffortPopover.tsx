@@ -274,6 +274,11 @@ export function ModelEffortPopover({
           ?.supportsFast !== false;
 
   // Resolve dynamic effort ladder from engine ModelRouteInfo via packages/session-core.
+  const supportsAnthropicCache =
+    activeModel?.provider.toLowerCase() === "anthropic" ||
+    (activeModel?.provider.toLowerCase() === "rayu" &&
+      /^claude-/i.test(activeModel.id.replace(/^rayu:/i, "")));
+
   // When a route explicitly reports `supportedEfforts: []`, ladder.supported is false (0-stop model).
   // Only legacy v1.15 routes with `supportedEfforts === undefined` default to the standard 5 stops.
   const ladder = React.useMemo(() => {
@@ -1060,7 +1065,7 @@ export function ModelEffortPopover({
             <div className="mt-3.5 flex flex-col gap-2 border-t border-hairline-soft pt-3">
               <div
                 data-testid="service-tier-selector"
-                className="flex items-center justify-between gap-1.5"
+                className="flex flex-wrap items-center justify-between gap-1.5"
               >
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-ink">
                   <Zap className="size-3 text-brand-text" aria-hidden="true" />
@@ -1103,6 +1108,7 @@ export function ModelEffortPopover({
                 </div>
               </div>
 
+              {supportsAnthropicCache && (
               <div
                 data-testid="cache-ttl-selector"
                 className="flex items-center justify-between gap-1.5"
@@ -1122,7 +1128,7 @@ export function ModelEffortPopover({
                         aria-pressed={active}
                         onClick={() => handleCacheTtlSelect(opt.id)}
                         className={cn(
-                          "cursor-pointer rounded-md px-2 py-0.5 font-mono text-[10.5px] font-medium tabular-nums transition-colors",
+                          "cursor-pointer rounded-md px-2 py-0.5 font-mono text-[10.5px] font-medium whitespace-nowrap tabular-nums transition-colors",
                           active
                             ? "bg-active text-ink shadow-bevel-surface"
                             : "text-muted-ink hover:text-ink",
@@ -1134,6 +1140,7 @@ export function ModelEffortPopover({
                   })}
                 </div>
               </div>
+              )}
             </div>
           </div>
         ) : stage === "access" && lockedModel ? (

@@ -44,6 +44,33 @@ describe("git-bridge parseUnifiedDiff", () => {
 })
 
 describe("git-bridge NUL parser, >40 changes, staged-safe discard, and dirty checkout", () => {
+  it("distinguishes an empty feature branch from one with commits to review", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-git-pr-"))
+    const git = (...args: string[]) =>
+      execFileSync("git", args, { cwd: root, stdio: "pipe" })
+    try {
+      git("init", "-b", "main")
+      git("config", "user.name", "Rayu Test")
+      git("config", "user.email", "test@example.com")
+      git("commit", "--allow-empty", "-m", "Base")
+      git("switch", "-c", "feature")
+      expect(await getGitChanges(root)).toMatchObject({
+        pullRequestBase: "main",
+        aheadOfPullRequestBase: 0,
+        totalChangedFiles: 0,
+      })
+
+      git("commit", "--allow-empty", "-m", "Feature")
+      expect(await getGitChanges(root)).toMatchObject({
+        pullRequestBase: "main",
+        aheadOfPullRequestBase: 1,
+        totalChangedFiles: 0,
+      })
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it("parses NUL-delimited porcelain records including renames and literal arrow names", () => {
     const raw =
       "?? a -> b.rs\0" +

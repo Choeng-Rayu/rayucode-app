@@ -38,6 +38,7 @@ import {
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { useAppStore } from "@/lib/app-store";
 import { cn } from "@/lib/utils";
 
 import {
@@ -135,6 +136,13 @@ export function TelegramTab({
     : pairingUrl.includes("?start=")
       ? `/start ${pairingUrl.split("?start=")[1]}`
       : "";
+  const authLoaded = useAppStore((s) => s.authLoaded);
+  const isSignedIn = useAppStore((s) => s.accountStatus?.signedIn ?? false);
+  const setActiveRoute = useAppStore((s) => s.setActiveRoute);
+  const setActiveSettingsSection = useAppStore(
+    (s) => s.setActiveSettingsSection,
+  );
+  const isCloudSignedOut = authLoaded && !isSignedIn;
   const isQrExpired = Boolean(
     telegram.expired ||
       (telegram.pairingExpiresAtMs && telegram.pairingExpiresAtMs <= nowMs),
@@ -616,7 +624,7 @@ export function TelegramTab({
                       type="button"
                       variant="ghost"
                       size="sm"
-                      disabled={isLinkingHosted || isDaemonOffline}
+                      disabled={isLinkingHosted || isDaemonOffline || !isSignedIn}
                       onClick={() => void onLinkHosted(true)}
                       data-testid="tg-regenerate-qr-btn"
                     >
@@ -643,7 +651,9 @@ export function TelegramTab({
                     type="button"
                     variant="primary"
                     size="sm"
-                    disabled={isLinkingHosted || isDaemonOffline}
+                    disabled={
+                      isLinkingHosted || isDaemonOffline || !isSignedIn
+                    }
                     onClick={() =>
                       void onLinkHosted(Boolean(isQrExpired || telegram.configured))
                     }
@@ -658,6 +668,19 @@ export function TelegramTab({
                           : "Generate Hosted QR"}
                     </span>
                   </Button>
+                  {isCloudSignedOut && (
+                    <button
+                      type="button"
+                      data-testid="tg-signin-required-cta"
+                      onClick={() => {
+                        setActiveSettingsSection("account");
+                        setActiveRoute("settings");
+                      }}
+                      className="cursor-pointer text-xs font-medium text-brand-text underline underline-offset-4 hover:opacity-90"
+                    >
+                      Sign in to Rayu Cloud to generate a Hosted QR
+                    </button>
+                  )}
                   <p className="text-[11px] text-muted-ink">
                     Creates a live pairing code through your signed-in Rayu
                     account.

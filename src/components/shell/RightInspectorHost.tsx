@@ -171,10 +171,11 @@ export function RightInspectorHost({
           : undefined
       }
       className={cn(
-        "relative flex h-full shrink-0 flex-col border-hairline bg-canvas",
+        "flex h-full shrink-0 flex-col border-hairline bg-canvas",
+        !fullView && "relative",
         !isDragging && "transition-[width] duration-150",
         fullView
-          ? "fixed inset-0 z-40 w-full border-l"
+          ? "fixed inset-0 z-40 w-screen max-w-none min-w-0 border-l-0"
           : chatCollapsedByRight
             ? cn("min-w-0 flex-1 border-l-0", !leftCollapsed && "border-t")
             : cn(

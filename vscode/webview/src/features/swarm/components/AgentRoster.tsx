@@ -271,11 +271,9 @@ export function AgentRoster({
                         typeof agent.diffDeletions === "number") && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="text-brand-text">
-                            +{agent.diffAdditions ?? 0}
-                          </span>
-                          <span className="text-danger">
-                            -{agent.diffDeletions ?? 0}
+                          <span className="inline-flex gap-1 whitespace-nowrap">
+                            <span className="text-brand-text">+{agent.diffAdditions ?? 0}</span>
+                            <span className="text-danger">-{agent.diffDeletions ?? 0}</span>
                           </span>
                         </>
                       )}
