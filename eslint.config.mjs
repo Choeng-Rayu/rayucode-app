@@ -21,7 +21,11 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ["src/**/*.{ts,tsx}", "electron/**/*.{ts,cts}"],
+    files: [
+      "src/**/*.{ts,tsx}",
+      "electron/**/*.{ts,cts}",
+      "packages/message-ui/src/**/*.{ts,tsx}",
+    ],
     plugins: {
       "react-hooks": reactHooks,
     },
@@ -77,6 +81,40 @@ export default tseslint.config(
               group: ["@/features/*/*"],
               message:
                 "Cross-feature deep imports are banned. Import from '@/features/<name>' instead.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["packages/message-ui/src/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          patterns: [
+            {
+              group: ["node:*", "@/*", "@shared/*"],
+              message:
+                "packages/message-ui must stay host-agnostic. Use relative imports or MessageHostAdapter instead.",
+            },
+          ],
+          paths: [
+            {
+              name: "electron",
+              message:
+                "packages/message-ui cannot import electron directly; route via MessageHostAdapter.",
+            },
+            {
+              name: "vscode",
+              message:
+                "packages/message-ui cannot import vscode directly; route via MessageHostAdapter.",
+            },
+            {
+              name: "shiki",
+              message:
+                "packages/message-ui cannot bundle shiki directly; pass highlightCodeLines via MessageHostAdapter.",
             },
           ],
         },

@@ -1,5 +1,6 @@
 packages:
   - "."
+  - "packages/*"
   - "vscode"
   - ".engine/sdk/typescript"
   - ".engine/packages/session-core"

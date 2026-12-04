@@ -326,7 +326,7 @@ describe("execution-trace feature", () => {
     )
   })
 
-  it("renders live reasoning timeline items collapsed by default and toggles expand/collapse on click", () => {
+  it("renders live reasoning timeline items collapsed by default with a 3-line preview and toggles expand/collapse on click", () => {
     render(
       <WorkTrace
         workedDuration="3s"
@@ -352,14 +352,18 @@ describe("execution-trace feature", () => {
     expect(toggle).toHaveAttribute("aria-expanded", "false")
     expect(toggle).toHaveTextContent("Thinking")
     expect(screen.queryByTestId("work-reasoning-body")).toBeNull()
+    const preview = screen.getByTestId("work-reasoning-preview")
+    expect(preview).toHaveTextContent(
+      "Checking the session dedup logic before touching the composer."
+    )
+    expect(preview).toHaveAttribute("data-rolling-tail", "true")
     expect(
-      screen.queryByText(
-        "Checking the session dedup logic before touching the composer."
-      )
-    ).toBeNull()
+      preview.querySelector('[data-slot="work-reasoning-preview-viewport"]')
+    ).toBeTruthy()
 
-    fireEvent.click(toggle)
+    fireEvent.click(preview)
     expect(toggle).toHaveAttribute("aria-expanded", "true")
+    expect(screen.queryByTestId("work-reasoning-preview")).toBeNull()
     expect(screen.getByTestId("work-reasoning-body")).toHaveTextContent(
       "Checking the session dedup logic before touching the composer."
     )
@@ -367,9 +371,10 @@ describe("execution-trace feature", () => {
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute("aria-expanded", "false")
     expect(screen.queryByTestId("work-reasoning-body")).toBeNull()
+    expect(screen.getByTestId("work-reasoning-preview")).toBeInTheDocument()
   })
 
-  it("keeps completed/historical reasoning collapsed by default inside expanded WorkTrace and toggles cleanly", () => {
+  it("keeps completed/historical reasoning collapsed to a 3-line preview by default inside expanded WorkTrace and toggles cleanly", () => {
     render(
       <WorkTrace
         workedDuration="6s"
@@ -396,6 +401,14 @@ describe("execution-trace feature", () => {
     const reasoningToggle = screen.getByTestId("work-reasoning-toggle")
     expect(reasoningToggle).toHaveAttribute("aria-expanded", "false")
     expect(screen.queryByTestId("work-reasoning-body")).toBeNull()
+    const preview = screen.getByTestId("work-reasoning-preview")
+    expect(preview).toHaveTextContent(
+      "Auditing historical trace schema before finalizing reply."
+    )
+    expect(preview).toHaveAttribute("data-rolling-tail", "true")
+    expect(
+      preview.querySelector('[data-slot="work-reasoning-preview-viewport"]')
+    ).toBeTruthy()
 
     fireEvent.click(reasoningToggle)
     expect(reasoningToggle).toHaveAttribute("aria-expanded", "true")
@@ -406,6 +419,7 @@ describe("execution-trace feature", () => {
     fireEvent.click(reasoningToggle)
     expect(reasoningToggle).toHaveAttribute("aria-expanded", "false")
     expect(screen.queryByTestId("work-reasoning-body")).toBeNull()
+    expect(screen.getByTestId("work-reasoning-preview")).toBeInTheDocument()
   })
 
   it("mounts WorkTrace for reasoning-only turns in ChatStream and validates reasoning timeline items in Zod schema", () => {
@@ -828,5 +842,64 @@ describe("execution-trace feature", () => {
 
     // Without a Mermaid block in the message, `diagram` stays plain inline code
     expect(container.querySelector('[data-code-kind="diagram"]')).toBeNull()
+  })
+
+  it("renders live streaming status (Working · Xs and live progress) in the turn footer below streamed content just like VS Code", () => {
+    const queryClient = createQueryClient()
+    const liveTurn: ExecutionTurn = {
+      ...SAMPLE_TURN,
+      id: "turn_desktop_live_footer",
+      isLive: true,
+      workedDuration: "7s",
+      notes: [],
+      groups: [],
+      timeline: [
+        {
+          type: "reasoning",
+          id: "r_live_footer_1",
+          text: "Line 1\nLine 2\nLine 3\nLine 4: Latest streaming thought",
+        },
+      ],
+      activeToolStatus: "Reading src/App.tsx...",
+      answerIntro: "Streaming the updated desktop answer now.",
+      answerSummaryTitle: undefined,
+      answerBullets: [],
+      diffCard: {
+        id: "diff_live_empty",
+        file: "",
+        additions: 0,
+        deletions: 0,
+        hint: "",
+        lines: [],
+      },
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ChatStream turns={[liveTurn]} />
+      </QueryClientProvider>
+    )
+
+    // No top work-trace header toggle while live — status lives cleanly in the footer
+    expect(screen.queryByTestId("work-trace-toggle")).toBeNull()
+
+    const footer = screen.getByTestId("turn-live-footer-turn_desktop_live_footer")
+    expect(footer).toHaveTextContent("Working · 7s")
+    expect(screen.getByTestId("turn-live-status")).toHaveTextContent(
+      "Reading src/App.tsx..."
+    )
+
+    // Footer appears AFTER the streamed answer in DOM order
+    const answerEl = document.querySelector('[data-slot="agent-answer"]')
+    expect(answerEl).toBeTruthy()
+    expect(
+      answerEl!.compareDocumentPosition(footer) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+
+    // Rolling 3-line thinking tail still streams live above the answer
+    const preview = screen.getByTestId("work-reasoning-preview")
+    expect(preview).not.toHaveTextContent("Line 1")
+    expect(preview).toHaveTextContent("Line 4: Latest streaming thought")
   })
 })

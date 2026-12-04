@@ -23,13 +23,13 @@ import type {
   TodoItemView,
 } from "@shared/vscodeProtocol";
 
-import type { ApprovalCardRequest } from "../components/ApprovalCard";
-import type { CitationItem } from "../components/CiteLink";
 import type {
+  ApprovalCardRequest,
+  CitationItem,
   ClarifyingQuestionRequest,
   ClarifyingQuestionSubmitMeta,
-} from "../components/ClarifyingQuestionCard";
-import type { ExtendedWorkStepGroup } from "../components/WorkTrace";
+  ExtendedWorkStepGroup,
+} from "../adapter/vscodeMessageAdapter";
 import {
   applyTraceEvents,
   chatHistoryQueryKey,

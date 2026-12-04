@@ -26,15 +26,20 @@ import {
   Wrench,
 } from "lucide-react";
 
-import { Badge, Button, TechFileBadge } from "@/components/ui";
-import { basenameOf, cn, postToHost, useAppStore } from "@/lib";
+import {
+  useMessageHost,
+  useMessageSessionId,
+} from "../adapter/MessageHostContext";
+import { basenameOf, cn } from "../helpers/cn";
+import { TechFileBadge } from "../helpers/TechFileBadge";
+import { UiBadge, UiButton } from "../primitives";
+import type { MessageToolStepData } from "../types";
 
 /**
  * Complete catalog of all 45 Rust built-in engine tools grouped into the 8
- * Quiet-Signal domain categories required by Spec 02.
+ * Quiet-Signal domain categories.
  */
 export const ALL_45_RUST_TOOLS = [
-  // 1. Files/Edit/Patch/AgentGrep (8)
   "read",
   "read_file",
   "edit",
@@ -43,42 +48,35 @@ export const ALL_45_RUST_TOOLS = [
   "write_file",
   "apply_patch",
   "agentgrep",
-  // 2. Bash/Bg (4)
   "bash",
   "run_command",
   "bg",
   "list_files",
-  // 3. Browser/WebFetch/WebSearch/Open/macOS (6)
   "browser",
   "webfetch",
   "websearch",
   "open",
   "macos_computer_use",
   "view_image",
-  // 4. Todo/Memory/SessionSearch (5)
   "todo",
   "memory",
   "session_search",
   "conversation_search",
   "search_files",
-  // 5. Panel/AskUser (5)
   "panel",
   "side_panel",
   "applet",
   "ask_user_question",
   "user_response",
-  // 6. Gmail/Calendar/Schedule (4)
   "gmail",
   "calendar",
   "schedule",
   "integration_tools",
-  // 7. Docs/Feedback/SelfDev (5)
   "rayu_docs",
   "maintainer_feedback",
   "selfdev",
   "desktop_selfdev",
   "skill_manage",
-  // 8. Swarm/Overnight/Codemode/MCP (8)
   "swarm",
   "overnight",
   "codemode",
@@ -282,7 +280,12 @@ function ToolIcon({ toolName }: { toolName: string }) {
   if (lower === "bg") {
     return <Layers className={cls} aria-hidden="true" />;
   }
-  if (lower === "browser" || lower === "webfetch" || lower === "websearch" || lower === "open") {
+  if (
+    lower === "browser" ||
+    lower === "webfetch" ||
+    lower === "websearch" ||
+    lower === "open"
+  ) {
     return <Globe className={cls} aria-hidden="true" />;
   }
   if (lower === "macos_computer_use" || lower === "view_image") {
@@ -324,42 +327,31 @@ function ToolIcon({ toolName }: { toolName: string }) {
   if (lower === "skill_manage") {
     return <Box className={cls} aria-hidden="true" />;
   }
-  if (lower === "selfdev" || lower === "desktop_selfdev" || lower === "maintainer_feedback") {
+  if (
+    lower === "selfdev" ||
+    lower === "desktop_selfdev" ||
+    lower === "maintainer_feedback"
+  ) {
     return <Wrench className={cls} aria-hidden="true" />;
   }
   return <Sparkles className={cls} aria-hidden="true" />;
 }
 
-export interface ToolStepCardData {
-  id: string;
-  toolName: RustToolName;
-  intent: string;
-  status?: "running" | "completed" | "failed";
-  durationLabel?: string;
-  filePath?: string;
-  line?: number;
-  additions?: number;
-  deletions?: number;
-  url?: string;
-  payloadJson?: string;
-  output?: string;
-  subSteps?: Array<{ id: string; label: string; status: "completed" | "running" | "failed" }>;
-}
-
 export interface ToolStepCardProps {
-  step: ToolStepCardData;
+  step: MessageToolStepData;
+  sessionId?: string;
   defaultExpanded?: boolean;
   className?: string;
 }
 
-import { ChatSessionContext } from "./ChatSessionContext";
-
 export function ToolStepCard({
   step,
+  sessionId,
   defaultExpanded = false,
   className,
 }: ToolStepCardProps) {
-  const sessionId = React.useContext(ChatSessionContext);
+  const host = useMessageHost();
+  const resolvedSessionId = useMessageSessionId(sessionId);
   const [expanded, setExpanded] = React.useState(defaultExpanded);
   const meta = React.useMemo(
     () => classifyRustTool(step.toolName),
@@ -376,54 +368,30 @@ export function ToolStepCard({
 
   const handleContextualJump = (e: React.MouseEvent) => {
     e.stopPropagation();
-    const store = useAppStore.getState();
-    const lower = step.toolName.toLowerCase();
 
     if (step.filePath) {
-      if (isEditTool) {
-        postToHost({
-          type: "rayucode.editor.openDiff",
-          sessionId,
+      if (isEditTool && host.onOpenDiff) {
+        host.onOpenDiff({
           path: step.filePath,
-          scope: "session",
+          line: step.line ?? null,
+          sessionId: resolvedSessionId,
         });
       } else {
-        postToHost({
-          type: "rayucode.editor.openFile",
-          sessionId,
+        host.onOpenFile({
           path: step.filePath,
-          line: step.line,
+          line: step.line ?? null,
+          sessionId: resolvedSessionId,
         });
       }
       return;
     }
 
     if (step.url) {
-      postToHost({
-        type: "rayucode.editor.openExternal",
-        url: step.url,
-      });
+      host.onOpenExternalUrl(step.url);
       return;
     }
 
-    if (lower === "bg") {
-      store.setBackgroundDrawerOpen(true);
-    } else if (lower === "swarm") {
-      store.setActiveRoute("swarm");
-    } else if (lower === "schedule" || lower === "overnight" || lower === "ambient") {
-      store.setActiveRoute("automations");
-    } else if (
-      lower === "memory" ||
-      lower === "skill_manage" ||
-      lower.startsWith("mcp") ||
-      lower === "gmail" ||
-      lower === "calendar" ||
-      lower === "integration_tools"
-    ) {
-      store.setActiveRoute("plugins");
-    } else if (lower === "selfdev" || lower === "desktop_selfdev") {
-      store.setActiveRoute("settings");
-    }
+    host.onToolDomainAction?.(step.toolName, step, resolvedSessionId);
   };
 
   return (
@@ -434,7 +402,6 @@ export function ToolStepCard({
       data-tool-group={meta.group}
       className={cn("flex flex-col", className)}
     >
-      {/* Depth 1: Single calm timeline row */}
       <div className="-ml-2 flex items-center gap-2 rounded-[9px] px-2 py-1 text-[13px] leading-[1.4] transition-colors hover:bg-hover/70">
         <button
           type="button"
@@ -498,7 +465,6 @@ export function ToolStepCard({
         )}
       </div>
 
-      {/* Depth 2: Expanded tool detail card */}
       {expanded && (
         <div
           data-testid={`tool-step-detail-${step.id}`}
@@ -506,9 +472,9 @@ export function ToolStepCard({
         >
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Badge variant="outline" className="font-mono text-[10.5px]">
+              <UiBadge variant="outline" className="font-mono text-[10.5px]">
                 {step.toolName}
-              </Badge>
+              </UiBadge>
               <span
                 className={cn(
                   "rounded-full px-2 py-0.5 text-[10.5px] font-medium",
@@ -519,19 +485,17 @@ export function ToolStepCard({
               </span>
             </div>
 
-            <div className="flex items-center gap-2">
-              {(step.filePath || step.url || meta.actionLabel) && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  onClick={handleContextualJump}
-                >
-                  <ExternalLink className="size-3" aria-hidden="true" />
-                  <span>{meta.actionLabel ?? "Open"}</span>
-                </Button>
-              )}
-            </div>
+            {(step.filePath || step.url || meta.actionLabel) && (
+              <UiButton
+                type="button"
+                variant="ghost"
+                size="xs"
+                onClick={handleContextualJump}
+              >
+                <ExternalLink className="size-3" aria-hidden="true" />
+                <span>{meta.actionLabel ?? "Open"}</span>
+              </UiButton>
+            )}
           </div>
 
           {step.subSteps && step.subSteps.length > 0 && (

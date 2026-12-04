@@ -1036,13 +1036,24 @@ describe("RayuCode VS Code Active Chat & Quiet 3-Depth Trace (Wave 3B, Spec 02)"
       </div>,
     );
 
-    // Reasoning is collapsed by default and can be expanded/collapsed on click
+    // Reasoning is collapsed by default with a 3-line preview and expands/collapses on click
     const reasoningToggle = screen.getByTestId("work-reasoning-toggle");
     expect(reasoningToggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("work-reasoning-body")).toBeNull();
+    const reasoningPreview = screen.getByTestId("work-reasoning-preview");
+    expect(reasoningPreview.textContent).toContain(
+      "I should check the composer model sync before editing.",
+    );
+    expect(reasoningPreview.getAttribute("data-rolling-tail")).toBe("true");
+    expect(
+      reasoningPreview.querySelector(
+        '[data-slot="work-reasoning-preview-viewport"]',
+      ),
+    ).toBeTruthy();
 
-    fireEvent.click(reasoningToggle);
+    fireEvent.click(reasoningPreview);
     expect(reasoningToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.queryByTestId("work-reasoning-preview")).toBeNull();
     expect(screen.getByTestId("work-reasoning-body").textContent).toContain(
       "I should check the composer model sync before editing.",
     );
@@ -1050,6 +1061,7 @@ describe("RayuCode VS Code Active Chat & Quiet 3-Depth Trace (Wave 3B, Spec 02)"
     fireEvent.click(reasoningToggle);
     expect(reasoningToggle.getAttribute("aria-expanded")).toBe("false");
     expect(screen.queryByTestId("work-reasoning-body")).toBeNull();
+    expect(screen.getByTestId("work-reasoning-preview")).toBeTruthy();
 
     expect(screen.queryByText(/Payload/i)).toBeNull();
     expect(screen.queryByText(/should_never_render/)).toBeNull();

@@ -1,32 +1,31 @@
 import * as React from "react";
 import { Check, ExternalLink, FileDiff, RotateCcw } from "lucide-react";
 
-import { Button, TechFileBadge } from "@/components/ui";
 import {
-  cn,
-  postToHost,
-  useAppStore,
-  type InlineDiffCardData,
-} from "@/lib";
-
-import { applyFileReview, useFileReviewAvailable } from "../hooks/fileReview";
-import { ChatSessionContext } from "./ChatSessionContext";
+  useMessageHost,
+  useMessageSessionId,
+} from "../adapter/MessageHostContext";
+import { basenameOf, cn } from "../helpers/cn";
+import { TechFileBadge } from "../helpers/TechFileBadge";
+import { UiButton } from "../primitives";
+import type {
+  MessageDiffDecision,
+  MessageInlineDiffCard,
+} from "../types";
 import {
   FileReviewConflictDialog,
   type ConflictDialogState,
 } from "./FileReviewConflictDialog";
 
-export type InlineDiffDecision = "pending" | "accepted" | "rejected";
-
 export interface InlineDiffCardProps {
-  diff: InlineDiffCardData;
+  diff: MessageInlineDiffCard;
   sessionId?: string;
   ownerBadge?: string;
-  initialDecision?: InlineDiffDecision;
+  initialDecision?: MessageDiffDecision;
   onAccept?: (diffId: string, file: string) => void;
   onReject?: (diffId: string, file: string) => void;
   onReset?: (diffId: string, file: string) => void;
-  onOpenInVSCodeDiff?: (file: string) => void;
+  onOpenExternalDiff?: (file: string, line?: number) => void;
   className?: string;
 }
 
@@ -34,52 +33,84 @@ export function InlineDiffCard({
   diff,
   sessionId,
   ownerBadge,
-  initialDecision = "pending",
+  initialDecision,
   onAccept,
   onReject,
   onReset,
-  onOpenInVSCodeDiff,
+  onOpenExternalDiff,
   className,
 }: InlineDiffCardProps) {
-  const contextSessionId = React.useContext(ChatSessionContext);
-  const resolvedSessionId = sessionId ?? contextSessionId;
-  const canReview = useFileReviewAvailable(resolvedSessionId);
-  const entry = useAppStore((state) => resolvedSessionId
-    ? state.fileChangesBySession[resolvedSessionId]?.files.find(
-        (file) => file.path === diff.file || file.displayPath === diff.file,
-      )
-    : undefined);
-  const decision: InlineDiffDecision = entry
-    ? entry.status === "kept"
-      ? "accepted"
-      : entry.status === "undone"
-        ? "rejected"
-        : "pending"
-    : initialDecision;
-  const undoDisabled = entry ? !entry.undoable : false;
-  const redoVisible = entry ? entry.canRedo : true;
+  const host = useMessageHost();
+  const resolvedSessionId = useMessageSessionId(sessionId);
+  const fileReview = host.fileReview;
+  const allowLiveInlineReview =
+    host.capabilities?.inlineDiffUsesLiveReview !== false;
+  const entry = allowLiveInlineReview
+    ? fileReview?.getEntryStatus?.(resolvedSessionId, diff.file)
+    : undefined;
+  const useLiveReview = Boolean(
+    allowLiveInlineReview &&
+      fileReview &&
+      resolvedSessionId &&
+      (fileReview.canReview ? fileReview.canReview(resolvedSessionId) : true),
+  );
+  const isDesktopProfile = host.capabilities?.testIdProfile === "desktop";
+
+  const derivedInitial: MessageDiffDecision =
+    initialDecision ??
+    (diff.accepted ? "accepted" : diff.rejected ? "rejected" : "pending");
+
+  const [localDecision, setLocalDecision] =
+    React.useState<MessageDiffDecision>(derivedInitial);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string>();
   const [conflictPrompt, setConflictPrompt] =
     React.useState<ConflictDialogState | null>(null);
 
+  const decision: MessageDiffDecision = entry
+    ? entry.status === "kept"
+      ? "accepted"
+      : entry.status === "undone"
+        ? "rejected"
+        : "pending"
+    : localDecision;
+
+  const undoDisabled = entry ? !entry.undoable : false;
+  const redoVisible = entry ? entry.canRedo : true;
+
   const firstCodeLine = React.useMemo(() => {
     const match = diff.lines.find(
-      (line) => line.newLine !== undefined || line.oldLine !== undefined,
+      (line) =>
+        line.kind !== "hunk" &&
+        (line.newLine !== undefined ||
+          line.oldLine !== undefined ||
+          (line.lineNumber !== undefined && line.lineNumber !== null)),
     );
-    return match?.newLine ?? match?.oldLine ?? 1;
+    return match?.newLine ?? match?.oldLine ?? match?.lineNumber ?? undefined;
   }, [diff.lines]);
 
-  const review = async (action: "keep" | "undo" | "redo", force = false) => {
-    if (!canReview || busy) return;
+  const effectiveOwnerBadge = ownerBadge ?? diff.ownerBadge;
+
+  const runLiveReview = async (
+    action: "keep" | "undo" | "redo",
+    force = false,
+  ) => {
+    if (!fileReview || !resolvedSessionId || busy) return;
     setBusy(true);
     setError(undefined);
     try {
       const targetPath = entry?.path ?? diff.file;
-      const result = await applyFileReview(resolvedSessionId, action, targetPath, force);
+      const result = await fileReview.runAction(resolvedSessionId, action, {
+        path: targetPath,
+        force,
+      });
       if (!result.ok) {
         const conflicts = result.conflicts ?? [];
-        if ((conflicts.length > 0 || result.conflict) && !force && (action === "undo" || action === "redo")) {
+        if (
+          (conflicts.length > 0 || result.conflict) &&
+          !force &&
+          (action === "undo" || action === "redo")
+        ) {
           setConflictPrompt({
             action,
             path: targetPath,
@@ -102,9 +133,16 @@ export function InlineDiffCard({
         setError(result.message ?? "File review failed.");
         return;
       }
-      if (action === "keep") onAccept?.(diff.id, diff.file);
-      if (action === "undo") onReject?.(diff.id, diff.file);
-      if (action === "redo") onReset?.(diff.id, diff.file);
+      if (action === "keep") {
+        setLocalDecision("accepted");
+        onAccept?.(diff.id, diff.file);
+      } else if (action === "undo") {
+        setLocalDecision("rejected");
+        onReject?.(diff.id, diff.file);
+      } else if (action === "redo") {
+        setLocalDecision("pending");
+        onReset?.(diff.id, diff.file);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "File review failed.");
     } finally {
@@ -112,31 +150,73 @@ export function InlineDiffCard({
     }
   };
 
+  const handleAccept = () => {
+    if (useLiveReview && !isDesktopProfile) {
+      void runLiveReview("keep");
+      return;
+    }
+    setLocalDecision("accepted");
+    onAccept?.(diff.id, diff.file);
+    host.onNotify?.(`Accepted changes in ${diff.file}`, "info");
+  };
+
+  const handleReject = () => {
+    if (useLiveReview && !isDesktopProfile) {
+      void runLiveReview("undo");
+      return;
+    }
+    setLocalDecision("rejected");
+    onReject?.(diff.id, diff.file);
+    host.onNotify?.(`Rejected changes in ${diff.file}`, "info");
+  };
+
+  const handleReset = () => {
+    if (useLiveReview && !isDesktopProfile) {
+      void runLiveReview("redo");
+      return;
+    }
+    setLocalDecision("pending");
+    onReset?.(diff.id, diff.file);
+    host.onNotify?.(`Restored review state for ${diff.file}`, "info");
+  };
+
   const handleForceRestore = async () => {
     if (!conflictPrompt) return;
     const action = conflictPrompt.action === "redo" ? "redo" : "undo";
     setConflictPrompt(null);
-    await review(action, true);
+    await runLiveReview(action, true);
   };
 
-  const handleOpenVSCodeDiff = () => {
-    postToHost({
-      type: "rayucode.editor.openDiff",
-      path: diff.file,
-      sessionId: resolvedSessionId,
-      scope: "session",
-    });
-    onOpenInVSCodeDiff?.(diff.file);
+  const handleOpenExternalDiff = () => {
+    if (onOpenExternalDiff) {
+      onOpenExternalDiff(diff.file, firstCodeLine);
+    } else if (host.onOpenDiff) {
+      host.onOpenDiff({
+        path: diff.file,
+        line: firstCodeLine ?? null,
+        sessionId: resolvedSessionId,
+        external: true,
+      });
+    }
+    const lineSuffix = firstCodeLine ? `:${firstCodeLine}` : "";
+    host.onNotify?.(
+      `Opened ${diff.file}${lineSuffix} in Visual Studio Code`,
+      "info",
+    );
   };
 
-  const handleOpenFileInEditor = () => {
-    postToHost({
-      type: "rayucode.editor.openFile",
-      path: diff.file,
+  const handleOpenFile = () => {
+    host.onOpenFile({
+      path: isDesktopProfile ? basenameOf(diff.file) : diff.file,
+      line: firstCodeLine ?? null,
+      kind: "code",
       sessionId: resolvedSessionId,
-      line: firstCodeLine,
     });
   };
+
+  const externalButtonLabel =
+    host.capabilities?.diffOpenExternalLabel ?? "VS Code";
+  const canClickLiveActions = isDesktopProfile ? true : useLiveReview;
 
   return (
     <div
@@ -156,32 +236,34 @@ export function InlineDiffCard({
         <TechFileBadge path={diff.file} className="size-3.5" />
         <button
           type="button"
-          onClick={handleOpenFileInEditor}
-          title={`Open ${diff.file}:${firstCodeLine} in VS Code Editor`}
+          onClick={handleOpenFile}
+          title={`Open ${diff.file}${firstCodeLine ? `:${firstCodeLine}` : ""}`}
           className="cursor-pointer truncate font-mono font-medium text-ink transition-colors hover:text-brand-text focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {diff.file}
         </button>
         <span className="shrink-0 font-mono text-[11px] tabular-nums">
           <span className="text-brand-text">+{diff.additions}</span>{" "}
-          <span className="text-danger">-{diff.deletions}</span>
+          <span className="text-danger">−{diff.deletions}</span>
         </span>
-        {ownerBadge && (
+        {effectiveOwnerBadge && (
           <span className="rounded-full border border-hairline bg-raised px-2 py-0.5 font-mono text-[11px] text-body">
-            {ownerBadge}
+            {effectiveOwnerBadge}
           </span>
         )}
         <span className="flex-1" />
-        <Button
+        <UiButton
           type="button"
           variant="ghost"
           size="xs"
           data-testid={`open-vscode-diff-${diff.id}`}
-          onClick={handleOpenVSCodeDiff}
+          onClick={handleOpenExternalDiff}
         >
-          <ExternalLink className="size-3" aria-hidden="true" />
-          <span>Open in VS Code Diff</span>
-        </Button>
+          {!isDesktopProfile && (
+            <ExternalLink className="size-3" aria-hidden="true" />
+          )}
+          <span>{externalButtonLabel}</span>
+        </UiButton>
       </div>
 
       {diff.lines.length > 0 && (
@@ -190,19 +272,26 @@ export function InlineDiffCard({
           className="overflow-x-auto bg-inset p-1.5 font-mono text-xs leading-[1.6] tabular-nums"
         >
           {diff.lines.map((line, index) => {
-            const lineNum = line.newLine ?? line.oldLine ?? "";
+            const lineNum = line.newLine ?? line.oldLine ?? line.lineNumber ?? "";
             const mark =
-              line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
+              line.mark ??
+              (line.kind === "add"
+                ? "+"
+                : line.kind === "del"
+                  ? "−"
+                  : line.kind === "hunk"
+                    ? ""
+                    : " ");
             return (
               <div
                 key={`${diff.id}-line-${index}`}
                 data-line-type={line.kind}
                 className={cn(
                   "flex min-w-max border-l-2 px-2.5 py-0.5",
-                  line.kind === "add" &&
-                    "border-l-diff-add-rail bg-diff-add",
-                  line.kind === "del" &&
-                    "border-l-diff-del-rail bg-diff-del",
+                  line.kind === "hunk" &&
+                    "border-l-transparent bg-pane py-1 text-muted-ink",
+                  line.kind === "add" && "border-l-diff-add-rail bg-diff-add",
+                  line.kind === "del" && "border-l-diff-del-rail bg-diff-del",
                   line.kind === "context" && "border-l-transparent",
                 )}
               >
@@ -221,6 +310,7 @@ export function InlineDiffCard({
                 <span
                   className={cn(
                     "whitespace-pre",
+                    line.kind === "hunk" && "text-muted-ink",
                     line.kind === "add" && "text-ink",
                     line.kind === "del" && "text-body",
                     line.kind === "context" && "text-body",
@@ -244,68 +334,88 @@ export function InlineDiffCard({
           )}
         >
           {decision === "accepted"
-            ? "Accepted · staged in session"
+            ? isDesktopProfile
+              ? "Accepted · staged for commit"
+              : "Accepted · staged in session"
             : decision === "rejected"
-              ? "Reverted · changes undone"
-              : diff.hint || "Review edit or open side-by-side in VS Code"}
+              ? isDesktopProfile
+                ? "Rejected · rayu will revise"
+                : "Reverted · changes undone"
+              : diff.hint}
         </span>
         <span className="flex-1" />
 
         {decision === "pending" ? (
           <>
-            <Button
+            <UiButton
               type="button"
               variant="destructive"
               size="xs"
               data-testid={`reject-diff-${diff.id}`}
-              disabled={!canReview || busy || undoDisabled}
+              disabled={!canClickLiveActions || busy || undoDisabled}
               title={
                 undoDisabled
                   ? "Exceeds 10 MiB snapshot limit — undo unavailable"
                   : undefined
               }
-              onClick={() => void review("undo")}
+              onClick={handleReject}
             >
               Reject
-            </Button>
-            <Button
+            </UiButton>
+            <UiButton
               type="button"
               variant="primary"
               size="xs"
               data-testid={`accept-diff-${diff.id}`}
-              disabled={!canReview || busy}
-              onClick={() => void review("keep")}
+              disabled={!canClickLiveActions || busy}
+              onClick={handleAccept}
             >
               <Check className="size-3" aria-hidden="true" />
               <span>Accept</span>
-            </Button>
+            </UiButton>
           </>
-        ) : decision === "rejected" && redoVisible ? (
-          <Button
+        ) : isDesktopProfile ? (
+          <UiButton
             type="button"
             variant="ghost"
             size="xs"
             data-testid={`undo-diff-${diff.id}`}
-            disabled={!canReview || busy}
-            onClick={() => void review("redo")}
+            onClick={handleReset}
+          >
+            Undo
+          </UiButton>
+        ) : decision === "rejected" && redoVisible ? (
+          <UiButton
+            type="button"
+            variant="ghost"
+            size="xs"
+            data-testid={`undo-diff-${diff.id}`}
+            disabled={!canClickLiveActions || busy}
+            onClick={handleReset}
           >
             <RotateCcw className="size-3" aria-hidden="true" />
             <span>Redo</span>
-          </Button>
+          </UiButton>
         ) : null}
       </div>
-      {error && <p role="alert" className="px-3 pb-2 text-xs text-danger">{error}</p>}
+
+      {error && (
+        <p role="alert" className="m-0 px-3 pb-2 text-xs text-danger">
+          {error}
+        </p>
+      )}
+
       <FileReviewConflictDialog
         conflictPrompt={conflictPrompt}
+        busy={busy}
         onClose={() => setConflictPrompt(null)}
         onOpenDiff={(target) => {
-          postToHost({
-            type: "rayucode.editor.openDiff",
+          host.onOpenDiff?.({
             path: target,
             sessionId: resolvedSessionId,
-            scope: "session",
+            external: true,
           });
-          onOpenInVSCodeDiff?.(target);
+          onOpenExternalDiff?.(target);
         }}
         onForceRestore={handleForceRestore}
       />

@@ -1,0 +1,517 @@
+import * as React from "react"
+import type {
+  MessageApprovalRequest,
+  MessageArtifactExtraAction,
+  MessageClarifyingQuestionRequest,
+  MessageFileChangeHunk,
+  MessageFileChangesSnapshot,
+  MessageHostAdapter,
+  MessageInlineDiffCard,
+  MessageMidTurnItem,
+  MessageOutputArtifact,
+  MessageTurn,
+} from "@rayu-dev/rayucode-message-ui"
+import type { QueryClient } from "@tanstack/react-query"
+import { toast } from "sonner"
+
+import { changesQueryKeys } from "@/features/changes"
+import {
+  useAppStore,
+  type MidTurnMessageItem,
+  type PendingPermission,
+  type PendingQuestion,
+} from "@/lib/app-store"
+import { openFileInPreview } from "@/lib/file-preview-router"
+import { ipcClient } from "@/lib/ipc-client"
+
+import {
+  forkTurnFromHere,
+  openDiffInVSCode,
+  toggleTurnPin,
+} from "../api/trace-api"
+import type {
+  ExecutionTurn,
+  FileChangeHunk,
+  FileChangesSnapshot,
+  InlineDiffCardData,
+  SessionSummary,
+} from "../types"
+
+export function toMessageInlineDiffCard(
+  diff: InlineDiffCardData
+): MessageInlineDiffCard {
+  return {
+    id: diff.id,
+    file: diff.file,
+    additions: diff.additions,
+    deletions: diff.deletions,
+    ownerBadge: diff.ownerBadge,
+    hint: diff.hint,
+    accepted: diff.accepted,
+    rejected: diff.rejected,
+    lines: diff.lines.map((line) => ({
+      kind: line.type === "ctx" ? "context" : line.type,
+      lineNumber: line.lineNumber,
+      mark: line.mark,
+      text: line.content,
+    })),
+  }
+}
+
+export function toMessageTurn(turn: ExecutionTurn): MessageTurn {
+  return {
+    id: turn.id,
+    sessionId: turn.sessionId,
+    compactedNotice: turn.compactedNotice,
+    userRefFiles: turn.userRefFiles,
+    userImages: turn.userImages,
+    userPrompt: turn.userPrompt,
+    userMeta: turn.userMeta,
+    workedDuration: turn.workedDuration,
+    isLive: turn.isLive,
+    connectionPhaseLabel: turn.connectionPhaseLabel,
+    activeToolStatus: turn.activeToolStatus,
+    notes: turn.notes,
+    groups: turn.groups,
+    timeline: turn.timeline,
+    swarmActivity: turn.swarmActivity,
+    answerIntro: turn.answerIntro,
+    answerSummaryTitle: turn.answerSummaryTitle,
+    answerBullets: turn.answerBullets,
+    diffCard:
+      turn.diffCard && turn.diffCard.lines.length > 0
+        ? toMessageInlineDiffCard(turn.diffCard)
+        : undefined,
+    artifacts: turn.outputArtifact ? [turn.outputArtifact] : undefined,
+    timestamp: turn.timestamp,
+    credits: turn.credits || undefined,
+    creditsExact: turn.creditsExact,
+    kvCachePct: turn.kvCachePct,
+    kvCacheMissReason: turn.kvCacheMissReason,
+    pinned: turn.pinned,
+    sourceEndMessageIndex: turn.sourceEndMessageIndex,
+    sourceEndMessageId: turn.sourceEndMessageId,
+  }
+}
+
+function toMessageHunk(hunk: FileChangeHunk): MessageFileChangeHunk {
+  return {
+    oldStart: hunk.old_start,
+    oldLines: hunk.old_lines,
+    newStart: hunk.new_start,
+    newLines: hunk.new_lines,
+    header: hunk.header,
+    lines: hunk.lines,
+  }
+}
+
+export function toMessageFileChangesSnapshot(
+  snap: FileChangesSnapshot
+): MessageFileChangesSnapshot {
+  return {
+    sessionId: snap.session_id,
+    latestTurnId: snap.latest_turn_id,
+    totalPendingFiles: snap.total_pending_files,
+    totalAdditions: snap.total_additions,
+    totalDeletions: snap.total_deletions,
+    files: snap.files.map((entry) => ({
+      path: entry.path,
+      displayPath: entry.display_path,
+      oldPath: entry.old_path,
+      kind: entry.kind,
+      status: entry.status,
+      additions: entry.additions,
+      deletions: entry.deletions,
+      changedInLatestTurn: entry.changed_in_latest_turn,
+      turnId: entry.turn_id,
+      editCount: entry.edit_count,
+      isBinary: entry.is_binary,
+      undoable: entry.undoable,
+      canRedo: entry.can_redo,
+      previewHunks: (entry.preview_hunks ?? []).map(toMessageHunk),
+      previewTruncated: Boolean(entry.preview_truncated),
+      updatedAtMs: entry.updated_at_ms,
+    })),
+  }
+}
+
+export function toMessageApprovalRequest(
+  req: PendingPermission
+): MessageApprovalRequest {
+  return {
+    sessionId: req.sessionId,
+    requestId: req.requestId,
+    toolName: req.toolName,
+    description: req.description,
+  }
+}
+
+export function toMessageClarifyingQuestionRequest(
+  req: PendingQuestion
+): MessageClarifyingQuestionRequest {
+  const first = req.questions[0]
+  return {
+    requestId: req.requestId,
+    sessionId: req.sessionId,
+    prompt: first?.question ?? "",
+    multiSelect: first?.multiSelect,
+    options: (first?.options ?? []).map((opt, idx) => ({
+      id: `opt_${idx}`,
+      key: String(idx + 1),
+      title: opt.label,
+      subtitle: opt.description || undefined,
+    })),
+    questions: req.questions.map((q) => ({
+      question: q.question,
+      header: q.header,
+      multiSelect: q.multiSelect,
+      placeholder: "Add a custom answer or clarification...",
+      options: q.options.map((opt, idx) => ({
+        id: `${q.header}_${idx}`,
+        key: String(idx + 1),
+        title: opt.label,
+        subtitle: opt.description || undefined,
+      })),
+    })),
+  }
+}
+
+export function toMessageMidTurnItem(
+  item: MidTurnMessageItem
+): MessageMidTurnItem {
+  return {
+    id: item.id,
+    sessionId: item.sessionId,
+    mode: item.mode,
+    text: item.text,
+    createdAtMs: item.createdAtMs,
+  }
+}
+
+export interface DesktopMessageAdapterOptions {
+  queryClient?: QueryClient
+  onForked?: (session: SessionSummary) => void
+}
+
+function buildDesktopArtifactExtraActions(
+  artifact: MessageOutputArtifact
+): MessageArtifactExtraAction[] {
+  if (artifact.kind === "slide") {
+    return [
+      {
+        id: "open-powerpoint",
+        label: "Open in Microsoft PowerPoint",
+        isExternal: true,
+        onSelect: () => {
+          const deck = useAppStore.getState().slideDeck
+          if (!deck || deck.slides.length === 0) {
+            toast.error("No presentation deck loaded yet")
+            return
+          }
+          void ipcClient.native
+            .openInPowerPoint({
+              filePath: deck.filePath,
+              title: deck.title,
+              slides: deck.slides,
+            })
+            .then((res) => {
+              if (res.ok) {
+                toast(`Opened "${deck.title}" in Microsoft PowerPoint`)
+              }
+            })
+        },
+      },
+    ]
+  }
+  if (artifact.kind === "word") {
+    return [
+      {
+        id: "open-word",
+        label: "Open in Microsoft Word",
+        isExternal: true,
+        onSelect: () => {
+          const targetPath =
+            artifact.filePath ||
+            useAppStore.getState().liveWordDocument?.filePath
+          if (!targetPath) {
+            toast.error("No Word document file path available")
+            return
+          }
+          void ipcClient.native.openInWord(targetPath).then((res) => {
+            if (res.ok) {
+              toast(`Opened "${artifact.title}" in Microsoft Word`)
+            } else {
+              toast.error(res.error ?? "Could not launch Microsoft Word")
+            }
+          })
+        },
+      },
+    ]
+  }
+  if (artifact.kind === "excel") {
+    return [
+      {
+        id: "open-excel",
+        label: "Open in Microsoft Excel",
+        isExternal: true,
+        onSelect: () => {
+          const targetPath =
+            artifact.filePath ||
+            useAppStore.getState().liveExcelWorkbook?.filePath
+          if (!targetPath) {
+            toast.error("No Excel workbook file path available")
+            return
+          }
+          void ipcClient.native.openInExcel(targetPath).then((res) => {
+            if (res.ok) {
+              toast(`Opened "${artifact.title}" in Microsoft Excel`)
+            } else {
+              toast.error(res.error ?? "Could not launch Microsoft Excel")
+            }
+          })
+        },
+      },
+    ]
+  }
+  return []
+}
+
+export function createDesktopMessageHostAdapter(
+  options: DesktopMessageAdapterOptions = {}
+): MessageHostAdapter {
+  const { queryClient, onForked } = options
+
+  return {
+    capabilities: {
+      liveStatusPlacement: "footer",
+      testIdProfile: "desktop",
+      mermaidOpenInSidebar: true,
+      diffOpenExternalLabel: "VS Code",
+      turnForkAction: true,
+      fileSummaryExternalVsCodeButton: true,
+      inlineDiffUsesLiveReview: false,
+      folderInlineCodeClickable: true,
+      artifactPrimaryLabel: "Open in RayuCode split view",
+      artifactExtraActions: buildDesktopArtifactExtraActions,
+    },
+    onOpenFile: (target) => {
+      const store = useAppStore.getState()
+      const rawPill = target.pillLabel?.trim() || undefined
+      const pill =
+        rawPill && !/[\\/]/.test(rawPill) ? rawPill : undefined
+      if (target.kind === "folder") {
+        store.openRightTab("files", target.path)
+        return
+      }
+      if (target.kind === "diagram") {
+        store.openDocPreview("diagram", pill || target.path)
+        return
+      }
+      if (target.kind === "code") {
+        store.openCodeFile(target.path, target.line ?? null)
+        return
+      }
+      if (target.kind === "browser") {
+        store.openDocPreview("browser", pill || target.path)
+        return
+      }
+      const raw =
+        target.line && !/:\d+$/.test(target.path)
+          ? `${target.path}:${target.line}`
+          : target.path
+      openFileInPreview(raw, pill)
+    },
+    onOpenImageDataUrl: (dataUrl, label) => {
+      useAppStore.getState().openImageDataUrl(dataUrl, label)
+    },
+    onOpenDiff: (target) => {
+      if (target.external) {
+        const lineNum = target.line ?? undefined
+        void openDiffInVSCode(target.path, lineNum).then((res) => {
+          const lineSuffix = lineNum ? `:${lineNum}` : ""
+          if (res.ok) {
+            toast(`Opened ${target.path}${lineSuffix} in Visual Studio Code`)
+          } else {
+            toast.error(res.error)
+          }
+        })
+        return
+      }
+      useAppStore.getState().openDiffFile(target.path, target.sessionId)
+    },
+    onOpenExternalUrl: (url) => {
+      if (typeof window !== "undefined" && typeof window.open === "function") {
+        window.open(url, "_blank", "noopener,noreferrer")
+      }
+    },
+    onOpenDiagram: (source, title) => {
+      useAppStore.getState().openDiagramPreview(source, title)
+    },
+    onOpenDocPreview: (kind, pillLabel, filePath) => {
+      const store = useAppStore.getState()
+      if (filePath) {
+        if (kind === "word") {
+          store.openWordFile(filePath, pillLabel)
+          return
+        }
+        if (kind === "excel") {
+          store.openExcelFile(filePath, pillLabel)
+          return
+        }
+        if (kind === "slide") {
+          store.openSlideFile(filePath, pillLabel)
+          return
+        }
+        if (kind === "markdown") {
+          store.openMarkdownFile(filePath, pillLabel)
+          return
+        }
+      }
+      const validTabs = new Set([
+        "browser",
+        "excel",
+        "word",
+        "markdown",
+        "slide",
+        "diagram",
+        "pdf",
+        "video",
+        "audio",
+        "image",
+        "data",
+      ])
+      const tab = validTabs.has(kind)
+        ? (kind as
+            | "browser"
+            | "excel"
+            | "word"
+            | "markdown"
+            | "slide"
+            | "diagram"
+            | "pdf"
+            | "video"
+            | "audio"
+            | "image"
+            | "data")
+        : "markdown"
+      store.openDocPreview(tab, pillLabel)
+    },
+    onCopyText: async (text, feedbackMessage) => {
+      try {
+        if (
+          typeof navigator !== "undefined" &&
+          navigator.clipboard?.writeText
+        ) {
+          await navigator.clipboard.writeText(text)
+        }
+      } catch {
+        // ignore clipboard errors in restricted environments
+      }
+      if (feedbackMessage) {
+        toast(feedbackMessage)
+      }
+    },
+    onNotify: (message, level) => {
+      if (level === "error") {
+        toast.error(message)
+      } else {
+        toast(message)
+      }
+    },
+    fileReview: {
+      canReview: () => true,
+      runAction: async (sessionId, action, opts) => {
+        const cleanOpts =
+          opts && (opts.path !== undefined || opts.force !== undefined)
+            ? {
+                ...(opts.path !== undefined ? { path: opts.path } : {}),
+                ...(opts.force ? { force: true } : {}),
+              }
+            : undefined
+        const response = await ipcClient.fileChanges.action(
+          sessionId,
+          action,
+          cleanOpts
+        )
+        if (response.snapshot) {
+          useAppStore
+            .getState()
+            .setSessionFileChanges(
+              response.snapshot.session_id || sessionId,
+              response.snapshot
+            )
+        }
+        if (queryClient) {
+          void queryClient.invalidateQueries({
+            queryKey: changesQueryKeys.state(),
+          })
+          void queryClient.invalidateQueries({
+            queryKey: ["inspector", "changes"],
+          })
+        }
+        return {
+          ok: response.ok,
+          message: response.message,
+          conflicts: (response.conflicts ?? []).map((c) => ({
+            path: c.path,
+            displayPath: c.display_path,
+            reason: c.reason,
+          })),
+          snapshot: response.snapshot
+            ? toMessageFileChangesSnapshot(response.snapshot)
+            : undefined,
+        }
+      },
+      loadFileDiff: async (sessionId, filePath) => {
+        const payload = await ipcClient.fileChanges.diff(sessionId, filePath)
+        if (!payload) return null
+        return {
+          hunks: (payload.hunks ?? []).map(toMessageHunk),
+          isBinary: payload.is_binary,
+        }
+      },
+    },
+    onForkTurn: async ({
+      sessionId,
+      turnId,
+      upToMessageIndex,
+      upToMessageId,
+    }) => {
+      const boundary =
+        upToMessageIndex !== undefined || upToMessageId !== undefined
+          ? { upToMessageIndex, upToMessageId }
+          : undefined
+      const result = await forkTurnFromHere(sessionId, turnId, boundary)
+      if (result.ok) {
+        onForked?.(result.data)
+        toast("Forked new session from this point · original kept as is")
+      } else {
+        toast.error(result.error)
+      }
+    },
+    onTogglePinTurn: async (_sessionId, turnId, optimistic) => {
+      const result = await toggleTurnPin(turnId)
+      if (result.ok) {
+        const resolvedPinned = Boolean(result.data.pinned)
+        toast(
+          resolvedPinned ? "Pinned response to session" : "Unpinned response"
+        )
+        return resolvedPinned
+      }
+      toast(optimistic ? "Pinned response to session" : "Unpinned response")
+      return optimistic
+    },
+  }
+}
+
+export const DEFAULT_DESKTOP_MESSAGE_ADAPTER = createDesktopMessageHostAdapter()
+
+export function useDesktopMessageHostAdapter(
+  options: DesktopMessageAdapterOptions = {}
+): MessageHostAdapter {
+  const { queryClient, onForked } = options
+  return React.useMemo(
+    () => createDesktopMessageHostAdapter({ queryClient, onForked }),
+    [onForked, queryClient]
+  )
+}

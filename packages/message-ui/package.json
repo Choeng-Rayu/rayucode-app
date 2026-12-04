@@ -1,0 +1,33 @@
+{
+  "name": "@rayu-dev/rayucode-message-ui",
+  "version": "0.1.0",
+  "description": "Shared AI message rendering components, canonical view models, host adapter contract, and visual helpers for RayuCode Desktop and RayuCode for VS Code",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./helpers": {
+      "types": "./src/helpers/index.ts",
+      "default": "./src/helpers/index.ts"
+    }
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@rayu-dev/rayucode-session-core": "workspace:*",
+    "@rayu-dev/rayucode-ui": "workspace:*",
+    "clsx": "^2.1.0",
+    "lucide-react": ">=0.500.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remark-gfm": "^4.0.0",
+    "remark-parse": "^11.0.0",
+    "tailwind-merge": "^3.0.0",
+    "unified": "^11.0.0"
+  }
+}

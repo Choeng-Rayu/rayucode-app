@@ -1,37 +1,55 @@
 import * as React from "react";
 import {
+  Braces,
   Check,
   Code2,
   Copy,
   Eye,
   FileDiff,
+  FileSpreadsheet,
+  FileText,
+  Film,
   Folder,
+  Image as ImageIcon,
+  Music,
   Network,
+  PanelRightOpen,
+  Presentation,
   TextCursorInput,
 } from "lucide-react";
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 
-import { MermaidDiagramSvg, TechFileBadge } from "@/components/ui";
+import {
+  useMessageHost,
+  useMessageSessionId,
+  type HighlightedCodeToken,
+  type MessageHostAdapter,
+} from "../adapter/MessageHostContext";
+import { cn } from "../helpers/cn";
 import {
   classifyInlineCode,
-  cn,
-  highlightCodeLines,
-  layoutMermaidFlowchart,
-  postToHost,
   tokenizeCodeLine,
-  useAppStore,
-  type HighlightedToken,
   type InlineCodeCategory,
-} from "@/lib";
-
-import { CiteLink, parseFileLineTarget } from "./CiteLink";
+} from "../helpers/file-icon-theme";
+import {
+  classifyFilePreviewCategory,
+  extractPlainTextFileSegments,
+  isLocalFileLinkUrl,
+  parseFileLineTarget,
+  type FilePreviewCategory,
+} from "../helpers/file-preview-classifier";
+import { layoutMermaidFlowchart } from "../helpers/mermaid-flowchart";
+import { MermaidDiagramSvg } from "../helpers/MermaidDiagramSvg";
+import type { MessageCitationKind } from "../types";
+import { CiteLink } from "./CiteLink";
 
 interface MdastNode {
   type: string;
   value?: string;
   url?: string;
+  alt?: string;
   depth?: number;
   ordered?: boolean;
   lang?: string | null;
@@ -48,17 +66,52 @@ function getInlineCodeClasses(category: InlineCodeCategory): string {
     case "file-rust":
     case "file-doc":
     case "file-data":
+    case "file-media":
       return "text-brand-text hover:bg-brand-soft/60";
-    case "component":
     case "command":
+    case "component":
     case "symbol":
     default:
       return "bg-hover/55 text-ink";
   }
 }
 
-function getLanguageBadgeClass(_lang?: string | null): string {
-  return "text-muted-ink bg-active/70";
+function FileCategoryInlineIcon({
+  category,
+  className = "size-3 shrink-0",
+}: {
+  category: FilePreviewCategory;
+  className?: string;
+}) {
+  switch (category) {
+    case "folder":
+      return <Folder className={className} aria-hidden="true" />;
+    case "excel":
+      return <FileSpreadsheet className={className} aria-hidden="true" />;
+    case "slide":
+      return <Presentation className={className} aria-hidden="true" />;
+    case "video":
+      return <Film className={className} aria-hidden="true" />;
+    case "audio":
+      return <Music className={className} aria-hidden="true" />;
+    case "image":
+      return <ImageIcon className={className} aria-hidden="true" />;
+    case "data":
+      return <Braces className={className} aria-hidden="true" />;
+    case "diagram":
+      return <Network className={className} aria-hidden="true" />;
+    case "word":
+    case "pdf":
+    case "markdown":
+    case "code":
+    default:
+      return <FileText className={className} aria-hidden="true" />;
+  }
+}
+
+function categoryToCitationKind(cat: FilePreviewCategory): MessageCitationKind {
+  if (cat === "folder" || cat === "diagram") return "code";
+  return cat;
 }
 
 function CodeBlockView({
@@ -68,20 +121,24 @@ function CodeBlockView({
   value: string;
   lang?: string | null;
 }) {
-  const resolvedTheme = useAppStore((s) => s.resolvedTheme);
+  const host = useMessageHost();
   const [copied, setCopied] = React.useState(false);
-  const [shikiTokens, setShikiTokens] = React.useState<HighlightedToken[][] | null>(
-    null,
-  );
   const lines = React.useMemo(() => value.split(/\r?\n/), [value]);
   const langLabel = lang?.trim() || "code";
+  const highlightKey = `${langLabel}\0${value}`;
+  const [highlightedState, setHighlightedState] = React.useState<{
+    key: string;
+    tokens: HighlightedCodeToken[][];
+  } | null>(null);
 
   React.useEffect(() => {
+    const highlighter = host.highlightCodeLines;
+    if (!highlighter) return;
     let cancelled = false;
-    void highlightCodeLines(lines, langLabel, resolvedTheme)
+    void highlighter(lines, langLabel)
       .then((tokens) => {
         if (!cancelled && tokens.length === lines.length) {
-          setShikiTokens(tokens);
+          setHighlightedState({ key: highlightKey, tokens });
         }
       })
       .catch(() => {
@@ -90,38 +147,20 @@ function CodeBlockView({
     return () => {
       cancelled = true;
     };
-  }, [lines, langLabel, resolvedTheme]);
+  }, [host.highlightCodeLines, highlightKey, lines, langLabel]);
+
+  const highlighted =
+    host.highlightCodeLines && highlightedState?.key === highlightKey
+      ? highlightedState.tokens
+      : null;
 
   const handleCopy = async () => {
-    postToHost({ type: "rayucode.editor.copy", text: value });
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value);
-      }
-    } catch {
-      // ignore clipboard errors in restricted webview contexts
-    }
+    await host.onCopyText(value, "Copied code block");
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
   };
 
-  const handleInsertAtCursor = () => {
-    postToHost({
-      type: "rayucode.editor.insertCode",
-      code: value,
-      mode: "cursor",
-      languageId: langLabel,
-    });
-  };
-
-  const handleApplyAsDiff = () => {
-    postToHost({
-      type: "rayucode.editor.insertCode",
-      code: value,
-      mode: "diff",
-      languageId: langLabel,
-    });
-  };
+  const showEditorActions = Boolean(host.capabilities?.codeBlockEditorActions);
 
   return (
     <div
@@ -129,37 +168,36 @@ function CodeBlockView({
       className="my-1.5 overflow-hidden rounded-xl border border-hairline bg-inset/80"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft bg-pane/50 px-3 py-1.5">
-        <span
-          className={cn(
-            "rounded px-1.5 py-0.5 font-mono text-[11px] font-medium",
-            getLanguageBadgeClass(lang),
-          )}
-        >
+        <span className="rounded bg-active/70 px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-ink">
           {langLabel}
         </span>
 
         <div className="flex flex-wrap items-center gap-1">
-          <button
-            type="button"
-            data-testid="code-block-insert-cursor"
-            onClick={handleInsertAtCursor}
-            title="Insert code at active VS Code cursor"
-            className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-          >
-            <TextCursorInput className="size-3" aria-hidden="true" />
-            <span>Insert at Cursor</span>
-          </button>
+          {showEditorActions && host.onInsertCodeAtCursor && (
+            <button
+              type="button"
+              data-testid="code-block-insert-cursor"
+              onClick={() => host.onInsertCodeAtCursor?.(value, langLabel)}
+              title="Insert code at active editor cursor"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+            >
+              <TextCursorInput className="size-3" aria-hidden="true" />
+              <span>Insert at Cursor</span>
+            </button>
+          )}
 
-          <button
-            type="button"
-            data-testid="code-block-apply-diff"
-            onClick={handleApplyAsDiff}
-            title="Compare or apply as diff against active VS Code editor"
-            className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-          >
-            <FileDiff className="size-3" aria-hidden="true" />
-            <span>Apply as Diff</span>
-          </button>
+          {showEditorActions && host.onApplyCodeAsDiff && (
+            <button
+              type="button"
+              data-testid="code-block-apply-diff"
+              onClick={() => host.onApplyCodeAsDiff?.(value, langLabel)}
+              title="Compare or apply as diff against active editor"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+            >
+              <FileDiff className="size-3" aria-hidden="true" />
+              <span>Apply as Diff</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -189,11 +227,11 @@ function CodeBlockView({
       <pre className="m-0 max-h-[320px] overflow-auto px-3.5 py-3 font-mono text-[12.2px] leading-[1.6] tabular-nums">
         <code>
           {lines.map((line, lineIdx) => {
-            const shikiLine = shikiTokens?.[lineIdx];
-            if (shikiLine) {
+            const asyncLine = highlighted?.[lineIdx];
+            if (asyncLine) {
               return (
                 <span key={lineIdx} className="block">
-                  {shikiLine.map((tok, tokIdx) => (
+                  {asyncLine.map((tok, tokIdx) => (
                     <span
                       key={tokIdx}
                       className={tok.tokenClass}
@@ -256,20 +294,14 @@ function findFirstMermaidInTree(node: MdastNode): string | null {
 }
 
 function MermaidCodeBlockCard({ value }: { value: string }) {
+  const host = useMessageHost();
   const [viewMode, setViewMode] = React.useState<"preview" | "code">("preview");
   const [copied, setCopied] = React.useState(false);
   const layout = React.useMemo(() => layoutMermaidFlowchart(value), [value]);
   const lines = React.useMemo(() => value.split(/\r?\n/), [value]);
 
   const handleCopy = async () => {
-    postToHost({ type: "rayucode.editor.copy", text: value });
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(value);
-      }
-    } catch {
-      // ignore clipboard errors
-    }
+    await host.onCopyText(value, "Copied Mermaid diagram source");
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1400);
   };
@@ -282,7 +314,7 @@ function MermaidCodeBlockCard({ value }: { value: string }) {
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft bg-inset/80 px-3 py-1.5">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="inline-flex items-center gap-1 rounded-md bg-pill-edit-bg px-2 py-0.5 font-mono text-[10.5px] font-medium tracking-wide text-code-type uppercase">
+          <span className="inline-flex items-center gap-1 rounded-md bg-brand-soft px-2 py-0.5 font-mono text-[10.5px] font-medium tracking-wide text-brand-text uppercase">
             <Network className="size-3 shrink-0" aria-hidden="true" />
             <span>mermaid</span>
           </span>
@@ -333,6 +365,19 @@ function MermaidCodeBlockCard({ value }: { value: string }) {
               <span>Code</span>
             </button>
           </div>
+
+          {host.capabilities?.mermaidOpenInSidebar && host.onOpenDiagram && (
+            <button
+              type="button"
+              data-testid="mermaid-open-sidebar-btn"
+              onClick={() => host.onOpenDiagram?.(value, layout.title)}
+              title="Open interactive diagram in right sidebar"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+            >
+              <PanelRightOpen className="size-3" aria-hidden="true" />
+              <span>Sidebar</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -399,18 +444,68 @@ function isLocalhostBrowserUrl(url: string): boolean {
   }
 }
 
-function renderTextWithFileMentions(
+function renderPlainTextWithFilesAndMentions(
   text: string,
   keyPrefix: string,
+  host: MessageHostAdapter,
+  sessionId?: string,
 ): React.ReactNode {
+  if (!text) return text;
+
+  const renderPlainChunk = (chunk: string, chunkKey: string): React.ReactNode => {
+    if (!chunk.includes(".")) return chunk;
+    const segments = extractPlainTextFileSegments(chunk);
+    if (segments.length === 1 && segments[0]?.type === "text") {
+      return chunk;
+    }
+    return (
+      <React.Fragment key={chunkKey}>
+        {segments.map((seg, idx) => {
+          if (seg.type !== "file") {
+            return (
+              <React.Fragment key={`${chunkKey}-t-${idx}`}>
+                {seg.value}
+              </React.Fragment>
+            );
+          }
+          const parsed = parseFileLineTarget(seg.value);
+          return (
+            <button
+              key={`${chunkKey}-f-${idx}`}
+              type="button"
+              data-slot="inline-file-path"
+              data-preview-kind={seg.category}
+              title={`Open ${seg.value}`}
+              onClick={() =>
+                host.onOpenFile({
+                  path: parsed.path,
+                  line: parsed.line ?? null,
+                  endLine: parsed.endLine ?? null,
+                  column: parsed.column ?? null,
+                  kind: categoryToCitationKind(seg.category),
+                  sessionId,
+                })
+              }
+              className="inline cursor-pointer rounded px-0.5 font-mono text-[0.9em] font-medium text-brand-text underline decoration-brand/40 underline-offset-3 transition-colors hover:bg-brand-soft/60 hover:text-brand-bright hover:decoration-current focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {seg.value}
+            </button>
+          );
+        })}
+      </React.Fragment>
+    );
+  };
+
   if (!text.includes("@")) {
-    return text;
+    return renderPlainChunk(text, keyPrefix);
   }
+
   const nodes: React.ReactNode[] = [];
   let lastIndex = 0;
   let matchIdx = 0;
   AT_FILE_MENTION_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
+
   while ((match = AT_FILE_MENTION_RE.exec(text)) !== null) {
     const lead = match[1] ?? "";
     const rawToken = match[2] ?? "";
@@ -421,14 +516,21 @@ function renderTextWithFileMentions(
       category === "file-ts" ||
       category === "file-rust" ||
       category === "file-doc" ||
-      category === "file-data";
+      category === "file-data" ||
+      category === "file-media";
     if (!isFileMention) continue;
 
     const tokenStart = match.index + lead.length;
     if (tokenStart > lastIndex) {
-      nodes.push(text.slice(lastIndex, tokenStart));
+      nodes.push(
+        renderPlainChunk(
+          text.slice(lastIndex, tokenStart),
+          `${keyPrefix}-pre-${matchIdx}`,
+        ),
+      );
     }
     const parsed = parseFileLineTarget(trimmedToken);
+    const previewCat = classifyFilePreviewCategory(parsed.path);
     nodes.push(
       <CiteLink
         key={`${keyPrefix}-mention-${matchIdx++}`}
@@ -438,12 +540,7 @@ function renderTextWithFileMentions(
           line: parsed.line,
           endLine: parsed.endLine,
           column: parsed.column,
-          kind:
-            category === "file-doc"
-              ? "markdown"
-              : category === "file-data" && /\.(xlsx|csv)$/i.test(parsed.path)
-                ? "excel"
-                : "code",
+          kind: categoryToCitationKind(previewCat),
         }}
       />,
     );
@@ -453,47 +550,57 @@ function renderTextWithFileMentions(
     lastIndex = match.index + match[0].length;
   }
 
-  if (nodes.length === 0) return text;
+  if (nodes.length === 0) {
+    return renderPlainChunk(text, keyPrefix);
+  }
   if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
+    nodes.push(
+      renderPlainChunk(text.slice(lastIndex), `${keyPrefix}-tail`),
+    );
   }
   return <React.Fragment key={keyPrefix}>{nodes}</React.Fragment>;
+}
+
+interface RenderCtx {
+  host: MessageHostAdapter;
+  sessionId?: string;
+  contextDiagramSource: string | null;
 }
 
 function renderMdastChildren(
   nodes: MdastNode[] | undefined,
   keyPrefix: string,
-  contextDiagramSource: string | null,
-  insideLink = false,
+  ctx: RenderCtx,
+  insideInteractive = false,
 ): React.ReactNode {
   if (!nodes || nodes.length === 0) return null;
   return nodes.map((node, index) =>
-    renderMdastNode(
-      node,
-      `${keyPrefix}-${index}`,
-      contextDiagramSource,
-      insideLink,
-    ),
+    renderMdastNode(node, `${keyPrefix}-${index}`, ctx, insideInteractive),
   );
 }
 
 function renderMdastNode(
   node: MdastNode,
   key: string,
-  contextDiagramSource: string | null,
-  insideLink = false,
+  ctx: RenderCtx,
+  insideInteractive = false,
 ): React.ReactNode {
+  const { host, sessionId, contextDiagramSource } = ctx;
+
   switch (node.type) {
     case "root":
       return (
         <React.Fragment key={key}>
-          {renderMdastChildren(node.children, key, contextDiagramSource, insideLink)}
+          {renderMdastChildren(node.children, key, ctx, insideInteractive)}
         </React.Fragment>
       );
     case "paragraph":
       return (
-        <p key={key} className="rayu-prose m-0 max-w-[72ch] text-[14px] leading-[1.6] text-body">
-          {renderMdastChildren(node.children, key, contextDiagramSource, insideLink)}
+        <p
+          key={key}
+          className="rayu-prose m-0 max-w-[72ch] text-[14px] leading-[1.6] text-body"
+        >
+          {renderMdastChildren(node.children, key, ctx, insideInteractive)}
         </p>
       );
     case "heading": {
@@ -503,7 +610,7 @@ function renderMdastNode(
             key={key}
             className="mt-4 mb-0.5 text-[15.5px] font-semibold tracking-tight text-ink"
           >
-            {renderMdastChildren(node.children, key, contextDiagramSource, insideLink)}
+            {renderMdastChildren(node.children, key, ctx, insideInteractive)}
           </h3>
         );
       }
@@ -512,41 +619,63 @@ function renderMdastNode(
           key={key}
           className="mt-2.5 -mb-0.5 text-[14.5px] font-semibold tracking-tight text-ink"
         >
-          {renderMdastChildren(node.children, key, contextDiagramSource, insideLink)}
+          {renderMdastChildren(node.children, key, ctx, insideInteractive)}
         </h4>
       );
     }
     case "strong":
       return (
         <strong key={key} className="font-semibold text-ink">
-          {renderMdastChildren(node.children, key, contextDiagramSource, insideLink)}
+          {renderMdastChildren(node.children, key, ctx, insideInteractive)}
         </strong>
       );
     case "emphasis":
       return (
         <em key={key} className="italic">
-          {renderMdastChildren(node.children, key, contextDiagramSource, insideLink)}
+          {renderMdastChildren(node.children, key, ctx, insideInteractive)}
         </em>
       );
     case "delete":
       return (
         <del key={key} className="text-muted-ink line-through">
-          {renderMdastChildren(node.children, key, contextDiagramSource, insideLink)}
+          {renderMdastChildren(node.children, key, ctx, insideInteractive)}
         </del>
       );
     case "inlineCode": {
       const value = node.value ?? "";
-      if (insideLink) {
+      if (insideInteractive) {
         return (
-          <code
-            key={key}
-            className="font-mono text-[0.92em] break-all"
-          >
+          <code key={key} className="font-mono text-[0.92em] break-all">
             {value}
           </code>
         );
       }
-      if (isDiagramInlineToken(value)) {
+
+      if (
+        isDiagramInlineToken(value) &&
+        (Boolean(contextDiagramSource) || /\.(?:mmd|mermaid)$/i.test(value))
+      ) {
+        const canOpenDiagram = Boolean(host.onOpenDiagram);
+        if (canOpenDiagram) {
+          return (
+            <button
+              key={key}
+              type="button"
+              data-code-kind="diagram"
+              onClick={() =>
+                host.onOpenDiagram?.(
+                  contextDiagramSource ?? "",
+                  value.replace(/\.(?:mmd|mermaid)$/i, ""),
+                )
+              }
+              title={`Open ${value} diagram`}
+              className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded px-1 py-[0.5px] text-left align-baseline font-mono text-[0.88em] font-medium break-all text-brand-text transition-colors hover:bg-brand-soft/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Network className="size-3 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-all">{value}</span>
+            </button>
+          );
+        }
         return (
           <code
             key={key}
@@ -564,31 +693,53 @@ function renderMdastNode(
         category === "file-ts" ||
         category === "file-rust" ||
         category === "file-doc" ||
-        category === "file-data";
+        category === "file-data" ||
+        category === "file-media";
 
       if (isClickableFile) {
         const parsed = parseFileLineTarget(value);
+        const previewCat = classifyFilePreviewCategory(parsed.path);
         return (
           <CiteLink
             key={key}
+            codeKind={category}
             citation={{
               label: value,
               file: parsed.path,
               line: parsed.line,
               endLine: parsed.endLine,
               column: parsed.column,
-              kind:
-                category === "file-doc"
-                  ? "markdown"
-                  : category === "file-data" && /\.(xlsx|csv)$/i.test(parsed.path)
-                    ? "excel"
-                    : "code",
+              kind: categoryToCitationKind(previewCat),
             }}
           />
         );
       }
 
       if (category === "folder") {
+        if (host.capabilities?.folderInlineCodeClickable) {
+          return (
+            <button
+              key={key}
+              type="button"
+              data-code-kind="folder"
+              onClick={() =>
+                host.onOpenFile({
+                  path: value,
+                  kind: "folder",
+                  pillLabel: value,
+                  sessionId,
+                })
+              }
+              className={cn(
+                "inline-flex max-w-full cursor-pointer items-center gap-1 rounded px-1 py-[0.5px] text-left align-baseline font-mono text-[0.88em] font-medium break-all transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                getInlineCodeClasses(category),
+              )}
+            >
+              <Folder className="size-3 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-all">{value}</span>
+            </button>
+          );
+        }
         return (
           <code
             key={key}
@@ -652,7 +803,7 @@ function renderMdastNode(
           data-slot="markdown-table"
           className="my-2 max-w-full overflow-x-auto"
         >
-          <table className="w-full border-collapse text-left text-[14px] leading-[1.6] tabular-nums">
+          <table className="w-full border-collapse text-left text-[13.5px] leading-[1.6] tabular-nums">
             {headerRow ? (
               <thead>
                 <tr className="border-b border-hairline">
@@ -660,7 +811,7 @@ function renderMdastNode(
                     <th
                       key={`${key}-th-${cIdx}`}
                       className={cn(
-                        "py-2.5 pr-5 pl-0 text-[13.5px] font-semibold text-ink last:pr-0",
+                        "py-2.5 pr-5 pl-0 text-[13px] font-semibold text-ink last:pr-0",
                         (alignList[cIdx] === "right" || numericCols[cIdx]) &&
                           "text-right",
                         alignList[cIdx] === "center" && "text-center",
@@ -669,7 +820,7 @@ function renderMdastNode(
                       {renderMdastChildren(
                         cell.children,
                         `${key}-th-${cIdx}`,
-                        contextDiagramSource,
+                        ctx,
                       )}
                     </th>
                   ))}
@@ -686,14 +837,14 @@ function renderMdastNode(
                         className={cn(
                           "py-3 pr-5 pl-0 align-top text-body last:pr-0",
                           (alignList[cIdx] === "right" || numericCols[cIdx]) &&
-                            "text-right font-mono text-[13.5px] text-ink",
+                            "text-right font-mono text-[13px] text-ink",
                           alignList[cIdx] === "center" && "text-center",
                         )}
                       >
                         {renderMdastChildren(
                           cell.children,
                           `${key}-td-${rIdx}-${cIdx}`,
-                          contextDiagramSource,
+                          ctx,
                         )}
                       </td>
                     ))}
@@ -712,7 +863,7 @@ function renderMdastNode(
             key={key}
             className="rayu-prose m-0 flex max-w-[72ch] list-decimal flex-col gap-2 pl-5 text-[14px] leading-[1.6] text-body marker:font-medium marker:text-muted-ink"
           >
-            {renderMdastChildren(node.children, key, contextDiagramSource)}
+            {renderMdastChildren(node.children, key, ctx)}
           </ol>
         );
       }
@@ -721,41 +872,123 @@ function renderMdastNode(
           key={key}
           className="rayu-prose m-0 flex max-w-[72ch] list-disc flex-col gap-2 pl-5 text-[14px] leading-[1.6] text-body marker:text-muted-ink"
         >
-          {renderMdastChildren(node.children, key, contextDiagramSource)}
+          {renderMdastChildren(node.children, key, ctx)}
         </ul>
       );
     case "listItem":
       return (
         <li key={key} className="pl-0.5 text-body">
-          {renderMdastChildren(node.children, key, contextDiagramSource)}
+          {renderMdastChildren(node.children, key, ctx)}
         </li>
       );
     case "blockquote":
       return (
         <blockquote
           key={key}
-          className="m-0 border-l-2 border-hairline-strong py-0.5 pl-3.5 text-[14px] leading-[1.6] text-muted-ink"
+          className="m-0 border-l-2 border-hairline-strong py-0.5 pl-3.5 text-[13.5px] leading-[1.6] text-muted-ink"
         >
-          {renderMdastChildren(node.children, key, contextDiagramSource)}
+          {renderMdastChildren(node.children, key, ctx)}
         </blockquote>
       );
+    case "image": {
+      const src = (node.url ?? "").trim();
+      const label =
+        node.alt?.trim() ||
+        src.split(/[\\/]/).filter(Boolean).pop() ||
+        "Image";
+      if (!src) {
+        return <React.Fragment key={key}>{label}</React.Fragment>;
+      }
+      if (!insideInteractive && isLocalFileLinkUrl(src)) {
+        const parsed = parseFileLineTarget(src);
+        const previewCat = classifyFilePreviewCategory(parsed.path);
+        return (
+          <button
+            key={key}
+            type="button"
+            data-slot="markdown-file-image"
+            data-preview-kind={previewCat}
+            title={`Open ${parsed.path}`}
+            onClick={() =>
+              host.onOpenFile({
+                path: parsed.path,
+                line: parsed.line ?? null,
+                endLine: parsed.endLine ?? null,
+                column: parsed.column ?? null,
+                kind: categoryToCitationKind(previewCat),
+                pillLabel: label,
+                sessionId,
+              })
+            }
+            className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-md border border-hairline bg-inset/70 px-2 py-0.5 align-baseline text-[12px] font-medium text-brand-text transition-colors hover:border-hairline-strong hover:bg-brand-soft/60 hover:text-brand-bright focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <FileCategoryInlineIcon category={previewCat} />
+            <span className="min-w-0 truncate">{label}</span>
+          </button>
+        );
+      }
+      return (
+        <a
+          key={key}
+          href={src}
+          target="_blank"
+          rel="noreferrer"
+          onClick={(e) => {
+            if (/^https?:\/\//i.test(src)) {
+              e.preventDefault();
+              host.onOpenExternalUrl(src);
+            }
+          }}
+          className="inline-flex items-center gap-1 font-medium text-brand-text underline-offset-3 hover:text-brand-bright hover:underline"
+        >
+          <ImageIcon className="size-3 shrink-0" aria-hidden="true" />
+          <span>{label}</span>
+        </a>
+      );
+    }
     case "link": {
       const href = (node.url ?? "").trim();
-      const isLocalFile =
-        Boolean(href) &&
-        !href.startsWith("#") &&
-        !href.startsWith("http://") &&
-        !href.startsWith("https://") &&
-        !href.startsWith("mailto:");
-      if (isLocalFile) {
+      if (!insideInteractive && isLocalFileLinkUrl(href)) {
         const parsed = parseFileLineTarget(href);
-        return <CiteLink key={key} citation={{
-          file: parsed.path,
-          label: node.children?.map((child) => child.value ?? "").join("") || parsed.path,
-          line: parsed.line,
-          column: parsed.column,
-        }} />;
+        const previewCat = classifyFilePreviewCategory(parsed.path);
+        const linkText =
+          node.children?.map((c) => c.value ?? "").join("").trim() ||
+          parsed.path;
+        const targetLabel = `${parsed.path}${parsed.line ? `:${parsed.line}` : ""}`;
+        const isDesktopProfile = host.capabilities?.testIdProfile === "desktop";
+        return (
+          <button
+            key={key}
+            type="button"
+            data-slot="markdown-file-link"
+            data-testid={`cite-link-${targetLabel}`}
+            data-preview-kind={previewCat}
+            title={
+              isDesktopProfile
+                ? `Open ${targetLabel}`
+                : `Open ${targetLabel} in VS Code Editor`
+            }
+            onClick={() =>
+              host.onOpenFile({
+                path: parsed.path,
+                line: parsed.line ?? null,
+                endLine: parsed.endLine ?? null,
+                column: parsed.column ?? null,
+                kind: categoryToCitationKind(previewCat),
+                pillLabel: linkText,
+                sessionId,
+              })
+            }
+            className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded px-0.5 text-left align-baseline font-medium text-brand-text underline-offset-3 transition-colors hover:bg-brand-soft/60 hover:text-brand-bright hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <FileCategoryInlineIcon category={previewCat} />
+            <span className="min-w-0 break-words">
+              {renderMdastChildren(node.children, key, ctx, true)}
+            </span>
+          </button>
+        );
       }
+
       const opensInSimpleBrowser = isLocalhostBrowserUrl(href);
       return (
         <a
@@ -764,26 +997,19 @@ function renderMdastNode(
           target="_blank"
           rel="noreferrer"
           onClick={(e) => {
-            if (href.startsWith("http://") || href.startsWith("https://")) {
+            if (/^https?:\/\//i.test(href)) {
               e.preventDefault();
-              if (opensInSimpleBrowser) {
-                postToHost({
-                  type: "rayucode.editor.openSimpleBrowser",
-                  url: href,
-                });
-              } else {
-                postToHost({ type: "rayucode.editor.openExternal", url: href });
-              }
+              host.onOpenExternalUrl(href, {
+                preferSimpleBrowser: opensInSimpleBrowser,
+              });
             }
           }}
           title={
-            opensInSimpleBrowser
-              ? `Open ${href} in VS Code Simple Browser`
-              : undefined
+            opensInSimpleBrowser ? `Open ${href} in browser` : undefined
           }
-          className="font-medium text-code-fn underline-offset-3 hover:text-brand-bright hover:underline"
+          className="font-medium text-brand-text underline-offset-3 hover:text-brand-bright hover:underline"
         >
-          {renderMdastChildren(node.children, key, contextDiagramSource, true)}
+          {renderMdastChildren(node.children, key, ctx, true)}
         </a>
       );
     }
@@ -791,20 +1017,22 @@ function renderMdastNode(
       return <br key={key} />;
     case "thematicBreak":
       return <hr key={key} className="my-2 border-hairline" />;
-    case "text":
-      if (insideLink) {
-        return <React.Fragment key={key}>{node.value ?? ""}</React.Fragment>;
+    case "text": {
+      const rawText = node.value ?? "";
+      if (insideInteractive) {
+        return <React.Fragment key={key}>{rawText}</React.Fragment>;
       }
       return (
         <React.Fragment key={key}>
-          {renderTextWithFileMentions(node.value ?? "", key)}
+          {renderPlainTextWithFilesAndMentions(rawText, key, host, sessionId)}
         </React.Fragment>
       );
+    }
     default:
       if (node.children) {
         return (
           <React.Fragment key={key}>
-            {renderMdastChildren(node.children, key, contextDiagramSource)}
+            {renderMdastChildren(node.children, key, ctx)}
           </React.Fragment>
         );
       }
@@ -823,6 +1051,8 @@ export function EditorialMarkdown({
   inline = false,
   className,
 }: EditorialMarkdownProps) {
+  const host = useMessageHost();
+  const sessionId = useMessageSessionId();
   const tree = React.useMemo(
     () => markdownProcessor.parse(content) as unknown as MdastNode,
     [content],
@@ -830,6 +1060,11 @@ export function EditorialMarkdown({
   const contextDiagramSource = React.useMemo(
     () => findFirstMermaidInTree(tree),
     [tree],
+  );
+
+  const ctx = React.useMemo<RenderCtx>(
+    () => ({ host, sessionId, contextDiagramSource }),
+    [host, sessionId, contextDiagramSource],
   );
 
   if (inline) {
@@ -841,11 +1076,7 @@ export function EditorialMarkdown({
     ) {
       return (
         <span className={cn("rayu-prose", className)}>
-          {renderMdastChildren(
-            firstChild.children,
-            "md-inline",
-            contextDiagramSource,
-          )}
+          {renderMdastChildren(firstChild.children, "md-inline", ctx)}
         </span>
       );
     }
@@ -859,7 +1090,7 @@ export function EditorialMarkdown({
         className,
       )}
     >
-      {renderMdastNode(tree, "md-root", contextDiagramSource)}
+      {renderMdastNode(tree, "md-root", ctx)}
     </div>
   );
 }

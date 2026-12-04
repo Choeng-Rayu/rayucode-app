@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @source "../../../../.engine/packages/ui/src/components/**/*.tsx";
+@source "../../../../packages/message-ui/src/**/*.tsx";
 
 /* Keep Tailwind v4 scanner fast and isolated to vscode/webview/src */
 @source not "../../../prototype";

@@ -28,7 +28,7 @@ import {
 import type {
   ClarifyingQuestionItem,
   ClarifyingQuestionRequest,
-} from "../components/ClarifyingQuestionCard";
+} from "../adapter/vscodeMessageAdapter";
 import type { ChatTurnView } from "./useChatStream";
 
 const FRAME_BATCH_WINDOW_MS = 16;

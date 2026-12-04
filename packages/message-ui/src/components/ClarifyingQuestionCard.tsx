@@ -1,46 +1,22 @@
 import * as React from "react";
 import { ArrowRight, Check, Pencil, X } from "lucide-react";
 
-import { Button } from "@/components/ui";
-import { cn } from "@/lib";
-
-export interface ClarifyingOptionItem {
-  id: string;
-  key: string;
-  title: string;
-  subtitle?: string;
-  recommended?: boolean;
-}
-
-export interface ClarifyingQuestionItem {
-  question: string;
-  header?: string;
-  placeholder?: string;
-  multiSelect?: boolean;
-  options: ClarifyingOptionItem[];
-}
-
-export interface ClarifyingQuestionSubmitMeta {
-  selected?: Record<string, number[]>;
-  declined?: boolean;
-}
-
-export interface ClarifyingQuestionRequest {
-  requestId: string;
-  sessionId: string;
-  prompt: string;
-  placeholder?: string;
-  multiSelect?: boolean;
-  options: ClarifyingOptionItem[];
-  questions?: ClarifyingQuestionItem[];
-}
+import { useMessageHost } from "../adapter/MessageHostContext";
+import { cn } from "../helpers/cn";
+import { UiButton } from "../primitives";
+import type {
+  MessageClarifyingOption,
+  MessageClarifyingQuestionItem,
+  MessageClarifyingQuestionRequest,
+  MessageClarifyingQuestionSubmitMeta,
+} from "../types";
 
 export interface ClarifyingQuestionCardProps {
-  question: ClarifyingQuestionRequest;
+  question: MessageClarifyingQuestionRequest;
   onSubmitAnswer: (
     answers: Record<string, string>,
     notes?: Record<string, string>,
-    meta?: ClarifyingQuestionSubmitMeta,
+    meta?: MessageClarifyingQuestionSubmitMeta,
   ) => void;
   onDismiss?: () => void;
   className?: string;
@@ -52,7 +28,9 @@ export function ClarifyingQuestionCard({
   onDismiss,
   className,
 }: ClarifyingQuestionCardProps) {
-  const items = React.useMemo<ClarifyingQuestionItem[]>(() => {
+  const host = useMessageHost();
+  const isDesktop = host.capabilities?.testIdProfile === "desktop";
+  const items = React.useMemo<MessageClarifyingQuestionItem[]>(() => {
     if (question.questions && question.questions.length > 0) {
       return question.questions;
     }
@@ -73,31 +51,105 @@ export function ClarifyingQuestionCard({
   ]);
 
   const isMultiQuestion = items.length > 1;
-  const [hoveredKey, setHoveredKey] = React.useState<string>(
-    items[0]?.options[0]?.key ?? "1",
-  );
-  const [selectedByQuestion, setSelectedByQuestion] = React.useState<
-    Record<string, number[]>
-  >({});
-  const [customByQuestion, setCustomByQuestion] = React.useState<
-    Record<string, string>
-  >({});
+  const defaultHoveredKey = items[0]?.options[0]?.key ?? "1";
+  const [draftState, setDraftState] = React.useState<{
+    requestId: string;
+    hoveredKey: string;
+    selectedByQuestion: Record<string, number[]>;
+    customByQuestion: Record<string, string>;
+  }>(() => ({
+    requestId: question.requestId,
+    hoveredKey: defaultHoveredKey,
+    selectedByQuestion: {},
+    customByQuestion: {},
+  }));
 
-  // Reset local state whenever a new clarifying question arrives
-  React.useEffect(() => {
-    setHoveredKey(items[0]?.options[0]?.key ?? "1");
-    setSelectedByQuestion({});
-    setCustomByQuestion({});
-  }, [question.requestId, items]);
+  const isSameRequest = draftState.requestId === question.requestId;
+  const hoveredKey = isSameRequest ? draftState.hoveredKey : defaultHoveredKey;
+  const selectedByQuestion = React.useMemo(
+    () => (isSameRequest ? draftState.selectedByQuestion : {}),
+    [draftState.selectedByQuestion, isSameRequest],
+  );
+  const customByQuestion = React.useMemo(
+    () => (isSameRequest ? draftState.customByQuestion : {}),
+    [draftState.customByQuestion, isSameRequest],
+  );
+
+  const setHoveredKey = React.useCallback(
+    (nextKey: string) => {
+      setDraftState((prev) =>
+        prev.requestId === question.requestId
+          ? { ...prev, hoveredKey: nextKey }
+          : {
+              requestId: question.requestId,
+              hoveredKey: nextKey,
+              selectedByQuestion: {},
+              customByQuestion: {},
+            },
+      );
+    },
+    [question.requestId],
+  );
+
+  const setSelectedByQuestion = React.useCallback(
+    (
+      updater: (
+        prev: Record<string, number[]>,
+      ) => Record<string, number[]>,
+    ) => {
+      setDraftState((prev) => {
+        const base =
+          prev.requestId === question.requestId
+            ? prev
+            : {
+                requestId: question.requestId,
+                hoveredKey: defaultHoveredKey,
+                selectedByQuestion: {},
+                customByQuestion: {},
+              };
+        return {
+          ...base,
+          selectedByQuestion: updater(base.selectedByQuestion),
+        };
+      });
+    },
+    [defaultHoveredKey, question.requestId],
+  );
+
+  const setCustomByQuestion = React.useCallback(
+    (
+      updater: (prev: Record<string, string>) => Record<string, string>,
+    ) => {
+      setDraftState((prev) => {
+        const base =
+          prev.requestId === question.requestId
+            ? prev
+            : {
+                requestId: question.requestId,
+                hoveredKey: defaultHoveredKey,
+                selectedByQuestion: {},
+                customByQuestion: {},
+              };
+        return {
+          ...base,
+          customByQuestion: updater(base.customByQuestion),
+        };
+      });
+    },
+    [defaultHoveredKey, question.requestId],
+  );
 
   const primaryItem = items[0]!;
-  const primarySelectedIndices = selectedByQuestion[primaryItem.question] ?? [];
   const primaryCustomText = customByQuestion[primaryItem.question] ?? "";
 
   const handleSelectOption = React.useCallback(
-    (item: ClarifyingQuestionItem, opt: ClarifyingOptionItem, optIdx: number) => {
+    (
+      item: MessageClarifyingQuestionItem,
+      opt: MessageClarifyingOption,
+      optIdx: number,
+    ) => {
       const qKey = item.question;
-      if (!isMultiQuestion && !item.multiSelect) {
+      if (!isDesktop && !isMultiQuestion && !item.multiSelect) {
         const noteText = (customByQuestion[qKey] ?? "").trim();
         onSubmitAnswer(
           { [qKey]: opt.title },
@@ -119,7 +171,13 @@ export function ClarifyingQuestionCard({
         return { ...prev, [qKey]: [optIdx] };
       });
     },
-    [customByQuestion, isMultiQuestion, onSubmitAnswer],
+    [
+      customByQuestion,
+      isDesktop,
+      isMultiQuestion,
+      onSubmitAnswer,
+      setSelectedByQuestion,
+    ],
   );
 
   React.useEffect(() => {
@@ -206,7 +264,7 @@ export function ClarifyingQuestionCard({
   return (
     <div
       data-slot="clarifying-question-card"
-      data-testid="clarifying-question-card"
+      data-testid={isDesktop ? "live-question-card" : "clarifying-question-card"}
       className={cn(
         "rayu-card-bevel mb-2.5 w-full max-w-[732px] rounded-[20px] border border-premium-hi bg-popover-solid p-4 shadow-rayu-2",
         className,
@@ -232,14 +290,20 @@ export function ClarifyingQuestionCard({
                     </div>
                   ) : null}
                   <h3 className="m-0 text-[14.5px] leading-snug font-medium text-ink">
-                    {isMultiQuestion ? `${qIdx + 1}. ${item.question}` : item.question}
+                    {isMultiQuestion
+                      ? `${qIdx + 1}. ${item.question}`
+                      : item.question}
                   </h3>
                 </div>
                 {qIdx === 0 && onDismiss && (
                   <button
                     type="button"
                     aria-label="Dismiss clarifying question"
-                    data-testid="clarifying-dismiss-btn"
+                    data-testid={
+                      isDesktop
+                        ? "live-question-decline-x-btn"
+                        : "clarifying-dismiss-btn"
+                    }
                     onClick={onDismiss}
                     className="grid size-7 shrink-0 cursor-pointer place-items-center rounded-full text-muted-ink transition-colors hover:bg-hover hover:text-ink"
                   >
@@ -250,16 +314,19 @@ export function ClarifyingQuestionCard({
 
               <div className="space-y-1">
                 {item.options.map((opt, optIdx) => {
-                  const isHighlighted = !isMultiQuestion && hoveredKey === opt.key;
+                  const isHighlighted =
+                    !isMultiQuestion && hoveredKey === opt.key;
                   const isChecked = itemSelected.includes(optIdx);
                   return (
                     <button
                       key={opt.id}
                       type="button"
                       data-testid={
-                        qIdx === 0
-                          ? `clarifying-option-${opt.key}`
-                          : `clarifying-option-q${qIdx}-${opt.key}`
+                        isDesktop
+                          ? `live-question-option-${optIdx}`
+                          : qIdx === 0
+                            ? `clarifying-option-${opt.key}`
+                            : `clarifying-option-q${qIdx}-${opt.key}`
                       }
                       onMouseEnter={() => {
                         if (!isMultiQuestion) setHoveredKey(opt.key);
@@ -349,34 +416,8 @@ export function ClarifyingQuestionCard({
           );
         })}
 
-        {isMultiQuestion ? (
-          <div className="flex items-center justify-end gap-2 pt-1">
-            <Button
-              type="button"
-              variant="default"
-              size="xs"
-              data-testid="clarifying-skip-btn"
-              onClick={() => {
-                if (onDismiss) {
-                  onDismiss();
-                } else {
-                  onSubmitAnswer({}, undefined, { declined: true });
-                }
-              }}
-            >
-              Skip
-            </Button>
-            <Button
-              type="submit"
-              variant={hasAnyAnswer ? "primary" : "default"}
-              size="xs"
-              data-testid="clarifying-submit-btn"
-            >
-              {hasAnyAnswer ? "Send answers" : "Skip"}
-            </Button>
-          </div>
-        ) : (
-          <div className="flex items-center gap-2.5 rounded-[14px] border border-hairline bg-inset/80 px-3 py-1.5 focus-within:border-hairline-strong">
+        {!isMultiQuestion && (
+          <div className="flex items-center gap-2.5 rounded-[12px] border border-hairline bg-inset/80 px-3 py-1.5 focus-within:border-hairline-strong">
             <Pencil
               className="size-3.5 shrink-0 text-muted-ink"
               strokeWidth={1.7}
@@ -384,7 +425,11 @@ export function ClarifyingQuestionCard({
             />
             <input
               type="text"
-              data-testid="clarifying-custom-input"
+              data-testid={
+                isDesktop
+                  ? "live-question-custom-input"
+                  : "clarifying-custom-input"
+              }
               value={primaryCustomText}
               onChange={(e) =>
                 setCustomByQuestion((prev) => ({
@@ -393,26 +438,44 @@ export function ClarifyingQuestionCard({
                 }))
               }
               placeholder={
-                primaryItem.placeholder ?? "Or type a custom response..."
+                primaryItem.placeholder ??
+                "Something else... (or press 1-9 to select)"
               }
               className="min-w-0 flex-1 bg-transparent text-[13px] text-ink placeholder:text-muted-ink focus:outline-none"
             />
-            <Button
-              type="submit"
-              variant={
-                primaryCustomText.trim() || primarySelectedIndices.length > 0
-                  ? "primary"
-                  : "default"
-              }
-              size="xs"
-              data-testid="clarifying-submit-btn"
-            >
-              {primaryCustomText.trim() || primarySelectedIndices.length > 0
-                ? "Send"
-                : "Skip"}
-            </Button>
           </div>
         )}
+
+        <div className="flex items-center justify-between gap-2 pt-0.5">
+          <UiButton
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid={
+              isDesktop ? "live-question-decline-btn" : "clarifying-skip-btn"
+            }
+            onClick={() => {
+              if (onDismiss) {
+                onDismiss();
+              } else {
+                onSubmitAnswer({}, undefined, { declined: true });
+              }
+            }}
+          >
+            {isDesktop ? "Skip / Decline" : "Skip"}
+          </UiButton>
+          <UiButton
+            type="submit"
+            variant="primary"
+            size="sm"
+            data-testid={
+              isDesktop ? "live-question-submit-btn" : "clarifying-submit-btn"
+            }
+            disabled={!hasAnyAnswer}
+          >
+            {isDesktop ? "Submit answer" : "Submit"}
+          </UiButton>
+        </div>
       </form>
     </div>
   );

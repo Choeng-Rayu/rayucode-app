@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@rayu-dev/rayucode-message-ui':
+        specifier: workspace:*
+        version: link:packages/message-ui
       '@rayu-dev/rayucode-sdk':
         specifier: workspace:*
         version: link:.engine/sdk/typescript
@@ -223,6 +226,39 @@ importers:
         specifier: ^5.7.2
         version: 5.9.3
 
+  packages/message-ui:
+    dependencies:
+      '@rayu-dev/rayucode-session-core':
+        specifier: workspace:*
+        version: link:../../.engine/packages/session-core
+      '@rayu-dev/rayucode-ui':
+        specifier: workspace:*
+        version: link:../../.engine/packages/ui
+      clsx:
+        specifier: ^2.1.0
+        version: 2.1.1
+      lucide-react:
+        specifier: '>=0.500.0'
+        version: 1.82.0(@types/react@19.3.3)(react@19.3.1)
+      react:
+        specifier: ^19.0.0
+        version: 19.3.1
+      react-dom:
+        specifier: ^19.0.0
+        version: 19.3.1(react@19.3.1)
+      remark-gfm:
+        specifier: ^4.0.0
+        version: 4.0.1
+      remark-parse:
+        specifier: ^11.0.0
+        version: 11.0.0
+      tailwind-merge:
+        specifier: ^3.0.0
+        version: 3.7.1
+      unified:
+        specifier: ^11.0.0
+        version: 11.0.5
+
   vscode:
     dependencies:
       '@radix-ui/react-checkbox':
@@ -261,6 +297,9 @@ importers:
       '@radix-ui/react-tooltip':
         specifier: ^1.2.7
         version: 1.4.1(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@rayu-dev/rayucode-message-ui':
+        specifier: workspace:*
+        version: link:../packages/message-ui
       '@rayu-dev/rayucode-sdk':
         specifier: workspace:*
         version: link:../.engine/sdk/typescript

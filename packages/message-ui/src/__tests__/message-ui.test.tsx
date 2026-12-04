@@ -1,0 +1,470 @@
+import "@testing-library/jest-dom/vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  ALL_45_RUST_TOOLS,
+  ApprovalCard,
+  CiteLink,
+  ClarifyingQuestionCard,
+  classifyRustTool,
+  coalesceTraceGroups,
+  EditorialMarkdown,
+  extractThinkingPreviewTail,
+  InlineDiffCard,
+  MessageHostProvider,
+  MessageStream,
+  MidTurnQueueStrip,
+  ShellCard,
+  ToolStepCard,
+  TurnActions,
+  TurnFileSummaryCard,
+  WorkTrace,
+  type MessageHostAdapter,
+  type MessageTurn,
+} from "..";
+
+if (typeof globalThis.ResizeObserver === "undefined") {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+
+function createMockHost(
+  overrides: Partial<MessageHostAdapter> = {},
+): MessageHostAdapter {
+  return {
+    capabilities: {
+      liveStatusPlacement: "header",
+      testIdProfile: "desktop",
+      ...overrides.capabilities,
+    },
+    onOpenFile: vi.fn(),
+    onOpenDiff: vi.fn(),
+    onOpenExternalUrl: vi.fn(),
+    onOpenDiagram: vi.fn(),
+    onOpenDocPreview: vi.fn(),
+    onCopyText: vi.fn(),
+    onNotify: vi.fn(),
+    ...overrides,
+  };
+}
+
+const SAMPLE_LONG_THINKING = [
+  "Line 1: Inspecting session deduplication boundaries across Desktop and VS Code.",
+  "Line 2: Verifying that MessageHostAdapter handles openFile and fileReview identically.",
+  "Line 3: Checking Tailwind v4 @source discovery for packages/message-ui.",
+  "Line 4: Confirming that expanding reveals full reasoning without leaking into other blocks.",
+  "Line 5: Ready to synthesize the final answer cleanly.",
+].join("\n");
+
+describe("@rayu-dev/rayucode-message-ui", () => {
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("streams a live rolling 3-line thinking tail like the CLI TUI and expands only the clicked thinking block", () => {
+    const host = createMockHost();
+    const { rerender } = render(
+      <MessageHostProvider adapter={host}>
+        <WorkTrace
+          workedDuration="4s"
+          isLive
+          notes={[]}
+          groups={[]}
+          timeline={[
+            {
+              type: "reasoning",
+              id: "r_1",
+              text: SAMPLE_LONG_THINKING,
+            },
+            {
+              type: "reasoning",
+              id: "r_2",
+              text: "Second independent thinking block that should remain collapsed.",
+            },
+          ]}
+        />
+      </MessageHostProvider>,
+    );
+
+    const toggles = screen.getAllByTestId("work-reasoning-toggle");
+    const previews = screen.getAllByTestId("work-reasoning-preview");
+    expect(toggles).toHaveLength(2);
+    expect(previews).toHaveLength(2);
+
+    // Collapsed by default, showing the newest 3-line rolling tail (lines 3-5, NOT earliest lines 1-2)
+    expect(toggles[0]).toHaveAttribute("aria-expanded", "false");
+    expect(toggles[1]).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("work-reasoning-body")).toBeNull();
+    expect(previews[0]).toHaveAttribute("data-rolling-tail", "true");
+    expect(previews[0]).toHaveAttribute("data-tail-truncated", "true");
+    expect(previews[0]).not.toHaveTextContent("Line 1: Inspecting session");
+    expect(previews[0]).not.toHaveTextContent("Line 2: Verifying");
+    expect(previews[0]).toHaveTextContent("Line 3: Checking Tailwind v4");
+    expect(previews[0]).toHaveTextContent("Line 4: Confirming that expanding");
+    expect(previews[0]).toHaveTextContent("Line 5: Ready to synthesize");
+    expect(
+      previews[0]?.querySelector('[data-slot="work-reasoning-preview-viewport"]'),
+    ).toBeTruthy();
+
+    // As a 6th partial line streams in live, line 3 rolls out and lines 4-6 display immediately
+    rerender(
+      <MessageHostProvider adapter={host}>
+        <WorkTrace
+          workedDuration="5s"
+          isLive
+          notes={[]}
+          groups={[]}
+          timeline={[
+            {
+              type: "reasoning",
+              id: "r_1",
+              text: `${SAMPLE_LONG_THINKING}\nLine 6: Streaming partial token`,
+            },
+            {
+              type: "reasoning",
+              id: "r_2",
+              text: "Second independent thinking block that should remain collapsed.",
+            },
+          ]}
+        />
+      </MessageHostProvider>,
+    );
+    const updatedPreviews = screen.getAllByTestId("work-reasoning-preview");
+    expect(updatedPreviews[0]).not.toHaveTextContent("Line 3: Checking Tailwind v4");
+    expect(updatedPreviews[0]).toHaveTextContent("Line 4: Confirming that expanding");
+    expect(updatedPreviews[0]).toHaveTextContent("Line 5: Ready to synthesize");
+    expect(updatedPreviews[0]).toHaveTextContent("Line 6: Streaming partial token");
+
+    // Clicking the 3-line preview expands ONLY the first thinking block from line 1 through line 6
+    fireEvent.click(updatedPreviews[0]!);
+    expect(toggles[0]).toHaveAttribute("aria-expanded", "true");
+    expect(toggles[1]).toHaveAttribute("aria-expanded", "false");
+    const expandedBodies = screen.getAllByTestId("work-reasoning-body");
+    expect(expandedBodies).toHaveLength(1);
+    expect(expandedBodies[0]).toHaveTextContent("Line 1: Inspecting session");
+    expect(expandedBodies[0]).toHaveTextContent("Line 6: Streaming partial token");
+    // Second block still shows its collapsed 3-line rolling preview
+    expect(screen.getAllByTestId("work-reasoning-preview")).toHaveLength(1);
+
+    // Clicking the toggle collapses the first block back to the 3-line rolling tail
+    fireEvent.click(toggles[0]!);
+    expect(toggles[0]).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("work-reasoning-body")).toBeNull();
+    expect(screen.getAllByTestId("work-reasoning-preview")).toHaveLength(2);
+
+    // Pure helper caps huge single-line reasoning to a bounded rolling tail
+    const longSingleLine = `earliest ${"word ".repeat(300)}newest`;
+    const tail = extractThinkingPreviewTail(longSingleLine);
+    expect(tail.hasTruncatedHead).toBe(true);
+    expect(tail.tailText).not.toContain("earliest");
+    expect(tail.tailText).toContain("newest");
+  });
+
+  it("renders EditorialMarkdown with clickable files, framework prose guard, Mermaid, and host code actions", async () => {
+    const onOpenFile = vi.fn();
+    const onInsertCodeAtCursor = vi.fn();
+    const onApplyCodeAsDiff = vi.fn();
+    const onOpenDiagram = vi.fn();
+    const host = createMockHost({
+      capabilities: {
+        codeBlockEditorActions: true,
+        mermaidOpenInSidebar: true,
+      },
+      onOpenFile,
+      onInsertCodeAtCursor,
+      onApplyCodeAsDiff,
+      onOpenDiagram,
+    });
+
+    const md = [
+      "Built with Next.js and Node.js. Check `src/App.tsx:12`, @README.md, and docs/spec.docx.",
+      "",
+      "```ts",
+      "export const ready = true;",
+      "```",
+      "",
+      "```mermaid",
+      "flowchart LR",
+      "  A[Desktop] --> B[Shared UI]",
+      "  C[VS Code] --> B",
+      "```",
+    ].join("\n");
+
+    render(
+      <MessageHostProvider adapter={host}>
+        <EditorialMarkdown content={md} />
+      </MessageHostProvider>,
+    );
+
+    // Next.js / Node.js are NOT turned into file links
+    expect(screen.queryByTestId("cite-link-Next.js")).toBeNull();
+    expect(screen.queryByTestId("cite-link-Node.js")).toBeNull();
+
+    // Inline code file link opens with line 12
+    fireEvent.click(screen.getByTestId("cite-link-src/App.tsx:12"));
+    expect(onOpenFile).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "src/App.tsx", line: 12 }),
+    );
+
+    // Plain-text Office file link opens via host adapter
+    fireEvent.click(screen.getByRole("button", { name: "docs/spec.docx" }));
+    expect(onOpenFile).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "docs/spec.docx", kind: "word" }),
+    );
+
+    // Code block editor actions
+    fireEvent.click(screen.getByTestId("code-block-insert-cursor"));
+    expect(onInsertCodeAtCursor).toHaveBeenCalledWith(
+      "export const ready = true;",
+      "ts",
+    );
+    fireEvent.click(screen.getByTestId("code-block-apply-diff"));
+    expect(onApplyCodeAsDiff).toHaveBeenCalledWith(
+      "export const ready = true;",
+      "ts",
+    );
+
+    // Mermaid sidebar button
+    fireEvent.click(screen.getByTestId("mermaid-open-sidebar-btn"));
+    expect(onOpenDiagram).toHaveBeenCalledWith(
+      expect.stringContaining("flowchart LR"),
+      expect.any(String),
+    );
+  });
+
+  it("supports all 45 Rust tools in ToolStepCard and coalesces read groups in WorkTrace", () => {
+    expect(ALL_45_RUST_TOOLS.length).toBe(45);
+    expect(classifyRustTool("read_file").group).toBe("files_edit_patch_grep");
+    expect(classifyRustTool("bash").group).toBe("bash_bg");
+    expect(classifyRustTool("swarm_spawn").group).toBe("swarm_overnight_codemode_mcp");
+
+    const merged = coalesceTraceGroups([
+      {
+        id: "g1",
+        title: "Read a.ts",
+        steps: [
+          {
+            id: "s1",
+            kind: "read",
+            label: "Read",
+            files: [{ file: "a.ts", path: "src/a.ts", line: 1, rangeLabel: "src/a.ts:1" }],
+          },
+        ],
+      },
+      {
+        id: "g2",
+        title: "Read b.ts",
+        steps: [
+          {
+            id: "s2",
+            kind: "read",
+            label: "Read",
+            files: [{ file: "b.ts", path: "src/b.ts", line: 5, rangeLabel: "src/b.ts:5" }],
+          },
+        ],
+      },
+    ]);
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.title).toBe("Explored 2 files");
+
+    const host = createMockHost();
+    render(
+      <MessageHostProvider adapter={host}>
+        <ToolStepCard
+          step={{
+            id: "ts_1",
+            toolName: "read_file",
+            intent: "Read config",
+            status: "completed",
+            filePath: "src/config.ts",
+            line: 8,
+            output: "export const port = 3000;",
+          }}
+        />
+      </MessageHostProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Read config/i }));
+    expect(screen.getByTestId("tool-step-detail-ts_1")).toHaveTextContent(
+      "export const port = 3000;",
+    );
+  });
+
+  it("renders MessageStream with footer live status, CiteLink, ShellCard, InlineDiffCard, TurnFileSummaryCard, ApprovalCard, ClarifyingQuestionCard, and MidTurnQueueStrip", async () => {
+    const onOpenFile = vi.fn();
+    const onDecision = vi.fn();
+    const onSubmitAnswer = vi.fn();
+    const host = createMockHost({
+      capabilities: {
+        liveStatusPlacement: "footer",
+        testIdProfile: "vscode",
+        shellOpenTerminal: true,
+        shellMoveToBackground: true,
+        turnExportAction: true,
+      },
+      onOpenFile,
+      onOpenTerminal: vi.fn(),
+      onExportSession: vi.fn(),
+    });
+
+    const liveTurn: MessageTurn = {
+      id: "turn_1",
+      sessionId: "ses_1",
+      userPrompt: "Check src/index.ts",
+      workedDuration: "2s",
+      isLive: true,
+      notes: [],
+      groups: [],
+      timeline: [
+        {
+          type: "reasoning",
+          id: "r_stream_1",
+          text: SAMPLE_LONG_THINKING,
+        },
+      ],
+      answerIntro: "Updating file now.",
+      answerBullets: [],
+      timestamp: "just now",
+    };
+
+    render(
+      <MessageHostProvider adapter={host}>
+        <MessageStream
+          sessionId="ses_1"
+          turns={[liveTurn]}
+          isStreaming
+          pendingPermission={{
+            sessionId: "ses_1",
+            requestId: "req_1",
+            toolName: "bash",
+            description: "Run tests",
+            command: "pnpm test",
+            riskTier: "confirm",
+          }}
+          onPermissionDecision={onDecision}
+          pendingQuestion={{
+            requestId: "q_1",
+            sessionId: "ses_1",
+            prompt: "Choose strategy",
+            options: [
+              { id: "o1", key: "1", title: "Fast path", recommended: true },
+            ],
+          }}
+          onQuestionSubmit={onSubmitAnswer}
+          midTurnMessages={[
+            {
+              id: "m1",
+              sessionId: "ses_1",
+              mode: "queue",
+              text: "Then run build",
+              createdAtMs: 1,
+            },
+          ]}
+        />
+        <CiteLink citation={{ label: "index.ts:3", file: "src/index.ts", line: 3 }} />
+        <ShellCard
+          step={{
+            id: "sh_1",
+            kind: "command",
+            command: "pnpm test",
+            displayCommand: "pnpm test",
+            output: "all passed",
+            exitCode: 0,
+            statusLabel: "Success",
+          }}
+        />
+        <InlineDiffCard
+          diff={{
+            id: "d_1",
+            file: "src/index.ts",
+            additions: 1,
+            deletions: 0,
+            hint: "1 file changed",
+            lines: [{ kind: "add", lineNumber: 1, mark: "+", text: "export {};" }],
+          }}
+        />
+        <TurnFileSummaryCard
+          sessionId="ses_1"
+          snapshot={{
+            sessionId: "ses_1",
+            latestTurnId: 1,
+            totalPendingFiles: 1,
+            totalAdditions: 1,
+            totalDeletions: 0,
+            files: [
+              {
+                path: "src/index.ts",
+                displayPath: "src/index.ts",
+                kind: "modified",
+                status: "pending",
+                additions: 1,
+                deletions: 0,
+                changedInLatestTurn: true,
+                turnId: 1,
+                editCount: 1,
+                isBinary: false,
+                undoable: true,
+                canRedo: false,
+                previewHunks: [],
+                previewTruncated: false,
+                updatedAtMs: 1,
+              },
+            ],
+          }}
+        />
+        <TurnActions
+          sessionId="ses_1"
+          turnId="turn_done"
+          responseMarkdown="Done"
+          timestamp="1m ago"
+        />
+        <ApprovalCard
+          request={{
+            sessionId: "ses_1",
+            requestId: "req_2",
+            toolName: "bash",
+            description: "Run build",
+          }}
+          onDecision={onDecision}
+        />
+        <ClarifyingQuestionCard
+          question={{
+            requestId: "q_2",
+            sessionId: "ses_1",
+            prompt: "Deploy?",
+            options: [{ id: "o2", key: "1", title: "Yes" }],
+          }}
+          onSubmitAnswer={onSubmitAnswer}
+        />
+        <MidTurnQueueStrip
+          items={[
+            {
+              id: "m2",
+              sessionId: "ses_1",
+              mode: "steer",
+              text: "Focus on tests",
+              createdAtMs: 2,
+            },
+          ]}
+        />
+      </MessageHostProvider>,
+    );
+
+    expect(screen.getByTestId("turn-live-footer-turn_1")).toBeInTheDocument();
+    expect(screen.getByTestId("work-reasoning-preview")).toBeInTheDocument();
+    expect(screen.getByTestId("turn-file-summary-card")).toBeInTheDocument();
+    expect(screen.getByTestId("turn-export-turn_done")).toBeInTheDocument();
+    expect(screen.getAllByTestId("approval-card").length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByTestId("cite-link-src/index.ts:3"));
+    await waitFor(() => {
+      expect(onOpenFile).toHaveBeenCalledWith(
+        expect.objectContaining({ path: "src/index.ts", line: 3 }),
+      );
+    });
+  });
+});

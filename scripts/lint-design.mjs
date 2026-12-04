@@ -16,6 +16,10 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(__dirname, "..");
 const srcDir = path.join(desktopDir, "src");
+const messageUiSrcDir = path.join(desktopDir, "packages", "message-ui", "src");
+
+const MESSAGE_UI_HOST_IMPORT_REGEX =
+  /\b(?:from\s+|import\s*\(|require\s*\()\s*["'](?:node:[a-z0-9_/-]+|fs|fs\/promises|path|path\/posix|path\/win32|child_process|os|crypto|net|tls|stream|http|https|url|util|zlib|buffer|events|worker_threads|vm|dns|dgram|readline|module|process|electron|vscode|shiki)["']/g;
 
 const RULES = [
   {
@@ -72,11 +76,12 @@ function stripComments(line) {
 }
 
 function main() {
-  const files = walk(srcDir);
+  const files = [...walk(srcDir), ...walk(messageUiSrcDir)];
   const violations = [];
 
   for (const file of files) {
     const rel = path.relative(desktopDir, file);
+    const inMessageUi = file.startsWith(messageUiSrcDir + path.sep);
     const lines = fs.readFileSync(file, "utf8").split("\n");
     lines.forEach((rawLine, idx) => {
       if (rawLine.includes("lint-design-ignore")) return;
@@ -91,6 +96,20 @@ function main() {
             rule: rule.id,
             token: match[0],
             message: rule.message,
+          });
+        }
+      }
+      if (inMessageUi) {
+        MESSAGE_UI_HOST_IMPORT_REGEX.lastIndex = 0;
+        const hostMatch = MESSAGE_UI_HOST_IMPORT_REGEX.exec(line);
+        if (hostMatch) {
+          violations.push({
+            file: rel,
+            line: idx + 1,
+            rule: "no-host-or-node-imports-in-message-ui",
+            token: hostMatch[0],
+            message:
+              "packages/message-ui must remain host-agnostic (no electron, vscode, shiki, or Node built-in imports). Route through MessageHostAdapter instead.",
           });
         }
       }

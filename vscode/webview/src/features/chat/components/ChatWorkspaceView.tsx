@@ -20,10 +20,12 @@ import {
   type MidTurnMessageItem,
 } from "@/lib";
 
+import {
+  ChatStream,
+  type ApprovalCardRequest,
+  type ClarifyingQuestionRequest,
+} from "../adapter/vscodeMessageAdapter";
 import { useChatStream, type ChatTurnView } from "../hooks/useChatStream";
-import type { ApprovalCardRequest } from "./ApprovalCard";
-import { ChatStream } from "./ChatStream";
-import type { ClarifyingQuestionRequest } from "./ClarifyingQuestionCard";
 
 const EMPTY_SWARM_PUSH_MESSAGES: SwarmDialogueMessage[] = [];
 

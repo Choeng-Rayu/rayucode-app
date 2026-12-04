@@ -11,22 +11,19 @@ import {
 } from "lucide-react";
 
 import {
-  callRpc,
-  cn,
-  postToHost,
-  useAppStore,
-  type ShellCommandStep,
-} from "@/lib";
-
-import { ChatSessionContext } from "./ChatSessionContext";
+  useMessageHost,
+  useMessageSessionId,
+} from "../adapter/MessageHostContext";
+import { cn } from "../helpers/cn";
+import type { MessageShellCommandStep } from "../types";
 
 export interface ShellCardProps {
-  step: ShellCommandStep;
+  step: MessageShellCommandStep;
   sessionId?: string;
   defaultExpanded?: boolean;
   expanded?: boolean;
   onExpandedChange?: (expanded: boolean) => void;
-  onMoveToBackground?: (step: ShellCommandStep) => void;
+  onMoveToBackground?: (step: MessageShellCommandStep) => void;
   showMoveToBackground?: boolean;
   standalone?: boolean;
   className?: string;
@@ -39,16 +36,12 @@ export function ShellCard({
   expanded: controlledExpanded,
   onExpandedChange,
   onMoveToBackground,
-  showMoveToBackground = true,
+  showMoveToBackground,
   standalone = false,
   className,
 }: ShellCardProps) {
-  const contextSessionId = React.useContext(ChatSessionContext);
-  const activeSessionId = useAppStore((s) => s.activeSessionId);
-  const activeProjectPath = useAppStore((s) => s.activeProjectPath);
-  const explicitSessionId =
-    sessionId ?? contextSessionId ?? activeSessionId ?? undefined;
-  const resolvedSessionId = explicitSessionId ?? "ses_vscode_shell";
+  const host = useMessageHost();
+  const resolvedSessionId = useMessageSessionId(sessionId);
 
   const [uncontrolledExpanded, setUncontrolledExpanded] = React.useState(
     standalone || defaultExpanded,
@@ -77,6 +70,17 @@ export function ShellCard({
     step.displayCommand.toLowerCase().startsWith("inspecting ");
   const cardId = `shell-card-${step.id}`;
 
+  const canShowTerminal = Boolean(
+    host.capabilities?.shellOpenTerminal && host.onOpenTerminal,
+  );
+  const canMoveToBackground =
+    showMoveToBackground !== undefined
+      ? showMoveToBackground
+      : Boolean(
+          host.capabilities?.shellMoveToBackground &&
+            (onMoveToBackground || host.onMoveShellToBackground),
+        );
+
   React.useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
@@ -97,14 +101,7 @@ export function ShellCard({
     const payload = step.output
       ? `$ ${step.command}\n${step.output}`
       : step.command;
-    postToHost({ type: "rayucode.editor.copy", text: payload });
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(payload);
-      }
-    } catch {
-      // ignore clipboard permission errors in restricted contexts
-    }
+    await host.onCopyText(payload, "Copied command output");
     setCopied(true);
     if (copyTimerRef.current !== null) {
       clearTimeout(copyTimerRef.current);
@@ -118,13 +115,7 @@ export function ShellCard({
   const handleMoveToBackground = async () => {
     setBackgrounded(true);
     onMoveToBackground?.(step);
-    try {
-      await callRpc("background.backgroundTool", {
-        sessionId: resolvedSessionId,
-      });
-    } catch {
-      // ignore mock/disconnected errors
-    }
+    await host.onMoveShellToBackground?.(step, resolvedSessionId);
   };
 
   const cardBody = (
@@ -139,7 +130,9 @@ export function ShellCard({
     >
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline-soft px-3.5 py-2 text-[11.5px] font-medium text-muted-ink">
         <div className="flex items-center gap-2">
-          <span>{isPlaintextTool ? (step.toolName ?? "Tool") : "Shell"}</span>
+          <span>
+            {isPlaintextTool ? (step.toolName ?? "plaintext") : "Shell"}
+          </span>
           {step.intent && step.intent !== step.displayCommand && (
             <span className="truncate text-[11px] text-faint">
               · {step.intent}
@@ -148,20 +141,12 @@ export function ShellCard({
         </div>
 
         <div className="flex items-center gap-2">
-          {!isPlaintextTool && (
+          {!isPlaintextTool && canShowTerminal && (
             <button
               type="button"
               data-testid={`shell-open-terminal-${step.id}`}
-              onClick={() =>
-                postToHost({
-                  type: "rayucode.editor.openTerminal",
-                  sessionId: explicitSessionId,
-                  cwd: explicitSessionId
-                    ? undefined
-                    : (activeProjectPath ?? undefined),
-                })
-              }
-              title="Open VS Code Integrated Terminal"
+              onClick={() => host.onOpenTerminal?.(resolvedSessionId)}
+              title="Open Integrated Terminal"
               className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-hairline bg-pane px-2 py-0.5 text-[11px] font-medium text-muted-ink transition-colors hover:border-premium hover:bg-hover hover:text-ink"
             >
               <Terminal className="size-3 shrink-0" aria-hidden="true" />
@@ -169,7 +154,7 @@ export function ShellCard({
             </button>
           )}
 
-          {showMoveToBackground && !isPlaintextTool && (
+          {canMoveToBackground && !isPlaintextTool && (
             <button
               type="button"
               data-testid={`shell-move-to-bg-${step.id}`}
@@ -285,7 +270,7 @@ export function ShellCard({
           className={cn(
             "min-w-0 truncate",
             useMonoRow ? "font-mono text-[12.2px]" : "font-sans",
-            isFailed && !isExpanded && "text-danger",
+            isFailed && !isExpanded && "text-muted-ink",
           )}
         >
           {useMonoRow ? `$ ${step.displayCommand}` : step.displayCommand}
