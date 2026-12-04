@@ -1013,7 +1013,9 @@ function registerIpcHandlers(): void {
         activeWorkspaceDir,
         parsed.baseBranch
       )
-      if (created.ok && created.path) {
+      // Only switch the active Desktop workspace when explicitly requested
+      // (default true for the workspace switcher; false for swarm worker isolation).
+      if (created.ok && created.path && parsed.switchWorkspace !== false) {
         activeWorkspaceDir = path.resolve(created.path)
         daemonClient.setWorkingDir(activeWorkspaceDir)
         recordRecentWorkspace(activeWorkspaceDir)

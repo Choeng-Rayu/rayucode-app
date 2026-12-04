@@ -207,6 +207,7 @@ export const GitCheckoutBranchPayloadSchema = z.object({
 
 export const GitCreateWorktreePayloadSchema = z.object({
   baseBranch: z.string().trim().min(1).max(240).optional(),
+  switchWorkspace: z.boolean().optional(),
 })
 
 export const HarnessSessionIdSchema = z.object({

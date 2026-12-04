@@ -60,6 +60,7 @@ export async function spawnSwarmWorker(
       model: parsed.data.model,
       worktree: parsed.data.worktree,
       task: parsed.data.task,
+      ...(parsed.data.swarmId ? { swarmId: parsed.data.swarmId } : {}),
     })
     const validated = swarmStateSchema.parse(raw)
     const enriched: SwarmState = {

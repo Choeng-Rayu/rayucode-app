@@ -459,10 +459,15 @@ export function useChatStream(
     void callRpc("inspector.todos.get", { sessionId })
       .then((res) => {
         if (cancelled || !Array.isArray(res?.todos)) return;
-        const currentTodos = useAppStore.getState().todosBySession[sessionId];
+        const state = useAppStore.getState();
+        const currentTodos = state.todosBySession[sessionId];
         // Never overwrite fresher live todo_state updates that arrived while RPC was in-flight
         if (currentTodos !== todosBefore) return;
-        if (res.todos.length > 0 || !currentTodos) {
+        if (
+          res.todos.length > 0 ||
+          !currentTodos ||
+          state.daemonStatus.state === "connected"
+        ) {
           setStoreSessionTodos(sessionId, res.todos);
         }
       })

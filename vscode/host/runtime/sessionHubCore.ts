@@ -172,6 +172,8 @@ export class SessionHubCore extends EventEmitter {
   private readonly appletsBySession = new Map<string, AppletStateView[]>();
   private readonly todosBySession = new Map<string, TodoItemView[]>();
   private readonly todoRefreshSeqBySession = new Map<string, number>();
+  private readonly lastUserMsgCountBySession = new Map<string, number>();
+  private readonly lastUserPromptBySession = new Map<string, string>();
   private readonly fileChangesBySession = new Map<
     string,
     FileChangesSnapshotView
@@ -281,22 +283,46 @@ export class SessionHubCore extends EventEmitter {
 
     this.bridgeManager.on("statusChanged", (status) => {
       if (status.state === "disconnected" || status.state === "error") {
-        this.streamingBySession.clear();
-        this.isTurnStreaming = false;
+        const livePerSession = new Set(
+          this.socketPool.getActiveTurnSessionIds(),
+        );
+        for (const sid of Array.from(this.streamingBySession.keys())) {
+          if (!livePerSession.has(sid)) {
+            this.streamingBySession.delete(sid);
+          }
+        }
+        this.isTurnStreaming = Array.from(this.streamingBySession.values()).some(
+          Boolean,
+        );
       }
       this.broadcast({ type: "rayucode.daemon.statusChanged", status });
       this.emit("stateChanged");
     });
 
     this.bridgeManager.on("disconnected", () => {
-      this.socketPool.closeAll();
-      this.streamingBySession.clear();
-      this.appliedModelBySession.clear();
-      this.appliedEffortBySession.clear();
-      this.appliedPermissionBySession.clear();
-      this.appliedTierBySession.clear();
-      this.pendingPermissionsBySession.clear();
-      this.isTurnStreaming = false;
+      const livePerSession = new Set(this.socketPool.getActiveTurnSessionIds());
+      // Only close all pooled sockets when no dedicated per-session stream is
+      // actively running; otherwise preserve healthy in-flight session sockets
+      // so long-running turns survive a primary control-channel blip.
+      if (livePerSession.size === 0) {
+        this.socketPool.closeAll();
+        this.streamingBySession.clear();
+        this.appliedModelBySession.clear();
+        this.appliedEffortBySession.clear();
+        this.appliedPermissionBySession.clear();
+        this.appliedTierBySession.clear();
+        this.pendingPermissionsBySession.clear();
+        this.isTurnStreaming = false;
+      } else {
+        for (const sid of Array.from(this.streamingBySession.keys())) {
+          if (!livePerSession.has(sid)) {
+            this.streamingBySession.delete(sid);
+          }
+        }
+        this.isTurnStreaming = Array.from(this.streamingBySession.values()).some(
+          Boolean,
+        );
+      }
       this.emit("stateChanged");
     });
 
@@ -1070,11 +1096,22 @@ export class SessionHubCore extends EventEmitter {
   }
 
   async refreshAndBroadcastTodos(sessionId: string): Promise<TodoItemView[]> {
+    // Bump sequence BEFORE any await so a pushed todo_state arriving during
+    // session-id resolution or attach supersedes this pull cleanly.
+    const preSeq = (this.todoRefreshSeqBySession.get(sessionId) ?? 0) + 1;
+    this.todoRefreshSeqBySession.set(sessionId, preSeq);
     const resolvedId = await this.resolveAttachableSessionId(sessionId).catch(
       () => sessionId,
     );
-    const seq = (this.todoRefreshSeqBySession.get(resolvedId) ?? 0) + 1;
-    this.todoRefreshSeqBySession.set(resolvedId, seq);
+    let seq = preSeq;
+    if (resolvedId === sessionId) {
+      if (this.todoRefreshSeqBySession.get(sessionId) !== preSeq) {
+        return this.todosBySession.get(resolvedId) ?? [];
+      }
+    } else {
+      seq = (this.todoRefreshSeqBySession.get(resolvedId) ?? 0) + 1;
+      this.todoRefreshSeqBySession.set(resolvedId, seq);
+    }
     try {
       const client = await this.ensureAttachedClient(resolvedId);
       if (!this.clientSupportsTodoState(client)) {
@@ -1746,6 +1783,12 @@ export class SessionHubCore extends EventEmitter {
       }
       case "todo_state": {
         if (resolvedSessionId && frame.state && typeof frame.state === "object") {
+          // Bump sequence so an older in-flight refreshAndBroadcastTodos RPC
+          // cannot overwrite this fresher daemon-pushed snapshot.
+          this.todoRefreshSeqBySession.set(
+            resolvedSessionId,
+            (this.todoRefreshSeqBySession.get(resolvedSessionId) ?? 0) + 1,
+          );
           const todos = this.mapTodoSnapshot(frame.state as TodoSnapshot);
           this.broadcastTodos(resolvedSessionId, todos);
         }
@@ -2517,6 +2560,12 @@ export class SessionHubCore extends EventEmitter {
       }),
     );
 
+    this.lastUserMsgCountBySession.set(resolvedId, userOrdinalToIndex.length);
+    const lastUserIdx = userOrdinalToIndex[userOrdinalToIndex.length - 1];
+    if (lastUserIdx !== undefined && messages[lastUserIdx]) {
+      this.lastUserPromptBySession.set(resolvedId, messages[lastUserIdx].content);
+    }
+
     return { sessionId: resolvedId, messages };
   }
 
@@ -2829,11 +2878,10 @@ export class SessionHubCore extends EventEmitter {
           }
 
           const noReply = apiReq.no_reply === true;
-          // Capture the pre-send user message count so an identical previous prompt cannot
-          // be mistaken for an acknowledgement after reconnect.
-          const before = !noReply && id !== undefined
-            ? await client.getHistory(sessionId).then((messages) => messages.filter((message) => message.role === "user").length).catch(() => undefined)
-            : undefined;
+          // Use locally tracked user-message count instead of fetching the entire
+          // multi-MB session transcript synchronously before every send_message.
+          const beforeCount = this.lastUserMsgCountBySession.get(sessionId);
+          const beforePrompt = this.lastUserPromptBySession.get(sessionId);
           if (!noReply) this.socketPool.markTurnActive(sessionId);
           sendDispatched = true;
           try {
@@ -2848,11 +2896,30 @@ export class SessionHubCore extends EventEmitter {
                 ...(noReply ? { noReply: true } : { requireAccept: true, acceptTimeoutMs: 30_000 }),
               });
             }
+            if (!noReply) {
+              if (beforeCount !== undefined) {
+                this.lastUserMsgCountBySession.set(sessionId, beforeCount + 1);
+              }
+              this.lastUserPromptBySession.set(sessionId, content);
+            }
           } catch (error) {
             if (error instanceof HarnessError && (error.code === "timeout" || error.code === "disconnected")) {
               const history = await this.getHistory(sessionId).catch(() => undefined);
               const users = history?.messages.filter((message) => message.role === "user");
-              if (before !== undefined && users?.[before]?.content === content) {
+              const lastUser = users && users.length > 0 ? users[users.length - 1] : undefined;
+              const trimmedSent = content.trim();
+              const lastMatches =
+                lastUser !== undefined &&
+                (lastUser.content === content ||
+                  (trimmedSent.length > 0 &&
+                    (lastUser.content.trim() === trimmedSent ||
+                      lastUser.content.includes(trimmedSent))));
+              const confirmed =
+                lastMatches &&
+                (beforeCount !== undefined
+                  ? (users?.length ?? 0) > beforeCount
+                  : content !== beforePrompt);
+              if (confirmed) {
                 return;
               }
               if (!noReply) this.socketPool.markTurnSettled(sessionId);

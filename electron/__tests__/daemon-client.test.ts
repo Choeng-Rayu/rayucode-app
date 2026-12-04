@@ -686,6 +686,80 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     })
   })
 
+  it("preserves cached todos on transient getTodos failure and never lets a slower pull overwrite a pushed todo_state", async () => {
+    let resolveSlowPull!: (value: { todos: Array<{ id: string; content: string; status: string }> }) => void
+    const slowPullPromise = new Promise<{ todos: Array<{ id: string; content: string; status: string }> }>(
+      (resolve) => {
+        resolveSlowPull = resolve
+      }
+    )
+    const todoState = vi
+      .fn()
+      .mockResolvedValueOnce({
+        todos: [{ id: "1", content: "Initial task", status: "in_progress" }],
+      })
+      .mockRejectedValueOnce(new Error("RPC timeout"))
+      .mockReturnValueOnce(slowPullPromise)
+
+    const liveClient = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-v1",
+      capabilities: ["todo_state"],
+      supports: (cap: string) => cap === "todo_state",
+      ping: vi.fn().mockResolvedValue(undefined),
+      attachSession: vi.fn().mockResolvedValue({
+        session_id: "sess_todo_race",
+        working_dir: "/repo",
+        status: "idle",
+      }),
+      todoState,
+      close: vi.fn(),
+    }) as unknown as RayucodeClient
+
+    vi.spyOn(RayucodeClient, "connect").mockResolvedValue(liveClient)
+    const daemon = new RayuDaemonClient("/tmp/todo-race-rayu.sock")
+    const emittedTodos: Array<unknown> = []
+    daemon.on("harness-event", (frame: Record<string, unknown>) => {
+      if (frame.ev === "todo_state") {
+        emittedTodos.push((frame.state as Record<string, unknown>)?.todos)
+      }
+    })
+
+    await daemon.attachSession("sess_todo_race")
+    const first = await daemon.getTodos("sess_todo_race")
+    expect(first.todos).toEqual([
+      { id: "1", content: "Initial task", status: "in_progress" },
+    ])
+
+    // Transient failure must preserve last-good cached todos instead of returning []
+    const duringOutage = await daemon.getTodos("sess_todo_race")
+    expect(duringOutage.todos).toEqual(first.todos)
+
+    // Start a slow tool_done pull, then receive a fresher daemon-pushed todo_state
+    ;(liveClient as unknown as EventEmitter).emit("event", {
+      ev: "tool_done",
+      session_id: "sess_todo_race",
+      call_id: "c_slow",
+      name: "todo",
+      output: "ok",
+    })
+    ;(liveClient as unknown as EventEmitter).emit("event", {
+      ev: "todo_state",
+      session_id: "sess_todo_race",
+      state: {
+        todos: [{ id: "1", content: "Initial task", status: "completed" }],
+      },
+    })
+    // Now resolve the older pull with stale data; it must be discarded
+    resolveSlowPull({
+      todos: [{ id: "1", content: "Initial task", status: "pending" }],
+    })
+    await new Promise((r) => setTimeout(r, 15))
+
+    expect(emittedTodos).toEqual([
+      [{ id: "1", content: "Initial task", status: "completed" }],
+    ])
+  })
+
   it("supersedes stale queued getHistory calls during rapid switches without dialing extra sockets or blocking on post-attach sync", async () => {
     let releaseFirstAttach!: () => void
     const firstClient = Object.assign(new EventEmitter(), {

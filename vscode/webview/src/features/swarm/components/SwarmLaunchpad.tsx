@@ -201,7 +201,9 @@ export function SwarmLaunchpad({
   const [presetId, setPresetId] = React.useState<SwarmPresetId>("feature-build");
   const [goal, setGoal] = React.useState<string>("");
   const [model, setModel] = React.useState<string>(
-    availableModels[1] ?? availableModels[0] ?? "claude-sonnet-4-5",
+    availableModels.includes("inherit")
+      ? "inherit"
+      : (availableModels[0] ?? "inherit"),
   );
   const [workerCount, setWorkerCount] = React.useState<number>(2);
   const [useWorktree, setUseWorktree] = React.useState<boolean>(true);

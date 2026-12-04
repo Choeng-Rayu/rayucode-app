@@ -8,10 +8,12 @@ import {
   findWorkspaceFolders,
 } from "../../../electron/shared/workspace-folders.js";
 import { resolveDroppedReferences, saveDroppedFile } from "../bridges/composerDrop.js";
-import { randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
+import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import {
   HarnessError,
   type RayucodeClient,
@@ -114,6 +116,64 @@ import {
   type RayuCloudModelEntry,
   type RayuSignInMode,
 } from "../auth/rayuHostAuthManager.js";
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Create an isolated git worktree under `~/.rayu/worktrees/` for a swarm worker
+ * when `cwd` is inside a git repository. Returns `null` for non-git folders or
+ * test stub paths so spawning degrades cleanly to the workspace directory.
+ */
+async function tryCreateSwarmGitWorktree(cwd: string): Promise<string | null> {
+  const resolved = path.resolve(cwd);
+  try {
+    if (!fs.existsSync(resolved)) return null;
+    const { stdout: topLevel } = await execFileAsync(
+      "git",
+      ["rev-parse", "--show-toplevel"],
+      { cwd: resolved, timeout: 5_000 },
+    );
+    const repoRoot = topLevel.trim();
+    if (!repoRoot) return null;
+
+    let baseBranch = "HEAD";
+    try {
+      const { stdout: branchOut } = await execFileAsync(
+        "git",
+        ["rev-parse", "--abbrev-ref", "HEAD"],
+        { cwd: repoRoot, timeout: 5_000 },
+      );
+      const trimmed = branchOut.trim();
+      if (trimmed && trimmed !== "HEAD" && !trimmed.startsWith("worktree/")) {
+        baseBranch = trimmed;
+      }
+    } catch {
+      // Fall back to HEAD
+    }
+
+    const project = path.basename(repoRoot);
+    const shortId = `${Date.now().toString(36).slice(-4)}-${randomBytes(2).toString("hex")}`;
+    const safeBase = baseBranch.replace(/[^a-zA-Z0-9._-]+/g, "-");
+    const newBranch = `worktree/${safeBase}-${shortId}`;
+    const worktreesRoot = path.join(os.homedir(), ".rayu", "worktrees");
+    const worktreePath = path.join(worktreesRoot, `${project}-${shortId}`);
+    fs.mkdirSync(worktreesRoot, { recursive: true });
+    await execFileAsync(
+      "git",
+      ["worktree", "add", "-b", newBranch, worktreePath, baseBranch],
+      { cwd: repoRoot, timeout: 15_000 },
+    ).catch(async () => {
+      await execFileAsync(
+        "git",
+        ["worktree", "add", "-b", newBranch, worktreePath],
+        { cwd: repoRoot, timeout: 15_000 },
+      );
+    });
+    return worktreePath;
+  } catch {
+    return null;
+  }
+}
 
 function parseTimestampMs(val: unknown, fallback = Date.now()): number {
   if (typeof val === "number" && Number.isFinite(val)) {
@@ -3563,8 +3623,14 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
             "Live worker spawning requires a newer Rayu engine (swarm_mutations_v1); ask the coordinator agent in chat or update the engine.",
         };
       }
-      const workingDir =
-        params.workingDir?.trim() || (await getPrimaryWorkspaceDir());
+      const primaryDir = await getPrimaryWorkspaceDir();
+      let workingDir = params.workingDir?.trim() || primaryDir;
+      if (params.useWorktree && workingDir) {
+        const createdWorktree = await tryCreateSwarmGitWorktree(workingDir);
+        if (createdWorktree) {
+          workingDir = createdWorktree;
+        }
+      }
       const model =
         params.model && params.model !== "inherit"
           ? params.model.trim()
@@ -3577,6 +3643,8 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         ...(model ? { model } : {}),
         ...(params.effort?.trim() ? { effort: params.effort.trim() } : {}),
         ...(workingDir ? { working_dir: workingDir } : {}),
+        ...(primaryDir ? { coordinator_working_dir: primaryDir } : {}),
+        ...(params.swarmId?.trim() ? { swarm_id: params.swarmId.trim() } : {}),
       };
       const { data, message } = await requireRuntimeCmd("swarm", [
         "spawn",

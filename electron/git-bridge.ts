@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process"
+import { randomBytes } from "node:crypto"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -362,7 +363,7 @@ export async function createGitWorktree(
       error: `Invalid base branch name: "${requestedBase}"`,
     }
   }
-  const shortId = Date.now().toString(36).slice(-4)
+  const shortId = `${Date.now().toString(36).slice(-4)}-${randomBytes(2).toString("hex")}`
   const safeBase = requestedBase.replace(/[^a-zA-Z0-9._-]+/g, "-")
   const newBranch = `worktree/${safeBase}-${shortId}`
   const worktreesRoot = path.join(os.homedir(), ".rayu", "worktrees")

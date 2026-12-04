@@ -26,6 +26,7 @@ export interface SpawnWorkerInput {
   model: string
   worktree: string
   task: string
+  swarmId?: string
 }
 
 export interface SendDmInput {

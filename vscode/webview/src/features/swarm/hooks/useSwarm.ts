@@ -443,11 +443,11 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
   );
 
   const spawnMutation = useMutation({
-    mutationFn: async (input: SpawnWorkerInput) => {
+    mutationFn: async (input: SpawnWorkerInput & { swarmId?: string }) => {
       const cleanLabel = input.label.trim();
       const cleanPrompt = input.prompt.trim();
       const res = await requireOperation(rpcClient.callRpc("swarm.spawn", {
-        swarmId: swarm?.swarmId ?? activeSwarmId,
+        swarmId: input.swarmId ?? swarm?.swarmId ?? activeSwarmId,
         label: cleanLabel,
         model: input.model && input.model !== "inherit" ? input.model : undefined,
         useWorktree: input.useWorktree,
@@ -463,7 +463,7 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
 
   const spawnWorker = React.useCallback(
     async (
-      input: SpawnWorkerInput,
+      input: SpawnWorkerInput & { swarmId?: string },
     ): Promise<{ ok: boolean; error?: string; agent?: SwarmAgentView }> => {
       const cleanLabel = input.label.trim();
       const cleanPrompt = input.prompt.trim();
@@ -501,6 +501,7 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
         };
       }
       try {
+        let presetSwarmId = swarm?.swarmId ?? activeSwarmId;
         for (const spec of input.workers) {
           const result = await spawnWorker({
             label: spec.label,
@@ -508,9 +509,14 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
             model: input.model,
             useWorktree: input.useWorktree ? spec.useWorktree : false,
             prompt: spec.prompt,
+            ...(presetSwarmId ? { swarmId: presetSwarmId } : {}),
           });
           if (!result.ok) {
             return { ok: false, error: result.error };
+          }
+          if (!presetSwarmId) {
+            presetSwarmId =
+              useAppStore.getState().activeSwarm?.swarmId ?? presetSwarmId;
           }
         }
         setShowLaunchpad(false);
@@ -522,7 +528,7 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
         };
       }
     },
-    [spawnWorker],
+    [activeSwarmId, spawnWorker, swarm?.swarmId],
   );
 
   const killAgentMutation = useMutation({

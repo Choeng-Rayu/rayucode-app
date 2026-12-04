@@ -2954,3 +2954,79 @@ test("SessionHubCore coalesces catalog invalidation bursts and emits rayucode.mo
   await new Promise((r) => setTimeout(r, 80));
   assert.deepEqual(eventsSurfaceA, []);
 });
+
+test("SessionHubCore skips pre-send getHistory on happy path, prevents stale todo pull from overwriting pushed todo_state, and keeps active per-session streams alive on primary control disconnect", async (t) => {
+  const tmpDir = createTempDir("rayu-vscode-hub-long-session-");
+  const wsDir = path.join(tmpDir, "repo");
+  fs.mkdirSync(wsDir, { recursive: true });
+  const registry = new WorkspaceRegistry({
+    filePath: path.join(tmpDir, "workspaces.json"),
+    enableWatch: false,
+  });
+
+  let historyCalls = 0;
+  let resolveSlowTodo!: (snapshot: { todos: Array<{ id: string; content: string; status: string }> }) => void;
+  const slowTodoPromise = new Promise<{ todos: Array<{ id: string; content: string; status: string }> }>(
+    (resolve) => {
+      resolveSlowTodo = resolve;
+    },
+  );
+  const client = new FakeRayucodeClient({ capabilities: ["todo_state", "permissions"] });
+  client.getHistory = async () => {
+    historyCalls += 1;
+    return [];
+  };
+  (
+    client as unknown as {
+      todoState: () => Promise<Record<string, unknown>>;
+    }
+  ).todoState = async () => slowTodoPromise;
+
+  const bridge = new FakeBridgeManager({ sharedClient: client });
+  const { adapter } = createHostAdapter({
+    folders: [{ name: "repo", fsPath: wsDir }],
+  });
+  const hub = new SessionHubCore(adapter, bridge, { workspaceRegistry: registry });
+  t.after(() => {
+    hub.dispose();
+    registry.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const todoUpdates: Array<Array<{ content: string; status: string }>> = [];
+  hub.on("todosUpdated", (ev: { todos: Array<{ content: string; status: string }> }) => {
+    todoUpdates.push(ev.todos);
+  });
+
+  const created = await hub.createSession({ workingDir: wsDir });
+
+  // 1. Happy-path send_message must NOT fetch full history before sending
+  const replies: Array<Record<string, unknown>> = [];
+  await hub.handleHarnessRequest(
+    { id: 901, req: "send_message", session_id: created.sessionId, content: "Long session prompt" },
+    (r) => replies.push(r),
+  );
+  assert.deepEqual(replies, [{ v: 1, reply_to: 901, ev: "ok" }]);
+  assert.equal(historyCalls, 0);
+
+  // 2. Primary bridge disconnect must NOT tear down an active per-session streaming socket
+  assert.equal(hub.getSocketPool().getActiveTurnSessionIds().includes(created.sessionId), true);
+  bridge.emit("disconnected");
+  assert.equal(hub.getSocketPool().has(created.sessionId), true);
+  assert.equal(hub.getSocketPool().getActiveTurnSessionIds().includes(created.sessionId), true);
+
+  // 3. Pushed todo_state must supersede an older in-flight refreshAndBroadcastTodos pull
+  const slowPull = hub.refreshAndBroadcastTodos(created.sessionId);
+  client.emit("event", {
+    ev: "todo_state",
+    session_id: created.sessionId,
+    state: { todos: [{ id: "t1", content: "Deploy", status: "completed" }] },
+  });
+  resolveSlowTodo({
+    todos: [{ id: "t1", content: "Deploy", status: "in_progress" }],
+  });
+  await slowPull;
+  assert.deepEqual(todoUpdates, [
+    [{ id: "t1", content: "Deploy", status: "completed" }],
+  ]);
+});

@@ -204,6 +204,7 @@ export function SwarmLaunchpad({
   const [goal, setGoal] = React.useState("")
   const [presetId, setPresetId] = React.useState<TeamPresetId>("build-verify")
   const [model, setModel] = React.useState<string>(INHERIT_MODEL_VALUE)
+  const [useWorktree, setUseWorktree] = React.useState(true)
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
   const [isLaunchingTeam, setIsLaunchingTeam] = React.useState(false)
   const [showCustomBar, setShowCustomBar] = React.useState(false)
@@ -226,17 +227,22 @@ export function SwarmLaunchpad({
     setErrorMessage(null)
     setIsLaunchingTeam(true)
     try {
+      let launchedSwarmId: string | undefined
       for (const spec of activePreset.workers) {
         const result = await onSpawnWorker({
           name: spec.name,
           role: spec.role,
           model,
-          worktree: spec.worktree,
+          worktree: useWorktree ? spec.worktree : "local checkout",
           task: spec.buildTask(trimmedGoal),
+          ...(launchedSwarmId ? { swarmId: launchedSwarmId } : {}),
         })
         if (!result.ok) {
           setErrorMessage(result.error)
           return
+        }
+        if (!launchedSwarmId && result.data?.swarmId) {
+          launchedSwarmId = result.data.swarmId
         }
       }
       setGoal("")
@@ -344,6 +350,24 @@ export function SwarmLaunchpad({
             </div>
 
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={useWorktree}
+                data-testid="swarm-worktree-toggle"
+                onClick={() => setUseWorktree((prev) => !prev)}
+                className={cn(
+                  "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] px-2 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  useWorktree
+                    ? "bg-active text-ink"
+                    : "text-muted-ink hover:bg-hover hover:text-ink"
+                )}
+                title="Run worker branches in isolated git worktrees"
+              >
+                <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>{useWorktree ? "Worktree" : "Local checkout"}</span>
+              </button>
+
               <Select value={model} onValueChange={setModel}>
                 <SelectTrigger
                   aria-label="Swarm model"

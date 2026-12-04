@@ -232,8 +232,11 @@ const rayuApi = {
     listBranches: () => ipcRenderer.invoke("rayu:git:branches"),
     checkoutBranch: (branch) =>
       ipcRenderer.invoke("rayu:git:checkout", { branch }),
-    createWorktree: (baseBranch) =>
-      ipcRenderer.invoke("rayu:git:create-worktree", { baseBranch }),
+    createWorktree: (baseBranch, options) =>
+      ipcRenderer.invoke("rayu:git:create-worktree", {
+        baseBranch,
+        ...(options && typeof options === "object" ? options : {}),
+      }),
     toggleStage: (filePath, staged) =>
       ipcRenderer.invoke("rayu:git:toggle-stage", { filePath, staged }),
     stageAll: (staged) =>

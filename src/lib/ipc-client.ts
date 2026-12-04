@@ -3798,7 +3798,10 @@ export interface RayuBridgeApi {
     checkoutBranch?: (
       branch: string
     ) => Promise<{ ok: boolean; branch: string; error?: string }>
-    createWorktree?: (baseBranch?: string) => Promise<{
+    createWorktree?: (
+      baseBranch?: string,
+      options?: { switchWorkspace?: boolean }
+    ) => Promise<{
       ok: boolean
       path: string
       branch: string
@@ -7199,33 +7202,38 @@ export const ipcClient = {
       task: string
       role?: string
       workingDir?: string
+      swarmId?: string
     }): Promise<SwarmState> {
       if (!IS_TEST_ENV) {
         const bridge = getBridge()
         if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+          const workspaceRoot =
+            useAppStore.getState().activeWorkspacePath?.trim() || undefined
           let resolvedWorkingDir = input.workingDir?.trim() || undefined
           if (input.worktree === "new git worktree") {
-            if (!bridge.git?.createWorktree) {
-              throw new Error(
-                "Git worktree creation is unavailable in this Desktop runtime."
-              )
+            if (bridge.git?.createWorktree) {
+              const wt = await bridge.git.createWorktree(undefined, {
+                switchWorkspace: false,
+              })
+              if (wt.ok && wt.path) {
+                resolvedWorkingDir = wt.path
+              } else if (
+                wt.error &&
+                !/not a git repository/i.test(wt.error)
+              ) {
+                throw new Error(wt.error)
+              } else {
+                // Non-git folder: fall back cleanly to the workspace directory.
+                resolvedWorkingDir = resolvedWorkingDir || workspaceRoot
+              }
+            } else {
+              resolvedWorkingDir = resolvedWorkingDir || workspaceRoot
             }
-            const wt = await bridge.git.createWorktree()
-            if (!wt.ok || !wt.path) {
-              throw new Error(
-                wt.error ||
-                  "Failed to create an isolated git worktree for this worker."
-              )
-            }
-            resolvedWorkingDir = wt.path
           } else if (
             input.worktree === "local checkout" ||
             !input.worktree.trim()
           ) {
-            resolvedWorkingDir =
-              resolvedWorkingDir ||
-              useAppStore.getState().activeWorkspacePath ||
-              undefined
+            resolvedWorkingDir = resolvedWorkingDir || workspaceRoot
           } else {
             resolvedWorkingDir = input.worktree.trim()
           }
@@ -7236,6 +7244,12 @@ export const ipcClient = {
           }
           if (resolvedWorkingDir) {
             payload.working_dir = resolvedWorkingDir
+          }
+          if (workspaceRoot) {
+            payload.coordinator_working_dir = workspaceRoot
+          }
+          if (input.swarmId?.trim()) {
+            payload.swarm_id = input.swarmId.trim()
           }
           const rawModel = input.model.trim()
           if (
@@ -10202,8 +10216,8 @@ export const ipcClient = {
   },
 
   todos: {
-    async get(sessionId: string): Promise<SessionTodoItem[]> {
-      if (!sessionId) return []
+    async get(sessionId: string): Promise<SessionTodoItem[] | null> {
+      if (!sessionId) return null
       const bridge = getBridge()
       if (
         bridge?.todos?.get &&
@@ -10214,10 +10228,10 @@ export const ipcClient = {
           const result = await bridge.todos.get(sessionId)
           return normalizeTodoItems(result)
         } catch {
-          return []
+          return null
         }
       }
-      return []
+      return null
     },
   },
 

@@ -448,6 +448,7 @@ export class RayuDaemonClient extends EventEmitter {
   private readonly appVersion: string
 
   private readonly todoRefreshSeqBySession = new Map<string, number>()
+  private readonly todosCacheBySession = new Map<string, SessionTodoItem[]>()
 
   constructor(
     customSocketPathOrOptions?:
@@ -511,6 +512,24 @@ export class RayuDaemonClient extends EventEmitter {
             // Another client may have changed the session's mode. Adopt it so a
             // later re-attach does not revert their choice.
             this.desiredPermissionModeBySession.set(resolvedSid, mapped)
+          }
+        }
+        if (resolvedSid && frame.ev === "todo_state") {
+          // Bump refresh sequence so any older in-flight get_todo_state pull
+          // cannot overwrite this fresher daemon-pushed snapshot.
+          this.todoRefreshSeqBySession.set(
+            resolvedSid,
+            (this.todoRefreshSeqBySession.get(resolvedSid) ?? 0) + 1
+          )
+          const rawState =
+            frame.state && typeof frame.state === "object"
+              ? (frame.state as Record<string, unknown>).todos
+              : frame.todos
+          if (Array.isArray(rawState)) {
+            this.todosCacheBySession.set(
+              resolvedSid,
+              normalizeTodoItems(rawState)
+            )
           }
         }
         if (
@@ -777,7 +796,7 @@ export class RayuDaemonClient extends EventEmitter {
       supportsUserResponse: true,
       supportsUserQuestions: true,
       supportsPermissions: true,
-      requestTimeoutMs: 15_000,
+      requestTimeoutMs: 45_000,
     } as ConnectOptions & { supportsPermissions?: boolean }
     return RayucodeClient.connect(connectOptions)
   }
@@ -946,7 +965,7 @@ export class RayuDaemonClient extends EventEmitter {
           supportsUserResponse: true,
           supportsUserQuestions: true,
           supportsPermissions: true,
-          requestTimeoutMs: 25_000,
+          requestTimeoutMs: 45_000,
         } as Parameters<typeof RayucodeClient.launch>[0] & {
           supportsPermissions?: boolean
         })
@@ -1074,6 +1093,13 @@ export class RayuDaemonClient extends EventEmitter {
       typeof client.supports === "function" &&
       !client.supports("session_tools")
     ) {
+      return
+    }
+    // Never fire configure_tools into a session with an active streaming turn:
+    // the daemon rejects or stalls on the busy agent lock, and a timeout would
+    // cause the SDK to close the live socket mid-turn. Defer until turn end.
+    if (this.pool.getActiveTurnSessionIds().includes(sessionId)) {
+      this.pendingToolSync.add(sessionId)
       return
     }
     const desktopTools = buildDesktopSdkTools(this.getDesktopToolDeps())
@@ -1486,6 +1512,13 @@ export class RayuDaemonClient extends EventEmitter {
   ): Promise<{ messages: HistoryMessage[]; images: RenderedImage[] }> {
     const seq = ++this.historyRequestSeq
     this.latestHistorySessionId = sessionId
+    // Fast path: when this session already owns a pooled socket, read history
+    // directly on it without blocking or being blocked by the global serialized
+    // control queue (prevents multi-MB history reads from cascading timeouts).
+    const pooled = this.pool.get(sessionId)
+    if (pooled) {
+      return pooled.getHistoryWithImages(sessionId)
+    }
     return this.runSerialized(async () => {
       if (
         seq !== this.historyRequestSeq &&
@@ -2072,25 +2105,42 @@ export class RayuDaemonClient extends EventEmitter {
     if (activeClient) {
       try {
         if (!this.supportsTodoState(activeClient)) {
-          return { sessionId, todos: [] }
+          return {
+            sessionId,
+            todos: this.todosCacheBySession.get(sessionId) ?? [],
+          }
         }
         const snapshot = await activeClient.todoState(sessionId)
-        return { sessionId, todos: normalizeTodoItems(snapshot) }
+        const todos = normalizeTodoItems(snapshot)
+        this.todosCacheBySession.set(sessionId, todos)
+        return { sessionId, todos }
       } catch {
-        return { sessionId, todos: [] }
+        // Preserve last known good todos on transient error/timeout rather than wiping UI
+        return {
+          sessionId,
+          todos: this.todosCacheBySession.get(sessionId) ?? [],
+        }
       }
     }
     return this.runSerialized(async () => {
       try {
         let client = await this.connect()
         if (!this.supportsTodoState(client)) {
-          return { sessionId, todos: [] }
+          return {
+            sessionId,
+            todos: this.todosCacheBySession.get(sessionId) ?? [],
+          }
         }
         client = await this.ensureAttached(client, sessionId)
         const snapshot = await client.todoState(sessionId)
-        return { sessionId, todos: normalizeTodoItems(snapshot) }
+        const todos = normalizeTodoItems(snapshot)
+        this.todosCacheBySession.set(sessionId, todos)
+        return { sessionId, todos }
       } catch {
-        return { sessionId, todos: [] }
+        return {
+          sessionId,
+          todos: this.todosCacheBySession.get(sessionId) ?? [],
+        }
       }
     })
   }
@@ -2103,22 +2153,26 @@ export class RayuDaemonClient extends EventEmitter {
     const seq = (this.todoRefreshSeqBySession.get(sessionId) ?? 0) + 1
     this.todoRefreshSeqBySession.set(sessionId, seq)
     try {
-      let todos: SessionTodoItem[]
-      if (client && this.supportsTodoState(client)) {
-        const snapshot = await client.todoState(sessionId)
-        todos = normalizeTodoItems(snapshot)
-      } else {
-        const result = await this.getTodos(sessionId)
-        todos = result.todos
+      const targetClient =
+        client ??
+        this.pool.get(sessionId) ??
+        (this.client && this.attachedSessionId === sessionId
+          ? this.client
+          : null)
+      if (!targetClient || !this.supportsTodoState(targetClient)) {
+        return
       }
+      const snapshot = await targetClient.todoState(sessionId)
+      const todos = normalizeTodoItems(snapshot)
       if (this.todoRefreshSeqBySession.get(sessionId) !== seq) return
+      this.todosCacheBySession.set(sessionId, todos)
       this.emit("harness-event", {
         ev: "todo_state",
         session_id: sessionId,
         state: { todos },
       } as unknown as ServerFrame)
     } catch {
-      // ignore transient pull failures
+      // Ignore transient pull failures so we never emit an empty list over live tasks
     }
   }
 

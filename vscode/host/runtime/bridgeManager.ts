@@ -608,7 +608,7 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
       supportsUserResponse: true,
       supportsPermissions: true,
       supportsUserQuestions: true,
-      requestTimeoutMs: 15_000,
+      requestTimeoutMs: 45_000,
     });
   }
 

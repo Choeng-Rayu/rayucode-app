@@ -311,6 +311,10 @@ function AuthQuerySync() {
         void queryClient.invalidateQueries({ queryKey: ["settings"] })
         return
       }
+      if (frame.ev === "todo_state") {
+        void queryClient.invalidateQueries({ queryKey: ["inspector", "state"] })
+        return
+      }
       if (frame.ev === "session_renamed") {
         const sid = typeof frame.session_id === "string" ? frame.session_id : ""
         const title = typeof frame.title === "string" ? frame.title : ""

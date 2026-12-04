@@ -199,9 +199,9 @@ export function ChatStream({
     }
   }, [effectiveSessionId, isLoading, setSessionFileChanges])
 
-  // Hydrate persisted session todos after history settles, without overwriting fresher live updates
+  // Hydrate persisted session todos once per session switch without overwriting fresher live updates
   React.useEffect(() => {
-    if (!effectiveSessionId || isLoading) return
+    if (!effectiveSessionId) return
     const pending = useAppStore.getState().pendingStreamPrompt
     if (pending && pending.sessionId === effectiveSessionId) return
     let cancelled = false
@@ -211,10 +211,14 @@ export function ChatStream({
       .get(effectiveSessionId)
       .then((todos) => {
         if (cancelled || !Array.isArray(todos)) return
-        const currentTodos =
-          useAppStore.getState().sessionTodosBySession[effectiveSessionId]
+        const state = useAppStore.getState()
+        const currentTodos = state.sessionTodosBySession[effectiveSessionId]
         if (currentTodos !== todosBefore) return
-        if (todos.length > 0 || !currentTodos) {
+        if (
+          todos.length > 0 ||
+          !currentTodos ||
+          state.daemonMode === "live"
+        ) {
           setSessionTodos(effectiveSessionId, todos)
         }
       })
@@ -224,7 +228,7 @@ export function ChatStream({
     return () => {
       cancelled = true
     }
-  }, [effectiveSessionId, isLoading, setSessionTodos])
+  }, [effectiveSessionId, setSessionTodos])
 
   React.useEffect(() => {
     if (isLiveTraceControllerMounted()) return

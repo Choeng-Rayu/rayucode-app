@@ -93,6 +93,7 @@ export const spawnWorkerInputSchema = z.object({
     .string()
     .trim()
     .min(4, "Describe the todo lane task (at least 4 characters)"),
+  swarmId: z.string().trim().min(1).optional(),
 })
 
 export const toggleAgentStateInputSchema = z.object({
