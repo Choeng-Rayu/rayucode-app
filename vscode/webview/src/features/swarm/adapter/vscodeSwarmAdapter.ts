@@ -1,4 +1,5 @@
 import type { MessageShellCommandStep } from "@rayu-dev/rayucode-message-ui";
+import { presentModelRoute } from "../../../../../../electron/shared/model-presentation.js";
 import {
   INHERIT_MODEL_VALUE,
   type SharedSwarmActionResult,
@@ -311,6 +312,7 @@ export function toSharedSwarmSummaries(
 
 export function toSharedModelOptions(
   availableModels: readonly string[],
+  labels?: ReadonlyMap<string, string>,
 ): SharedSwarmModelOption[] {
   const options: SharedSwarmModelOption[] = [];
   const seen = new Set<string>();
@@ -321,7 +323,9 @@ export function toSharedModelOptions(
     options.push({
       value,
       label:
-        value === INHERIT_MODEL_VALUE ? "Inherit coordinator" : model,
+        value === INHERIT_MODEL_VALUE
+          ? "Inherit coordinator"
+          : presentModelRoute({ model, label: labels?.get(model) }).label,
     });
   }
   if (!seen.has(INHERIT_MODEL_VALUE)) {

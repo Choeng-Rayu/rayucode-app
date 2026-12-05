@@ -19,6 +19,7 @@ import {
   type RayucodeClient,
   type RuntimeCommand,
 } from "@rayu-dev/rayucode-sdk";
+import { presentModelRoute } from "../../../electron/shared/model-presentation.js";
 import { normalizeTodoItems } from "@rayu-dev/rayucode-session-core/client";
 import {
   RPC_METHODS,
@@ -237,8 +238,14 @@ export function mapModelRouteOption(raw: unknown): ModelRouteOptionView | null {
     provider === "rayu"
       ? `rayu:${bareModel}`
       : `${apiMethod || provider}:${bareModel}`;
-  const label =
-    typeof r.label === "string" && r.label.trim() ? r.label.trim() : bareModel;
+  const { label, detail } = presentModelRoute({
+    model: bareModel,
+    provider,
+    apiMethod,
+    label: typeof r.label === "string" ? r.label : undefined,
+    detail: typeof r.detail === "string" ? r.detail : undefined,
+    presentation: r.presentation,
+  });
   const rawAuthMethod =
     typeof r.auth_method === "string"
       ? r.auth_method.trim().toLowerCase()
@@ -259,7 +266,6 @@ export function mapModelRouteOption(raw: unknown): ModelRouteOptionView | null {
         ? r.accountLabel.trim()
         : undefined;
   const available = typeof r.available === "boolean" ? r.available : undefined;
-  const detail = typeof r.detail === "string" ? r.detail : undefined;
   const supportsEffort =
     typeof r.supports_effort === "boolean"
       ? r.supports_effort
@@ -373,7 +379,7 @@ export function mapModelRouteOption(raw: unknown): ModelRouteOptionView | null {
     ...(authMethod !== undefined ? { authMethod } : {}),
     ...(accountLabel !== undefined ? { accountLabel } : {}),
     ...(available !== undefined ? { available } : {}),
-    ...(detail !== undefined ? { detail } : {}),
+    ...(detail ? { detail } : {}),
     ...(supportsEffort !== undefined ? { supportsEffort } : {}),
     ...(supportedEfforts !== undefined ? { supportedEfforts } : {}),
     ...(defaultEffort !== undefined ? { defaultEffort } : {}),
@@ -475,17 +481,20 @@ export function reconcileAuthConsistentRoutes(
       if (!bare || existingRayuCodes.has(bare)) continue;
       existingRayuCodes.add(bare);
       const locked = isLockedRouteAccessStatus(entry.accessStatus);
+      const display = presentModelRoute({
+        model: bare, provider: "rayu", label: entry.label, detail: entry.description,
+      });
       reconciled.push({
         id: `rayu:${bare}`,
         model: bare,
         modelSpec: `rayu:${bare}`,
         provider: "rayu",
-        label: entry.label?.trim() || bare,
+        label: display.label,
         apiMethod: "rayu",
         authMethod: rayuAuthMethod,
         accountLabel: rayuAccountLabel,
         available: locked ? false : true,
-        detail: entry.description?.trim() || "Rayu Cloud",
+        ...(display.detail ? { detail: display.detail } : {}),
         ...(entry.supportsEffort !== undefined
           ? { supportsEffort: entry.supportsEffort }
           : {}),

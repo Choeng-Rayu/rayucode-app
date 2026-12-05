@@ -1046,7 +1046,7 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
           authMethod: "oauth" as const,
           accountLabel: "dev@rayucode.com",
           available: true,
-          subtitle: "Rayu Cloud Gateway",
+          subtitle: "Credits x3 · 1M ctx",
         },
         {
           id: "claude-sonnet-4-5",
@@ -1087,7 +1087,8 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
       expect(rayuOption).toBeTruthy();
       expect(rayuOption?.disabled).toBe(false);
       expect(rayuOption?.getAttribute("aria-selected")).toBe("true");
-      expect(rayuOption?.textContent).toContain("Rayu Cloud");
+      expect(rayuOption?.textContent).toContain("Credits x3 · 1M ctx");
+      expect(rayuOption?.textContent).not.toMatch(/rayu|claude-sonnet-4-5/i);
 
       expect(anthropicOption).toBeTruthy();
       expect(anthropicOption?.disabled).toBe(true);

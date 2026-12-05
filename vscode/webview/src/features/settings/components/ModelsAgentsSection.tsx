@@ -1,4 +1,5 @@
 import * as React from "react";
+import { modelPickerOptionLabel } from "../../../../../../electron/shared/model-presentation.js";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowUpRight, Bot, RefreshCw } from "lucide-react";
 import type {
@@ -166,11 +167,11 @@ export function ModelsAgentsSection({
         }
         if (seen.has(value)) continue;
         seen.add(value);
-        const providerBadge = formatProviderBadgeLabel(r.provider);
-        const baseLabel = r.label || rawModel;
         out.push({
           value,
-          label: `${baseLabel} (${providerBadge})`,
+          label: modelPickerOptionLabel(
+            r.label || rawModel, r.provider, r.apiMethod, formatProviderBadgeLabel(r.provider),
+          ),
         });
       }
     } else {

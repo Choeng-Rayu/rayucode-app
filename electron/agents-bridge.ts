@@ -1,4 +1,5 @@
 import type { RuntimeCommand } from "@rayu-dev/rayucode-sdk"
+import { presentModelRoute } from "./shared/model-presentation.js"
 
 export type AgentRoleId = "swarm" | "review" | "judge" | "memory" | "ambient"
 
@@ -64,6 +65,8 @@ export interface AgentsDaemonAdapter {
       provider?: string
       provider_label?: string
       label?: string
+      detail?: string
+      presentation?: unknown
       available?: boolean
       api_method?: string
     }>
@@ -274,9 +277,13 @@ export class RayuAgentsManager {
           const modelSpec = formatModelSpec(model, provider)
           if (seenSpecs.has(modelSpec)) continue
           seenSpecs.add(modelSpec)
+          const display = presentModelRoute({
+            model, provider, apiMethod: r.api_method, label: r.label,
+            detail: r.detail, presentation: r.presentation,
+          })
           routes.push({
             id: (r.id ?? modelSpec).trim(),
-            label: (r.label ?? model).trim(),
+            label: display.label,
             provider,
             model,
             modelSpec,
@@ -292,7 +299,7 @@ export class RayuAgentsManager {
         const model = colonIdx > 0 ? modelSpec.slice(colonIdx + 1) : modelSpec
         routes.push({
           id: modelSpec,
-          label: model,
+          label: presentModelRoute({ model, provider }).label,
           provider,
           model,
           modelSpec,

@@ -1951,6 +1951,18 @@ test("formatHarnessModelSpec, mapModelRouteOption, and reconcileAuthConsistentRo
   assert.equal(rayuRoute?.provider, "rayu");
   assert.equal(rayuRoute?.apiMethod, "rayu");
 
+  const labeledRoute = mapModelRouteOption({
+    model: "minimax-m4",
+    provider: "Rayu",
+    api_method: "rayu",
+    available: true,
+    detail: "Credits x3 · rayu-hosted · Legacy Model Label · 1M ctx",
+    presentation: { label: "Mini Max M4", detail: "Credits x3 · 1M ctx" },
+  });
+  assert.equal(labeledRoute?.label, "Mini Max M4");
+  assert.equal(labeledRoute?.detail, "Credits x3 · 1M ctx");
+  assert.equal(labeledRoute?.modelSpec, "rayu:minimax-m4");
+
   const anthropicRoute = mapModelRouteOption({
     model: "claude-opus-4-6",
     provider: "claude",
