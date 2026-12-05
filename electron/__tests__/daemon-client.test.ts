@@ -435,6 +435,83 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     })
   })
 
+  it("flushes unsynced orchestrator permission mode before sendMessage and aborts if rejected", async () => {
+    const callOrder: string[] = []
+    const request = vi.fn().mockImplementation(async (payload: Record<string, unknown>) => {
+      if (payload.req === "set_permission_mode") {
+        callOrder.push(`mode:${String(payload.mode)}`)
+        if (payload.session_id === "sess_orch_reject") {
+          return {
+            v: 1,
+            ev: "error",
+            code: "invalid_request",
+            message: "Orchestrator rejected",
+          }
+        }
+        return { v: 1, ev: "permission_mode_changed", mode: payload.mode }
+      }
+      return { v: 1, ev: "ok" }
+    })
+    const sendMessage = vi.fn().mockImplementation(async () => {
+      callOrder.push("send_message")
+    })
+    const fakeClient = Object.assign(new EventEmitter(), {
+      capabilities: ["session_tools", "permissions", "permission_modes"],
+      supports: (cap: string) =>
+        ["session_tools", "permissions", "permission_modes"].includes(cap),
+      listSessions: vi.fn().mockResolvedValue([]),
+      createSession: vi
+        .fn()
+        .mockResolvedValueOnce({ session_id: "sess_orch_sync", working_dir: "/tmp/ws" })
+        .mockResolvedValueOnce({ session_id: "sess_orch_reject", working_dir: "/tmp/ws" }),
+      attachSession: vi.fn().mockImplementation(async (sid: string) => ({
+        session_id: sid,
+        working_dir: "/tmp/ws",
+      })),
+      configureTools: vi.fn().mockResolvedValue(undefined),
+      sendMessage,
+      request,
+      close: vi.fn(),
+    }) as unknown as RayucodeClient
+
+    vi.spyOn(RayucodeClient, "connect").mockResolvedValue(fakeClient)
+
+    const daemon = new RayuDaemonClient("/tmp/orch-send-rayu.sock")
+    // Stage desired orchestrator mode BEFORE connecting, then send a message.
+    await daemon.setPermissionMode("sess_orch_sync", "orchestrator")
+    await daemon.createSession("/tmp/ws")
+    // Simulate a socket eviction/reconnect that cleared syncedPermissionModeBySession.
+    ;(
+      daemon as unknown as {
+        syncedPermissionModeBySession: Map<string, string>
+      }
+    ).syncedPermissionModeBySession.clear()
+
+    callOrder.length = 0
+    await daemon.sendMessage("sess_orch_sync", "Refactor auth via workers")
+    expect(callOrder).toEqual(["mode:orchestrator", "send_message"])
+
+    // If the engine rejects orchestrator mode right before sendMessage, never send the prompt.
+    await daemon.createSession("/tmp/ws")
+    ;(
+      daemon as unknown as {
+        desiredPermissionModeBySession: Map<string, string>
+        syncedPermissionModeBySession: Map<string, string>
+      }
+    ).desiredPermissionModeBySession.set("sess_orch_reject", "orchestrator")
+    ;(
+      daemon as unknown as {
+        syncedPermissionModeBySession: Map<string, string>
+      }
+    ).syncedPermissionModeBySession.delete("sess_orch_reject")
+    sendMessage.mockClear()
+
+    await expect(
+      daemon.sendMessage("sess_orch_reject", "Should not run in wrong mode")
+    ).rejects.toThrow("Orchestrator rejected")
+    expect(sendMessage).not.toHaveBeenCalled()
+  })
+
   it("injects supports_permissions: true into outgoing hello frames via transport wrapper", () => {
     const written: string[] = []
     const base: Transport = {

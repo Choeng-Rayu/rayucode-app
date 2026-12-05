@@ -6,17 +6,19 @@ import {
   type MessageClarifyingQuestionSubmitMeta,
 } from "@rayu-dev/rayucode-message-ui"
 import {
+  deriveChatSwarmState,
+  resolveSwarmControlTarget,
+  SharedChatSwarmDock,
+} from "@rayu-dev/rayucode-message-ui/swarm"
+import {
   extractTodosFromHarnessFrame,
-  mergeSwarmActivityModels,
   normalizeRawSwarmSnapshot,
   reconcileChatTurns,
   shouldClearStaleLiveTurn,
-  summarizeSwarmActivity,
   type SessionTodoItem,
   type SwarmAgentNode,
   type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client"
-import { SwarmLiveDock } from "@rayu-dev/rayucode-ui/swarm"
 import { TaskChecklistCard } from "@rayu-dev/rayucode-ui/tasks"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -529,92 +531,19 @@ export function ChatStream({
     [effectiveSessionId, queryClient]
   )
 
-  const latestSwarmTurnIdx = React.useMemo(() => {
-    for (let i = allTurns.length - 1; i >= 0; i -= 1) {
-      if (allTurns[i]?.swarmActivity) return i
-    }
-    return -1
-  }, [allTurns])
-
-  const latestSwarmTurn =
-    latestSwarmTurnIdx >= 0 ? allTurns[latestSwarmTurnIdx] : null
-  const latestSwarmTurnActivity = latestSwarmTurn?.swarmActivity ?? null
-  const liveTurnSwarmActivity = liveTurn?.swarmActivity ?? null
-
-  const snapshotMatchesLatestSwarmTurn = React.useMemo(() => {
-    if (!sessionSwarmSnapshot) return false
-    if (!latestSwarmTurnActivity) return true
-    if (!latestSwarmTurnActivity.swarmId || !sessionSwarmSnapshot.swarmId) {
-      return true
-    }
-    return latestSwarmTurnActivity.swarmId === sessionSwarmSnapshot.swarmId
-  }, [latestSwarmTurnActivity, sessionSwarmSnapshot])
-
-  const mergedLatestSwarmActivity = React.useMemo(() => {
-    if (!latestSwarmTurnActivity) return null
-    if (!sessionSwarmSnapshot && sessionSwarmPushMessages.length === 0) {
-      return latestSwarmTurnActivity
-    }
-    const matchingSnapshot =
-      latestSwarmTurn?.isLive || snapshotMatchesLatestSwarmTurn
-        ? sessionSwarmSnapshot
-        : null
-    if (!matchingSnapshot && sessionSwarmPushMessages.length === 0) {
-      return latestSwarmTurnActivity
-    }
-    return mergeSwarmActivityModels(
-      latestSwarmTurnActivity,
-      matchingSnapshot,
-      sessionSwarmPushMessages
-    )
-  }, [
-    latestSwarmTurn,
-    latestSwarmTurnActivity,
-    sessionSwarmPushMessages,
-    sessionSwarmSnapshot,
-    snapshotMatchesLatestSwarmTurn,
-  ])
-
-  const liveDockSwarmModel = React.useMemo(() => {
-    if (sessionSwarmSnapshot || sessionSwarmPushMessages.length > 0) {
-      const turnBase =
-        latestSwarmTurnActivity &&
-        (latestSwarmTurn?.isLive || snapshotMatchesLatestSwarmTurn)
-          ? latestSwarmTurnActivity
-          : null
-      return mergeSwarmActivityModels(
-        turnBase,
-        sessionSwarmSnapshot,
-        sessionSwarmPushMessages
-      )
-    }
-    if (
-      liveTurnSwarmActivity &&
-      summarizeSwarmActivity(liveTurnSwarmActivity).hasActiveWork
-    ) {
-      return liveTurnSwarmActivity
-    }
-    return null
-  }, [
-    latestSwarmTurn,
-    latestSwarmTurnActivity,
-    liveTurnSwarmActivity,
-    sessionSwarmPushMessages,
-    sessionSwarmSnapshot,
-    snapshotMatchesLatestSwarmTurn,
-  ])
-
-  const hasAnySwarmContext = Boolean(
-    latestSwarmTurn?.swarmActivity ||
-      sessionSwarmSnapshot ||
-      sessionSwarmPushMessages.length > 0
-  )
-  const hasActiveSwarmWork = React.useMemo(
+  const {
+    mergedLatestSwarmActivity,
+    liveDockSwarmModel,
+    hasAnySwarmContext,
+    hasActiveSwarmWork,
+  } = React.useMemo(
     () =>
-      summarizeSwarmActivity(
-        liveDockSwarmModel ?? mergedLatestSwarmActivity
-      ).hasActiveWork,
-    [liveDockSwarmModel, mergedLatestSwarmActivity]
+      deriveChatSwarmState({
+        turns: allTurns,
+        sessionSnapshot: sessionSwarmSnapshot,
+        pushMessages: sessionSwarmPushMessages,
+      }),
+    [allTurns, sessionSwarmPushMessages, sessionSwarmSnapshot]
   )
 
   const refreshSwarmSnapshot = React.useCallback(async () => {
@@ -647,22 +576,6 @@ export function ChatStream({
     return () => window.clearInterval(timer)
   }, [effectiveSessionId, hasActiveSwarmWork, refreshSwarmSnapshot])
 
-  const resolveSwarmControlTarget = React.useCallback(
-    (agent: SwarmAgentNode): string => {
-      const sid = agent.sessionId?.trim() ?? ""
-      if (
-        !sid ||
-        sid.startsWith("spawn:") ||
-        sid.startsWith("worker:") ||
-        sid.startsWith("sub:")
-      ) {
-        return agent.name
-      }
-      return sid
-    },
-    []
-  )
-
   const handleStopSwarmAgent = React.useCallback(
     async (agent: SwarmAgentNode) => {
       const targetId = resolveSwarmControlTarget(agent)
@@ -680,7 +593,7 @@ export function ChatStream({
         setIsSwarmMutating(false)
       }
     },
-    [refreshSwarmSnapshot, resolveSwarmControlTarget]
+    [refreshSwarmSnapshot]
   )
 
   const handleResumeSwarmAgent = React.useCallback(
@@ -700,7 +613,7 @@ export function ChatStream({
         setIsSwarmMutating(false)
       }
     },
-    [refreshSwarmSnapshot, resolveSwarmControlTarget]
+    [refreshSwarmSnapshot]
   )
 
   const handleOpenSwarmFile = React.useCallback((filePath: string) => {
@@ -756,24 +669,18 @@ export function ChatStream({
 
   const beforeComposerSlot = (
     <>
-      {liveDockSwarmModel &&
-        liveDockSwarmModel.agents.some((a) => a.kind !== "coordinator") && (
-          <div
-            data-slot="chat-stream-swarm-dock-slot"
-            className="mx-auto w-full max-w-[780px] shrink-0 px-6 pb-2"
-          >
-            <SwarmLiveDock
-              sessionId={effectiveSessionId}
-              model={liveDockSwarmModel}
-              canControlLifecycle
-              isMutating={isSwarmMutating}
-              onStopAgent={handleStopSwarmAgent}
-              onResumeAgent={handleResumeSwarmAgent}
-              onOpenFile={handleOpenSwarmFile}
-              onOpenSwarmView={handleOpenSwarmView}
-            />
-          </div>
-        )}
+      <SharedChatSwarmDock
+        sessionId={effectiveSessionId}
+        model={liveDockSwarmModel}
+        canControlLifecycle
+        isMutating={isSwarmMutating}
+        onStopAgent={handleStopSwarmAgent}
+        onResumeAgent={handleResumeSwarmAgent}
+        onOpenFile={handleOpenSwarmFile}
+        onOpenSwarmView={handleOpenSwarmView}
+        slotName="chat-stream-swarm-dock-slot"
+        className="max-w-[780px] px-6"
+      />
 
       {sessionTodos.length > 0 && (
         <div

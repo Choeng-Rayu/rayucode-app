@@ -321,6 +321,20 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandItem[] = [
     category: "Mode",
   },
   {
+    command: "/orchestrator",
+    insertText: "/orchestrator ",
+    description: "Coordinate work by delegating edits and commands to swarm workers",
+    kind: "runtime",
+    category: "Mode",
+  },
+  {
+    command: "/mode",
+    insertText: "/mode ",
+    description: "Switch local permission mode (default, accept_edits, plan, full_manage, orchestrator)",
+    kind: "runtime",
+    category: "Mode",
+  },
+  {
     command: "/review",
     insertText: "/review",
     description: "Run an independent engineering & diff review pass",
@@ -555,6 +569,31 @@ function hasMentionToken(text: string, token: string): boolean {
  * selections, Quick Fixes, Terminal captures, Git diffs) into the composer
  * textarea without creating prohibited file-chip components.
  */
+export function parsePermissionModeArg(raw: string): PermissionModeId | null {
+  const normalized = raw.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  switch (normalized) {
+    case "default":
+    case "ask":
+      return "default";
+    case "acceptedits":
+    case "autoedit":
+      return "acceptEdits";
+    case "plan":
+    case "planmode":
+      return "plan";
+    case "fullmanage":
+    case "fullaccess":
+    case "bypasspermissions":
+      return "fullManage";
+    case "orchestrator":
+    case "orchestrate":
+    case "orchestratormode":
+      return "orchestrator";
+    default:
+      return null;
+  }
+}
+
 export function mergeComposerInjection(
   currentText: string,
   injection: ComposerInjectionPayload,

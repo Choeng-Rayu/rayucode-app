@@ -41,7 +41,7 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders SwarmLaunchpad with 3 curated presets, goal input, and spawns preset squad via swarm.spawn RPC", async () => {
+  it("renders shared Desktop-style SwarmLaunchpad with 3 curated presets, goal input, and spawns preset squad via onSpawnWorker", async () => {
     const onSpawnWorker = vi.fn().mockResolvedValue({ ok: true });
 
     renderWithQuery(
@@ -52,11 +52,11 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
     );
 
     expect(SWARM_LAUNCH_PRESETS.length).toBe(3);
-    expect(screen.getByTestId("swarm-preset-feature-build")).toBeTruthy();
-    expect(screen.getByTestId("swarm-preset-code-audit")).toBeTruthy();
-    expect(screen.getByTestId("swarm-preset-bug-hunt")).toBeTruthy();
+    expect(screen.getByTestId("swarm-preset-build-verify")).toBeTruthy();
+    expect(screen.getByTestId("swarm-preset-fix-review")).toBeTruthy();
+    expect(screen.getByTestId("swarm-preset-single")).toBeTruthy();
 
-    fireEvent.click(screen.getByTestId("swarm-preset-bug-hunt"));
+    fireEvent.click(screen.getByTestId("swarm-preset-fix-review"));
 
     const goalTextarea = screen.getByTestId(
       "swarm-launchpad-goal",
@@ -73,15 +73,15 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
     expect(onSpawnWorker).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
-        label: "fixer-1",
+        name: "fixer-1",
         role: "Worker",
-        useWorktree: true,
+        worktree: "new git worktree",
       }),
     );
     expect(onSpawnWorker).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        label: "reviewer-1",
+        name: "reviewer-1",
         role: "Reviewer",
       }),
     );
@@ -405,5 +405,54 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
       useAppStore.setState({ capabilities: [] });
       window.acquireVsCodeApi = prevAcquire;
     }
+  });
+
+  it("opens New Swarm Launchpad from switcher, starts a fresh multi-worker preset without reusing old swarmId, and waits until all workers spawn before closing launchpad", async () => {
+    const callRpcSpy = vi.spyOn(rpcClient, "callRpc");
+
+    renderWithQuery(<SwarmView />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("swarm-switcher-trigger")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId("swarm-switcher-trigger"));
+    fireEvent.click(screen.getByTestId("open-launchpad-menu-item"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("swarm-launchpad")).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByTestId("swarm-launchpad-goal"), {
+      target: { value: "Implement shared swarm view with parallel verifier" },
+    });
+    fireEvent.click(screen.getByTestId("launch-swarm-btn"));
+
+    await waitFor(() => {
+      const spawnCalls = callRpcSpy.mock.calls.filter(
+        ([method]) => method === "swarm.spawn",
+      );
+      expect(spawnCalls).toHaveLength(2);
+      // Worker 1 starts a fresh swarm (swarmId omitted, NOT the previous swarm's ID)
+      expect(spawnCalls[0]?.[1]).toEqual(
+        expect.objectContaining({
+          swarmId: undefined,
+          label: "builder-1",
+          useWorktree: true,
+        }),
+      );
+      expect(spawnCalls[1]?.[1]).toEqual(
+        expect.objectContaining({
+          label: "verifier-1",
+          useWorktree: false,
+        }),
+      );
+    });
+
+    // Transitions cleanly back to active swarm view once all preset workers finish
+    await waitFor(() => {
+      expect(screen.queryByTestId("swarm-launchpad")).toBeNull();
+      expect(screen.getByTestId("swarm-header")).toBeTruthy();
+    });
   });
 });

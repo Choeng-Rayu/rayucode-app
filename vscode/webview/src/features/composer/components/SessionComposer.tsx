@@ -27,6 +27,7 @@ import {
   ListPlus,
   Paperclip,
   Loader2,
+  Network,
   Plug,
   Plus,
   Sparkles,
@@ -69,8 +70,10 @@ import {
   DEFAULT_PERMISSION_MODE_ID,
   DEFAULT_PROJECT,
   formatHarnessModelSpec,
+  getPermissionMode,
   mergeComposerInjection,
   normalizeEffortLevel,
+  parsePermissionModeArg,
 } from "../constants";
 import {
   modelSettingsQueryOptions,
@@ -654,12 +657,38 @@ export function SessionComposer({
   };
 
   const executeSlashCommand = React.useCallback(
-    async (rawInput: string): Promise<boolean> => {
-      const parsed = parseSlashInvocation(
+    async (
+      rawInput: string,
+      onFollowUpPrompt?: (prompt: string, permissionMode: PermissionModeId) => void,
+    ): Promise<boolean> => {
+      let parsed = parseSlashInvocation(
         rawInput,
         slashCatalog.commandDescriptors,
         slashCatalog.skillDescriptors,
       );
+      if (parsed.kind === "plain_prompt") {
+        const shortcutMatch = /^\/(orchestrator|mode)(?:\s+([\s\S]*))?$/i.exec(
+          rawInput.trimEnd(),
+        );
+        if (shortcutMatch) {
+          const cmd = shortcutMatch[1]!.toLowerCase();
+          const rawArgs = (shortcutMatch[2] ?? "").trim();
+          parsed = {
+            kind: "api_request",
+            req: "set_permission_mode",
+            slashName: cmd,
+            rawArgs,
+            params:
+              cmd === "orchestrator"
+                ? rawArgs
+                  ? { mode: "orchestrator", prompt: rawArgs }
+                  : { mode: "orchestrator" }
+                : rawArgs
+                  ? { mode: rawArgs }
+                  : {},
+          };
+        }
+      }
       if (parsed.kind === "plain_prompt" || parsed.kind === "skill_prompt") {
         return false;
       }
@@ -667,7 +696,13 @@ export function SessionComposer({
       const matchedDescriptor = slashCatalog.commandDescriptors.find(
         (cmd) => cmd.name.toLowerCase() === parsed.slashName.toLowerCase(),
       );
-      if (matchedDescriptor?.requires_session && !effectiveSessionId) {
+      const allowsPreSession =
+        parsed.kind === "api_request" && parsed.req === "set_permission_mode";
+      if (
+        matchedDescriptor?.requires_session &&
+        !effectiveSessionId &&
+        !allowsPreSession
+      ) {
         setCommandBanner({
           tone: "error",
           message: `/${parsed.slashName} requires an active chat session.`,
@@ -814,37 +849,79 @@ export function SessionComposer({
               return true;
             }
             case "set_permission_mode": {
-              const modeRaw =
-                typeof parsed.params.mode === "string"
+              const isOrchestratorShortcut =
+                parsed.slashName.toLowerCase() === "orchestrator";
+              const modeRaw = isOrchestratorShortcut
+                ? "orchestrator"
+                : typeof parsed.params.mode === "string"
                   ? parsed.params.mode.trim()
-                  : "plan";
-              const uiMode: PermissionModeId =
-                modeRaw === "accept_edits" || modeRaw === "acceptEdits"
-                  ? "acceptEdits"
-                  : modeRaw === "full_manage" || modeRaw === "fullManage"
-                    ? "fullManage"
-                    : modeRaw === "orchestrator"
-                      ? "orchestrator"
-                      : modeRaw === "plan"
-                        ? "plan"
-                        : "default";
+                  : "";
+              if (!modeRaw) {
+                setCommandBanner({
+                  tone: "error",
+                  message: `Usage: /${parsed.slashName} ${matchedDescriptor?.arg_hint ?? "default|accept_edits|plan|full_manage|orchestrator"}`,
+                });
+                return true;
+              }
+              const uiMode = parsePermissionModeArg(modeRaw);
+              if (!uiMode) {
+                setCommandBanner({
+                  tone: "error",
+                  message: `Unknown permission mode "${modeRaw}". Choose default, accept_edits, plan, full_manage, or orchestrator.`,
+                });
+                return true;
+              }
+              const modeLabel = getPermissionMode(
+                uiMode,
+                slashCatalog.permissionModes,
+              ).label;
+              if (effectiveSessionId) {
+                const res = await callRpc("sessions.setPermissionMode", {
+                  sessionId: effectiveSessionId,
+                  mode: uiMode,
+                });
+                if (res && res.deferred) {
+                  setPendingSessionPrefs(effectiveSessionId, {
+                    permissionMode: uiMode,
+                  });
+                  onPermissionModeChange?.(uiMode);
+                  setDeferredNotice("Applies on next turn");
+                  setCommandBanner({
+                    tone: "busy",
+                    message: `Permission mode set to ${modeLabel} (applies on next turn)`,
+                  });
+                  setTextValue("");
+                  setCursorPos(0);
+                  return true;
+                }
+                if (res && res.ok === false) {
+                  setCommandBanner({
+                    tone: "error",
+                    message: `RayuCode rejected permission mode ${modeLabel}.`,
+                  });
+                  return true;
+                }
+                clearPendingSessionPrefs(effectiveSessionId, "permissionMode");
+              }
               setSessionPrefs(sessionOverrideKey, { permissionMode: uiMode });
               if (!effectiveSessionId) {
                 updateActiveDraft({ permissionMode: uiMode });
               }
               onPermissionModeChange?.(uiMode);
-              if (effectiveSessionId) {
-                await callRpc("sessions.setPermissionMode", {
-                  sessionId: effectiveSessionId,
-                  mode: uiMode,
-                });
+              const trailingPrompt = isOrchestratorShortcut
+                ? String(parsed.params.prompt ?? parsed.rawArgs ?? "").trim()
+                : "";
+              setTextValue("");
+              setCursorPos(0);
+              if (trailingPrompt && onFollowUpPrompt) {
+                setCommandBanner(null);
+                onFollowUpPrompt(trailingPrompt, uiMode);
+                return true;
               }
               setCommandBanner({
                 tone: "success",
-                message: `Permission mode set to ${uiMode}`,
+                message: `Permission mode set to ${modeLabel}`,
               });
-              setTextValue("");
-              setCursorPos(0);
               return true;
             }
             default: {
@@ -897,18 +974,53 @@ export function SessionComposer({
         return true;
       }
       if (parsed.command === "plan") {
+        if (effectiveSessionId) {
+          try {
+            const res = await callRpc("sessions.setPermissionMode", {
+              sessionId: effectiveSessionId,
+              mode: "plan",
+            });
+            if (res && res.deferred) {
+              setPendingSessionPrefs(effectiveSessionId, {
+                permissionMode: "plan",
+              });
+              onPermissionModeChange?.("plan");
+              setDeferredNotice("Applies on next turn");
+              setCommandBanner({
+                tone: "busy",
+                message: "Permission mode set to Plan (applies on next turn)",
+              });
+              setTextValue("");
+              setCursorPos(0);
+              return true;
+            }
+            if (res && res.ok === false) {
+              setCommandBanner({
+                tone: "error",
+                message: "RayuCode rejected permission mode Plan.",
+              });
+              return true;
+            }
+            clearPendingSessionPrefs(effectiveSessionId, "permissionMode");
+          } catch (error) {
+            setCommandBanner({
+              tone: "error",
+              message: error instanceof Error ? error.message : String(error),
+            });
+            return true;
+          }
+        }
         setSessionPrefs(sessionOverrideKey, { permissionMode: "plan" });
         if (!effectiveSessionId) {
           updateActiveDraft({ permissionMode: "plan" });
-        } else {
-          void callRpc("sessions.setPermissionMode", {
-            sessionId: effectiveSessionId,
-            mode: "plan",
-          }).catch(() => {});
         }
         onPermissionModeChange?.("plan");
         setTextValue("");
         setCursorPos(0);
+        setCommandBanner({
+          tone: "success",
+          message: "Permission mode set to Plan",
+        });
         return true;
       }
       if (parsed.command === "mcp" || parsed.command === "skills") {
@@ -954,15 +1066,18 @@ export function SessionComposer({
       }
     },
     [
+      clearPendingSessionPrefs,
       effectiveSessionId,
       onPermissionModeChange,
       sessionOverrideKey,
       setActiveRoute,
       setActiveSession,
       setBackgroundDrawerOpen,
+      setPendingSessionPrefs,
       setSessionPrefs,
       setTextValue,
       slashCatalog.commandDescriptors,
+      slashCatalog.permissionModes,
       slashCatalog.skillDescriptors,
       updateActiveDraft,
     ],
@@ -1259,12 +1374,16 @@ export function SessionComposer({
       overrides?: {
         editorSelection?: EditorSelectionView | null;
         selectionIncluded?: boolean;
+        permissionMode?: PermissionModeId;
+        skipSlashCheck?: boolean;
       },
     ) => {
       const trimmed = rawText.trim();
       if (disabled || isAttaching) return;
       if (!trimmed && images.length === 0) return;
 
+      const resolvedPermissionMode =
+        overrides?.permissionMode ?? activePermissionMode;
       const resolvedSelection =
         overrides?.editorSelection !== undefined
           ? overrides.editorSelection
@@ -1343,7 +1462,7 @@ export function SessionComposer({
           modelSpec: resolvedModelSpec,
           apiMethod: activeModelOption?.apiMethod,
           effort: activeModelOption?.supportedEfforts?.length === 0 ? undefined : activeEffort,
-          permissionMode: activePermissionMode,
+          permissionMode: resolvedPermissionMode,
           serviceTier: activeServiceTier,
           cacheTtl: activeCacheTtl,
         });
@@ -1354,14 +1473,26 @@ export function SessionComposer({
       }
 
       // Route leading slash/skill commands through packages/session-core parseSlashInvocation
-      if (images.length === 0) {
+      if (images.length === 0 && !overrides?.skipSlashCheck) {
         const parsed = parseSlashInvocation(
           rawText,
           slashCatalog.commandDescriptors,
           slashCatalog.skillDescriptors,
         );
-        if (parsed.kind === "api_request" || parsed.kind === "runtime_command") {
-          void executeSlashCommand(rawText);
+        const isModeShortcut =
+          parsed.kind === "plain_prompt" &&
+          /^\/(orchestrator|mode)(?:\s+[\s\S]*)?$/i.test(rawText.trimEnd());
+        if (
+          parsed.kind === "api_request" ||
+          parsed.kind === "runtime_command" ||
+          isModeShortcut
+        ) {
+          void executeSlashCommand(rawText, (followUp, nextMode) => {
+            submitWithText(followUp, false, {
+              permissionMode: nextMode,
+              skipSlashCheck: true,
+            });
+          });
           return;
         }
       }
@@ -1378,7 +1509,7 @@ export function SessionComposer({
         effort: activeModelOption?.supportedEfforts?.length === 0 ? undefined : activeEffort,
         serviceTier: activeServiceTier,
         cacheTtl: activeCacheTtl,
-        permissionMode: activePermissionMode,
+        permissionMode: resolvedPermissionMode,
         editorSelection:
           resolvedSelection && resolvedSelectionIncluded
             ? resolvedSelection
@@ -1599,6 +1730,9 @@ export function SessionComposer({
     }
     if (activePermissionMode === "plan") {
       return "Describe your task to generate a plan... (@ mentions, / commands)";
+    }
+    if (activePermissionMode === "orchestrator") {
+      return "Describe a task for Orchestrator to delegate to swarm workers... (@ mentions, / commands)";
     }
     return "Message RayuCode... (@ mentions, / commands)";
   }, [activePermissionMode, isSubmitting, midTurnSendMode, placeholder]);
@@ -1946,6 +2080,60 @@ export function SessionComposer({
                     <kbd className="rounded bg-active px-1.5 py-0.5 font-mono text-[10px] text-muted-ink">
                       /
                     </kbd>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="composer-toggle-orchestrator"
+                    onClick={() => {
+                      const prevMode = activePermissionMode;
+                      const nextMode: PermissionModeId =
+                        activePermissionMode === "orchestrator"
+                          ? storeDefaultPermissionMode === "orchestrator"
+                            ? "default"
+                            : storeDefaultPermissionMode
+                          : "orchestrator";
+                      handlePermissionSelect(nextMode);
+                      if (effectiveSessionId) {
+                        void callRpc("sessions.setPermissionMode", {
+                          sessionId: effectiveSessionId,
+                          mode: nextMode,
+                        })
+                          .then((res) => {
+                            if (res && res.deferred) {
+                              setPendingSessionPrefs(effectiveSessionId, {
+                                permissionMode: nextMode,
+                              });
+                              setDeferredNotice("Applies on next turn");
+                              return;
+                            }
+                            if (res && res.ok === false) {
+                              handlePermissionSelect(prevMode);
+                            }
+                          })
+                          .catch(() => {
+                            handlePermissionSelect(prevMode);
+                          });
+                      }
+                      setPlusMenuOpen(false);
+                      textareaRef.current?.focus();
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[10px] px-2.5 py-2 text-left text-[13px] text-ink transition-colors hover:bg-hover"
+                  >
+                    <Network
+                      className={cn(
+                        "size-4 shrink-0",
+                        activePermissionMode === "orchestrator"
+                          ? "text-brand-text"
+                          : "text-muted-ink",
+                      )}
+                      aria-hidden="true"
+                    />
+                    <span className="font-medium">Orchestrator mode</span>
+                    {activePermissionMode === "orchestrator" ? (
+                      <span className="ml-auto rounded-full bg-brand-soft px-2 py-0.5 text-[10.5px] font-medium text-brand-text">
+                        On
+                      </span>
+                    ) : null}
                   </button>
                   <button
                     type="button"

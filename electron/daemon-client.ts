@@ -577,10 +577,12 @@ export class RayuDaemonClient extends EventEmitter {
       onClientEvicted: (sessionId: string) => {
         this.knownSessionIds.delete(sessionId)
         this.configuredToolSessions.delete(sessionId)
+        this.syncedPermissionModeBySession.delete(sessionId)
       },
       onSessionClosed: (sessionId: string, client: RayucodeClient) => {
         this.knownSessionIds.delete(sessionId)
         this.configuredToolSessions.delete(sessionId)
+        this.syncedPermissionModeBySession.delete(sessionId)
         if (this.client === client) {
           this.handlePrimaryClientDisconnected(client)
         }
@@ -1684,6 +1686,35 @@ export class RayuDaemonClient extends EventEmitter {
     return this.runSerialized(async () => {
       let client = await this.connect()
       client = await this.ensureAttached(client, sessionId)
+      const desiredMode =
+        this.pendingPermissionSync.get(sessionId) ??
+        this.desiredPermissionModeBySession.get(sessionId)
+      if (
+        desiredMode &&
+        this.syncedPermissionModeBySession.get(sessionId) !== desiredMode
+      ) {
+        const supportsModes =
+          typeof client.supports !== "function" ||
+          !Array.isArray(client.capabilities) ||
+          client.capabilities.length === 0 ||
+          client.supports("permission_modes") ||
+          client.supports("permissions")
+        if (supportsModes) {
+          const modeRes = await this.sendPermissionModeToClient(
+            client,
+            sessionId,
+            desiredMode
+          )
+          if (!modeRes.ok) {
+            throw new Error(
+              modeRes.error ??
+                `RayuCode core rejected permission mode '${desiredMode}'`
+            )
+          }
+        } else if (desiredMode !== "default") {
+          throw new Error("The engine cannot apply this permission mode.")
+        }
+      }
       const trimmed = content.trim()
       const finalContent =
         trimmed.length > 0 ? content : "Analyze the attached image(s)."

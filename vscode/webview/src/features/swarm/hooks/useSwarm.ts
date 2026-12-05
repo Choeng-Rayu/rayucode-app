@@ -17,57 +17,15 @@ import type {
 import { useAppStore } from "@/lib";
 import * as rpcClient from "@/lib/rpc-client";
 
-export type SwarmLedgerTab = "board" | "plan" | "worktrees";
-export type SwarmCompactPanel = "roster" | "inspector" | "board" | "plan" | "worktrees";
-export type SwarmBoardFilter = "all" | "dm" | "broadcast" | "channel" | "lifecycle";
-
 export interface SpawnWorkerInput {
   label: string;
   role?: string;
   model?: string;
   useWorktree?: boolean;
   prompt: string;
+  swarmId?: string;
+  newSwarm?: boolean;
 }
-
-export interface LaunchPresetWorkerSpec {
-  label: string;
-  role: string;
-  useWorktree: boolean;
-  prompt: string;
-}
-
-export interface LaunchPresetInput {
-  presetId: string;
-  goal: string;
-  model: string;
-  workerCount: number;
-  useWorktree: boolean;
-  workers: LaunchPresetWorkerSpec[];
-}
-
-export interface SwarmTelemetrySummary {
-  totalAgents: number;
-  runningCount: number;
-  completedCount: number;
-  blockedCount: number;
-  failedCount: number;
-  stoppedCount: number;
-  worktreeCount: number;
-  conflictCount: number;
-  allWorkersPaused: boolean;
-  planVersion: number;
-  planVersionShort: string;
-  planLabel: string;
-  creditsUsed?: number;
-  creditsLabel?: string;
-  kvWarmPercent?: number;
-  pendingProposalCount: number;
-  overallPercent: number | null;
-}
-
-export const DEFAULT_SWARM_MODELS: readonly string[] = [
-  "inherit",
-];
 
 export const swarmQueryKeys = {
   all: ["vscode-swarm"] as const,
@@ -77,88 +35,14 @@ export const swarmQueryKeys = {
   models: () => [...swarmQueryKeys.all, "models"] as const,
 };
 
-export function computeSwarmTelemetry(
-  swarm: SwarmStatusView | null | undefined,
-): SwarmTelemetrySummary {
-  const agents = swarm?.agents ?? [];
-  const worktrees = swarm?.worktrees ?? [];
-  const conflicts = swarm?.conflicts ?? [];
-  const pendingProposals = (swarm?.pendingProposals ?? []).filter(
-    (p) => p.status === "pending",
-  );
-
-  const runningCount = agents.filter(
-    (a) => a.status === "running" || a.status === "spawned" || a.status === "ready",
-  ).length;
-  const completedCount = agents.filter((a) => a.status === "completed").length;
-  const blockedCount = agents.filter((a) => a.status === "blocked").length;
-  const failedCount = agents.filter(
-    (a) => a.status === "failed" || a.status === "crashed",
-  ).length;
-  const stoppedCount = agents.filter((a) => a.status === "stopped").length;
-
+function areAllWorkersPaused(agents: readonly SwarmAgentView[]): boolean {
   const nonCoordinatorWorkers = agents.filter((a) => a.role !== "coordinator");
-  const allWorkersPaused =
+  return (
     nonCoordinatorWorkers.length > 0 &&
-    nonCoordinatorWorkers.every((a) => a.status === "stopped" || a.status === "completed");
-
-  const planVersion = swarm?.planVersion ?? 1;
-  const planVersionShort = `v${planVersion}`;
-  const planLabel = swarm?.planLabel
-    ? `Plan ${planVersionShort} · ${swarm.planLabel}`
-    : `Shared Plan ${planVersionShort}`;
-
-  const creditsUsed = swarm?.creditsUsed;
-  const creditsLabel =
-    typeof creditsUsed === "number" ? `${creditsUsed.toFixed(1)} cr` : undefined;
-  const kvWarmPercent =
-    typeof swarm?.kvWarmPercent === "number" ? swarm.kvWarmPercent : undefined;
-
-  const progressPool = nonCoordinatorWorkers.length > 0 ? nonCoordinatorWorkers : agents;
-  let todoDone = 0;
-  let todoTotal = 0;
-  for (const agent of progressPool) {
-    if (typeof agent.todoTotal === "number" && agent.todoTotal > 0) {
-      todoTotal += agent.todoTotal;
-      todoDone += Math.min(agent.todoTotal, agent.todoCompleted ?? 0);
-    }
-  }
-  const overallPercent =
-    todoTotal > 0
-      ? Math.max(0, Math.min(100, Math.round((todoDone / todoTotal) * 100)))
-      : progressPool.length > 0 && completedCount > 0
-        ? Math.max(
-            0,
-            Math.min(
-              100,
-              Math.round(
-                (progressPool.filter((a) => a.status === "completed").length /
-                  progressPool.length) *
-                  100,
-              ),
-            ),
-          )
-        : null;
-
-  return {
-    totalAgents: agents.length,
-    runningCount,
-    completedCount,
-    blockedCount,
-    failedCount,
-    stoppedCount,
-    worktreeCount: worktrees.length,
-    conflictCount: conflicts.length,
-    allWorkersPaused,
-    planVersion,
-    planVersionShort,
-    planLabel,
-    creditsUsed,
-    creditsLabel,
-    kvWarmPercent,
-    pendingProposalCount: pendingProposals.length,
-    overallPercent,
-  };
+    nonCoordinatorWorkers.every(
+      (a) => a.status === "stopped" || a.status === "completed",
+    )
+  );
 }
 
 function normalizeSwarmSnapshot(raw: SwarmStatusView | null): SwarmStatusView | null {
@@ -191,35 +75,22 @@ export interface UseSwarmResult {
   isError: boolean;
   error: Error | null;
   refetch: () => void;
-  telemetry: SwarmTelemetrySummary;
   selectedAgentId: string;
   selectedAgent: SwarmAgentView | undefined;
   selectAgent: (agentId: string) => void;
   selectedAgentTodos: TodoItemView[];
   selectedAgentEntries: unknown[];
   isPeekingSession: boolean;
-  boardFilter: SwarmBoardFilter;
-  setBoardFilter: (filter: SwarmBoardFilter) => void;
-  workerFilter: string;
-  setWorkerFilter: (worker: string) => void;
-  filteredBoardMessages: SwarmBoardMessageView[];
   availableModels: string[];
   spawnWorker: (
     input: SpawnWorkerInput,
   ) => Promise<{ ok: boolean; error?: string; agent?: SwarmAgentView }>;
-  launchPreset: (
-    input: LaunchPresetInput,
-  ) => Promise<{ ok: boolean; error?: string }>;
   isSpawning: boolean;
   killAgent: (
     agentId: string,
     pauseOnly?: boolean,
   ) => Promise<{ ok: boolean; error?: string }>;
   salvageAgent: (agentId: string) => Promise<{ ok: boolean; error?: string }>;
-  switchAgentModel: (
-    agentId: string,
-    model: string,
-  ) => Promise<{ ok: boolean; error?: string }>;
   isMutatingAgent: boolean;
   pauseAll: () => Promise<{ ok: boolean; error?: string }>;
   stopSwarm: () => Promise<{ ok: boolean; error?: string }>;
@@ -239,7 +110,6 @@ export interface UseSwarmResult {
     reason?: string,
   ) => Promise<{ ok: boolean; error?: string }>;
   isDecidingPlan: boolean;
-  setSwarmLabel: (label: string) => Promise<{ ok: boolean; error?: string }>;
   openWorktreeWindow: (path: string) => Promise<void>;
   openFileInEditor: (path: string, line?: number) => void;
   openDiffInEditor: (path: string) => void;
@@ -255,8 +125,6 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     Boolean(options?.startInLaunchpad),
   );
   const [selectedAgentId, setSelectedAgentId] = React.useState<string>("");
-  const [boardFilter, setBoardFilter] = React.useState<SwarmBoardFilter>("all");
-  const [workerFilter, setWorkerFilter] = React.useState<string>("all");
   const pushedActiveSwarm = useAppStore((s) => s.activeSwarm);
 
   const listQuery = useQuery({
@@ -347,8 +215,6 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     ];
   }, [listQuery.data, swarm]);
 
-  const telemetry = React.useMemo(() => computeSwarmTelemetry(swarm), [swarm]);
-
   const selectedAgent = React.useMemo<SwarmAgentView | undefined>(() => {
     const agents = swarm?.agents ?? [];
     if (agents.length === 0) return undefined;
@@ -395,28 +261,6 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     return Array.from(merged);
   }, [modelsQuery.data, swarm?.agents, swarm?.modelAllowlist]);
 
-  const filteredBoardMessages = React.useMemo<SwarmBoardMessageView[]>(() => {
-    const messages = swarm?.board ?? [];
-    return messages.filter((msg) => {
-      if (boardFilter !== "all") {
-        if (boardFilter === "lifecycle") {
-          if (msg.kind !== "lifecycle" && msg.kind !== "completion") return false;
-        } else if (msg.kind !== boardFilter) {
-          return false;
-        }
-      }
-      if (workerFilter !== "all") {
-        const matchesFrom = msg.from === workerFilter;
-        const matchesTo = msg.to === workerFilter;
-        const mentionsWorker = msg.text.includes(`@${workerFilter}`);
-        if (!matchesFrom && !matchesTo && !mentionsWorker) {
-          return false;
-        }
-      }
-      return true;
-    });
-  }, [swarm?.board, boardFilter, workerFilter]);
-
   const updateSwarmCache = React.useCallback(
     (updater: (current: SwarmStatusView) => SwarmStatusView) => {
       queryClient.setQueryData<SwarmStatusView | null>(
@@ -443,11 +287,14 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
   );
 
   const spawnMutation = useMutation({
-    mutationFn: async (input: SpawnWorkerInput & { swarmId?: string }) => {
+    mutationFn: async (input: SpawnWorkerInput) => {
       const cleanLabel = input.label.trim();
       const cleanPrompt = input.prompt.trim();
+      const targetSwarmId =
+        input.swarmId ??
+        (input.newSwarm ? undefined : (swarm?.swarmId ?? activeSwarmId));
       const res = await requireOperation(rpcClient.callRpc("swarm.spawn", {
-        swarmId: input.swarmId ?? swarm?.swarmId ?? activeSwarmId,
+        swarmId: targetSwarmId,
         label: cleanLabel,
         model: input.model && input.model !== "inherit" ? input.model : undefined,
         useWorktree: input.useWorktree,
@@ -463,7 +310,7 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
 
   const spawnWorker = React.useCallback(
     async (
-      input: SpawnWorkerInput & { swarmId?: string },
+      input: SpawnWorkerInput,
     ): Promise<{ ok: boolean; error?: string; agent?: SwarmAgentView }> => {
       const cleanLabel = input.label.trim();
       const cleanPrompt = input.prompt.trim();
@@ -487,48 +334,6 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
       }
     },
     [spawnMutation],
-  );
-
-  const launchPreset = React.useCallback(
-    async (
-      input: LaunchPresetInput,
-    ): Promise<{ ok: boolean; error?: string }> => {
-      const trimmedGoal = input.goal.trim();
-      if (trimmedGoal.length < 4) {
-        return {
-          ok: false,
-          error: "Describe what the agents should work on (at least 4 characters).",
-        };
-      }
-      try {
-        let presetSwarmId = swarm?.swarmId ?? activeSwarmId;
-        for (const spec of input.workers) {
-          const result = await spawnWorker({
-            label: spec.label,
-            role: spec.role,
-            model: input.model,
-            useWorktree: input.useWorktree ? spec.useWorktree : false,
-            prompt: spec.prompt,
-            ...(presetSwarmId ? { swarmId: presetSwarmId } : {}),
-          });
-          if (!result.ok) {
-            return { ok: false, error: result.error };
-          }
-          if (!presetSwarmId) {
-            presetSwarmId =
-              useAppStore.getState().activeSwarm?.swarmId ?? presetSwarmId;
-          }
-        }
-        setShowLaunchpad(false);
-        return { ok: true };
-      } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : "Failed to launch swarm preset",
-        };
-      }
-    },
-    [activeSwarmId, spawnWorker, swarm?.swarmId],
   );
 
   const killAgentMutation = useMutation({
@@ -597,7 +402,7 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     },
     onSuccess: () => {
       updateSwarmCache((current) => {
-        const shouldResume = computeSwarmTelemetry(current).allWorkersPaused;
+        const shouldResume = areAllWorkersPaused(current.agents);
         return {
           ...current,
           agents: current.agents.map((agent) => {
@@ -768,23 +573,6 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     [salvageMutation],
   );
 
-  const switchAgentModel = React.useCallback(
-    async (agentId: string, model: string) => {
-      try {
-        await requireOperation(rpcClient.callRpc("swarm.dm", {
-          swarmId: swarm?.swarmId ?? activeSwarmId,
-          agentId,
-          message: `[model] switch model to ${model}`,
-        }));
-        void queryClient.invalidateQueries({ queryKey: swarmQueryKeys.all });
-        return { ok: true };
-      } catch (error) {
-        return { ok: false, error: error instanceof Error ? error.message : "Could not switch the worker model." };
-      }
-    },
-    [swarm, activeSwarmId, queryClient],
-  );
-
   const pauseAll = React.useCallback(async () => {
     try {
       await pauseAllMutation.mutateAsync();
@@ -877,29 +665,6 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     [decidePlanMutation],
   );
 
-  const setSwarmLabel = React.useCallback(
-    async (label: string) => {
-      const trimmed = label.trim();
-      if (!trimmed || !swarm) {
-        return { ok: false, error: "Swarm label cannot be empty." };
-      }
-      try {
-        await requireOperation(rpcClient.callRpc("swarm.setLabel", {
-          swarmId: swarm.swarmId,
-          label: trimmed,
-        }));
-        updateSwarmCache((current) => ({ ...current, label: trimmed }));
-        return { ok: true };
-      } catch (err) {
-        return {
-          ok: false,
-          error: err instanceof Error ? err.message : "Failed to rename swarm",
-        };
-      }
-    },
-    [swarm, updateSwarmCache],
-  );
-
   const openWorktreeWindow = React.useCallback(async (path: string) => {
     if (!rpcClient.isVsCodeWebview()) {
       rpcClient.postToHost({
@@ -955,25 +720,17 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     isError: statusQuery.isError,
     error: statusQuery.error instanceof Error ? statusQuery.error : null,
     refetch,
-    telemetry,
     selectedAgentId: selectedAgent?.agentId ?? selectedAgentId,
     selectedAgent,
     selectAgent: setSelectedAgentId,
     selectedAgentTodos: peekQuery.data?.todos ?? [],
     selectedAgentEntries: peekQuery.data?.entries ?? [],
     isPeekingSession: peekQuery.isLoading,
-    boardFilter,
-    setBoardFilter,
-    workerFilter,
-    setWorkerFilter,
-    filteredBoardMessages,
     availableModels,
     spawnWorker,
-    launchPreset,
     isSpawning: spawnMutation.isPending,
     killAgent,
     salvageAgent,
-    switchAgentModel,
     isMutatingAgent: killAgentMutation.isPending || salvageMutation.isPending,
     pauseAll,
     stopSwarm,
@@ -984,7 +741,6 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     isSendingBroadcast: broadcastMutation.isPending,
     decidePlan,
     isDecidingPlan: decidePlanMutation.isPending,
-    setSwarmLabel,
     openWorktreeWindow,
     openFileInEditor,
     openDiffInEditor,

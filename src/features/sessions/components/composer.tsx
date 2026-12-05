@@ -99,6 +99,8 @@ import {
   DEFAULT_CHECKOUT,
   DEFAULT_PROJECT,
   HOME_PROJECTS,
+  getPermissionMode,
+  parsePermissionModeArg,
 } from "../constants/models"
 import {
   useCapabilities,
@@ -184,6 +186,7 @@ interface ActiveSkillToken {
   command: string
   icon: SkillTokenIconId
   tone?: "default" | "spreadsheet" | "presentation" | "info" | "brand"
+  omitFromPrompt?: boolean
 }
 
 interface ActiveSlashTrigger {
@@ -716,13 +719,14 @@ export function SessionComposer({
   const activePermissionMode =
     controlledPermissionMode ?? persisted.permissionMode
 
+  const hasPromptSkillTokens = skillTokens.some((t) => !t.omitFromPrompt)
   const hasPromptContent =
     textValue.trim().length > 0 ||
     attachments.length > 0 ||
-    skillTokens.length > 0
+    hasPromptSkillTokens
 
   const effectivePlaceholder = React.useMemo(() => {
-    if (skillTokens.length > 0) return ""
+    if (hasPromptSkillTokens) return ""
     if (isWorkspaceMidTurn) {
       return midTurnSendMode === "steer"
         ? "Steer without interrupting... (Enter to steer, Alt+Enter to queue)"
@@ -732,13 +736,16 @@ export function SessionComposer({
     if (activePermissionMode === "plan") {
       return "Describe your task to generate a plan..."
     }
+    if (activePermissionMode === "orchestrator") {
+      return "Describe a task for Orchestrator to delegate to swarm workers..."
+    }
     return "Ask anything, @ to mention, / for actions"
   }, [
     activePermissionMode,
+    hasPromptSkillTokens,
     isWorkspaceMidTurn,
     midTurnSendMode,
     placeholder,
-    skillTokens.length,
   ])
 
   const effectiveCursor =
@@ -855,9 +862,22 @@ export function SessionComposer({
 
   const handlePermissionSelect = React.useCallback(
     (nextMode: PermissionModeId) => {
+      const syncModeChips = (modeId: PermissionModeId) => {
+        setSkillTokens((prev) =>
+          prev.filter((t) => {
+            if (t.id === "plan" && modeId !== "plan") return false
+            if (t.id === "orchestrator" && modeId !== "orchestrator")
+              return false
+            return true
+          })
+        )
+      }
+      // Keep inline mode chips synchronized with the selected permission mode
+      syncModeChips(nextMode)
       // Persists locally, then syncs to the Rust core engine for the active session
       // (reverts + toast.error when the daemon rejects the mode)
-      persisted.setPermissionMode(nextMode, (previousMode) => {
+      void persisted.setPermissionMode(nextMode, (previousMode) => {
+        syncModeChips(previousMode)
         onPermissionModeChange?.(previousMode)
       })
       onPermissionModeChange?.(nextMode)
@@ -1212,6 +1232,12 @@ export function SessionComposer({
       if (tokenId === "plan" && activePermissionMode === "plan") {
         handlePermissionSelect("default")
       }
+      if (
+        tokenId === "orchestrator" &&
+        activePermissionMode === "orchestrator"
+      ) {
+        handlePermissionSelect("default")
+      }
       if (tokenId === "spreadsheets" && activeTemplateKind === "spreadsheet") {
         setActiveTemplateKind(null)
       }
@@ -1343,11 +1369,36 @@ export function SessionComposer({
   }, [textValue, adjustTextareaHeight])
 
   const executeSlashInput = async (rawInput: string): Promise<boolean> => {
-    const invocation = parseSlashInvocation(
+    let invocation = parseSlashInvocation(
       rawInput,
       liveCommands,
       enabledLocalSkills
     )
+    if (invocation.kind === "plain_prompt") {
+      // Support `/orchestrator [task]` and `/mode <mode>` even before live
+      // capabilities arrive or against an older daemon build.
+      const shortcutMatch = /^\/(orchestrator|mode)(?:\s+([\s\S]*))?$/i.exec(
+        rawInput.trimEnd()
+      )
+      if (shortcutMatch) {
+        const cmd = shortcutMatch[1].toLowerCase()
+        const rawArgs = (shortcutMatch[2] ?? "").trim()
+        invocation = {
+          kind: "api_request",
+          req: "set_permission_mode",
+          slashName: cmd,
+          rawArgs,
+          params:
+            cmd === "orchestrator"
+              ? rawArgs
+                ? { mode: "orchestrator", prompt: rawArgs }
+                : { mode: "orchestrator" }
+              : rawArgs
+                ? { mode: rawArgs }
+                : {},
+        }
+      }
+    }
     if (
       invocation.kind === "plain_prompt" ||
       invocation.kind === "skill_prompt"
@@ -1359,7 +1410,10 @@ export function SessionComposer({
       (c) => c.name.toLowerCase() === invocation.slashName.toLowerCase()
     )
     const sid = useAppStore.getState().activeSessionId
-    if (descriptor?.requires_session && !sid) {
+    const allowsPreSession =
+      invocation.kind === "api_request" &&
+      invocation.req === "set_permission_mode"
+    if (descriptor?.requires_session && !sid && !allowsPreSession) {
       setCommandFeedback({
         status: "error",
         message: `/${invocation.slashName} requires an active chat session.`,
@@ -1464,17 +1518,32 @@ export function SessionComposer({
         }
 
         if (invocation.req === "set_permission_mode") {
-          const modeArg = String(invocation.params.mode ?? "").trim()
-          if (!modeArg) {
+          const isOrchestratorShortcut =
+            invocation.slashName.toLowerCase() === "orchestrator"
+          const modeRaw = isOrchestratorShortcut
+            ? "orchestrator"
+            : String(invocation.params.mode ?? "").trim()
+          if (!modeRaw) {
             setCommandFeedback({
               status: "error",
               message: `Usage: /${invocation.slashName} ${descriptor?.arg_hint ?? "<mode>"}`,
             })
             return true
           }
-          const res = await ipcClient.harness.setPermissionMode(
-            targetSid,
-            modeArg as PermissionModeId
+          const parsedMode = parsePermissionModeArg(modeRaw)
+          if (!parsedMode) {
+            setCommandFeedback({
+              status: "error",
+              message: `Unknown permission mode "${modeRaw}". Choose default, accept_edits, plan, full_manage, or orchestrator.`,
+            })
+            return true
+          }
+          const res = await persisted.setPermissionMode(
+            parsedMode,
+            (previousMode) => {
+              onPermissionModeChange?.(previousMode)
+            },
+            { silentToast: true }
           )
           if (!res.ok) {
             setCommandFeedback({
@@ -1482,14 +1551,39 @@ export function SessionComposer({
               message:
                 res.code === "busy"
                   ? "Applies on next turn"
-                  : (res.error ?? `Failed to set permission mode to ${modeArg}.`),
+                  : (res.error ??
+                    `Failed to set permission mode to ${parsedMode}.`),
             })
             return true
           }
+          onPermissionModeChange?.(parsedMode)
+          setSkillTokens((prev) =>
+            prev.filter((t) => {
+              if (t.id === "plan" && parsedMode !== "plan") return false
+              if (t.id === "orchestrator" && parsedMode !== "orchestrator")
+                return false
+              return true
+            })
+          )
+          const trailingPrompt = isOrchestratorShortcut
+            ? String(invocation.params.prompt ?? invocation.rawArgs ?? "").trim()
+            : ""
+          const modeLabel = getPermissionMode(parsedMode, modes).label
           setTextValue("")
+          if (trailingPrompt) {
+            setCommandFeedback(null)
+            await submitComposedPayload(trailingPrompt, undefined, {
+              permissionModeOverride: parsedMode,
+              skipSlashCheck: true,
+            })
+            return true
+          }
           setCommandFeedback({
             status: "success",
-            message: `Permission mode set to ${modeArg}`,
+            message:
+              res.code === "busy"
+                ? `Permission mode set to ${modeLabel} (applies on next turn)`
+                : `Permission mode set to ${modeLabel}`,
           })
           return true
         }
@@ -1540,12 +1634,16 @@ export function SessionComposer({
 
   const submitComposedPayload = async (
     overridePrompt?: string,
-    midTurnOverride?: "steer" | "queue"
+    midTurnOverride?: "steer" | "queue",
+    options?: {
+      permissionModeOverride?: PermissionModeId
+      skipSlashCheck?: boolean
+    }
   ) => {
     if (disabled || isAttaching || (mode === "home" && isSubmitting)) return
     const rawCandidate = overridePrompt ?? textValue
     const trimmed = rawCandidate.trim()
-    if (!trimmed && attachments.length === 0 && skillTokens.length === 0) {
+    if (!trimmed && attachments.length === 0 && !hasPromptSkillTokens) {
       localTextareaRef.current?.focus()
       toast(
         isWorkspaceMidTurn
@@ -1556,8 +1654,9 @@ export function SessionComposer({
     }
 
     if (
+      !options?.skipSlashCheck &&
       attachments.length === 0 &&
-      skillTokens.length === 0 &&
+      !hasPromptSkillTokens &&
       (await executeSlashInput(rawCandidate))
     ) {
       return
@@ -1593,14 +1692,17 @@ export function SessionComposer({
             .join("\n")}\n\n`
         : ""
 
+    const promptSkillTokens = skillTokens.filter((t) => !t.omitFromPrompt)
     const skillPrefix =
-      skillTokens.length > 0
-        ? `${skillTokens.map((t) => t.command).join(" ")} `
+      promptSkillTokens.length > 0
+        ? `${promptSkillTokens.map((t) => t.command).join(" ")} `
         : ""
 
     const effectiveMidTurnMode = isWorkspaceMidTurn
       ? (midTurnOverride ?? midTurnSendMode)
       : undefined
+    const effectivePermissionMode =
+      options?.permissionModeOverride ?? activePermissionMode
 
     setSlashOpen(false)
     setActiveTemplateKind(null)
@@ -1613,7 +1715,7 @@ export function SessionComposer({
       modelId: activeModelId,
       modelLabel: activeModelLabel,
       effort: activeEffort,
-      permissionMode: activePermissionMode,
+      permissionMode: effectivePermissionMode,
       ...(effectiveMidTurnMode ? { midTurnMode: effectiveMidTurnMode } : {}),
     }
 
@@ -2809,6 +2911,62 @@ export function SessionComposer({
 
                       <button
                         type="button"
+                        data-testid="composer-toggle-orchestrator"
+                        onClick={() => {
+                          const nextMode: PermissionModeId =
+                            activePermissionMode === "orchestrator"
+                              ? "default"
+                              : "orchestrator"
+                          handlePermissionSelect(nextMode)
+                          if (nextMode === "orchestrator") {
+                            setSkillTokens((prev) => [
+                              ...prev.filter(
+                                (t) => t.id !== "plan" && t.id !== "orchestrator"
+                              ),
+                              {
+                                id: "orchestrator",
+                                label: "orchestrator",
+                                command: "/orchestrator",
+                                icon: "swarm",
+                                tone: "brand",
+                                omitFromPrompt: true,
+                              },
+                            ])
+                          } else {
+                            setSkillTokens((prev) =>
+                              prev.filter((t) => t.id !== "orchestrator")
+                            )
+                          }
+                          setSlashOpen(false)
+                          localTextareaRef.current?.focus()
+                        }}
+                        className="flex w-full cursor-pointer items-center gap-3 rounded-[10px] px-3 py-2 text-left text-[13.5px] text-ink transition-colors hover:bg-hover"
+                      >
+                        <Network
+                          className={cn(
+                            "size-4 shrink-0",
+                            activePermissionMode === "orchestrator"
+                              ? "text-brand-text"
+                              : "text-muted-ink"
+                          )}
+                          strokeWidth={1.7}
+                          aria-hidden="true"
+                        />
+                        <span className="font-medium">Orchestrator mode</span>
+                        <span className="truncate text-muted-ink">
+                          {activePermissionMode === "orchestrator"
+                            ? "Turn orchestrator mode off"
+                            : "Coordinate via swarm workers"}
+                        </span>
+                        {activePermissionMode === "orchestrator" ? (
+                          <span className="ml-auto rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand-text">
+                            On
+                          </span>
+                        ) : null}
+                      </button>
+
+                      <button
+                        type="button"
                         onClick={() => {
                           const nextMode: PermissionModeId =
                             activePermissionMode === "plan"
@@ -2816,12 +2974,17 @@ export function SessionComposer({
                               : "plan"
                           handlePermissionSelect(nextMode)
                           if (nextMode === "plan") {
-                            addSkillToken({
-                              id: "plan",
-                              label: "plan",
-                              command: "/plan",
-                              icon: "plan",
-                            })
+                            setSkillTokens((prev) => [
+                              ...prev.filter(
+                                (t) => t.id !== "plan" && t.id !== "orchestrator"
+                              ),
+                              {
+                                id: "plan",
+                                label: "plan",
+                                command: "/plan",
+                                icon: "plan",
+                              },
+                            ])
                           } else {
                             setSkillTokens((prev) =>
                               prev.filter((t) => t.id !== "plan")
