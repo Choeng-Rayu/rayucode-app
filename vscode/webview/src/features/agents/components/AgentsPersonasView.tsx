@@ -1,5 +1,6 @@
 import { requireOperation } from "@/lib/operation-result";
 import * as React from "react";
+import { modelPickerOptionLabel } from "@rayu-dev/rayucode-session-core/client";
 import {
   useMutation,
   useQuery,
@@ -487,8 +488,10 @@ export function AgentsPersonasView({ className }: AgentsPersonasViewProps) {
         const value = toModelSpec(r);
         if (!value || seen.has(value)) continue;
         seen.add(value);
-        const badge = formatProviderBadgeLabel(r.provider);
-        out.push({ value, label: `${r.label || r.model} (${badge})` });
+        const label = modelPickerOptionLabel(
+          r.label || r.model, r.provider, r.apiMethod, formatProviderBadgeLabel(r.provider),
+        );
+        out.push({ value, label });
       }
     } else {
       for (const m of FALLBACK_MODELS) {

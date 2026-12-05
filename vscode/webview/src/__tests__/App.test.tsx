@@ -946,7 +946,7 @@ describe("App end-to-end integration", () => {
       await waitFor(() => {
         expect(
           screen.getByRole("option", {
-            name: "Future Zenith 9000 (Rayu Cloud)",
+            name: "Future Zenith 9000",
           }),
         ).toBeTruthy();
       });
@@ -965,7 +965,7 @@ describe("App end-to-end integration", () => {
       await waitFor(() => {
         expect(
           screen.getByRole("option", {
-            name: "Future Zenith 9000 (Rayu Cloud)",
+            name: "Future Zenith 9000",
           }),
         ).toBeTruthy();
       });

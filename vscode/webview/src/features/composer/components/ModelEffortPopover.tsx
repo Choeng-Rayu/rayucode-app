@@ -1,5 +1,10 @@
 import { requireOperation } from "@/lib/operation-result";
 import * as React from "react";
+import {
+  formatModelPickerContext,
+  isHostedModelRoute,
+  modelPickerProviderLabel,
+} from "@rayu-dev/rayucode-session-core/client";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -97,13 +102,15 @@ function describeEffortStop(stop: string): string {
   return found?.description ?? "Engine-configured reasoning depth for this model.";
 }
 
-function formatContextWindow(tokens?: number): string | null {
-  if (!tokens || tokens <= 0) return null;
-  if (tokens >= 1_000_000) {
-    const m = tokens / 1_000_000;
-    return `${Number.isInteger(m) ? m : m.toFixed(1)}M ctx`;
-  }
-  return `${Math.round(tokens / 1_000)}k ctx`;
+function ModelProviderBadge({ model }: { model: ModelOption }) {
+  const label = modelPickerProviderLabel(
+    model.provider, model.apiMethod, formatProviderBadgeLabel(model.provider),
+  );
+  return label ? (
+    <span className="shrink-0 rounded border border-hairline-soft bg-inset px-1.5 py-px text-[10px] font-normal text-muted-ink">
+      {label}
+    </span>
+  ) : null;
 }
 
 const LOCKED_ACCESS_STATUSES = new Set([
@@ -265,6 +272,7 @@ export function ModelEffortPopover({
     matchedActiveModel ??
     catalog.find((m) => m.available !== false) ??
     catalog[0];
+  const displayModelLabel = matchedActiveModel?.label ?? modelLabel;
 
   const activeModelSupportsFast =
     supportsFast !== undefined
@@ -724,6 +732,16 @@ export function ModelEffortPopover({
 
   const authTag = React.useMemo(() => {
     if (!activeModel) return null;
+    if (isHostedModelRoute(activeModel.provider, activeModel.apiMethod, activeModel.id)) {
+      if (activeModel.authMethod === "api_key") return "API key";
+      if (activeModel.authMethod === "oauth") {
+        return activeModel.accountLabel?.includes("@")
+          ? `OAuth · ${activeModel.accountLabel}`
+          : "OAuth";
+      }
+      if (activeModel.authMethod === "env") return "Env key";
+      return null;
+    }
     const providerLabel = formatProviderBadgeLabel(activeModel.provider);
     if (activeModel.authMethod === "oauth") {
       return `OAuth · ${activeModel.accountLabel ?? providerLabel}`;
@@ -769,7 +787,7 @@ export function ModelEffortPopover({
                 />
               ) : null}
               <span className="min-w-0 truncate font-medium text-ink">
-                {modelLabel}
+                {displayModelLabel}
               </span>
               {hasEffortLadder ? (
                 <span
@@ -798,7 +816,7 @@ export function ModelEffortPopover({
           </PopoverTrigger>
         </TooltipTrigger>
         <TooltipContent side="top">
-          {modelLabel}
+          {displayModelLabel}
           {hasEffortLadder ? ` · ${effortLabel}` : ""}
           {isFastTier ? ` · ${serviceTier}` : ""}
         </TooltipContent>
@@ -871,7 +889,7 @@ export function ModelEffortPopover({
                         data-testid="open-model-list-btn"
                         className="group inline-flex cursor-pointer items-center gap-0.5 rounded-full py-0.5 pr-2 pl-2.5 text-[13.5px] font-normal text-body transition-colors hover:bg-hover hover:text-ink"
                       >
-                        <span>{modelLabel}</span>
+                        <span>{displayModelLabel}</span>
                         <ChevronRight
                           className="size-3.5 text-muted-ink transition-transform group-hover:translate-x-0.5 group-hover:text-ink"
                           aria-hidden="true"
@@ -1035,7 +1053,7 @@ export function ModelEffortPopover({
                   data-testid="open-model-list-btn"
                   className="group inline-flex cursor-pointer items-center gap-0.5 rounded-full py-0.5 pr-2 pl-2.5 text-[13.5px] font-medium text-ink transition-colors hover:bg-hover"
                 >
-                  <span>{modelLabel}</span>
+                  <span>{displayModelLabel}</span>
                   <ChevronRight
                     className="size-3.5 text-muted-ink transition-transform group-hover:translate-x-0.5 group-hover:text-ink"
                     aria-hidden="true"
@@ -1395,10 +1413,9 @@ export function ModelEffortPopover({
                       const isSelected = matchedActiveModel
                         ? getOptionKey(matchedActiveModel) === key
                         : model.modelSpec === modelId || model.id === modelId;
-                      const providerLabel = formatProviderBadgeLabel(
-                        model.provider,
+                      const ctxLabel = formatModelPickerContext(
+                        model.contextWindow, model.subtitle,
                       );
-                      const ctxLabel = formatContextWindow(model.contextWindow);
                       return (
                         <button
                           key={key}
@@ -1419,9 +1436,7 @@ export function ModelEffortPopover({
                               <span className="truncate text-sm leading-snug font-medium text-ink">
                                 {model.label}
                               </span>
-                              <span className="shrink-0 rounded border border-hairline-soft bg-inset px-1.5 py-px text-[10px] font-normal text-muted-ink">
-                                {providerLabel}
-                              </span>
+                              <ModelProviderBadge model={model} />
                               {ctxLabel ? (
                                 <span className="shrink-0 font-mono text-[10.5px] text-muted-ink tabular-nums">
                                   {ctxLabel}
@@ -1459,9 +1474,6 @@ export function ModelEffortPopover({
                         </div>
                         {approvalModels.map((model) => {
                           const key = getOptionKey(model);
-                          const providerLabel = formatProviderBadgeLabel(
-                            model.provider,
-                          );
                           const badgeLabel =
                             accessStatusBadgeLabel(model.accessStatus) ??
                             "Request access";
@@ -1483,9 +1495,7 @@ export function ModelEffortPopover({
                                   <span className="truncate text-sm leading-snug font-medium text-ink">
                                     {model.label}
                                   </span>
-                                  <span className="shrink-0 rounded border border-hairline-soft bg-inset px-1.5 py-px text-[10px] font-normal text-muted-ink">
-                                    {providerLabel}
-                                  </span>
+                                  <ModelProviderBadge model={model} />
                                   <span
                                     className={cn(
                                       "shrink-0 rounded-full border px-1.5 py-px text-[10px] font-medium",
@@ -1534,11 +1544,11 @@ export function ModelEffortPopover({
                           const isSelected = matchedActiveModel
                             ? getOptionKey(matchedActiveModel) === key
                             : false;
-                          const providerLabel = formatProviderBadgeLabel(
-                            model.provider,
+                          const providerLabel = modelPickerProviderLabel(
+                            model.provider, model.apiMethod, formatProviderBadgeLabel(model.provider),
                           );
-                          const ctxLabel = formatContextWindow(
-                            model.contextWindow,
+                          const ctxLabel = formatModelPickerContext(
+                            model.contextWindow, model.subtitle,
                           );
                           return (
                             <button
@@ -1557,9 +1567,7 @@ export function ModelEffortPopover({
                                   <span className="truncate text-sm leading-snug font-medium text-ink">
                                     {model.label}
                                   </span>
-                                  <span className="shrink-0 rounded border border-hairline-soft bg-inset px-1.5 py-px text-[10px] font-normal text-muted-ink">
-                                    {providerLabel}
-                                  </span>
+                                  <ModelProviderBadge model={model} />
                                   {ctxLabel ? (
                                     <span className="shrink-0 font-mono text-[10.5px] text-muted-ink tabular-nums">
                                       {ctxLabel}
@@ -1569,7 +1577,7 @@ export function ModelEffortPopover({
                                 <span className="truncate text-xs leading-tight text-warn">
                                   {model.unavailableReason ??
                                     model.subtitle ??
-                                    `Requires ${providerLabel} API key`}
+                                    (providerLabel ? `Requires ${providerLabel} API key` : "Model unavailable")}
                                 </span>
                               </span>
                               <Check

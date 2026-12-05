@@ -1,5 +1,6 @@
 import { requireOperation } from "@/lib/operation-result";
 import * as React from "react";
+import type { SharedSwarmModelOption } from "@rayu-dev/rayucode-message-ui/swarm";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   SwarmAgentStatus,
@@ -16,6 +17,7 @@ import type {
 
 import { useAppStore } from "@/lib";
 import * as rpcClient from "@/lib/rpc-client";
+import { toSharedModelOptions } from "../adapter/vscodeSwarmAdapter";
 
 export interface SpawnWorkerInput {
   label: string;
@@ -81,7 +83,7 @@ export interface UseSwarmResult {
   selectedAgentTodos: TodoItemView[];
   selectedAgentEntries: unknown[];
   isPeekingSession: boolean;
-  availableModels: string[];
+  availableModels: SharedSwarmModelOption[];
   spawnWorker: (
     input: SpawnWorkerInput,
   ) => Promise<{ ok: boolean; error?: string; agent?: SwarmAgentView }>;
@@ -185,12 +187,9 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     queryFn: async () => {
       try {
         const res = await rpcClient.callRpc("settings.models.get");
-        return (res.routes ?? [])
-          .filter((r) => r.available !== false)
-          .map((r) => r.modelSpec || r.model)
-          .filter(Boolean);
+        return (res.routes ?? []).filter((route) => route.available !== false);
       } catch {
-        return [] as string[];
+        return [];
       }
     },
     staleTime: 60_000,
@@ -246,19 +245,20 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     },
   });
 
-  const availableModels = React.useMemo<string[]>(() => {
+  const availableModels = React.useMemo(() => {
     const allowlist = swarm?.modelAllowlist ?? [];
-    const discovered = modelsQuery.data ?? [];
+    const labels = new Map(
+      (modelsQuery.data ?? []).map((route) => [route.modelSpec || route.model, route.label]),
+    );
     const agentModels = (swarm?.agents ?? [])
       .map((a) => a.model)
       .filter((m): m is string => Boolean(m));
-    const merged = new Set<string>([
+    return toSharedModelOptions([
       "inherit",
       ...allowlist,
-      ...discovered,
+      ...labels.keys(),
       ...agentModels,
-    ]);
-    return Array.from(merged);
+    ], labels);
   }, [modelsQuery.data, swarm?.agents, swarm?.modelAllowlist]);
 
   const updateSwarmCache = React.useCallback(

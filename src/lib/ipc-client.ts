@@ -9,6 +9,7 @@ import {
 
 import {
   normalizeTodoItems,
+  presentModelRoute,
   sessionSourceToFilterGroup,
   type SessionTodoItem,
   type SwarmActivityModel,
@@ -4334,10 +4335,13 @@ function mergeRayuCloudGovernance(
     if (!bareKey || matchedCodes.has(bareKey)) continue
     if (!isLockedModelStatus(entry.accessStatus)) continue
     const effortMeta = resolveRayuCloudFallbackEffort(entry)
+    const display = presentModelRoute({
+      model: entry.code, provider: "rayu", label: entry.label, detail: entry.description,
+    })
     merged.push({
       id: entry.code,
-      label: entry.label || entry.code,
-      subtitle: entry.description,
+      label: display.label,
+      subtitle: display.detail || undefined,
       provider: "Rayu",
       apiMethod: "rayu",
       available: false,
@@ -5942,7 +5946,7 @@ export const ipcClient = {
           {
             id: "default",
             label: "Default",
-            subtitle: "Recommended Rayu Cloud model",
+            subtitle: "Recommended model",
             provider: "rayu",
             apiMethod: "rayu",
             recommended: true,
@@ -5952,10 +5956,13 @@ export const ipcClient = {
           ...lastKnownAuthState.allowedModels.map((m) => {
             const effortMeta = resolveRayuCloudFallbackEffort(m)
             const locked = isLockedModelStatus(m.accessStatus)
+            const display = presentModelRoute({
+              model: m.code, provider: "rayu", label: m.label, detail: m.description,
+            })
             return {
               id: m.code,
-              label: m.label || m.code,
-              subtitle: m.description,
+              label: display.label,
+              subtitle: display.detail || undefined,
               provider: "rayu",
               apiMethod: "rayu",
               ...(locked ? { available: false } : {}),

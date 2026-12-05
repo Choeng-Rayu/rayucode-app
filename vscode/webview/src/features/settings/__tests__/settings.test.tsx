@@ -452,21 +452,21 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
       );
 
       const trigger = screen.getByTestId("default-model-select");
-      expect(trigger.textContent).toContain("Rayu Nova 99 Ultra (Rayu Cloud)");
+      expect(trigger.textContent).toContain("Rayu Nova 99 Ultra");
 
       // Open Select and verify available Rayu future routes appear before unavailable routes
       fireEvent.keyDown(trigger, { key: "ArrowDown" });
       await waitFor(() => {
         const options = screen.getAllByRole("option");
         expect(options.map((o) => o.textContent)).toEqual([
-          "Rayu Nova 99 Ultra (Rayu Cloud)",
-          "Claude Sonnet 99 (Rayu Cloud)",
+          "Rayu Nova 99 Ultra",
+          "Claude Sonnet 99",
           "GPT Future 8 (OpenAI)",
         ]);
       });
 
       fireEvent.click(
-        screen.getByRole("option", { name: "Claude Sonnet 99 (Rayu Cloud)" }),
+        screen.getByRole("option", { name: "Claude Sonnet 99" }),
       );
       expect(onSelectDefaultModel).toHaveBeenCalledWith("rayu:claude-sonnet-99");
     } finally {
@@ -498,7 +498,7 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
       });
 
       const trigger = screen.getByTestId("default-model-select");
-      expect(trigger.textContent).toContain("Claude Sonnet 4.5 (Rayu Cloud)");
+      expect(trigger.textContent).toContain("Claude Sonnet 4.5");
 
       invalidateSpy.mockClear();
       harnessSpy.mockClear();
@@ -506,12 +506,12 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
       fireEvent.keyDown(trigger, { key: "ArrowDown" });
       await waitFor(() => {
         expect(
-          screen.getByRole("option", { name: "Claude Opus 4.5 (Rayu Cloud)" }),
+          screen.getByRole("option", { name: "Claude Opus 4.5" }),
         ).toBeTruthy();
       });
 
       fireEvent.click(
-        screen.getByRole("option", { name: "Claude Opus 4.5 (Rayu Cloud)" }),
+        screen.getByRole("option", { name: "Claude Opus 4.5" }),
       );
 
       await waitFor(() => {
@@ -979,7 +979,7 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
         "Showing last known models — refresh failed",
       );
       expect(screen.getByTestId("default-model-select").textContent).toContain(
-        "Last Known Zenith (Rayu Cloud)",
+        "Last Known Zenith",
       );
 
       toastErrorSpy.mockClear();
@@ -996,7 +996,7 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
       });
       expect(toastSuccessSpy).not.toHaveBeenCalled();
       expect(screen.getByTestId("default-model-select").textContent).toContain(
-        "Last Known Zenith (Rayu Cloud)",
+        "Last Known Zenith",
       );
 
       unmount();
@@ -1030,7 +1030,7 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
       });
       await waitFor(() => {
         expect(
-          screen.getByRole("option", { name: "Last Known Zenith (Rayu Cloud)" }),
+          screen.getByRole("option", { name: "Last Known Zenith" }),
         ).toBeTruthy();
       });
     } finally {

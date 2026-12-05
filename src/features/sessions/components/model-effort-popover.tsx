@@ -1,5 +1,10 @@
 import * as React from "react"
 import {
+  formatModelPickerContext,
+  isHostedModelRoute,
+  modelPickerProviderLabel,
+} from "@rayu-dev/rayucode-session-core/client"
+import {
   formatEffortLabel,
   resolveEffortLadder,
 } from "@rayu-dev/rayucode-session-core/client"
@@ -53,17 +58,6 @@ export interface ModelEffortPopoverProps {
   initialStage?: "effort" | "list"
   disabled?: boolean
   className?: string
-}
-
-function formatContextWindow(tokens?: number): string | null {
-  if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens <= 0) {
-    return null
-  }
-  if (tokens >= 1_000_000) {
-    const millions = tokens / 1_000_000
-    return `${Number.isInteger(millions) ? millions : millions.toFixed(1)}M ctx`
-  }
-  return `${Math.round(tokens / 1000)}k ctx`
 }
 
 const LOCKED_ACCESS_STATUSES = new Set([
@@ -152,7 +146,8 @@ export function ModelEffortPopover({
   }, [catalog, isOfflineFallback, modelId])
   const displayModelLabel =
     activeModel &&
-    (!modelLabel.trim() ||
+    (isHostedModelRoute(activeModel.provider, activeModel.apiMethod, activeModel.id) ||
+      !modelLabel.trim() ||
       (modelLabel.trim().toLowerCase() === "default" &&
         activeModel.id !== "default"))
       ? activeModel.label
@@ -846,7 +841,8 @@ export function ModelEffortPopover({
                   ) : (
                     catalog.map((model) => {
                       const isSelected = model.id === (activeModel?.id ?? modelId)
-                      const ctxLabel = formatContextWindow(model.contextWindow)
+                      const ctxLabel = formatModelPickerContext(model.contextWindow, model.subtitle)
+                      const providerLabel = modelPickerProviderLabel(model.provider, model.apiMethod)
                       const locked = isModelAccessLocked(model)
                       const statusBadge = accessStatusBadgeLabel(
                         model.accessStatus
@@ -870,9 +866,11 @@ export function ModelEffortPopover({
                               <span className="truncate text-sm leading-snug font-medium text-ink">
                                 {model.label}
                               </span>
-                              <span className="shrink-0 font-mono text-[10.5px] text-muted-ink">
-                                {model.provider}
-                              </span>
+                              {providerLabel ? (
+                                <span className="shrink-0 font-mono text-[10.5px] text-muted-ink">
+                                  {providerLabel}
+                                </span>
+                              ) : null}
                               {ctxLabel ? (
                                 <span className="shrink-0 font-mono text-[10.5px] text-muted-ink tabular-nums">
                                   {ctxLabel}

@@ -16,7 +16,6 @@ import { useOperationAvailable } from "@/lib/operation-result";
 import {
   fromSharedSpawnInput,
   toSharedActionResult,
-  toSharedModelOptions,
   toSharedSwarmState,
   toSharedSwarmSummaries,
 } from "../adapter/vscodeSwarmAdapter";
@@ -108,11 +107,6 @@ export function SwarmView({
   const sharedSwarms = React.useMemo(
     () => toSharedSwarmSummaries(swarms),
     [swarms],
-  );
-
-  const modelOptions = React.useMemo(
-    () => toSharedModelOptions(availableModels),
-    [availableModels],
   );
 
   const sharedSelectedAgent = React.useMemo(
@@ -285,7 +279,7 @@ export function SwarmView({
         swarms={sharedSwarms}
         selectedAgentId={selectedAgentId}
         selectedAgent={sharedSelectedAgent}
-        modelOptions={modelOptions}
+        modelOptions={availableModels}
         capabilities={capabilities}
         compact={isCompactSurface}
         showLaunchpad={showLaunchpad}

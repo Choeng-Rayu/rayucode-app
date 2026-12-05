@@ -1,4 +1,5 @@
 import * as React from "react"
+import { modelPickerOptionLabel } from "@rayu-dev/rayucode-session-core/client"
 import {
   AlertCircle,
   Bot,
@@ -183,8 +184,8 @@ export function AgentsView({ className }: AgentsViewProps) {
     for (const r of ordered) {
       if (seen.has(r.modelSpec)) continue
       seen.add(r.modelSpec)
-      const badge = r.provider && r.provider !== "default" ? ` (${r.provider})` : ""
-      out.push({ value: r.modelSpec, label: `${r.label}${badge}` })
+      const provider = r.provider === "default" ? undefined : r.provider
+      out.push({ value: r.modelSpec, label: modelPickerOptionLabel(r.label, provider) })
     }
     if (out.length === 0) {
       for (const fallback of FALLBACK_MODEL_CHOICES) {

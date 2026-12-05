@@ -7,6 +7,8 @@ import {
   filterVisibleHistory,
   formatDaemonVersionLabel,
   isSwarmOrSubagentToolName,
+  isHostedModelRoute,
+  presentModelRoute,
   settleHarnessErrorFrame,
   type SwarmActivityModel,
   type SwarmSyntheticNotice,
@@ -110,6 +112,8 @@ export interface HarnessModelRouteLike {
   api_method?: string
   available?: boolean
   detail?: string
+  label?: string
+  presentation?: unknown
   supported_efforts?: string[]
   default_effort?: string
   context_window?: number
@@ -519,42 +523,46 @@ export function mapModelRoutesToOptions(
       deduped[existingIdx] = route
     }
   }
-  return deduped.map((route, idx) => ({
-    id: route.model,
-    label: route.model.replace(/^rayu:/i, "") || route.model,
-    subtitle:
-      route.detail || (route.available ? "Available" : "Configure key"),
-    provider: route.provider || "Rayu",
-    apiMethod: route.api_method,
-    recommended: route.available === true && idx < 2,
-    ...(route.available === false ? { available: false } : {}),
-    ...(route.available === false && route.detail
-      ? { unavailableReason: route.detail }
-      : {}),
-    ...(Array.isArray(route.supported_efforts)
-      ? { supportedEfforts: route.supported_efforts }
-      : {}),
-    ...(typeof route.default_effort === "string"
-      ? { defaultEffort: route.default_effort }
-      : {}),
-    ...(typeof route.context_window === "number"
-      ? { contextWindow: route.context_window }
-      : {}),
-    ...(route.access?.access_mode ? { accessMode: route.access.access_mode } : {}),
-    ...(route.access?.access_status
-      ? { accessStatus: route.access.access_status }
-      : {}),
-    ...(route.access?.request_url ? { requestUrl: route.access.request_url } : {}),
-    ...(typeof route.access?.requires_policy === "boolean"
-      ? { requiresPolicy: route.access.requires_policy }
-      : {}),
-    ...(typeof route.access?.policy_version === "number"
-      ? { policyVersion: route.access.policy_version }
-      : {}),
-    ...(route.access?.policy_title
-      ? { policyTitle: route.access.policy_title }
-      : {}),
-  }))
+  return deduped.map((route, idx) => {
+    const { label, detail } = presentModelRoute({ ...route, apiMethod: route.api_method })
+    const hosted = isHostedModelRoute(route.provider, route.api_method, route.model)
+    const availability = route.available ? "Available" : "Configure key"
+    return {
+      id: route.model,
+      label,
+      subtitle: detail || (hosted && route.available !== false ? undefined : availability),
+      provider: route.provider || "Rayu",
+      apiMethod: route.api_method,
+      recommended: route.available === true && idx < 2,
+      ...(route.available === false ? { available: false } : {}),
+      ...(route.available === false && detail
+        ? { unavailableReason: detail }
+        : {}),
+      ...(Array.isArray(route.supported_efforts)
+        ? { supportedEfforts: route.supported_efforts }
+        : {}),
+      ...(typeof route.default_effort === "string"
+        ? { defaultEffort: route.default_effort }
+        : {}),
+      ...(typeof route.context_window === "number"
+        ? { contextWindow: route.context_window }
+        : {}),
+      ...(route.access?.access_mode ? { accessMode: route.access.access_mode } : {}),
+      ...(route.access?.access_status
+        ? { accessStatus: route.access.access_status }
+        : {}),
+      ...(route.access?.request_url ? { requestUrl: route.access.request_url } : {}),
+      ...(typeof route.access?.requires_policy === "boolean"
+        ? { requiresPolicy: route.access.requires_policy }
+        : {}),
+      ...(typeof route.access?.policy_version === "number"
+        ? { policyVersion: route.access.policy_version }
+        : {}),
+      ...(route.access?.policy_title
+        ? { policyTitle: route.access.policy_title }
+        : {}),
+    }
+  })
 }
 
 const REASONING_SENTINEL = "\u{2063}"
