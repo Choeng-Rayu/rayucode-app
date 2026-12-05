@@ -7,9 +7,9 @@ import {
 // Comprehensive typed IPC client with Live Electron + RayuCode Harness SDK wiring
 // Shared contract between Electron window.rayu.*, Vite browser preview, and Vitest
 
+import { presentModelRoute } from "../../electron/shared/model-presentation.js"
 import {
   normalizeTodoItems,
-  presentModelRoute,
   sessionSourceToFilterGroup,
   type SessionTodoItem,
   type SwarmActivityModel,

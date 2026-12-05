@@ -2,13 +2,12 @@ import {
   formatRayuCredits,
   formatRayuCreditsExact,
 } from "@rayu-dev/rayucode-sdk/browser"
+import { isHostedModelRoute, presentModelRoute } from "../../electron/shared/model-presentation.js"
 import {
   extractSwarmActivityFromToolCalls,
   filterVisibleHistory,
   formatDaemonVersionLabel,
   isSwarmOrSubagentToolName,
-  isHostedModelRoute,
-  presentModelRoute,
   settleHarnessErrorFrame,
   type SwarmActivityModel,
   type SwarmSyntheticNotice,

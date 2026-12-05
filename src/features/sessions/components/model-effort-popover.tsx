@@ -3,7 +3,7 @@ import {
   formatModelPickerContext,
   isHostedModelRoute,
   modelPickerProviderLabel,
-} from "@rayu-dev/rayucode-session-core/client"
+} from "../../../../electron/shared/model-presentation.js"
 import {
   formatEffortLabel,
   resolveEffortLadder,

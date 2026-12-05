@@ -1,5 +1,5 @@
 import * as React from "react";
-import { modelPickerOptionLabel } from "@rayu-dev/rayucode-session-core/client";
+import { modelPickerOptionLabel } from "../../../../../../electron/shared/model-presentation.js";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ArrowUpRight, Bot, RefreshCw } from "lucide-react";
 import type {

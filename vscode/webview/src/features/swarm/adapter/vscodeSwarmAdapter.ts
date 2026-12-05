@@ -1,5 +1,5 @@
 import type { MessageShellCommandStep } from "@rayu-dev/rayucode-message-ui";
-import { presentModelRoute } from "@rayu-dev/rayucode-session-core/client";
+import { presentModelRoute } from "../../../../../../electron/shared/model-presentation.js";
 import {
   INHERIT_MODEL_VALUE,
   type SharedSwarmActionResult,

@@ -1,5 +1,5 @@
 import * as React from "react"
-import { modelPickerOptionLabel } from "@rayu-dev/rayucode-session-core/client"
+import { modelPickerOptionLabel } from "../../../../electron/shared/model-presentation.js"
 import {
   AlertCircle,
   Bot,

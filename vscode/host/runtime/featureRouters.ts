@@ -19,7 +19,8 @@ import {
   type RayucodeClient,
   type RuntimeCommand,
 } from "@rayu-dev/rayucode-sdk";
-import { normalizeTodoItems, presentModelRoute } from "@rayu-dev/rayucode-session-core/client";
+import { presentModelRoute } from "../../../electron/shared/model-presentation.js";
+import { normalizeTodoItems } from "@rayu-dev/rayucode-session-core/client";
 import {
   RPC_METHODS,
   RpcContractSchemas,

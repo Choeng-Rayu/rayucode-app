@@ -4,7 +4,7 @@ import {
   formatModelPickerContext,
   isHostedModelRoute,
   modelPickerProviderLabel,
-} from "@rayu-dev/rayucode-session-core/client";
+} from "../../../../../../electron/shared/model-presentation.js";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {

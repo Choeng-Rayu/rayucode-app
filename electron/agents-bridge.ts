@@ -1,5 +1,5 @@
 import type { RuntimeCommand } from "@rayu-dev/rayucode-sdk"
-import { presentModelRoute } from "@rayu-dev/rayucode-session-core/client"
+import { presentModelRoute } from "./shared/model-presentation.js"
 
 export type AgentRoleId = "swarm" | "review" | "judge" | "memory" | "ambient"
 
