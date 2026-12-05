@@ -249,6 +249,8 @@ export class SessionHubCore extends EventEmitter {
           this.streamingBySession.set(sessionId, false);
           this.appliedModelBySession.delete(sessionId);
           this.appliedEffortBySession.delete(sessionId);
+          this.appliedPermissionBySession.delete(sessionId);
+          this.appliedTierBySession.delete(sessionId);
           this.clearPendingPermissionsForSession(sessionId);
           if (sessionId === this.activeSessionId) {
             this.isTurnStreaming = false;
@@ -260,6 +262,8 @@ export class SessionHubCore extends EventEmitter {
         if (sessionId) {
           this.appliedModelBySession.delete(sessionId);
           this.appliedEffortBySession.delete(sessionId);
+          this.appliedPermissionBySession.delete(sessionId);
+          this.appliedTierBySession.delete(sessionId);
         }
       },
       disconnectMessage: "Connection to Rayu daemon lost.",

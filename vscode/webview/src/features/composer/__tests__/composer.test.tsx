@@ -2141,4 +2141,84 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
       delete window.acquireVsCodeApi;
     }
   });
+
+  it("supports Orchestrator mode toggle in + menu, /mode validation, and /orchestrator [task] submission", async () => {
+    const rpcSpy = vi
+      .spyOn(rpcClient, "callRpc")
+      .mockImplementation(async (method: string, params?: unknown) => {
+        if (method === "sessions.setPermissionMode") {
+          return {
+            ok: true,
+            mode: (params as { mode: string })?.mode ?? "orchestrator",
+          } as never;
+        }
+        return { ok: true } as never;
+      });
+    const onSubmit = vi.fn();
+
+    useAppStore.setState({
+      activeSessionId: "ses_orch_vsc",
+      sessionPrefsBySession: {
+        ses_orch_vsc: { permissionMode: "default" },
+      },
+    });
+
+    renderWithQuery(
+      <SessionComposer
+        mode="workspace"
+        sessionId="ses_orch_vsc"
+        onSubmit={onSubmit}
+      />,
+    );
+
+    // 1. Toggle Orchestrator mode via + menu
+    fireEvent.click(screen.getByTestId("composer-plus-trigger"));
+    fireEvent.click(await screen.findByTestId("composer-toggle-orchestrator"));
+
+    await waitFor(() => {
+      expect(rpcSpy).toHaveBeenCalledWith("sessions.setPermissionMode", {
+        sessionId: "ses_orch_vsc",
+        mode: "orchestrator",
+      });
+    });
+    expect(
+      useAppStore.getState().sessionPrefsBySession["ses_orch_vsc"]?.permissionMode,
+    ).toBe("orchestrator");
+    const textarea = screen.getByTestId("composer-textarea");
+    expect(textarea.getAttribute("placeholder")).toContain("Orchestrator");
+
+    // 2. Invalid `/mode` argument shows error and does NOT coerce to default
+    rpcSpy.mockClear();
+    fireEvent.change(textarea, { target: { value: "/mode bogus_mode" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => {
+      expect(screen.getByTestId("composer-command-banner").textContent).toContain(
+        'Unknown permission mode "bogus_mode"',
+      );
+    });
+    expect(rpcSpy).not.toHaveBeenCalled();
+    expect(
+      useAppStore.getState().sessionPrefsBySession["ses_orch_vsc"]?.permissionMode,
+    ).toBe("orchestrator");
+
+    // 3. `/orchestrator <task>` sets orchestrator mode and immediately submits the task
+    fireEvent.change(textarea, {
+      target: { value: "/orchestrator Split backend and UI fixes" },
+    });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => {
+      expect(rpcSpy).toHaveBeenCalledWith("sessions.setPermissionMode", {
+        sessionId: "ses_orch_vsc",
+        mode: "orchestrator",
+      });
+    });
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          prompt: "Split backend and UI fixes",
+          permissionMode: "orchestrator",
+        }),
+      );
+    });
+  });
 });

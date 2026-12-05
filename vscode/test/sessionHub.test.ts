@@ -3054,3 +3054,72 @@ test("SessionHubCore skips pre-send getHistory on happy path, prevents stale tod
     [{ id: "t1", content: "Deploy", status: "completed" }],
   ]);
 });
+
+test("SessionHub re-applies orchestrator permission mode after a session socket is evicted or closed", async (t) => {
+  const tmpDir = createTempDir("rayu-vscode-hub-orch-evict-");
+  const wsDir = path.join(tmpDir, "repo");
+  fs.mkdirSync(wsDir, { recursive: true });
+  const registry = new WorkspaceRegistry({
+    filePath: path.join(tmpDir, "workspaces.json"),
+    enableWatch: false,
+  });
+
+  const bridge = new FakeBridgeManager({
+    capabilities: ["permissions", "permission_modes"],
+  });
+  const { adapter } = createHostAdapter({
+    folders: [{ name: "repo", fsPath: wsDir }],
+  });
+  const hub = new SessionHubCore(adapter, bridge, {
+    workspaceRegistry: registry,
+    maxIdleClients: 1,
+  });
+  t.after(() => {
+    hub.dispose();
+    registry.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const sessionA = await hub.createSession({
+    workingDir: wsDir,
+    permissionMode: "orchestrator",
+  });
+  const firstClient = bridge.dialedClients[0]!;
+  assert.equal(
+    firstClient.setPermissionModeCalls.some(
+      (call) =>
+        call.sessionId === sessionA.sessionId && call.mode === "orchestrator",
+    ),
+    true,
+  );
+
+  // Evict sessionA's idle socket by creating a second session (maxIdleClients = 1)
+  await hub.createSession({ workingDir: wsDir, permissionMode: "default" });
+  assert.equal(hub.getSocketPool().has(sessionA.sessionId), false);
+  const clientsBeforeRetry = bridge.dialedClients.length;
+
+  // Sending a prompt to sessionA MUST re-apply orchestrator mode on the fresh socket
+  const replies: Array<Record<string, unknown>> = [];
+  await hub.handleHarnessRequest(
+    {
+      id: 951,
+      req: "send_message",
+      session_id: sessionA.sessionId,
+      content: "Delegate API migration to swarm workers",
+      permission_mode: "orchestrator",
+    },
+    (r) => replies.push(r),
+  );
+  assert.deepEqual(replies, [{ v: 1, reply_to: 951, ev: "ok" }]);
+  const freshClients = bridge.dialedClients.slice(clientsBeforeRetry);
+  assert.equal(
+    freshClients.some((client) =>
+      client.setPermissionModeCalls.some(
+        (call) =>
+          call.sessionId === sessionA.sessionId && call.mode === "orchestrator",
+      ),
+    ),
+    true,
+    "expected fresh socket for evicted session to re-apply orchestrator mode",
+  );
+});

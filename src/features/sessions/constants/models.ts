@@ -201,3 +201,28 @@ export function getPermissionMode(
   const list = modes.length > 0 ? modes : FALLBACK_PERMISSION_MODES
   return list.find((mode) => mode.id === id) ?? list[0]
 }
+
+export function parsePermissionModeArg(raw: string): PermissionModeId | null {
+  const normalized = raw.trim().toLowerCase().replace(/[\s_-]+/g, "")
+  switch (normalized) {
+    case "default":
+    case "ask":
+      return "default"
+    case "acceptedits":
+    case "autoedit":
+      return "acceptEdits"
+    case "plan":
+    case "planmode":
+      return "plan"
+    case "fullmanage":
+    case "fullaccess":
+    case "bypasspermissions":
+      return "fullManage"
+    case "orchestrator":
+    case "orchestrate":
+    case "orchestratormode":
+      return "orchestrator"
+    default:
+      return null
+  }
+}

@@ -499,40 +499,46 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
   }, [])
 
   const setPermissionMode = React.useCallback(
-    (
+    async (
       nextMode: PermissionModeId,
-      onRevert?: (previous: PermissionModeId) => void
-    ) => {
+      onRevert?: (previous: PermissionModeId) => void,
+      options?: { silentToast?: boolean }
+    ): Promise<{ ok: boolean; error?: string; code?: string }> => {
       const previousMode = permissionModeRef.current
       permissionModeRef.current = nextMode
       setPermissionModeState(nextMode)
       persistPermissionMode(nextMode)
 
       const sid = useAppStore.getState().activeSessionId
-      if (!sid) return
+      if (!sid) return { ok: true }
 
       const revert = (message: string) => {
         permissionModeRef.current = previousMode
         setPermissionModeState(previousMode)
         persistPermissionMode(previousMode)
         onRevert?.(previousMode)
-        toast.error(message)
+        if (!options?.silentToast) {
+          toast.error(message)
+        }
       }
 
-      void ipcClient.harness
-        .setPermissionMode(sid, nextMode)
-        .then((res) => {
-          if (!res.ok) {
-            revert(res.error ?? "RayuCode core rejected the permission mode")
-          }
-        })
-        .catch((error: unknown) => {
-          revert(
-            error instanceof Error
-              ? error.message
-              : "Failed to update permission mode"
-          )
-        })
+      try {
+        const res = await ipcClient.harness.setPermissionMode(sid, nextMode)
+        if (!res.ok) {
+          const message =
+            res.error ?? "RayuCode core rejected the permission mode"
+          revert(message)
+          return { ok: false, error: message, code: res.code }
+        }
+        return res
+      } catch (error: unknown) {
+        const message =
+          error instanceof Error
+            ? error.message
+            : "Failed to update permission mode"
+        revert(message)
+        return { ok: false, error: message }
+      }
     },
     []
   )

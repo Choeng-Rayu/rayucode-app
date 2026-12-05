@@ -279,4 +279,131 @@ describe("SessionComposer v1.16 live slash commands & skills", () => {
     expect(feedback).toHaveTextContent("Unsupported effort level: turbo")
     expect(input).toHaveValue("/effort turbo")
   })
+
+  it("toggles Orchestrator mode via + menu with clean prompt submission and reverts on chip removal", async () => {
+    const onSubmit = vi.fn()
+    const setPermSpy = vi
+      .spyOn(ipcClient.harness, "setPermissionMode")
+      .mockResolvedValue({ ok: true })
+
+    renderComposer({ onSubmit })
+
+    // Open + menu and toggle Orchestrator mode on
+    fireEvent.click(screen.getByTestId("composer-plus-trigger"))
+    const orchBtn = await screen.findByTestId("composer-toggle-orchestrator")
+    fireEvent.click(orchBtn)
+
+    await waitFor(() => {
+      expect(setPermSpy).toHaveBeenCalledWith("sess_live_42", "orchestrator")
+    })
+    expect(
+      screen.getByTestId("composer-skill-token-orchestrator")
+    ).toBeInTheDocument()
+
+    const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })
+    expect(input).toHaveAttribute(
+      "placeholder",
+      expect.stringContaining("Orchestrator")
+    )
+
+    // Submitting sends clean prompt text (no bogus "/orchestrator " prefix) with permissionMode: "orchestrator"
+    fireEvent.change(input, { target: { value: "Refactor auth module" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          prompt: "Refactor auth module",
+          permissionMode: "orchestrator",
+        })
+      )
+    })
+
+    // Removing the orchestrator mode chip reverts permission mode to default
+    fireEvent.click(screen.getByTestId("composer-plus-trigger"))
+    // Toggle off -> on so chip re-appears, then click the chip to remove
+    fireEvent.click(await screen.findByTestId("composer-toggle-orchestrator"))
+    fireEvent.click(screen.getByTestId("composer-plus-trigger"))
+    fireEvent.click(await screen.findByTestId("composer-toggle-orchestrator"))
+    fireEvent.click(screen.getByTestId("composer-skill-token-orchestrator"))
+    await waitFor(() => {
+      expect(setPermSpy).toHaveBeenLastCalledWith("sess_live_42", "default")
+    })
+
+    // If the daemon rejects toggling Orchestrator on, the chip is also cleared on revert
+    setPermSpy.mockResolvedValueOnce({
+      ok: false,
+      error: "Orchestrator mode unavailable",
+    })
+    fireEvent.click(screen.getByTestId("composer-plus-trigger"))
+    fireEvent.click(await screen.findByTestId("composer-toggle-orchestrator"))
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("composer-skill-token-orchestrator")
+      ).not.toBeInTheDocument()
+    })
+  })
+
+  it("supports /orchestrator [task] and /mode orchestrator including Home pre-session and rejects invalid mode", async () => {
+    const onSubmit = vi.fn()
+    const setPermSpy = vi
+      .spyOn(ipcClient.harness, "setPermissionMode")
+      .mockResolvedValue({ ok: true })
+
+    renderComposer({ onSubmit })
+    const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })
+
+    // Invalid mode argument produces an error and preserves input
+    fireEvent.change(input, { target: { value: "/mode invalid_mode" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    const errFeedback = await screen.findByTestId("composer-command-feedback")
+    expect(errFeedback).toHaveAttribute("data-feedback-status", "error")
+    expect(input).toHaveValue("/mode invalid_mode")
+    expect(setPermSpy).not.toHaveBeenCalled()
+
+    // `/orchestrator <task>` switches to orchestrator mode AND immediately submits the task
+    fireEvent.change(input, {
+      target: { value: "/orchestrator Migrate payments service" },
+    })
+    fireEvent.keyDown(input, { key: "Enter" })
+    await waitFor(() => {
+      expect(setPermSpy).toHaveBeenCalledWith("sess_live_42", "orchestrator")
+    })
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          prompt: "Migrate payments service",
+          permissionMode: "orchestrator",
+        })
+      )
+    })
+
+    // Pre-session HomeView allows `/mode orchestrator` without error
+    cleanup()
+    useAppStore.setState({ activeSessionId: null })
+    setPermSpy.mockClear()
+    const onModeChange = vi.fn()
+    renderComposer({
+      mode: "home",
+      onPermissionModeChange: onModeChange,
+      commands: [
+        ...LIVE_COMMANDS,
+        {
+          name: "mode",
+          description: "Change permission mode",
+          category: "tools",
+          requires_session: true,
+          dispatch: { kind: "api_request", req: "set_permission_mode" },
+        },
+      ],
+    })
+    const homeInput = screen.getByRole("textbox", { name: "Message RayuCode" })
+    fireEvent.change(homeInput, { target: { value: "/mode orchestrator" } })
+    fireEvent.keyDown(homeInput, { key: "Enter" })
+    await waitFor(() => {
+      expect(onModeChange).toHaveBeenCalledWith("orchestrator")
+    })
+    expect(await screen.findByTestId("composer-command-feedback")).toHaveTextContent(
+      "Permission mode set to Orchestrator"
+    )
+  })
 })

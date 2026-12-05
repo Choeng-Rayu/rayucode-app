@@ -619,14 +619,19 @@ export function useSlashCommandsCatalog(
           name: cleanName,
           description: cmd.description,
           category: (cmd.category ?? "runtime").toLowerCase(),
+          ...(cleanName === "mode" || cleanName === "orchestrator"
+            ? { requires_session: false }
+            : {}),
           dispatch:
             cleanName === "compact"
               ? { kind: "api_request" as const, req: "compact" }
               : cleanName === "model"
                 ? { kind: "api_request" as const, req: "set_model" }
-                : cleanName === "rewind"
-                  ? { kind: "api_request" as const, req: "rewind" }
-                  : { kind: "runtime_command" as const, command: cleanName },
+                : cleanName === "mode" || cleanName === "orchestrator"
+                  ? { kind: "api_request" as const, req: "set_permission_mode" }
+                  : cleanName === "rewind"
+                    ? { kind: "api_request" as const, req: "rewind" }
+                    : { kind: "runtime_command" as const, command: cleanName },
         };
       });
 

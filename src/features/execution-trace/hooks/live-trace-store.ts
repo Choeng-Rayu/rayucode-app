@@ -444,11 +444,50 @@ export function settleSessionTurnQueue(
     ...(next.effort ? { effort: next.effort } : {}),
     startedAtMs: Date.now(),
   }
-  if (qc) {
-    dispatchPendingStreamPrompt(nextPrompt, qc)
-  } else {
-    store.setPendingStreamPrompt(nextPrompt)
+  const dispatchNext = () => {
+    if (qc) {
+      dispatchPendingStreamPrompt(nextPrompt, qc)
+    } else {
+      store.setPendingStreamPrompt(nextPrompt)
+    }
   }
+  const queuedMode = next.permissionMode
+  if (
+    queuedMode === "default" ||
+    queuedMode === "acceptEdits" ||
+    queuedMode === "plan" ||
+    queuedMode === "fullManage" ||
+    queuedMode === "orchestrator"
+  ) {
+    void ipcClient.harness
+      .setPermissionMode(sessionId, queuedMode)
+      .then((res) => {
+        if (!res.ok) {
+          toast.error(
+            res.error ?? "RayuCode core rejected the queued permission mode"
+          )
+          const current = useAppStore.getState()
+          if (!current.composerDraftBySession[sessionId]?.trim()) {
+            current.setComposerDraft(sessionId, next.text)
+          }
+          return
+        }
+        dispatchNext()
+      })
+      .catch((error: unknown) => {
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "Failed to sync queued permission mode"
+        )
+        const current = useAppStore.getState()
+        if (!current.composerDraftBySession[sessionId]?.trim()) {
+          current.setComposerDraft(sessionId, next.text)
+        }
+      })
+    return
+  }
+  dispatchNext()
 }
 
 export async function sendMidTurnMessage(

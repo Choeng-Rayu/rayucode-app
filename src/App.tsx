@@ -141,6 +141,25 @@ function ActiveWorkspaceStage() {
           return false
         }
       }
+      try {
+        const permRes = await ipcClient.harness.setPermissionMode(
+          targetSessionId,
+          payload.permissionMode
+        )
+        if (!permRes.ok) {
+          toast.error(
+            permRes.error ?? "RayuCode core rejected the permission mode"
+          )
+          return false
+        }
+      } catch (error: unknown) {
+        toast.error(
+          error instanceof Error
+            ? error.message
+            : "Failed to sync permission mode for this session"
+        )
+        return false
+      }
       setComposerDraft(targetSessionId, "")
       ipcClient.harness.stagePromptEffort(targetSessionId, payload.effort)
       useAppStore.getState().setPendingStreamPrompt({
