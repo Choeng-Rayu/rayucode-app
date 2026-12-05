@@ -339,14 +339,6 @@ export function mapModelRouteOption(raw: unknown): ModelRouteOptionView | null {
         : typeof r.requiresPolicy === "boolean"
           ? r.requiresPolicy
           : undefined;
-  const recordPrompts =
-    typeof nestedAccess.record_prompts === "boolean"
-      ? nestedAccess.record_prompts
-      : typeof r.record_prompts === "boolean"
-        ? r.record_prompts
-        : typeof r.recordPrompts === "boolean"
-          ? r.recordPrompts
-          : undefined;
   const rawPolicyVersion =
     typeof nestedAccess.policy_version === "number"
       ? nestedAccess.policy_version
@@ -392,7 +384,6 @@ export function mapModelRouteOption(raw: unknown): ModelRouteOptionView | null {
     ...(accessStatus !== undefined ? { accessStatus } : {}),
     ...(requestUrl !== undefined ? { requestUrl } : {}),
     ...(requiresPolicy !== undefined ? { requiresPolicy } : {}),
-    ...(recordPrompts !== undefined ? { recordPrompts } : {}),
     ...(policyVersion !== undefined ? { policyVersion } : {}),
     ...(policyTitle !== undefined ? { policyTitle } : {}),
   };
@@ -462,7 +453,6 @@ export function reconcileAuthConsistentRoutes(
       const accessStatus = hosted?.accessStatus ?? route.accessStatus;
       const requestUrl = hosted?.requestUrl ?? route.requestUrl;
       const requiresPolicy = hosted?.requiresPolicy ?? route.requiresPolicy;
-      const recordPrompts = hosted?.recordPrompts ?? route.recordPrompts;
       const policyVersion = hosted?.policyVersion ?? route.policyVersion;
       const policyTitle = hosted?.policyTitle ?? route.policyTitle;
       const locked = isLockedRouteAccessStatus(accessStatus);
@@ -475,7 +465,6 @@ export function reconcileAuthConsistentRoutes(
         ...(accessStatus !== undefined ? { accessStatus } : {}),
         ...(requestUrl !== undefined ? { requestUrl } : {}),
         ...(requiresPolicy !== undefined ? { requiresPolicy } : {}),
-        ...(recordPrompts !== undefined ? { recordPrompts } : {}),
         ...(policyVersion !== undefined ? { policyVersion } : {}),
         ...(policyTitle !== undefined ? { policyTitle } : {}),
       };
@@ -511,9 +500,6 @@ export function reconcileAuthConsistentRoutes(
           : {}),
         ...(entry.requiresPolicy !== undefined
           ? { requiresPolicy: entry.requiresPolicy }
-          : {}),
-        ...(entry.recordPrompts !== undefined
-          ? { recordPrompts: entry.recordPrompts }
           : {}),
         ...(entry.policyVersion !== undefined
           ? { policyVersion: entry.policyVersion }
@@ -1936,7 +1922,6 @@ export interface FeatureRouterAuthManager {
     modelCode: string;
     acceptedPolicyVersion: number;
     agreeToPolicy: boolean;
-    acknowledgeRecording?: boolean;
   }): Promise<import("../../shared/vscodeProtocol.js").ModelAccessDetailView>;
   cancelModelAccessRequest?(
     modelCode: string,

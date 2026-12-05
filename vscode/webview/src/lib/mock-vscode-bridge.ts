@@ -2448,13 +2448,9 @@ export async function handleMockRpcCall<M extends RpcMethod>(
           summary:
             "RayuCode provides technical model access only — you use this model strictly at your own responsibility.",
           content: "1. Unfiltered Model Behavior\n2. Sole User Responsibility",
-          recordingDisclosure:
-            "All prompts sent to this model are recorded for compliance review.",
           requiresAdminApproval: true,
           requiresIdentityVerification: true,
           requiresPolicyAcceptance: true,
-          recordPrompts: true,
-          promptRetentionDays: 90,
         },
       } as RpcResult<M>;
     case "settings.account.acceptModelPolicy":

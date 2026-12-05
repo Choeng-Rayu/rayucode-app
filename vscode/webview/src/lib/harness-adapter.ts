@@ -29,7 +29,6 @@ export interface ModelOption {
   accessStatus?: string;
   requestUrl?: string;
   requiresPolicy?: boolean;
-  recordPrompts?: boolean;
   policyVersion?: number;
   policyTitle?: string;
 }

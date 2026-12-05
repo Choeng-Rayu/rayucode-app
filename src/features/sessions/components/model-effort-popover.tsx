@@ -715,7 +715,6 @@ export function ModelEffortPopover({
                           requestUrl: resolveRequestUrl(lockedModel),
                           policyTitle: lockedModel.policyTitle,
                           policyVersion: lockedModel.policyVersion,
-                          recordPrompts: lockedModel.recordPrompts,
                         })
                         setOpen(false)
                       }}

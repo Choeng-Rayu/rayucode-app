@@ -2051,7 +2051,6 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
               available: false,
               accessStatus: "request_required",
               requiresPolicy: true,
-              recordPrompts: true,
               requestUrl,
             },
           ]}

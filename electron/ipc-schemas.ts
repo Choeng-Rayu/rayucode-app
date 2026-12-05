@@ -392,7 +392,6 @@ export const AuthAcceptModelPolicyPayloadSchema = z.object({
   modelCode: z.string().trim().min(1).max(256),
   acceptedPolicyVersion: z.number().int().positive(),
   agreeToPolicy: z.boolean(),
-  acknowledgeRecording: z.boolean().optional(),
 })
 
 export const CloudStreamChatPayloadSchema = z.object({

@@ -127,7 +127,6 @@ export interface ModelAccessPromptState {
   requestUrl?: string
   policyTitle?: string
   policyVersion?: number
-  recordPrompts?: boolean
   message?: string
   sessionId?: string
 }

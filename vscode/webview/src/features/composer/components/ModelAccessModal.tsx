@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   Clock,
   ExternalLink,
-  Eye,
   FileCheck2,
   Loader2,
   Lock,
@@ -55,7 +54,6 @@ export function ModelAccessModal() {
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [apiKeyOnly, setApiKeyOnly] = React.useState(false);
   const [agreeToPolicy, setAgreeToPolicy] = React.useState(false);
-  const [acknowledgeRecording, setAcknowledgeRecording] = React.useState(false);
   const [submitting, setSubmitting] = React.useState(false);
   const [cancelling, setCancelling] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
@@ -103,14 +101,12 @@ export function ModelAccessModal() {
       setActionError(null);
       setActionNotice(null);
       setAgreeToPolicy(false);
-      setAcknowledgeRecording(false);
       setApiKeyOnly(false);
       setLoading(false);
       return;
     }
     setDetail(null);
     setAgreeToPolicy(false);
-    setAcknowledgeRecording(false);
     setActionError(null);
     setActionNotice(null);
     void loadDetail(prompt.modelCode);
@@ -131,7 +127,6 @@ export function ModelAccessModal() {
   const isAllowed = effectiveStatus === "allowed";
 
   const policy = detail?.policy ?? null;
-  const recordPrompts = Boolean(policy?.recordPrompts ?? prompt.recordPrompts);
   const policyTitle =
     policy?.title ?? prompt.policyTitle ?? "Model Usage Policy & Terms";
   const policyVersion = policy?.version ?? prompt.policyVersion;
@@ -160,12 +155,6 @@ export function ModelAccessModal() {
       setActionError("Please check the responsibility agreement to continue.");
       return;
     }
-    if (policy.recordPrompts && !acknowledgeRecording) {
-      setActionError(
-        "Please acknowledge that prompts sent to this model are recorded for review.",
-      );
-      return;
-    }
 
     setSubmitting(true);
     setActionError(null);
@@ -175,9 +164,6 @@ export function ModelAccessModal() {
         modelCode,
         acceptedPolicyVersion: policy.version,
         agreeToPolicy: true,
-        acknowledgeRecording: policy.recordPrompts
-          ? acknowledgeRecording
-          : false,
       });
       await refreshAllCatalogs();
       const sid = prompt.sessionId || activeSessionId;
@@ -198,7 +184,6 @@ export function ModelAccessModal() {
         msg.toLowerCase().includes("outdated")
       ) {
         setAgreeToPolicy(false);
-        setAcknowledgeRecording(false);
         setActionError(
           "The policy was updated to a newer version. Reloading the latest terms for your review.",
         );
@@ -342,24 +327,6 @@ export function ModelAccessModal() {
                 own responsibility.
               </p>
 
-              {recordPrompts ? (
-                <div className="flex items-start gap-2.5 rounded-lg border border-warn/35 bg-warn-soft px-3 py-2.5 text-xs leading-relaxed text-warn">
-                  <Eye className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-                  <div>
-                    <div className="font-semibold">
-                      Prompt Audit Recording Active
-                    </div>
-                    <p className="mt-0.5 text-[11.5px] opacity-90">
-                      {policy?.recordingDisclosure ||
-                        "All prompts and conversation inputs sent to this model are synchronously captured and stored for review by authorized RayuCode Administrators."}
-                      {policy?.promptRetentionDays
-                        ? ` Retention: ${policy.promptRetentionDays} days.`
-                        : ""}
-                    </p>
-                  </div>
-                </div>
-              ) : null}
-
               {apiKeyOnly ? (
                 <div className="rounded-lg border border-warn/30 bg-warn-soft p-3 text-xs leading-relaxed text-warn">
                   You are authenticated with an API key. Sign in with your Rayu
@@ -405,27 +372,6 @@ export function ModelAccessModal() {
                         responsibility for all prompts and outputs.
                       </span>
                     </label>
-
-                    {policy.recordPrompts ? (
-                      <label className="flex cursor-pointer items-start gap-2.5 text-xs leading-relaxed text-ink select-none">
-                        <input
-                          type="checkbox"
-                          data-testid="model-access-recording-checkbox"
-                          checked={acknowledgeRecording}
-                          onChange={(e) =>
-                            setAcknowledgeRecording(e.target.checked)
-                          }
-                          className="mt-0.5 size-4 shrink-0 accent-brand"
-                        />
-                        <span>
-                          I acknowledge and consent that{" "}
-                          <strong>all prompts and input context</strong> I send
-                          to <code className="font-mono text-[11px]">{modelCode}</code>{" "}
-                          are recorded and stored for administrator compliance
-                          review.
-                        </span>
-                      </label>
-                    ) : null}
                   </div>
                 </>
               ) : null}
@@ -456,16 +402,6 @@ export function ModelAccessModal() {
                   {detail.latestRequest.rejectionReason}
                 </div>
               ) : null}
-
-              {recordPrompts ? (
-                <div className="flex items-start gap-2 rounded-lg border border-warn/30 bg-warn-soft px-3 py-2 text-[11.5px] text-warn">
-                  <Eye className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-                  <span>
-                    Note: Once approved, all prompts sent to this model are
-                    recorded for administrator review.
-                  </span>
-                </div>
-              ) : null}
             </div>
           )}
         </div>
@@ -477,11 +413,7 @@ export function ModelAccessModal() {
                 type="button"
                 size="sm"
                 data-testid="model-access-accept-btn"
-                disabled={
-                  submitting ||
-                  !agreeToPolicy ||
-                  (policy.recordPrompts && !acknowledgeRecording)
-                }
+                disabled={submitting || !agreeToPolicy}
                 onClick={() => void handleAcceptTerms()}
                 className="bg-brand text-brand-ink hover:opacity-90"
               >

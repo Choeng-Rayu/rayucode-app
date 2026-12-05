@@ -43,7 +43,7 @@ describe("VS Code ModelAccessModal & runtime governance error handling", () => {
     });
   });
 
-  it("requires both consent checkboxes for prompt-recorded uncensored model and accepts in-app", async () => {
+  it("requires policy agreement checkbox for restricted model and accepts in-app", async () => {
     const callRpcSpy = vi
       .spyOn(rpcClient, "callRpc")
       .mockImplementation((async (method: string) => {
@@ -67,12 +67,9 @@ describe("VS Code ModelAccessModal & runtime governance error handling", () => {
               version: 3,
               summary: "Sole user responsibility.",
               content: "Full terms content.",
-              recordingDisclosure: "Prompts recorded for 90 days.",
               requiresAdminApproval: true,
               requiresIdentityVerification: true,
               requiresPolicyAcceptance: true,
-              recordPrompts: true,
-              promptRetentionDays: 90,
             },
           };
         }
@@ -91,7 +88,6 @@ describe("VS Code ModelAccessModal & runtime governance error handling", () => {
       modelCode: "uncensored-pro",
       modelLabel: "Uncensored Pro",
       accessStatus: "policy_acceptance_required",
-      recordPrompts: true,
     });
 
     const qc = new QueryClient();
@@ -105,11 +101,11 @@ describe("VS Code ModelAccessModal & runtime governance error handling", () => {
       "model-access-accept-btn",
     )) as HTMLButtonElement;
     expect(acceptBtn.disabled).toBe(true);
+    expect(
+      screen.queryByTestId("model-access-recording-checkbox"),
+    ).toBeNull();
 
     fireEvent.click(screen.getByTestId("model-access-agree-checkbox"));
-    expect(acceptBtn.disabled).toBe(true);
-
-    fireEvent.click(screen.getByTestId("model-access-recording-checkbox"));
     expect(acceptBtn.disabled).toBe(false);
 
     fireEvent.click(acceptBtn);
@@ -121,7 +117,6 @@ describe("VS Code ModelAccessModal & runtime governance error handling", () => {
           modelCode: "uncensored-pro",
           acceptedPolicyVersion: 3,
           agreeToPolicy: true,
-          acknowledgeRecording: true,
         },
       );
     });

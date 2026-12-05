@@ -1244,7 +1244,6 @@ export const ModelRouteOptionViewSchema = z.object({
   accessStatus: z.string().optional(),
   requestUrl: z.string().optional(),
   requiresPolicy: z.boolean().optional(),
-  recordPrompts: z.boolean().optional(),
   policyVersion: z.number().int().positive().optional(),
   policyTitle: z.string().optional(),
 });
@@ -1274,12 +1273,9 @@ export const ModelAccessDetailViewSchema = z.object({
       version: z.number().int(),
       summary: z.string(),
       content: z.string(),
-      recordingDisclosure: z.string().nullable().optional(),
       requiresAdminApproval: z.boolean(),
       requiresIdentityVerification: z.boolean(),
       requiresPolicyAcceptance: z.boolean(),
-      recordPrompts: z.boolean(),
-      promptRetentionDays: z.number().int().nullable().optional(),
     })
     .nullable()
     .optional(),
@@ -1287,7 +1283,6 @@ export const ModelAccessDetailViewSchema = z.object({
     .object({
       acceptedVersion: z.number().int(),
       acceptedAt: z.string(),
-      acknowledgedRecording: z.boolean(),
       source: z.string(),
     })
     .nullable()
@@ -2543,7 +2538,6 @@ export const RpcContractSchemas = {
       modelCode: z.string().min(1).max(256),
       acceptedPolicyVersion: z.number().int().positive(),
       agreeToPolicy: z.boolean(),
-      acknowledgeRecording: z.boolean().optional(),
     }),
     result: ModelAccessDetailViewSchema,
   },
