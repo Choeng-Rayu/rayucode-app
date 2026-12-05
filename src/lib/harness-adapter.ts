@@ -117,7 +117,6 @@ export interface HarnessModelRouteLike {
     access_mode?: string
     access_status?: string
     requires_policy?: boolean
-    record_prompts?: boolean
     policy_version?: number
     policy_title?: string
     request_url?: string
@@ -548,9 +547,6 @@ export function mapModelRoutesToOptions(
     ...(route.access?.request_url ? { requestUrl: route.access.request_url } : {}),
     ...(typeof route.access?.requires_policy === "boolean"
       ? { requiresPolicy: route.access.requires_policy }
-      : {}),
-    ...(typeof route.access?.record_prompts === "boolean"
-      ? { recordPrompts: route.access.record_prompts }
       : {}),
     ...(typeof route.access?.policy_version === "number"
       ? { policyVersion: route.access.policy_version }

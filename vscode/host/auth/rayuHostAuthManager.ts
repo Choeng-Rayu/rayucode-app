@@ -125,7 +125,6 @@ export interface RayuCloudModelEntry {
   accessStatus?: string;
   requestUrl?: string;
   requiresPolicy?: boolean;
-  recordPrompts?: boolean;
   policyVersion?: number;
   policyTitle?: string;
 }
@@ -415,12 +414,6 @@ export function parseHostedModelsPayload(
           : typeof obj.requires_policy === "boolean"
             ? obj.requires_policy
             : undefined;
-      const recordPrompts =
-        typeof obj.recordPrompts === "boolean"
-          ? obj.recordPrompts
-          : typeof obj.record_prompts === "boolean"
-            ? obj.record_prompts
-            : undefined;
       const rawPolicyVersion =
         typeof obj.policyVersion === "number"
           ? obj.policyVersion
@@ -445,7 +438,6 @@ export function parseHostedModelsPayload(
         ...(accessStatus !== undefined ? { accessStatus } : {}),
         ...(requestUrl !== undefined ? { requestUrl } : {}),
         ...(requiresPolicy !== undefined ? { requiresPolicy } : {}),
-        ...(recordPrompts !== undefined ? { recordPrompts } : {}),
         ...(policyVersion !== undefined ? { policyVersion } : {}),
         ...(policyTitle !== undefined ? { policyTitle } : {}),
       });
@@ -1681,7 +1673,6 @@ export class RayuHostAuthManager extends EventEmitter {
     modelCode: string;
     acceptedPolicyVersion: number;
     agreeToPolicy: boolean;
-    acknowledgeRecording?: boolean;
   }): Promise<import("../../shared/vscodeProtocol.js").ModelAccessDetailView> {
     const bare = input.modelCode.trim().replace(/^rayu[:/]/i, "");
     const detail = await this.fetchModelAccessApi<
@@ -1691,7 +1682,6 @@ export class RayuHostAuthManager extends EventEmitter {
       body: {
         acceptedPolicyVersion: input.acceptedPolicyVersion,
         agreeToPolicy: input.agreeToPolicy,
-        acknowledgeRecording: Boolean(input.acknowledgeRecording),
         source: "in_app_acceptance",
       },
     });

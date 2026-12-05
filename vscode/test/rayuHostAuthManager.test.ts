@@ -1375,7 +1375,6 @@ test("parseHostedModelsPayload synthesizes fallback requestUrl from configured w
           label: "Uncensored Pro",
           accessStatus: "request_required",
           requiresPolicy: true,
-          recordPrompts: true,
         },
         {
           code: "standard-fast",

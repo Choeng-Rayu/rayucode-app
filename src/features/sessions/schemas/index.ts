@@ -26,7 +26,6 @@ export const modelOptionSchema = z.object({
   accessStatus: z.string().optional(),
   requestUrl: z.string().optional(),
   requiresPolicy: z.boolean().optional(),
-  recordPrompts: z.boolean().optional(),
   policyVersion: z.number().optional(),
   policyTitle: z.string().optional(),
 })

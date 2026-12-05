@@ -207,9 +207,6 @@ function mapRouteToModelOption(route: ModelRouteOptionView): {
       ...(route.requiresPolicy !== undefined
         ? { requiresPolicy: route.requiresPolicy }
         : {}),
-      ...(route.recordPrompts !== undefined
-        ? { recordPrompts: route.recordPrompts }
-        : {}),
       ...(route.policyVersion !== undefined
         ? { policyVersion: route.policyVersion }
         : {}),

@@ -30,13 +30,11 @@ describe("Desktop model access governance", () => {
       requestUrl:
         "https://rayucode.com/dashboard/models/request/deepseek-4.1-flash-1017-special",
       requiresPolicy: true,
-      recordPrompts: true,
       policyVersion: 2,
       policyTitle: "Uncensored Model Terms",
     })
     expect(parsed.accessMode).toBe("restricted")
     expect(parsed.accessStatus).toBe("policy_acceptance_required")
-    expect(parsed.recordPrompts).toBe(true)
     expect(parsed.policyVersion).toBe(2)
     expect(parsed.policyTitle).toBe("Uncensored Model Terms")
     expect(parsed.requestUrl).toContain("deepseek-4.1-flash-1017-special")
@@ -66,7 +64,7 @@ describe("Desktop model access governance", () => {
     })
   })
 
-  it("gates in-app terms acceptance on both consent checkboxes and unlocks model on submit", async () => {
+  it("gates in-app terms acceptance on policy agreement checkbox and unlocks model on submit", async () => {
     vi.spyOn(ipcClient.auth, "getModelAccessDetail").mockResolvedValue({
       model: {
         id: 7,
@@ -86,12 +84,9 @@ describe("Desktop model access governance", () => {
         version: 2,
         summary: "Use strictly at your own responsibility.",
         content: "Full terms body.",
-        recordingDisclosure: "All prompts are stored for admin review.",
         requiresAdminApproval: true,
         requiresIdentityVerification: true,
         requiresPolicyAcceptance: true,
-        recordPrompts: true,
-        promptRetentionDays: 90,
       },
     })
     const acceptSpy = vi
@@ -124,7 +119,6 @@ describe("Desktop model access governance", () => {
       modelCode: "uncensored-pro",
       modelLabel: "Uncensored Pro",
       accessStatus: "policy_acceptance_required",
-      recordPrompts: true,
     })
 
     const qc = new QueryClient()
@@ -138,11 +132,11 @@ describe("Desktop model access governance", () => {
       "model-access-accept-btn"
     )) as HTMLButtonElement
     expect(acceptBtn.disabled).toBe(true)
+    expect(
+      screen.queryByTestId("model-access-recording-checkbox")
+    ).toBeNull()
 
     fireEvent.click(screen.getByTestId("model-access-agree-checkbox"))
-    expect(acceptBtn.disabled).toBe(true)
-
-    fireEvent.click(screen.getByTestId("model-access-recording-checkbox"))
     expect(acceptBtn.disabled).toBe(false)
 
     fireEvent.click(acceptBtn)
@@ -152,7 +146,6 @@ describe("Desktop model access governance", () => {
         modelCode: "uncensored-pro",
         acceptedPolicyVersion: 2,
         agreeToPolicy: true,
-        acknowledgeRecording: true,
       })
     })
     expect(setModelSpy).toHaveBeenCalledWith("ses_test_1", "uncensored-pro")

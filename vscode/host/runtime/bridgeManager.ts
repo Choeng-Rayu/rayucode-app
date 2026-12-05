@@ -609,7 +609,7 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
     const socketPath = customSocketPath ?? this.getConfiguredSocketPath();
     return RayucodeClient.connect({
       socketPath,
-      clientName: `rayucode-vscode/${this.extensionVersion?.trim() || "3.0.8"}`,
+      clientName: `rayucode-vscode/${this.extensionVersion?.trim() || "3.0.9"}`,
       supportsUserResponse: true,
       supportsPermissions: true,
       supportsUserQuestions: true,

@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.9
+
+### Fixed
+
+- **External Agent Session Discovery & Re-Sync Loading:** Query external agent sessions with source-scoped requests, surface discovery errors cleanly, auto-import synthetic external IDs on attach and history load, and evict stale idle pooled sockets on re-sync so updated history reloads from disk immediately.
+- **Persistent Bridge Socket & Lock Recovery:** Preserve live persistent bridge sockets across reloads, verify PIDs before reclaiming orphaned dead-socket lock holders (`BridgeSocketGuard`), coalesce concurrent startup failures without double-launching, and guard single-instance shutdown cleanup.
+- **Engine Compatibility:** Kept pooled session eviction compatible across both `v3.0.38` and newer shared engine builds (`evictPooledSession`).
+
 ## 3.0.8
 
 ### Added

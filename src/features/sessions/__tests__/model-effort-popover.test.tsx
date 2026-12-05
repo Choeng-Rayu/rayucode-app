@@ -375,7 +375,6 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
         available: false,
         accessStatus: "request_required",
         requiresPolicy: true,
-        recordPrompts: true,
         requestUrl,
       },
     ]

@@ -301,7 +301,6 @@ export interface ModelOption {
   accessStatus?: string
   requestUrl?: string
   requiresPolicy?: boolean
-  recordPrompts?: boolean
   policyVersion?: number
   policyTitle?: string
 }
@@ -3401,7 +3400,6 @@ export interface RayuCloudModelEntry {
   accessStatus?: string
   requestUrl?: string
   requiresPolicy?: boolean
-  recordPrompts?: boolean
   policyVersion?: number
   policyTitle?: string
 }
@@ -3429,17 +3427,13 @@ export interface RayuModelAccessDetail {
     version: number
     summary: string
     content: string
-    recordingDisclosure?: string | null
     requiresAdminApproval: boolean
     requiresIdentityVerification: boolean
     requiresPolicyAcceptance: boolean
-    recordPrompts: boolean
-    promptRetentionDays?: number | null
   } | null
   acceptance?: {
     acceptedVersion: number
     acceptedAt: string
-    acknowledgedRecording: boolean
     source: string
   } | null
   latestRequest?: {
@@ -3875,7 +3869,6 @@ export interface RayuBridgeApi {
       modelCode: string
       acceptedPolicyVersion: number
       agreeToPolicy: boolean
-      acknowledgeRecording?: boolean
     }) => Promise<RayuModelAccessDetail>
     cancelModelAccessRequest?: (
       modelCode: string
@@ -4328,9 +4321,6 @@ function mergeRayuCloudGovernance(
       ...(cloud.requiresPolicy !== undefined
         ? { requiresPolicy: cloud.requiresPolicy }
         : {}),
-      ...(cloud.recordPrompts !== undefined
-        ? { recordPrompts: cloud.recordPrompts }
-        : {}),
       ...(cloud.policyVersion !== undefined
         ? { policyVersion: cloud.policyVersion }
         : {}),
@@ -4362,9 +4352,6 @@ function mergeRayuCloudGovernance(
       ...(entry.requestUrl ? { requestUrl: entry.requestUrl } : {}),
       ...(entry.requiresPolicy !== undefined
         ? { requiresPolicy: entry.requiresPolicy }
-        : {}),
-      ...(entry.recordPrompts !== undefined
-        ? { recordPrompts: entry.recordPrompts }
         : {}),
       ...(entry.policyVersion !== undefined
         ? { policyVersion: entry.policyVersion }
@@ -5982,9 +5969,6 @@ export const ipcClient = {
               ...(m.requestUrl ? { requestUrl: m.requestUrl } : {}),
               ...(m.requiresPolicy !== undefined
                 ? { requiresPolicy: m.requiresPolicy }
-                : {}),
-              ...(m.recordPrompts !== undefined
-                ? { recordPrompts: m.recordPrompts }
                 : {}),
               ...(m.policyVersion !== undefined
                 ? { policyVersion: m.policyVersion }
@@ -9260,7 +9244,6 @@ export const ipcClient = {
       modelCode: string
       acceptedPolicyVersion: number
       agreeToPolicy: boolean
-      acknowledgeRecording?: boolean
     }): Promise<RayuModelAccessDetail> {
       const bridge = getBridge()
       if (bridge?.auth?.acceptModelPolicy) {

@@ -74,7 +74,6 @@ function ModelAccessModalContent({
   const [loadError, setLoadError] = React.useState<string | null>(null)
   const [apiKeyOnly, setApiKeyOnly] = React.useState(false)
   const [agreeToPolicy, setAgreeToPolicy] = React.useState(false)
-  const [acknowledgeRecording, setAcknowledgeRecording] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
   const [cancelling, setCancelling] = React.useState(false)
   const [refreshing, setRefreshing] = React.useState(false)
@@ -181,12 +180,6 @@ function ModelAccessModalContent({
       setActionError("Please check the responsibility agreement to continue.")
       return
     }
-    if (policy.recordPrompts && !acknowledgeRecording) {
-      setActionError(
-        "Please acknowledge that prompts sent to this model are recorded for review."
-      )
-      return
-    }
 
     setSubmitting(true)
     setActionError(null)
@@ -196,9 +189,6 @@ function ModelAccessModalContent({
         modelCode,
         acceptedPolicyVersion: policy.version,
         agreeToPolicy: true,
-        acknowledgeRecording: policy.recordPrompts
-          ? acknowledgeRecording
-          : false,
       })
       await refreshAllCatalogs()
       const sid = prompt.sessionId || activeSessionId
@@ -218,7 +208,6 @@ function ModelAccessModalContent({
         msg.toLowerCase().includes("outdated")
       ) {
         setAgreeToPolicy(false)
-        setAcknowledgeRecording(false)
         setActionError(
           "The policy was updated to a newer version. Reloading the latest terms for your review."
         )
@@ -403,26 +392,6 @@ function ModelAccessModalContent({
                         responsibility for all prompts and outputs.
                       </span>
                     </label>
-
-                    {policy.recordPrompts ? (
-                      <label className="flex cursor-pointer items-start gap-2.5 text-xs leading-relaxed text-ink select-none">
-                        <input
-                          type="checkbox"
-                          data-testid="model-access-recording-checkbox"
-                          checked={acknowledgeRecording}
-                          onChange={(e) =>
-                            setAcknowledgeRecording(e.target.checked)
-                          }
-                          className="mt-0.5 size-4 shrink-0 accent-brand"
-                        />
-                        <span>
-                          I acknowledge and consent that{" "}
-                          <strong>all prompts and input context</strong> I send to{" "}
-                          <code className="font-mono text-[11px]">{modelCode}</code>{" "}
-                          are recorded and stored for administrator compliance review.
-                        </span>
-                      </label>
-                    ) : null}
                   </div>
                 </>
               ) : null}
@@ -465,11 +434,7 @@ function ModelAccessModalContent({
                 type="button"
                 size="sm"
                 data-testid="model-access-accept-btn"
-                disabled={
-                  submitting ||
-                  !agreeToPolicy ||
-                  (policy.recordPrompts && !acknowledgeRecording)
-                }
+                disabled={submitting || !agreeToPolicy}
                 onClick={() => void handleAcceptTerms()}
                 className="bg-brand text-brand-ink hover:opacity-90"
               >

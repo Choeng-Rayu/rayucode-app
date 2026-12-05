@@ -102,7 +102,6 @@ export interface RayuCloudModelEntry {
   accessStatus?: string
   requestUrl?: string
   requiresPolicy?: boolean
-  recordPrompts?: boolean
   policyVersion?: number
   policyTitle?: string
 }
@@ -130,17 +129,13 @@ export interface RayuModelAccessDetail {
     version: number
     summary: string
     content: string
-    recordingDisclosure?: string | null
     requiresAdminApproval: boolean
     requiresIdentityVerification: boolean
     requiresPolicyAcceptance: boolean
-    recordPrompts: boolean
-    promptRetentionDays?: number | null
   } | null
   acceptance?: {
     acceptedVersion: number
     acceptedAt: string
-    acknowledgedRecording: boolean
     source: string
   } | null
   latestRequest?: {
@@ -904,11 +899,6 @@ export class RayuAuthManager extends EventEmitter {
               typeof rawRequiresPolicy === "boolean"
                 ? rawRequiresPolicy
                 : undefined
-            const rawRecordPrompts = item.recordPrompts ?? item.record_prompts
-            const recordPrompts =
-              typeof rawRecordPrompts === "boolean"
-                ? rawRecordPrompts
-                : undefined
             const rawPolicyVersion = item.policyVersion ?? item.policy_version
             const policyVersion =
               typeof rawPolicyVersion === "number" &&
@@ -934,7 +924,6 @@ export class RayuAuthManager extends EventEmitter {
               ...(accessStatus ? { accessStatus } : {}),
               ...(requestUrl ? { requestUrl } : {}),
               ...(requiresPolicy !== undefined ? { requiresPolicy } : {}),
-              ...(recordPrompts !== undefined ? { recordPrompts } : {}),
               ...(policyVersion !== undefined ? { policyVersion } : {}),
               ...(policyTitle ? { policyTitle } : {}),
             }
@@ -1813,7 +1802,6 @@ export class RayuAuthManager extends EventEmitter {
     modelCode: string
     acceptedPolicyVersion: number
     agreeToPolicy: boolean
-    acknowledgeRecording?: boolean
   }): Promise<RayuModelAccessDetail> {
     const bare = input.modelCode.trim().replace(/^rayu[:/]/i, "")
     const detail = await this.fetchModelAccessApi<RayuModelAccessDetail>(
@@ -1823,7 +1811,6 @@ export class RayuAuthManager extends EventEmitter {
         body: {
           acceptedPolicyVersion: input.acceptedPolicyVersion,
           agreeToPolicy: input.agreeToPolicy,
-          acknowledgeRecording: Boolean(input.acknowledgeRecording),
           source: "in_app_acceptance",
         },
       }
