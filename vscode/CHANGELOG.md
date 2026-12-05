@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.10
+
+### Added
+
+- **Shared Swarm & Subagent UI:** Unified VS Code's Swarm mission control and subagent display onto the shared `@rayu-dev/rayucode-message-ui/swarm` component library (`SharedSwarmView`) for 1:1 parity with RayuCode Desktop, removing duplicated VS Code Swarm components.
+- **Orchestrator Mode Controls & Shortcuts:** Added an **Orchestrator mode** toggle in the Composer `+` menu, `/orchestrator [task]` slash shortcut (works both pre-session and in active sessions), and Orchestrator-specific composer guidance.
+
+### Fixed
+
+- **Orchestrator Mode Persistence & Socket Re-Sync:** Clear cached `appliedPermissionBySession` and `appliedTierBySession` on socket eviction/close in `SessionHubCore` so re-attached sessions always re-apply Orchestrator mode before submitting prompts.
+- **Slash Mode Command Validation & Rollback:** Hardened `/mode`, `/orchestrator`, and `/plan` slash commands to validate mode arguments, handle mid-turn deferred updates, and revert UI state on daemon rejection.
+
 ## 3.0.9
 
 ### Fixed
