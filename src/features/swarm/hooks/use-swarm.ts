@@ -14,54 +14,14 @@ import {
   toggleAllSwarmWorkers,
   toggleSwarmAgentState,
 } from "../api/swarm-api"
-import type {
-  SpawnWorkerInput,
-  SwarmAgent,
-  SwarmState,
-  SwarmTelemetrySummary,
-} from "../types"
+import type { SpawnWorkerInput, SwarmAgent, SwarmState } from "../types"
 
-function formatPlanVersion(planVersion: string): {
-  planLabel: string
-  planVersionShort: string
-} {
-  const match = planVersion.match(/v\d+/i)
-  const short = match ? match[0].toLowerCase() : planVersion
-  return {
-    planLabel: `Shared Plan ${short}`,
-    planVersionShort: short,
-  }
-}
-
-export function computeSwarmTelemetry(
-  swarm: SwarmState | undefined
-): SwarmTelemetrySummary {
-  const agents = swarm?.agents ?? []
-  const worktrees = swarm?.worktrees ?? []
+function areAllWorkersPaused(agents: readonly SwarmAgent[]): boolean {
   const runningCount = agents.filter((a) => a.state === "running").length
-  const completedCount = agents.filter((a) => a.state === "completed").length
-  const rootCount = agents.filter(
-    (a) => a.state === "coordinating" || a.id === "coordinator"
+  const stoppedOrPausedCount = agents.filter(
+    (a) => a.state === "stopped" || a.state === "paused"
   ).length
-  const stoppedCount = agents.filter((a) => a.state === "stopped").length
-  const pausedCount = agents.filter((a) => a.state === "paused").length
-  const { planLabel, planVersionShort } = formatPlanVersion(
-    swarm?.planVersion ?? "plan v3"
-  )
-
-  return {
-    totalAgents: agents.length,
-    runningCount,
-    completedCount,
-    rootCount,
-    stoppedCount,
-    pausedCount,
-    worktreeCount: worktrees.length,
-    conflictCount: 0,
-    allWorkersPaused: runningCount === 0 && stoppedCount + pausedCount > 0,
-    planLabel,
-    planVersionShort,
-  }
+  return runningCount === 0 && stoppedOrPausedCount > 0
 }
 
 export interface UseSwarmResult {
@@ -70,7 +30,6 @@ export interface UseSwarmResult {
   isError: boolean
   error: Error | null
   refetch: () => void
-  telemetry: SwarmTelemetrySummary
   selectedAgentId: string
   selectedAgent: SwarmAgent | undefined
   selectAgent: (agentId: string) => void
@@ -103,9 +62,9 @@ export function useSwarm(): UseSwarmResult {
     },
   })
 
-  const telemetry = React.useMemo(
-    () => computeSwarmTelemetry(query.data),
-    [query.data]
+  const allWorkersPaused = React.useMemo(
+    () => areAllWorkersPaused(query.data?.agents ?? []),
+    [query.data?.agents]
   )
 
   const selectedAgent = React.useMemo(() => {
@@ -244,9 +203,9 @@ export function useSwarm(): UseSwarmResult {
 
   const togglePauseAll = React.useCallback(async () => {
     const agents = query.data?.agents ?? []
-    const shouldStop = !telemetry.allWorkersPaused
+    const shouldStop = !allWorkersPaused
     return toggleAllMutation.mutateAsync({ agents, shouldStop })
-  }, [query.data, telemetry.allWorkersPaused, toggleAllMutation])
+  }, [allWorkersPaused, query.data, toggleAllMutation])
 
   const refetch = React.useCallback(() => {
     void query.refetch()
@@ -258,7 +217,6 @@ export function useSwarm(): UseSwarmResult {
     isError: query.isError,
     error: query.error instanceof Error ? query.error : null,
     refetch,
-    telemetry,
     selectedAgentId: resolvedSelectedId,
     selectedAgent,
     selectAgent: setSelectedAgentId,

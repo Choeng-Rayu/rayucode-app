@@ -1,12 +1,14 @@
 import * as React from "react";
 import {
-  mergeSwarmActivityModels,
+  deriveChatSwarmState,
+  resolveSwarmControlTarget,
+  SharedChatSwarmDock,
+} from "@rayu-dev/rayucode-message-ui/swarm";
+import {
   normalizeRawSwarmSnapshot,
-  summarizeSwarmActivity,
   type SwarmAgentNode,
   type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client";
-import { SwarmLiveDock } from "@rayu-dev/rayucode-ui/swarm";
 import { TaskChecklistCard } from "@rayu-dev/rayucode-ui/tasks";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -81,109 +83,20 @@ export function ChatWorkspaceView({
     [activeSwarmRaw, effectiveSessionId],
   );
 
-  const effectiveSessionSwarmSnapshot = React.useMemo(
+  const { mergedLatestSwarmActivity, liveDockSwarmModel } = React.useMemo(
     () =>
-      mergeSwarmActivityModels(normalizedGlobalSwarm, sessionSwarmSnapshot),
-    [normalizedGlobalSwarm, sessionSwarmSnapshot],
-  );
-
-  const latestSwarmTurn = React.useMemo(() => {
-    for (let i = stream.turns.length - 1; i >= 0; i -= 1) {
-      if (stream.turns[i]?.swarmActivity) return stream.turns[i]!;
-    }
-    return null;
-  }, [stream.turns]);
-
-  const latestSwarmTurnActivity = latestSwarmTurn?.swarmActivity ?? null;
-
-  const snapshotMatchesLatestTurn = React.useMemo(() => {
-    if (!effectiveSessionSwarmSnapshot) return false;
-    if (!latestSwarmTurnActivity) return true;
-    if (
-      !latestSwarmTurnActivity.swarmId ||
-      !effectiveSessionSwarmSnapshot.swarmId
-    ) {
-      return true;
-    }
-    return (
-      latestSwarmTurnActivity.swarmId === effectiveSessionSwarmSnapshot.swarmId
-    );
-  }, [effectiveSessionSwarmSnapshot, latestSwarmTurnActivity]);
-
-  const mergedLatestSwarmActivity = React.useMemo(() => {
-    if (!latestSwarmTurnActivity) return null;
-    if (
-      !effectiveSessionSwarmSnapshot &&
-      sessionSwarmPushMessages.length === 0
-    ) {
-      return latestSwarmTurnActivity;
-    }
-    const matchingSnapshot =
-      latestSwarmTurn?.isLive || snapshotMatchesLatestTurn
-        ? effectiveSessionSwarmSnapshot
-        : null;
-    if (!matchingSnapshot && sessionSwarmPushMessages.length === 0) {
-      return latestSwarmTurnActivity;
-    }
-    return mergeSwarmActivityModels(
-      latestSwarmTurnActivity,
-      matchingSnapshot,
+      deriveChatSwarmState({
+        turns: stream.turns,
+        sessionSnapshot: sessionSwarmSnapshot,
+        globalSnapshot: normalizedGlobalSwarm,
+        pushMessages: sessionSwarmPushMessages,
+      }),
+    [
+      normalizedGlobalSwarm,
       sessionSwarmPushMessages,
-    );
-  }, [
-    effectiveSessionSwarmSnapshot,
-    latestSwarmTurn,
-    latestSwarmTurnActivity,
-    sessionSwarmPushMessages,
-    snapshotMatchesLatestTurn,
-  ]);
-
-  const liveDockSwarmModel = React.useMemo(() => {
-    if (
-      effectiveSessionSwarmSnapshot ||
-      sessionSwarmPushMessages.length > 0
-    ) {
-      const turnBase =
-        latestSwarmTurn?.swarmActivity &&
-        (latestSwarmTurn.isLive || snapshotMatchesLatestTurn)
-          ? latestSwarmTurn.swarmActivity
-          : null;
-      return mergeSwarmActivityModels(
-        turnBase,
-        effectiveSessionSwarmSnapshot,
-        sessionSwarmPushMessages,
-      );
-    }
-    const liveTurn = stream.turns.find((t) => t.isLive);
-    if (
-      liveTurn?.swarmActivity &&
-      summarizeSwarmActivity(liveTurn.swarmActivity).hasActiveWork
-    ) {
-      return liveTurn.swarmActivity;
-    }
-    return null;
-  }, [
-    effectiveSessionSwarmSnapshot,
-    latestSwarmTurn,
-    sessionSwarmPushMessages,
-    snapshotMatchesLatestTurn,
-    stream.turns,
-  ]);
-
-  const resolveSwarmControlTarget = React.useCallback(
-    (agent: SwarmAgentNode): string => {
-      const sid = agent.sessionId?.trim() ?? "";
-      if (
-        !sid ||
-        sid.startsWith("spawn:") ||
-        sid.startsWith("worker:") ||
-        sid.startsWith("sub:")
-      ) {
-        return agent.name;
-      }
-      return sid;
-    },
-    [],
+      sessionSwarmSnapshot,
+      stream.turns,
+    ],
   );
 
   const handleStopSwarmAgent = React.useCallback(
@@ -210,7 +123,7 @@ export function ChatWorkspaceView({
         setIsSwarmMutating(false);
       }
     },
-    [resolveSwarmControlTarget],
+    [],
   );
 
   const handleResumeSwarmAgent = React.useCallback(
@@ -237,7 +150,7 @@ export function ChatWorkspaceView({
         setIsSwarmMutating(false);
       }
     },
-    [resolveSwarmControlTarget],
+    [],
   );
 
   const handleOpenSwarmFile = React.useCallback(
@@ -354,24 +267,18 @@ export function ChatWorkspaceView({
             </div>
           )}
 
-          {liveDockSwarmModel &&
-            liveDockSwarmModel.agents.some((a) => a.kind !== "coordinator") && (
-              <div
-                data-slot="chat-swarm-dock-slot"
-                className="mx-auto w-full max-w-[732px] shrink-0 px-3 pb-2 @min-[420px]/workspace:px-4 @min-[640px]/workspace:px-6"
-              >
-                <SwarmLiveDock
-                  sessionId={stream.sessionId}
-                  model={liveDockSwarmModel}
-                  canControlLifecycle
-                  isMutating={isSwarmMutating}
-                  onStopAgent={handleStopSwarmAgent}
-                  onResumeAgent={handleResumeSwarmAgent}
-                  onOpenFile={handleOpenSwarmFile}
-                  onOpenSwarmView={handleOpenSwarmView}
-                />
-              </div>
-            )}
+          <SharedChatSwarmDock
+            sessionId={stream.sessionId}
+            model={liveDockSwarmModel}
+            canControlLifecycle
+            isMutating={isSwarmMutating}
+            onStopAgent={handleStopSwarmAgent}
+            onResumeAgent={handleResumeSwarmAgent}
+            onOpenFile={handleOpenSwarmFile}
+            onOpenSwarmView={handleOpenSwarmView}
+            slotName="chat-swarm-dock-slot"
+            className="max-w-[732px] px-3 @min-[420px]/workspace:px-4 @min-[640px]/workspace:px-6"
+          />
 
           {stream.todos.length > 0 && (
             <div

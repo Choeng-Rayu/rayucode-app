@@ -12,6 +12,10 @@
     "./helpers": {
       "types": "./src/helpers/index.ts",
       "default": "./src/helpers/index.ts"
+    },
+    "./swarm": {
+      "types": "./src/swarm/index.ts",
+      "default": "./src/swarm/index.ts"
     }
   },
   "scripts": {

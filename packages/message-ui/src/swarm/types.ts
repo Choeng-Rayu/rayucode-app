@@ -1,0 +1,195 @@
+import type { MessageShellCommandStep } from "../types";
+
+export type SharedSwarmAgentState =
+  | "coordinating"
+  | "running"
+  | "completed"
+  | "paused"
+  | "stopped"
+  | "blocked"
+  | "failed";
+
+export type SharedSwarmTodoStatus = "done" | "now" | "pending";
+
+export interface SharedSwarmTodoItem {
+  id: string;
+  text: string;
+  status: SharedSwarmTodoStatus;
+}
+
+export interface SharedSwarmAgent {
+  id: string;
+  name: string;
+  role: string;
+  worktree: string;
+  state: SharedSwarmAgentState;
+  task: string;
+  model: string;
+  laneProgressLabel: string;
+  duration: string;
+  reportsTo?: string;
+  todoLane: SharedSwarmTodoItem[];
+  commands: MessageShellCommandStep[];
+  readFiles?: string[];
+  note?: string;
+  /** Optional host enrichments (rendered cleanly when provided). */
+  isCoordinator?: boolean;
+  sessionId?: string;
+  branch?: string;
+  worktreePath?: string;
+  outputTail?: string;
+  canSalvage?: boolean;
+}
+
+export type SharedSwarmBoardKind = "dm" | "broadcast" | "channel" | "lifecycle";
+
+export interface SharedSwarmBoardMessage {
+  id: string;
+  time: string;
+  from: string;
+  to: string;
+  text: string;
+  tag: string;
+  isOk?: boolean;
+  kind?: SharedSwarmBoardKind;
+  seq?: number;
+}
+
+export interface SharedSwarmPlanScope {
+  id: string;
+  scopeLabel: string;
+  ownerRoute: string;
+  description: string;
+  statusTag: string;
+  isOk?: boolean;
+}
+
+export interface SharedSwarmPlanProposal {
+  id: string;
+  summary: string;
+  proposedBy: string;
+  status: "pending" | "approved" | "rejected";
+  createdAt?: string;
+  rationale?: string;
+}
+
+export interface SharedSwarmWorktree {
+  id: string;
+  label: string;
+  branch: string;
+  owner: string;
+  file: string;
+  additions: number;
+  deletions: number;
+  path?: string;
+}
+
+export interface SharedSwarmSummary {
+  swarmId: string;
+  title: string;
+  memberCount: number;
+}
+
+export interface SharedSwarmState {
+  swarmId: string;
+  title: string;
+  planVersion: string;
+  credits?: string;
+  kvCachePct?: number;
+  agents: SharedSwarmAgent[];
+  messages: SharedSwarmBoardMessage[];
+  planScopes: SharedSwarmPlanScope[];
+  worktrees: SharedSwarmWorktree[];
+  pendingProposals?: SharedSwarmPlanProposal[];
+  conflictCount?: number;
+  available?: boolean;
+  unavailableReason?: string;
+}
+
+export type SharedSwarmLedgerTab = "board" | "plan" | "worktrees";
+export type SharedSwarmCompactPanel =
+  | "roster"
+  | "inspector"
+  | "board"
+  | "plan"
+  | "worktrees";
+
+export interface SharedSwarmModelOption {
+  value: string;
+  label: string;
+}
+
+export interface SharedSwarmSpawnInput {
+  name: string;
+  role: string;
+  model: string;
+  worktree: string;
+  task: string;
+  swarmId?: string;
+}
+
+export type SharedSwarmActionResult =
+  | {
+      ok: true;
+      swarmId?: string;
+      message?: string;
+    }
+  | {
+      ok: false;
+      error: string;
+      fieldErrors?: Record<string, string[]>;
+    };
+
+export interface SharedSwarmTelemetry {
+  totalAgents: number;
+  runningCount: number;
+  completedCount: number;
+  rootCount: number;
+  stoppedCount: number;
+  pausedCount: number;
+  blockedCount: number;
+  failedCount: number;
+  worktreeCount: number;
+  conflictCount: number;
+  allWorkersPaused: boolean;
+  planLabel: string;
+  planVersionShort: string;
+  pendingProposalCount: number;
+}
+
+export interface SharedSwarmCapabilities {
+  canSpawn?: boolean;
+  canPauseAll?: boolean;
+  canStopAgent?: boolean;
+  canSalvage?: boolean;
+  canDm?: boolean;
+  canBroadcast?: boolean;
+  canDecidePlan?: boolean;
+}
+
+export type SharedSwarmTeamPresetId = "single" | "build-verify" | "fix-review";
+
+export interface SharedSwarmPresetWorkerSpec {
+  name: string;
+  role: string;
+  worktree: string;
+  buildTask: (goal: string) => string;
+  summary: string;
+}
+
+export interface SharedSwarmTeamPreset {
+  id: SharedSwarmTeamPresetId;
+  label: string;
+  workerCountLabel: string;
+  description: string;
+  workers: SharedSwarmPresetWorkerSpec[];
+}
+
+export interface SharedSwarmStarterTemplate {
+  id: string;
+  title: string;
+  subtitle: string;
+  presetId: SharedSwarmTeamPresetId;
+  goal: string;
+  icon: "layers" | "wrench" | "shield";
+}

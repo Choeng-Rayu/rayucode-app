@@ -177,6 +177,8 @@ export interface UiDropdownItem {
   id: string;
   label: React.ReactNode;
   onSelect: () => void;
+  testId?: string;
+  active?: boolean;
 }
 
 export interface UiDropdownMenuProps {
@@ -235,11 +237,16 @@ export function UiDropdownMenu({
               key={item.id}
               type="button"
               role="menuitem"
+              data-testid={item.testId}
+              data-active={item.active ? "true" : undefined}
               onClick={() => {
                 setOpen(false);
                 item.onSelect();
               }}
-              className="flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cn(
+                "flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                item.active && "bg-active font-medium",
+              )}
             >
               {item.label}
             </button>
