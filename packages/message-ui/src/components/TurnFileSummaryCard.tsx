@@ -35,6 +35,7 @@ const DEFAULT_VISIBLE_FILES = 3;
 export interface TurnFileSummaryCardProps {
   snapshot: MessageFileChangesSnapshot;
   sessionId?: string;
+  isLive?: boolean;
   onSnapshotUpdated?: (snapshot: MessageFileChangesSnapshot) => void;
   className?: string;
 }
@@ -178,15 +179,15 @@ export function TurnFileSummaryCard(props: TurnFileSummaryCardProps) {
 function TurnFileSummaryCardInner({
   snapshot,
   sessionId,
+  isLive = false,
   onSnapshotUpdated,
   className,
 }: TurnFileSummaryCardProps) {
   const host = useMessageHost();
   const isDesktop = host.capabilities?.testIdProfile === "desktop";
   const resolvedSessionId = snapshot.sessionId || sessionId || "";
-  const canReview = host.fileReview?.canReview
-    ? host.fileReview.canReview(resolvedSessionId || undefined)
-    : Boolean(host.fileReview);
+  const canReview =
+    !isLive && Boolean(host.fileReview?.canReview?.(resolvedSessionId || undefined) ?? host.fileReview);
 
   const [expandedRows, setExpandedRows] = React.useState<
     Record<string, boolean>
@@ -575,6 +576,7 @@ function TurnFileSummaryCardInner({
           >
             {fileCountLabel}
           </span>
+          {isLive && <span className="text-muted-ink">Live session changes</span>}
           {showTurnBadge && (
             <span
               data-testid={

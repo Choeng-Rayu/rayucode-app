@@ -1,5 +1,6 @@
 import * as React from "react"
 import {
+  ChatTaskChecklist,
   MessageHostProvider,
   MessageStream,
   type MessageApprovalRequest,
@@ -11,7 +12,6 @@ import {
   SharedChatSwarmDock,
 } from "@rayu-dev/rayucode-message-ui/swarm"
 import {
-  extractTodosFromHarnessFrame,
   normalizeRawSwarmSnapshot,
   reconcileChatTurns,
   shouldClearStaleLiveTurn,
@@ -19,7 +19,6 @@ import {
   type SwarmAgentNode,
   type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client"
-import { TaskChecklistCard } from "@rayu-dev/rayucode-ui/tasks"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
@@ -183,13 +182,14 @@ export function ChatStream({
     const pending = useAppStore.getState().pendingStreamPrompt
     if (pending && pending.sessionId === effectiveSessionId) return
     let cancelled = false
+    const before = useAppStore.getState().sessionFileChangesBySession[effectiveSessionId]
     void ipcClient.fileChanges
       .get(effectiveSessionId)
       .then((snapshot) => {
         if (cancelled || !snapshot) return
         const existing =
           useAppStore.getState().sessionFileChangesBySession[effectiveSessionId]
-        if (snapshot.files.length > 0 || !existing) {
+        if (existing === before) {
           setSessionFileChanges(effectiveSessionId, snapshot)
         }
       })
@@ -244,11 +244,6 @@ export function ChatStream({
       const frameSession =
         typeof frame.session_id === "string" ? frame.session_id : null
       if (frameSession && frameSession !== effectiveSessionId) return
-      const todoUpdate = extractTodosFromHarnessFrame(frame, effectiveSessionId)
-      if (todoUpdate) {
-        setSessionTodos(todoUpdate.sessionId, todoUpdate.todos)
-        return
-      }
       processHarnessFrame(frame, queryClient, effectiveSessionId)
     })
     return () => {
@@ -257,7 +252,7 @@ export function ChatStream({
         clearSessionLiveTurn(effectiveSessionId)
       }
     }
-  }, [effectiveSessionId, queryClient, setSessionTodos])
+  }, [effectiveSessionId, queryClient])
 
   React.useEffect(() => {
     if (isLiveTraceControllerMounted()) return
@@ -384,10 +379,10 @@ export function ChatStream({
           lastEventAtMs,
         })
       ) {
-        clearSessionLiveTurn(effectiveSessionId)
-        void queryClient.invalidateQueries({
-          queryKey: traceKeys.turns(effectiveSessionId),
-        })
+        processHarnessFrame(
+          { ev: "session_status", session_id: effectiveSessionId, status: "idle" },
+          queryClient
+        )
       }
     }
     const graceMs = 2_500
@@ -687,9 +682,11 @@ export function ChatStream({
           data-slot="chat-stream-tasks-slot"
           className="mx-auto w-full max-w-[780px] shrink-0 px-6 pb-2"
         >
-          <TaskChecklistCard
+          <ChatTaskChecklist
             sessionId={effectiveSessionId}
             todos={sessionTodos}
+            isStreaming={isStreaming}
+            waitingForUser={Boolean(activePermission || activeQuestion)}
           />
         </div>
       )}

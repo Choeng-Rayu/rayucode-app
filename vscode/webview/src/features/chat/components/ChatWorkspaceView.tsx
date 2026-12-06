@@ -9,7 +9,7 @@ import {
   type SwarmAgentNode,
   type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client";
-import { TaskChecklistCard } from "@rayu-dev/rayucode-ui/tasks";
+import { ChatTaskChecklist } from "@rayu-dev/rayucode-message-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -285,9 +285,11 @@ export function ChatWorkspaceView({
               data-slot="chat-tasks-dock-slot"
               className="mx-auto w-full max-w-[732px] shrink-0 px-3 pb-2 @min-[420px]/workspace:px-4 @min-[640px]/workspace:px-6"
             >
-              <TaskChecklistCard
+              <ChatTaskChecklist
                 sessionId={stream.sessionId}
                 todos={stream.todos}
+                isStreaming={stream.isStreaming}
+                waitingForUser={Boolean(effectivePermission || effectiveQuestion)}
               />
             </div>
           )}

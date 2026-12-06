@@ -712,6 +712,71 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
     })
   })
 
+  it("advances the queue after an authoritative idle snapshot without a turn_done frame", async () => {
+    const bus = createHarnessBus()
+    const submit = vi.spyOn(ipcClient.trace, "sendPrompt").mockImplementation(async (input) =>
+      makeTurn({ sessionId: input.sessionId, userPrompt: input.prompt, isLive: true })
+    )
+    await act(async () => { render(<App />) })
+    act(() => {
+      bus.emit({ ev: "session_status", session_id: "real_sess_a", status: "running" })
+      bus.emit({ ev: "text_delta", session_id: "real_sess_a", text: "First result" })
+      useAppStore.getState().addMidTurnMessage("real_sess_a", {
+        id: "idle_followup", sessionId: "real_sess_a", mode: "queue",
+        text: "Run the tests next", createdAtMs: Date.now(),
+      })
+      bus.emit({ ev: "session_status", session_id: "real_sess_a", status: "idle" })
+    })
+    await waitFor(() => expect(submit).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: "real_sess_a", prompt: "Run the tests next" })
+    ), { timeout: 4000 })
+    expect(submit).toHaveBeenCalledTimes(1)
+  })
+
+  it("ignores attach-time idle and control errors while a newly sent prompt is pending", async () => {
+    const bus = createHarnessBus()
+    let accept!: (value: ExecutionTurn) => void
+    const response = new Promise<ExecutionTurn>((resolve) => { accept = resolve })
+    const submit = vi.spyOn(ipcClient.trace, "sendPrompt").mockReturnValue(response)
+    await act(async () => { render(<App />) })
+    const sessionId = "real_sess_a"
+    act(() => useAppStore.getState().setPendingStreamPrompt({
+      sessionId, prompt: "Start work", modelLabel: "Default",
+    }))
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
+    act(() => {
+      bus.emit({ ev: "session_status", session_id: sessionId, status: "idle" })
+      bus.emit({ ev: "error", session_id: sessionId, reply_to: 42, message: "Control request failed" })
+    })
+    expect(useLiveTraceStore.getState().liveTurnsBySession[sessionId]?.userPrompt).toBe("Start work")
+    await act(async () => {
+      accept(makeTurn({ sessionId, userPrompt: "Start work", isLive: true }))
+      await response
+    })
+  })
+
+  it("keeps a failed queued send paused at the front without replacing the draft", async () => {
+    const bus = createHarnessBus()
+    const submit = vi.spyOn(ipcClient.trace, "sendPrompt").mockRejectedValue(new Error("Daemon unavailable"))
+    await act(async () => { render(<App />) })
+    const sessionId = "real_sess_a"
+    const images = [{ name: "fixture.png", mediaType: "image/png", dataUrl: "data:image/png;base64,AA==" }]
+    const message = { id: "queued_image", sessionId, mode: "queue" as const,
+      text: "Check this screenshot", images, createdAtMs: Date.now() }
+    act(() => {
+      bus.emit({ ev: "session_status", session_id: sessionId, status: "running" })
+      const store = useAppStore.getState()
+      store.setComposerDraft(sessionId, "Keep this draft")
+      store.addMidTurnMessage(sessionId, message)
+      store.addMidTurnMessage(sessionId, { ...message, id: "later", text: "Later" })
+      bus.emit({ ev: "turn_done", session_id: sessionId })
+    })
+    await waitFor(() => expect(useAppStore.getState().pausedQueueSessions[sessionId]).toBe(true))
+    expect(useAppStore.getState().midTurnMessagesBySession[sessionId]?.[0]).toEqual(message)
+    expect(useAppStore.getState().composerDraftBySession[sessionId]).toBe("Keep this draft")
+    expect(submit).toHaveBeenCalledTimes(1)
+  })
+
   it("handles session_status: 'cancelled' by transitioning daemon status to idle and clearing empty placeholder turns", async () => {
     const bus = createHarnessBus()
 

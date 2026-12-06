@@ -31,6 +31,7 @@ import type {
   ExtendedWorkStepGroup,
 } from "../adapter/vscodeMessageAdapter";
 import {
+  acknowledgeSessionTurn,
   applyTraceEvents,
   chatHistoryQueryKey,
   clearSessionLiveTurn,
@@ -427,9 +428,10 @@ export function useChatStream(
     if (options.initialFileChanges !== undefined) return;
     if (!sessionId) return;
     let cancelled = false;
+    const before = useAppStore.getState().fileChangesBySession[sessionId];
     void callRpc("changes.getSessionSummary", { sessionId })
       .then((snapshot) => {
-        if (cancelled) return;
+        if (cancelled || useAppStore.getState().fileChangesBySession[sessionId] !== before) return;
         setStoreFileChangesSnapshot(sessionId, snapshot);
       })
       .catch(() => {
@@ -679,9 +681,10 @@ export function useChatStream(
       const prefs = { ...ackPrefs, ...pendingPrefs };
       const permissionMode =
         prefs.permissionMode ?? state.defaultPermissionMode;
-      startSessionLiveTurn({
+      const submittedTurn = startSessionLiveTurn({
         sessionId: targetSessionId,
         userPrompt: trimmed,
+        awaitingAcceptance: true,
         userRefFiles: opts?.refFiles,
         userImages: opts?.images,
         baseHistoryTurnCount: Math.max(
@@ -716,6 +719,7 @@ export function useChatStream(
           current.clearPendingSessionPrefs(targetSessionId);
         })
         .catch((error) => {
+          if (useLiveTraceStore.getState().liveTurnsBySession[targetSessionId]?.id !== submittedTurn.id) return;
           clearSessionLiveTurn(targetSessionId);
           if (useAppStore.getState().activeSessionId === targetSessionId) {
             useAppStore.getState().setIsStreamActive(false);
@@ -725,7 +729,8 @@ export function useChatStream(
               ? error.message
               : "Rayu could not submit the prompt.",
           );
-        });
+        })
+        .finally(() => acknowledgeSessionTurn(targetSessionId, submittedTurn.id));
     },
     [isStreaming, sessionId, visibleHistoryTurns.length],
   );

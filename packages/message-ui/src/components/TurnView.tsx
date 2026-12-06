@@ -110,7 +110,6 @@ export function TurnView({
   const hasAnswer =
     turn.answerIntro.trim().length > 0 || turn.answerBullets.length > 0;
   const hasFileSummary =
-    !turn.isLive &&
     Boolean(fileChangesSnapshot && fileChangesSnapshot.files.length > 0);
   const hasPrimaryDiff =
     !hasFileSummary &&
@@ -589,6 +588,7 @@ export function TurnView({
             <TurnFileSummaryCard
               snapshot={fileChangesSnapshot}
               sessionId={turn.sessionId}
+              isLive={turn.isLive}
               onSnapshotUpdated={onFileChangesUpdated}
             />
           )}

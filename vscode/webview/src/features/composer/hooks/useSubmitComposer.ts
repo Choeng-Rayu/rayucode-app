@@ -2,6 +2,7 @@ import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SessionSummaryView } from "@shared/vscodeProtocol";
 import {
+  acknowledgeSessionTurn,
   chatHistoryQueryKey,
   clearSessionLiveTurn,
   startSessionLiveTurn,
@@ -37,7 +38,7 @@ export function useSubmitComposer() {
     const permissionMode = payload.permissionMode ?? state.defaultPermissionMode;
     const model = payload.modelSpec || payload.modelId || undefined;
     let created: SessionSummaryView | undefined;
-    let liveTurnStarted = false;
+    let submittedTurnId: string | undefined;
     try {
       if (!sessionId) {
         if (retryDraft.current && (!workingDir || retryDraft.current.workingDir === workingDir)) {
@@ -91,15 +92,16 @@ export function useSubmitComposer() {
         (count, turn) => Math.max(count, (turn.baseHistoryTurnCount ?? -1) + 1),
         settled.length,
       );
-      startSessionLiveTurn({
+      const turn = startSessionLiveTurn({
         sessionId,
         userPrompt: payload.prompt,
         userRefFiles: selected ? `${selected.relativePath}:${selected.lineStart}-${selected.lineEnd}` : undefined,
         userImages: payload.images?.map((image) => ({ name: image.name ?? "Attachment", dataUrl: image.data })),
         startedAtMs: Date.now(),
         baseHistoryTurnCount: Math.max(history.length, nextSlot),
+        awaitingAcceptance: true,
       });
-      liveTurnStarted = true;
+      submittedTurnId = turn.id;
       if (useAppStore.getState().activeSessionId === sessionId) state.setIsStreamActive(true);
       await requestHarnessAck({
         req: "send_message",
@@ -132,13 +134,14 @@ export function useSubmitComposer() {
       }
       return created;
     } catch (error) {
-      if (liveTurnStarted && sessionId) {
+      if (sessionId && submittedTurnId && useLiveTraceStore.getState().liveTurnsBySession[sessionId]?.id === submittedTurnId) {
         clearSessionLiveTurn(sessionId);
+        if (sessionId === useAppStore.getState().activeSessionId) state.setIsStreamActive(false);
       }
-      if (sessionId === useAppStore.getState().activeSessionId) state.setIsStreamActive(false);
       if (sessionId) void queryClient.invalidateQueries({ queryKey: chatHistoryQueryKey(sessionId) });
       throw error;
     } finally {
+      if (sessionId && submittedTurnId) acknowledgeSessionTurn(sessionId, submittedTurnId);
       inFlight.current.delete(submitKey);
     }
   }, [queryClient]);

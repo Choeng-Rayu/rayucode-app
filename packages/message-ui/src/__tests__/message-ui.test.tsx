@@ -20,6 +20,7 @@ import {
   TurnActions,
   TurnFileSummaryCard,
   WorkTrace,
+  type MessageFileChangesSnapshot,
   type MessageHostAdapter,
   type MessageTurn,
 } from "..";
@@ -64,6 +65,39 @@ describe("@rayu-dev/rayucode-message-ui", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+  });
+
+  it("shows the engine file snapshot during a live turn and enables review on settlement", () => {
+    const host = createMockHost({
+      fileReview: { runAction: vi.fn(), loadFileDiff: vi.fn() },
+    });
+    const turn: MessageTurn = {
+      id: "turn_edit", sessionId: "session_edit", userPrompt: "Update the checklist",
+      workedDuration: "5s", isLive: true, notes: [], groups: [], answerIntro: "",
+      answerBullets: [], timestamp: "Just now",
+    };
+    const snapshot: MessageFileChangesSnapshot = {
+      sessionId: turn.sessionId, latestTurnId: 1,
+      totalPendingFiles: 1, totalAdditions: 3, totalDeletions: 1,
+      files: [{
+        path: "/workspace/checklist.rs", displayPath: "checklist.rs", kind: "modified",
+        status: "pending", additions: 3, deletions: 1, changedInLatestTurn: true,
+        turnId: 1, editCount: 1, isBinary: false, undoable: true, canRedo: false,
+        previewHunks: [], previewTruncated: false, updatedAtMs: 1,
+      }],
+    };
+    const view = (isLive: boolean) => (
+      <MessageHostProvider adapter={host}>
+        <MessageStream sessionId={turn.sessionId} turns={[{ ...turn, isLive }]}
+          isStreaming={isLive} fileChangesSnapshot={snapshot} />
+      </MessageHostProvider>
+    );
+    const { rerender } = render(view(true));
+    expect(screen.getByTestId("file-summary-row-checklist.rs")).toBeInTheDocument();
+    expect(screen.getByTestId("summary-undo-all-btn")).toBeDisabled();
+    rerender(view(false));
+    expect(screen.getAllByTestId("file-summary-row-checklist.rs")).toHaveLength(1);
+    expect(screen.getByTestId("summary-undo-all-btn")).toBeEnabled();
   });
 
   it("streams a live rolling 3-line thinking tail like the CLI TUI and expands only the clicked thinking block", () => {
