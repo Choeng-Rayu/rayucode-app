@@ -63,6 +63,7 @@ export function toMessageTurn(turn: ExecutionTurn): MessageTurn {
     id: turn.id,
     sessionId: turn.sessionId,
     compactedNotice: turn.compactedNotice,
+    modelFallbackNotice: turn.modelFallbackNotice,
     userRefFiles: turn.userRefFiles,
     userImages: turn.userImages,
     userPrompt: turn.userPrompt,

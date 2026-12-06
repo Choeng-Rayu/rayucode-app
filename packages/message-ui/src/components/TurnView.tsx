@@ -5,6 +5,7 @@ import type {
 } from "@rayu-dev/rayucode-session-core/client";
 import { SwarmInlineActivityCard } from "@rayu-dev/rayucode-ui/swarm";
 import {
+  ArrowLeftRight,
   ChevronDown,
   ExternalLink,
   FileSpreadsheet,
@@ -163,7 +164,8 @@ export function TurnView({
     !hasPrimaryDiff &&
     !hasDiffCards &&
     !hasArtifacts &&
-    !effectiveSwarmActivity
+    !effectiveSwarmActivity &&
+    !turn.modelFallbackNotice
   ) {
     return null;
   }
@@ -363,6 +365,23 @@ export function TurnView({
 
         {/* Assistant Execution Trace & Response */}
         <div data-slot="msg-agent" className="flex min-w-0 flex-col gap-3">
+          {turn.modelFallbackNotice && (
+            <div
+              role="status"
+              data-slot="model-fallback-notice"
+              data-testid="model-fallback-notice"
+              className="flex items-start gap-2 rounded-xl border border-warn/30 bg-warn-soft px-3 py-2 text-[12.5px] leading-[1.45] text-ink"
+            >
+              <ArrowLeftRight
+                className="mt-0.5 size-3.5 shrink-0 text-warn"
+                aria-hidden="true"
+              />
+              <span className="min-w-0 break-words">
+                {turn.modelFallbackNotice}
+              </span>
+            </div>
+          )}
+
           {shouldMountWorkTrace && (
             <WorkTrace
               workedDuration={turn.workedDuration}

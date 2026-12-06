@@ -1,3 +1,4 @@
+import { extractModelFallbackFromFrame } from "@rayu-dev/rayucode-message-ui/helpers";
 import { formatRayuCredits } from "@rayu-dev/rayucode-sdk/browser";
 import {
   extractActiveEditorSelectionFromPrompt,
@@ -146,6 +147,7 @@ export interface ExecutionTurn {
   sessionId: string;
   /** 1-based visible user message index matching Rust `RewindToUserMessage`. */
   userMessageIndex?: number;
+  modelFallbackNotice?: string;
   userPrompt: string;
   userRefFiles?: string;
   userImages?: Array<{ name: string; dataUrl: string }>;
@@ -249,6 +251,14 @@ export type MappedLiveTraceEvent =
   | { type: "answer-replace"; text: string }
   | { type: "connection-phase"; phase: string | null }
   | { type: "kv-cache-miss"; reason: string }
+  | {
+      type: "model-fallback";
+      requestedModel: string;
+      servedModel: string;
+      servedModelLabel?: string;
+      reason?: string;
+      message: string;
+    }
   | { type: "turn-stopped"; reason?: string; message?: string }
   | { type: "duration"; workedDuration: string }
   | {
@@ -256,6 +266,7 @@ export type MappedLiveTraceEvent =
       workedDuration: string;
       credits?: string;
       kvCachePct?: number;
+      modelFallbackNotice?: string;
       stopReason?: string;
       timestamp?: string;
     };
@@ -1181,6 +1192,8 @@ export interface HarnessStreamTracker {
   phaseCommandCount: number;
   lastCredits: string;
   lastKvCachePct: number;
+  lastModelFallbackKey?: string;
+  lastModelFallbackNotice?: string;
 }
 
 export function createHarnessStreamTracker(): HarnessStreamTracker {
@@ -1536,6 +1549,8 @@ export function mapHarnessFrameToLiveEvents(
     tracker.hasStreamedTextInPhase = false;
     tracker.lastCredits = "";
     tracker.lastKvCachePct = 0;
+    tracker.lastModelFallbackKey = undefined;
+    tracker.lastModelFallbackNotice = undefined;
     resetTrackerPhase(tracker);
     tracker.toolInputs.clear();
     tracker.swarmToolCalls = [];
@@ -2074,6 +2089,15 @@ export function mapHarnessFrameToLiveEvents(
       }
       return [];
     }
+    case "model_fallback": {
+      const parsed = extractModelFallbackFromFrame(frame);
+      if (!parsed) return [];
+      const key = `${parsed.requestedModel}::${parsed.servedModel}`;
+      if (tracker.lastModelFallbackKey === key) return [];
+      tracker.lastModelFallbackKey = key;
+      tracker.lastModelFallbackNotice = parsed.message;
+      return [{ type: "model-fallback", ...parsed }];
+    }
     case "rayu_credits": {
       const turnCredits =
         typeof frame.turn_credits === "number" &&
@@ -2109,6 +2133,9 @@ export function mapHarnessFrameToLiveEvents(
       if (!settled) {
         return [];
       }
+      const fallbackNotice = tracker.lastModelFallbackNotice;
+      tracker.lastModelFallbackKey = undefined;
+      tracker.lastModelFallbackNotice = undefined;
       const events: MappedLiveTraceEvent[] = [
         { type: "tool-status", label: null },
         { type: "connection-phase", phase: null },
@@ -2121,6 +2148,7 @@ export function mapHarnessFrameToLiveEvents(
           workedDuration: settled.workedDuration,
           credits: settled.credits,
           kvCachePct: settled.kvCachePct,
+          ...(fallbackNotice ? { modelFallbackNotice: fallbackNotice } : {}),
           timestamp: "Just now",
         },
       ];
@@ -2188,6 +2216,9 @@ export function mapHarnessFrameToLiveEvents(
           });
         }
       }
+      const fallbackNotice = tracker.lastModelFallbackNotice;
+      tracker.lastModelFallbackKey = undefined;
+      tracker.lastModelFallbackNotice = undefined;
       const lastStopReason = (
         tracker as HarnessStreamTracker & { lastStopReason?: string }
       ).lastStopReason;
@@ -2196,6 +2227,7 @@ export function mapHarnessFrameToLiveEvents(
         workedDuration: formatDurationSeconds(elapsedSec),
         credits: tracker.lastCredits,
         kvCachePct: tracker.lastKvCachePct,
+        ...(fallbackNotice ? { modelFallbackNotice: fallbackNotice } : {}),
         ...(lastStopReason ? { stopReason: lastStopReason } : {}),
         timestamp: "Just now",
       });
@@ -2223,6 +2255,9 @@ export function mapHarnessFrameToLiveEvents(
       const elapsedSec =
         wireDurationSec ??
         Math.max(1, Math.floor((Date.now() - tracker.startedAtMs) / 1000));
+      const fallbackNotice = tracker.lastModelFallbackNotice;
+      tracker.lastModelFallbackKey = undefined;
+      tracker.lastModelFallbackNotice = undefined;
       const lastStopReason = (
         tracker as HarnessStreamTracker & { lastStopReason?: string }
       ).lastStopReason;
@@ -2245,6 +2280,7 @@ export function mapHarnessFrameToLiveEvents(
           workedDuration: formatDurationSeconds(elapsedSec),
           credits: tracker.lastCredits,
           kvCachePct: tracker.lastKvCachePct,
+          ...(fallbackNotice ? { modelFallbackNotice: fallbackNotice } : {}),
           ...(lastStopReason ? { stopReason: lastStopReason } : {}),
           timestamp: "Just now",
         },

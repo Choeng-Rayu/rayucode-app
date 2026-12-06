@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  extractModelFallbackFromHeaders,
+  extractModelFallbackFromRayuPayload,
+} from "../../../electron/shared/model-fallback"
+import {
   createHarnessStreamTracker,
   formatDaemonVersionLabel,
   formatDurationSeconds,
@@ -814,5 +818,101 @@ describe("harness-adapter", () => {
       { type: "tool-status", label: null },
       expect.objectContaining({ type: "complete" }),
     ])
+  })
+
+  it("maps model_fallback frames once per turn, preserves notice on turn_done, and resets for the next turn", () => {
+    const tracker = createHarnessStreamTracker()
+    mapHarnessFrameToLiveEvents({ ev: "turn_start", session_id: "s1" }, tracker)
+
+    const first = mapHarnessFrameToLiveEvents(
+      {
+        ev: "model_fallback",
+        session_id: "s1",
+        requested_model: "claude-opus-4-6",
+        served_model: "claude-sonnet-4-6",
+        served_model_label: "Claude Sonnet 4.6",
+        reason: "provider_error",
+      },
+      tracker
+    )
+    expect(first).toEqual([
+      {
+        type: "model-fallback",
+        requestedModel: "claude-opus-4-6",
+        servedModel: "claude-sonnet-4-6",
+        servedModelLabel: "Claude Sonnet 4.6",
+        reason: "provider_error",
+        message:
+          'Model "claude-opus-4-6" is temporarily unavailable — Rayu automatically switched to "Claude Sonnet 4.6" (equivalent capability) for this response.',
+      },
+    ])
+
+    // Duplicate notice for the same pair in the same turn is ignored.
+    expect(
+      mapHarnessFrameToLiveEvents(
+        {
+          ev: "model_fallback",
+          session_id: "s1",
+          requested_model: "claude-opus-4-6",
+          served_model: "claude-sonnet-4-6",
+        },
+        tracker
+      )
+    ).toEqual([])
+
+    const done = mapHarnessFrameToLiveEvents(
+      { ev: "turn_done", session_id: "s1" },
+      tracker
+    )
+    expect(done).toContainEqual(
+      expect.objectContaining({
+        type: "complete",
+        modelFallbackNotice:
+          'Model "claude-opus-4-6" is temporarily unavailable — Rayu automatically switched to "Claude Sonnet 4.6" (equivalent capability) for this response.',
+      })
+    )
+
+    // Next turn does not carry stale fallback notice and accepts a fresh fallback.
+    mapHarnessFrameToLiveEvents({ ev: "turn_start", session_id: "s1" }, tracker)
+    const nextDone = mapHarnessFrameToLiveEvents(
+      { ev: "turn_done", session_id: "s1" },
+      tracker
+    )
+    const nextComplete = nextDone.find((ev) => ev.type === "complete")
+    expect(nextComplete).toBeDefined()
+    expect("modelFallbackNotice" in (nextComplete ?? {})).toBe(false)
+  })
+
+  it("extracts model fallback metadata from gateway headers and SSE rayu payloads", () => {
+    const headers = new Headers({
+      "x-rayu-model-fallback": "true",
+      "x-rayu-requested-model": "claude-opus-4-6",
+      "x-rayu-served-model": "claude-sonnet-4-6",
+      "x-rayu-served-model-label": "Claude Sonnet 4.6",
+      "x-rayu-fallback-reason": "provider_error",
+    })
+    expect(extractModelFallbackFromHeaders(headers)).toEqual({
+      requestedModel: "claude-opus-4-6",
+      servedModel: "claude-sonnet-4-6",
+      servedModelLabel: "Claude Sonnet 4.6",
+      reason: "provider_error",
+    })
+    expect(extractModelFallbackFromHeaders(new Headers())).toBeNull()
+
+    expect(
+      extractModelFallbackFromRayuPayload({
+        credits: 0.42,
+        requestedModel: "claude-opus-4-6",
+        servedModel: "claude-sonnet-4-6",
+        servedModelLabel: "Claude Sonnet 4.6",
+        fallbackReason: "primary_routes_unavailable",
+      })
+    ).toEqual({
+      requestedModel: "claude-opus-4-6",
+      servedModel: "claude-sonnet-4-6",
+      servedModelLabel: "Claude Sonnet 4.6",
+      reason: "primary_routes_unavailable",
+    })
+    expect(extractModelFallbackFromRayuPayload({ credits: 0.42 })).toBeNull()
   })
 })

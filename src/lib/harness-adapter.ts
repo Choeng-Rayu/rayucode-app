@@ -1,3 +1,4 @@
+import { extractModelFallbackFromFrame } from "@rayu-dev/rayucode-message-ui/helpers"
 import {
   formatRayuCredits,
   formatRayuCreditsExact,
@@ -182,6 +183,14 @@ export type MappedLiveTraceEvent =
       requestUrl?: string
       message: string
     }
+  | {
+      type: "model-fallback"
+      requestedModel: string
+      servedModel: string
+      servedModelLabel?: string
+      reason?: string
+      message: string
+    }
   | { type: "file-changes"; snapshot: FileChangesSnapshot }
   | { type: "answer-delta"; delta: string }
   | { type: "answer-replace"; text: string }
@@ -215,6 +224,7 @@ export type MappedLiveTraceEvent =
       creditsExact?: string
       kvCachePct?: number
       kvCacheMissReason?: string
+      modelFallbackNotice?: string
       timestamp?: string
     }
 
@@ -1435,6 +1445,8 @@ export interface HarnessStreamTracker {
   lastCreditsExact?: string
   lastKvCachePct?: number
   lastKvCacheMissReason?: string
+  lastModelFallbackKey?: string
+  lastModelFallbackNotice?: string
 }
 
 export function createHarnessStreamTracker(): HarnessStreamTracker {
@@ -1877,6 +1889,8 @@ export function mapHarnessFrameToLiveEvents(
     tracker.lastCreditsExact = undefined
     tracker.lastKvCachePct = undefined
     tracker.lastKvCacheMissReason = undefined
+    tracker.lastModelFallbackKey = undefined
+    tracker.lastModelFallbackNotice = undefined
     resetTrackerPhase(tracker)
     tracker.toolInputs.clear()
     return []
@@ -2496,6 +2510,15 @@ export function mapHarnessFrameToLiveEvents(
       tracker.lastKvCacheMissReason = reason
       return [{ type: "kv-cache-miss", reason }]
     }
+    case "model_fallback": {
+      const parsed = extractModelFallbackFromFrame(frame)
+      if (!parsed) return []
+      const key = `${parsed.requestedModel}::${parsed.servedModel}`
+      if (tracker.lastModelFallbackKey === key) return []
+      tracker.lastModelFallbackKey = key
+      tracker.lastModelFallbackNotice = parsed.message
+      return [{ type: "model-fallback", ...parsed }]
+    }
     case "file_changes_state": {
       const sessionId =
         typeof frame.session_id === "string" ? frame.session_id : ""
@@ -2559,6 +2582,9 @@ export function mapHarnessFrameToLiveEvents(
       tracker.turnActive = adapter.turnActive
       tracker.batchEpoch = adapter.batchEpoch
       tracker.hasStreamedTextInPhase = adapter.hasStreamedTextInPhase
+      const fallbackNotice = tracker.lastModelFallbackNotice
+      tracker.lastModelFallbackKey = undefined
+      tracker.lastModelFallbackNotice = undefined
       const events: MappedLiveTraceEvent[] = [
         { type: "tool-status", label: null },
         {
@@ -2570,6 +2596,7 @@ export function mapHarnessFrameToLiveEvents(
           workedDuration: settled.workedDuration,
           ...(settled.credits ? { credits: settled.credits } : {}),
           ...(settled.kvCachePct > 0 ? { kvCachePct: settled.kvCachePct } : {}),
+          ...(fallbackNotice ? { modelFallbackNotice: fallbackNotice } : {}),
           timestamp: "Just now",
         },
       ]
@@ -2636,6 +2663,9 @@ export function mapHarnessFrameToLiveEvents(
         ...(tracker.lastKvCacheMissReason
           ? { kvCacheMissReason: tracker.lastKvCacheMissReason }
           : {}),
+        ...(tracker.lastModelFallbackNotice
+          ? { modelFallbackNotice: tracker.lastModelFallbackNotice }
+          : {}),
         timestamp: "Just now",
       })
       tracker.batchEpoch = 1
@@ -2645,6 +2675,8 @@ export function mapHarnessFrameToLiveEvents(
       tracker.lastCreditsExact = undefined
       tracker.lastKvCachePct = undefined
       tracker.lastKvCacheMissReason = undefined
+      tracker.lastModelFallbackKey = undefined
+      tracker.lastModelFallbackNotice = undefined
       tracker.toolInputs.clear()
       resetTrackerPhase(tracker)
       return events

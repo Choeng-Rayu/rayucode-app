@@ -79,7 +79,8 @@ function hasRenderableTurnContent(turn: ExecutionTurn): boolean {
     (turn.timeline?.length ?? 0) > 0 ||
     turn.diffCard.lines.length > 0 ||
     Boolean(turn.outputArtifact) ||
-    Boolean(turn.swarmActivity)
+    Boolean(turn.swarmActivity) ||
+    Boolean(turn.modelFallbackNotice)
   )
 }
 
@@ -92,7 +93,8 @@ function hasAssistantOrWorkContent(turn: ExecutionTurn): boolean {
     (turn.timeline?.length ?? 0) > 0 ||
     turn.diffCard.lines.length > 0 ||
     Boolean(turn.outputArtifact) ||
-    Boolean(turn.swarmActivity)
+    Boolean(turn.swarmActivity) ||
+    Boolean(turn.modelFallbackNotice)
   )
 }
 
@@ -238,6 +240,8 @@ function prepareTrackerForPrompt(
   tracker.lastCreditsExact = undefined
   tracker.lastKvCachePct = undefined
   tracker.lastKvCacheMissReason = undefined
+  tracker.lastModelFallbackKey = undefined
+  tracker.lastModelFallbackNotice = undefined
   tracker.toolInputs.clear()
   tracker.swarmToolCalls = []
   return tracker
@@ -1336,6 +1340,9 @@ export function processHarnessFrame(
           queryKey: ["inspector", "changes"],
         })
       }
+    } else if (ev.type === "model-fallback") {
+      toast.info(ev.message)
+      traceEvents.push(ev)
     } else if (
       ev.type === "text-done" ||
       ev.type === "model-info" ||
@@ -1373,7 +1380,10 @@ export function processHarnessFrame(
   for (const ev of traceEvents) {
     batcher.push(ev)
   }
-  if (isTerminalFrame) {
+  if (
+    isTerminalFrame ||
+    traceEvents.some((e) => e.type === "model-fallback")
+  ) {
     batcher.flushNow()
   }
 }

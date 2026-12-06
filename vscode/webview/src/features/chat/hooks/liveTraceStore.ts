@@ -7,6 +7,7 @@ import {
 } from "@rayu-dev/rayucode-session-core/client";
 import { fromHarnessPermissionMode } from "@shared/vscodeProtocol";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { create } from "zustand";
 
 import {
@@ -252,6 +253,9 @@ export function applyTraceEvents(
       case "kv-cache-miss":
         next.kvCacheMissReason = ev.reason;
         break;
+      case "model-fallback":
+        next.modelFallbackNotice = ev.message;
+        break;
       case "turn-stopped":
         next.activeToolStatus = null;
         next.connectionPhaseLabel = null;
@@ -315,6 +319,8 @@ export function applyTraceEvents(
           workedDuration: ev.workedDuration || next.workedDuration,
           credits: ev.credits ?? next.credits,
           kvCachePct: ev.kvCachePct ?? next.kvCachePct,
+          modelFallbackNotice:
+            ev.modelFallbackNotice ?? next.modelFallbackNotice,
           timestamp: ev.timestamp ?? "Just now",
         };
         break;
@@ -350,6 +356,8 @@ export function startSessionLiveTurn(
   tracker.phaseCommandCount = 0;
   tracker.lastCredits = "";
   tracker.lastKvCachePct = 0;
+  tracker.lastModelFallbackKey = undefined;
+  tracker.lastModelFallbackNotice = undefined;
   tracker.toolInputs.clear();
 
   const turn: ChatTurnView = {
@@ -995,6 +1003,9 @@ export function processHarnessFrame(
         description: ev.description,
         riskTier: ev.riskTier,
       });
+    } else if (ev.type === "model-fallback") {
+      toast.info(ev.message);
+      traceEvents.push(ev);
     } else {
       traceEvents.push(ev);
     }
@@ -1018,7 +1029,8 @@ export function processHarnessFrame(
       (e) =>
         e.type === "complete" ||
         e.type === "turn-stopped" ||
-        e.type === "note",
+        e.type === "note" ||
+        e.type === "model-fallback",
     )
   ) {
     batcher.flushNow();

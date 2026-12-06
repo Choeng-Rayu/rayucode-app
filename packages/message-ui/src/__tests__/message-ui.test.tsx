@@ -19,6 +19,7 @@ import {
   ToolStepCard,
   TurnActions,
   TurnFileSummaryCard,
+  TurnView,
   WorkTrace,
   type MessageFileChangesSnapshot,
   type MessageHostAdapter,
@@ -544,5 +545,33 @@ describe("@rayu-dev/rayucode-message-ui", () => {
     expect(screen.getByTestId("clarifying-question-preview")).toHaveTextContent(
       "Alternate Preview",
     );
+  });
+
+  it("renders inline model fallback notice banner inside TurnView when present", () => {
+    const host = createMockHost();
+    const notice =
+      'Model "claude-opus-4-6" is temporarily unavailable — Rayu automatically switched to "Claude Sonnet 4.6" (equivalent capability) for this response.';
+    render(
+      <MessageHostProvider adapter={host}>
+        <TurnView
+          turn={{
+            id: "turn_fb_1",
+            sessionId: "ses_1",
+            userPrompt: "Summarize the diff",
+            modelFallbackNotice: notice,
+            workedDuration: "3s",
+            notes: [],
+            groups: [],
+            answerIntro: "Here is the summary.",
+            answerBullets: [],
+            timestamp: "Just now",
+          }}
+        />
+      </MessageHostProvider>,
+    );
+
+    const banner = screen.getByTestId("model-fallback-notice");
+    expect(banner).toHaveAttribute("role", "status");
+    expect(banner).toHaveTextContent(notice);
   });
 });

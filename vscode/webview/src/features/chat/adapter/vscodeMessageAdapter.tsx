@@ -162,6 +162,7 @@ export function toSharedTurn(turn: ChatTurnView): MessageTurn {
     sessionId: turn.sessionId,
     userMessageIndex: turn.userMessageIndex,
     compactedNotice: turn.compactedNotice,
+    modelFallbackNotice: turn.modelFallbackNotice,
     userRefFiles: turn.userRefFiles,
     userImages: turn.userImages,
     userPrompt: turn.userPrompt,

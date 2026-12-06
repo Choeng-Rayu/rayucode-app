@@ -174,6 +174,7 @@ export interface MessageTurn {
   sessionId: string;
   userMessageIndex?: number;
   compactedNotice?: string;
+  modelFallbackNotice?: string;
   userRefFiles?: string;
   userImages?: MessageImageAttachment[];
   userPrompt: string;

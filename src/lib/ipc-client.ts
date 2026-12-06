@@ -455,6 +455,7 @@ export interface ExecutionTurn {
   id: string
   sessionId: string
   compactedNotice?: string
+  modelFallbackNotice?: string
   userRefFiles?: string
   userImages?: PromptImageAttachment[]
   userPrompt: string

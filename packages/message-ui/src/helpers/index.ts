@@ -42,3 +42,8 @@ export {
   type RayuProcessingMarkProps,
 } from "./RayuProcessingMark";
 export { TechFileBadge, type TechFileBadgeProps } from "./TechFileBadge";
+export {
+  extractModelFallbackFromFrame,
+  formatModelFallbackNotice,
+  type ModelFallbackNoticePayload,
+} from "./model-fallback";

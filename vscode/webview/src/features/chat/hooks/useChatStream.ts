@@ -56,6 +56,7 @@ export interface ChatTurnView
   isLive?: boolean;
   baseHistoryTurnCount?: number;
   compactedNotice?: string;
+  modelFallbackNotice?: string;
   userRefFiles?: string;
   userImages?: Array<{ name: string; dataUrl: string }>;
   userMeta?: string;
