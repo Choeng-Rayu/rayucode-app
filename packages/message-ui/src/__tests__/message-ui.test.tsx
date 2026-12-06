@@ -501,4 +501,48 @@ describe("@rayu-dev/rayucode-message-ui", () => {
       );
     });
   });
+
+  it("renders Markdown option preview inside ClarifyingQuestionCard for plan approval", () => {
+    const host = createMockHost({
+      capabilities: { liveStatusPlacement: "footer", testIdProfile: "vscode" },
+    });
+    const onSubmitAnswer = vi.fn();
+
+    render(
+      <MessageHostProvider adapter={host}>
+        <ClarifyingQuestionCard
+          question={{
+            requestId: "q_plan_1",
+            sessionId: "ses_1",
+            prompt: "Review the plan and choose how to proceed.",
+            options: [
+              {
+                id: "opt_1",
+                key: "1",
+                title: "Approve & Orchestrate (Swarm)",
+                subtitle: "Switch to Orchestrator mode",
+                preview: "## Implementation Plan\n\n- Step 1: Fix permission gate\n- Step 2: Add tests",
+              },
+              {
+                id: "opt_2",
+                key: "2",
+                title: "Approve & Full Manage",
+                preview: "## Alternate Preview\n\nDirect execution mode.",
+              },
+            ],
+          }}
+          onSubmitAnswer={onSubmitAnswer}
+        />
+      </MessageHostProvider>,
+    );
+
+    const preview = screen.getByTestId("clarifying-question-preview");
+    expect(preview).toHaveTextContent("Implementation Plan");
+    expect(preview).toHaveTextContent("Step 1: Fix permission gate");
+
+    fireEvent.mouseEnter(screen.getByTestId("clarifying-option-2"));
+    expect(screen.getByTestId("clarifying-question-preview")).toHaveTextContent(
+      "Alternate Preview",
+    );
+  });
 });

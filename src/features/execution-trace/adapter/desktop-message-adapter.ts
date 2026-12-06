@@ -160,6 +160,7 @@ export function toMessageClarifyingQuestionRequest(
       key: String(idx + 1),
       title: opt.label,
       subtitle: opt.description || undefined,
+      preview: opt.preview || undefined,
     })),
     questions: req.questions.map((q) => ({
       question: q.question,
@@ -171,6 +172,7 @@ export function toMessageClarifyingQuestionRequest(
         key: String(idx + 1),
         title: opt.label,
         subtitle: opt.description || undefined,
+        preview: opt.preview || undefined,
       })),
     })),
   }

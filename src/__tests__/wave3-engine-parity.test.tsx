@@ -242,6 +242,56 @@ describe("Wave 3 Desktop-Engine parity & surface wiring regressions", () => {
         screen.queryByTestId("live-question-card")
       ).not.toBeInTheDocument()
     })
+
+    // Plan Approval preview rendering + selected-with-notes wire shape (notes, never custom).
+    act(() => {
+      listener?.({
+        ev: "question_request",
+        session_id: "sess_q_1",
+        request_id: "qreq_plan",
+        questions: [
+          {
+            question: "Review the plan and choose how to proceed.",
+            header: "Plan Approval",
+            multiSelect: false,
+            options: [
+              {
+                label: "Approve & Orchestrate (Swarm)",
+                description: "Switch to Orchestrator mode",
+                preview: "## Execution Plan\n\n- Update permission gate\n- Run regression tests",
+              },
+              {
+                label: "Approve & Full Manage",
+                description: "Run tools directly without prompts",
+                preview: "## Execution Plan\n\n- Update permission gate\n- Run regression tests",
+              },
+            ],
+          },
+        ],
+      })
+    })
+
+    expect(
+      await screen.findByTestId("clarifying-question-preview")
+    ).toHaveTextContent("Update permission gate")
+
+    fireEvent.click(screen.getByTestId("live-question-option-0"))
+    fireEvent.change(screen.getByTestId("live-question-custom-input"), {
+      target: { value: "Start with unit tests first" },
+    })
+    fireEvent.click(screen.getByTestId("live-question-submit-btn"))
+
+    await waitFor(() => {
+      expect(respondSpy).toHaveBeenCalledWith("sess_q_1", "qreq_plan", {
+        kind: "answered",
+        answers: {
+          "Review the plan and choose how to proceed.": {
+            selected: [0],
+            notes: "Start with unit tests first",
+          },
+        },
+      })
+    })
   })
 
   it("forwards exact message boundary from TurnView to forkTurn on live sessions", async () => {

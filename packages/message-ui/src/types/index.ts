@@ -292,6 +292,7 @@ export interface MessageClarifyingOption {
   key: string;
   title: string;
   subtitle?: string;
+  preview?: string;
   recommended?: boolean;
 }
 

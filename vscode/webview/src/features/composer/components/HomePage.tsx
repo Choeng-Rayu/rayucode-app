@@ -142,6 +142,9 @@ export function HomePage({
   }, [pendingSubmit, setComposerValue]);
 
   const handleQuickActionClick = (action: QuickActionItem) => {
+    if (action.kind === "swarm") {
+      useAppStore.getState().setDefaultPermissionMode("orchestrator");
+    }
     setComposerValue(action.prompt);
     textareaRef.current?.focus();
   };

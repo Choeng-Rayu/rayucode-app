@@ -328,18 +328,18 @@ export function ChatStream({
       const req = pendingQuestion
       const formatted: Record<
         string,
-        { selected?: number[]; custom?: string[] }
+        { selected?: number[]; custom?: string[]; notes?: string }
       > = {}
       for (const q of req.questions) {
         const selected = meta?.selected?.[q.question]
+        const hasSelected = Boolean(selected && selected.length > 0)
         const noteText = notes?.[q.question]?.trim()
-        const freeText =
-          !selected?.length ? answers[q.question]?.trim() : undefined
-        const customText = noteText || freeText
-        if ((selected && selected.length > 0) || customText) {
+        const freeText = !hasSelected ? answers[q.question]?.trim() : undefined
+        if (hasSelected || freeText || noteText) {
           formatted[q.question] = {
-            ...(selected && selected.length > 0 ? { selected } : {}),
-            ...(customText ? { custom: [customText] } : {}),
+            ...(hasSelected ? { selected } : {}),
+            ...(freeText ? { custom: [freeText] } : {}),
+            ...(noteText ? { notes: noteText } : {}),
           }
         }
       }

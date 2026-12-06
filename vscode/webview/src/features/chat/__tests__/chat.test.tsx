@@ -917,6 +917,7 @@ describe("RayuCode VS Code Active Chat & Quiet 3-Depth Trace (Wave 3B, Spec 02)"
                 {
                   label: "Canary",
                   description: "Roll out to 5% traffic first",
+                  preview: "## Rollout Plan\n\n- Deploy canary cluster first",
                 },
                 {
                   label: "Production",
@@ -936,6 +937,9 @@ describe("RayuCode VS Code Active Chat & Quiet 3-Depth Trace (Wave 3B, Spec 02)"
       ).toBeTruthy();
       expect(screen.getByText("Canary")).toBeTruthy();
       expect(screen.getByText("Roll out to 5% traffic first")).toBeTruthy();
+      expect(
+        screen.getByTestId("clarifying-question-preview").textContent,
+      ).toContain("Deploy canary cluster first");
     });
 
     // question_closed dismisses pendingQuestion cleanly

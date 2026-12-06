@@ -810,6 +810,7 @@ export function processHarnessFrame(
                   : typeof obj.description === "string"
                     ? obj.description
                     : undefined,
+              preview: typeof obj.preview === "string" ? obj.preview : undefined,
               recommended: Boolean(obj.recommended),
             };
           })

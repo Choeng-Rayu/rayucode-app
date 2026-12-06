@@ -4,6 +4,7 @@ import { ArrowRight, Check, Pencil, X } from "lucide-react";
 import { useMessageHost } from "../adapter/MessageHostContext";
 import { cn } from "../helpers/cn";
 import { UiButton } from "../primitives";
+import { EditorialMarkdown } from "./EditorialMarkdown";
 import type {
   MessageClarifyingOption,
   MessageClarifyingQuestionItem,
@@ -274,6 +275,23 @@ export function ClarifyingQuestionCard({
         {items.map((item, qIdx) => {
           const itemSelected = selectedByQuestion[item.question] ?? [];
           const itemCustom = customByQuestion[item.question] ?? "";
+          const lastSelectedPreview =
+            itemSelected.length > 0
+              ? item.options[itemSelected[itemSelected.length - 1]!]?.preview
+              : undefined;
+          const hoveredPreview = !isMultiQuestion
+            ? item.options.find((opt) => opt.key === hoveredKey)?.preview
+            : undefined;
+          const fallbackPreview = item.options.find(
+            (opt) => opt.preview && opt.preview.trim().length > 0,
+          )?.preview;
+          const activePreview = (
+            lastSelectedPreview?.trim()
+              ? lastSelectedPreview
+              : hoveredPreview?.trim()
+                ? hoveredPreview
+                : fallbackPreview
+          )?.trim();
           return (
             <div
               key={`${question.requestId}_q_${qIdx}`}
@@ -311,6 +329,18 @@ export function ClarifyingQuestionCard({
                   </button>
                 )}
               </div>
+
+              {activePreview ? (
+                <div
+                  data-testid="clarifying-question-preview"
+                  className="mb-3 max-h-[320px] overflow-y-auto rounded-[12px] border border-hairline bg-inset/60 px-3.5 py-2.5 text-ink"
+                >
+                  <EditorialMarkdown
+                    content={activePreview}
+                    className="gap-2 text-[13px] leading-[1.55]"
+                  />
+                </div>
+              ) : null}
 
               <div className="space-y-1">
                 {item.options.map((opt, optIdx) => {
