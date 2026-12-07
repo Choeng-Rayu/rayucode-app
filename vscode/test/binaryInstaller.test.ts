@@ -26,6 +26,17 @@ function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
   return Promise.resolve(fn(dir)).finally(finish);
 }
 
+test("managed engine lookup resolves the binary within its storage root", { skip: process.platform === "win32" }, async () => {
+  await withTempDir((dir) => {
+    const storage = path.join(dir, "storage");
+    fs.mkdirSync(storage);
+    const file = path.join(storage, "engine");
+    fs.writeFileSync(file, "test fixture", { mode: 0o700 });
+    fs.writeFileSync(path.join(storage, "current.json"), JSON.stringify({ version: "1.0.0", binaryPath: file }));
+    assert.equal(readManagedBinaryInfo(storage)?.binaryPath, fs.realpathSync(file));
+  });
+});
+
 function buildUstarHeader(name: string, size: number, typeflag = "0"): Buffer {
   const header = Buffer.alloc(512, 0);
   header.write(name, 0, Math.min(name.length, 100), "utf8");

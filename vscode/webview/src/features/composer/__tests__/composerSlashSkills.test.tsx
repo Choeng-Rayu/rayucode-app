@@ -149,19 +149,15 @@ describe("SessionComposer mid-sentence /skill autocomplete", () => {
       expect(banner.getAttribute("data-tone")).toBe("success");
     });
 
-    // Submitting /effort with missing arg shows error banner and preserves input
+    // Bare /effort opens the picker without changing the active effort.
     fireEvent.change(textarea, {
       target: { value: "/effort", selectionStart: 7, selectionEnd: 7 },
     });
     fireEvent.keyDown(textarea, { key: "Escape" });
     fireEvent.keyDown(textarea, { key: "Enter" });
 
-    await waitFor(() => {
-      const banner = screen.getByTestId("composer-command-banner");
-      expect(banner.getAttribute("data-tone")).toBe("error");
-      expect(banner.textContent).toContain("Specify a reasoning effort");
-    });
-    expect(textarea.value).toBe("/effort");
+    await waitFor(() => expect(screen.getByTestId("effort-stage-card")).toBeTruthy());
+    expect(textarea.value).toBe("");
   });
 
   it("adapts ModelEffortPopover dynamically for 0-stop models, N-stop xhigh ladders, and mid-turn busy deferral", async () => {

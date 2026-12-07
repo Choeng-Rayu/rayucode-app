@@ -7,6 +7,46 @@ import {
 } from "../harness-adapter";
 
 describe("vscode harness-adapter", () => {
+  it("uses each Rust batch child's timing and keeps section headers out of tool output", () => {
+    const tracker = createHarnessStreamTracker();
+    const events = mapHarnessFrameToLiveEvents({
+      ev: "tool_done",
+      call_id: "batch-1",
+      name: "batch",
+      input: { tool_calls: [{ tool: "bash" }, { tool: "grep", pattern: "notes" }] },
+      output: "[batch timing: duration_ms=37 output_bytes=5] --- [1] bash ---\nready\n\n" +
+        "[batch timing: duration_ms=12 output_bytes=14] --- [2] grep ---\nError: timeout\n\nCompleted: 1 succeeded, 1 failed",
+    }, tracker);
+    expect(events.filter((event) => event.type === "step").map((event) => event.step)).toEqual([
+      expect.objectContaining({ output: "ready", durationMs: 37 }),
+      expect.objectContaining({ isFailed: true, output: "Error: timeout", durationMs: 12 }),
+    ]);
+  });
+
+  it("keeps assistant text together until execution and represents failed tools honestly", () => {
+    const tracker = createHarnessStreamTracker();
+    const map = (frame: Record<string, unknown>) => mapHarnessFrameToLiveEvents(frame, tracker);
+    map({ ev: "text_delta", text: "I will read" });
+    expect(map({ ev: "tool_start", call_id: "read-1", name: "read" }))
+      .not.toContainEqual({ type: "promote-note" });
+    map({ ev: "text_delta", text: " the notes." });
+    map({ ev: "tool_input_delta", call_id: "read-1", delta: '{"file_path":"notes.md"}' });
+    map({ ev: "text_done" });
+    expect(map({ ev: "tool_exec", call_id: "read-1", name: "read" })[0])
+      .toEqual({ type: "promote-note" });
+
+    expect(map({ ev: "tool_done", call_id: "read-1", name: "read", output: "", error: "File missing", duration_ms: 42 }))
+      .toContainEqual(expect.objectContaining({
+        type: "step",
+        step: expect.objectContaining({ id: "read-1", kind: "command", isFailed: true, output: "File missing", durationMs: 42 }),
+      }));
+    expect(map({ ev: "tool_done", call_id: "read-2", name: "read", input: { file_path: "notes.md" }, output: "Notes", duration_ms: 7 }))
+      .toContainEqual(expect.objectContaining({
+        type: "step",
+        step: expect.objectContaining({ id: "read-2", kind: "read", durationMs: 7 }),
+      }));
+  });
+
   it("unpacks batch tool calls, promotes prose on tool_exec, and deduplicates turn completion", () => {
     const tracker = createHarnessStreamTracker();
 

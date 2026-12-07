@@ -1,4 +1,4 @@
-import type { ComposerInjectionPayload } from "@shared/vscodeProtocol";
+import { EffortLevelSchema, type ComposerInjectionPayload } from "@shared/vscodeProtocol";
 import type {
   CacheTtl,
   EditorSelectionView,
@@ -305,139 +305,103 @@ export const FALLBACK_PERMISSION_MODES: readonly PermissionModeOption[] = [
 /**
  * Key Rust engine TUI slash commands (Spec 01 §3).
  */
-export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandItem[] = [
+export const BUILTIN_SLASH_COMMANDS: readonly (SlashCommandItem & {
+  dispatch: NonNullable<SlashCommandItem["dispatch"]>;
+})[] = [
   {
-    command: "/compact",
-    insertText: "/compact",
+    command: "/compact", insertText: "/compact", kind: "runtime", category: "Context",
     description: "Summarize conversation history to free context",
-    kind: "runtime",
-    category: "Context",
+    requiresSession: true, dispatch: { kind: "api_request", req: "compact" },
   },
   {
-    command: "/plan",
-    insertText: "/plan ",
-    description: "Investigate and write a step-by-step plan before editing",
-    kind: "runtime",
-    category: "Mode",
+    command: "/mode", insertText: "/mode ", kind: "runtime", category: "Mode",
+    description: "Switch local permission mode",
+    argHint: "default|accept_edits|plan|full_manage|orchestrator",
+    dispatch: { kind: "api_request", req: "set_permission_mode" },
   },
   {
-    command: "/orchestrator",
-    insertText: "/orchestrator ",
-    description: "Coordinate work by delegating edits and commands to swarm workers",
-    kind: "runtime",
-    category: "Mode",
+    command: "/orchestrator", insertText: "/orchestrator ", kind: "runtime", category: "Mode",
+    description: "Coordinate work by delegating to swarm workers", argHint: "[task]",
+    dispatch: { kind: "api_request", req: "set_permission_mode" },
   },
   {
-    command: "/mode",
-    insertText: "/mode ",
-    description: "Switch local permission mode (default, accept_edits, plan, full_manage, orchestrator)",
-    kind: "runtime",
-    category: "Mode",
+    command: "/review", insertText: "/review ", kind: "runtime", category: "Quality",
+    description: "Run an automated code review", argHint: "[focus]", requiresSession: true,
+    dispatch: { kind: "runtime_command", command: "review" },
   },
   {
-    command: "/review",
-    insertText: "/review",
-    description: "Run an independent engineering & diff review pass",
-    kind: "runtime",
-    category: "Quality",
+    command: "/judge", insertText: "/judge ", kind: "runtime", category: "Quality",
+    description: "Run an execution quality judge check", argHint: "[focus]", requiresSession: true,
+    dispatch: { kind: "runtime_command", command: "judge" },
   },
   {
-    command: "/judge",
-    insertText: "/judge",
-    description: "Evaluate current session output with the quality judge",
-    kind: "runtime",
-    category: "Quality",
+    command: "/overnight", insertText: "/overnight ", kind: "runtime", category: "Automations",
+    description: "Manage overnight engineering runs", argHint: "[subcommand]",
+    dispatch: { kind: "runtime_command", command: "overnight" },
   },
   {
-    command: "/overnight",
-    insertText: "/overnight ",
-    description: "Launch an autonomous overnight engineering run",
-    kind: "runtime",
-    category: "Automations",
+    command: "/background", insertText: "/background", kind: "runtime", category: "Processes",
+    description: "Inspect background processes and shells", requiresSession: true,
+    dispatch: { kind: "runtime_command", command: "background" },
   },
   {
-    command: "/goal",
-    insertText: "/goal ",
-    description: "Set an autonomous goal to pursue until verified complete",
-    kind: "runtime",
-    category: "Automations",
+    command: "/fast", insertText: "/fast ", kind: "runtime", category: "Inference",
+    description: "Inspect or change the service tier", argHint: "[on|off|ultrafast]", requiresSession: true,
+    dispatch: { kind: "runtime_command", command: "fast" },
   },
   {
-    command: "/bg",
-    insertText: "/bg",
-    description: "Inspect or manage background processes and shells",
-    kind: "runtime",
-    category: "Processes",
+    command: "/model", insertText: "/model ", kind: "runtime", category: "Inference",
+    description: "Open the model picker or switch to a model", argHint: "[model-id]",
+    requiresSession: true, dispatch: { kind: "api_request", req: "set_model" },
   },
   {
-    command: "/fast",
-    insertText: "/fast",
-    description: "Toggle priority / ultrafast service tier",
-    kind: "runtime",
-    category: "Inference",
+    command: "/effort", insertText: "/effort ", kind: "runtime", category: "Inference",
+    description: "Inspect or change reasoning effort", argHint: "[effort]",
+    requiresSession: true, dispatch: { kind: "api_request", req: "set_reasoning_effort" },
   },
   {
-    command: "/model",
-    insertText: "/model",
-    description: "Switch provider route or reasoning effort",
-    kind: "runtime",
-    category: "Inference",
+    command: "/fork", insertText: "/fork", kind: "runtime", category: "Session",
+    description: "Branch the conversation into a new session", requiresSession: true,
+    dispatch: { kind: "api_request", req: "fork_session" },
   },
   {
-    command: "/fork",
-    insertText: "/fork",
-    description: "Branch current conversation into a new session",
-    kind: "runtime",
-    category: "Session",
+    command: "/clear", insertText: "/clear", kind: "runtime", category: "Session",
+    description: "Start a fresh session in the current workspace", requiresSession: true,
+    dispatch: { kind: "api_request", req: "clear" },
   },
   {
-    command: "/transfer",
-    insertText: "/transfer",
-    description: "Transfer session context to another workspace or target",
-    kind: "runtime",
-    category: "Session",
+    command: "/rewind", insertText: "/rewind ", kind: "runtime", category: "Session",
+    description: "Rewind history to an earlier transcript message", argHint: "<message-index>",
+    requiresSession: true, dispatch: { kind: "api_request", req: "rewind" },
   },
   {
-    command: "/clear",
-    insertText: "/clear",
-    description: "Reset to a fresh session on Home",
-    kind: "runtime",
-    category: "Session",
+    command: "/rename", insertText: "/rename ", kind: "runtime", category: "Session",
+    description: "Rename the current session", argHint: "<title>", requiresSession: true,
+    dispatch: { kind: "api_request", req: "rename_session" },
   },
   {
-    command: "/rewind",
-    insertText: "/rewind",
-    description: "Rewind session state to an earlier checkpoint",
-    kind: "runtime",
-    category: "Session",
+    command: "/save", insertText: "/save ", kind: "runtime", category: "Session",
+    description: "Bookmark the current session", argHint: "[label]", requiresSession: true,
+    dispatch: { kind: "api_request", req: "set_session_saved" },
   },
   {
-    command: "/memory",
-    insertText: "/memory",
-    description: "Inspect or extract durable semantic memory facts",
-    kind: "runtime",
-    category: "Knowledge",
+    command: "/memory", insertText: "/memory ", kind: "runtime", category: "Knowledge",
+    description: "Inspect or manage session memory", argHint: "[subcommand]",
+    dispatch: { kind: "runtime_command", command: "memory" },
   },
   {
-    command: "/skills",
-    insertText: "/skills",
-    description: "Browse and execute installed SKILL.md workflows",
-    kind: "runtime",
-    category: "Plugins",
+    command: "/skills", insertText: "/skills ", kind: "runtime", category: "Plugins",
+    description: "Inspect or manage installed skills", argHint: "[subcommand]",
+    dispatch: { kind: "runtime_command", command: "skills" },
   },
   {
-    command: "/mcp",
-    insertText: "/mcp",
-    description: "Inspect 7-layer MCP servers and schema budget",
-    kind: "runtime",
-    category: "Plugins",
+    command: "/mcp", insertText: "/mcp ", kind: "runtime", category: "Plugins",
+    description: "Inspect or manage connected MCP servers", argHint: "[subcommand]",
+    dispatch: { kind: "runtime_command", command: "mcp" },
   },
   {
-    command: "/doctor",
-    insertText: "/doctor",
-    description: "Run provider, socket, and authentication diagnostics",
-    kind: "runtime",
-    category: "System",
+    command: "/doctor", insertText: "/doctor", kind: "runtime", category: "System",
+    description: "Run runtime diagnostics", dispatch: { kind: "runtime_command", command: "doctor" },
   },
 ] as const;
 
@@ -476,14 +440,10 @@ export const HOME_QUICK_ACTIONS: readonly QuickActionItem[] = [
 ] as const;
 
 export function normalizeEffortLevel(raw?: string | null): EffortLevel {
-  if (!raw) return DEFAULT_EFFORT;
-  const lowered = raw.trim().toLowerCase();
-  if (lowered === "low") return "low";
-  if (lowered === "medium" || lowered === "auto") return "medium";
-  if (lowered === "high") return "high";
-  if (lowered === "xhigh" || lowered === "x-high") return "xhigh";
-  if (lowered === "max") return "max";
-  return DEFAULT_EFFORT;
+  const lowered = raw?.trim().toLowerCase();
+  if (lowered === "x-high") return "xhigh";
+  const parsed = EffortLevelSchema.safeParse(lowered);
+  return parsed.success ? parsed.data : DEFAULT_EFFORT;
 }
 
 export function formatEffortLabel(effort: EffortLevel | string): string {

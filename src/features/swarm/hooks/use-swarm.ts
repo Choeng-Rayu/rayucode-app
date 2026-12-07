@@ -94,8 +94,15 @@ export function useSwarm(): UseSwarmResult {
     ...swarmStateQueryOptions(selectedSwarmId),
     refetchInterval: (q) => {
       if (import.meta.env.MODE === "test") return false
-      if (q.state.data?.available === false) return false
-      return 3_000
+      if (typeof document !== "undefined" && document.hidden) return false
+      const data = q.state.data
+      if (data?.available === false) return false
+      const hasActive = Boolean(
+        data?.agents?.some(
+          (a) => a.state === "running" || a.state === "coordinating"
+        )
+      )
+      return hasActive ? 3_000 : false
     },
   })
 

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { Readable } from "node:stream";
 import zlib from "node:zlib";
-import { isTrustedDownloadUrl } from "../../../electron/shared/path-and-git-guards.js";
+import { isInsideDir, isTrustedDownloadUrl } from "../../../electron/shared/path-and-git-guards.js";
 
 export const DEFAULT_GITHUB_REPO = "Choeng-Rayu/rayucode-v2";
 export const DEFAULT_UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
@@ -539,13 +539,6 @@ function readJsonSafe<T>(filePath: string): T | null {
   }
 }
 
-function isInsideDir(baseDir: string, candidatePath: string): boolean {
-  const resolvedBase = path.resolve(baseDir);
-  const resolvedCandidate = path.resolve(candidatePath);
-  const rel = path.relative(resolvedBase, resolvedCandidate);
-  return rel !== "" && !rel.startsWith("..") && !path.isAbsolute(rel);
-}
-
 export function readManagedBinaryInfo(storageDir: string): ManagedBinaryInfo | null {
   const currentPath = path.join(storageDir, "current.json");
   const info = readJsonSafe<ManagedBinaryInfo>(currentPath);
@@ -556,12 +549,14 @@ export function readManagedBinaryInfo(storageDir: string): ManagedBinaryInfo | n
     return null;
   }
   try {
-    const stat = fs.statSync(info.binaryPath);
-    if (!stat.isFile()) return null;
+    const binaryPath = fs.realpathSync(info.binaryPath);
+    const root = fs.realpathSync(storageDir);
+    if (binaryPath === root || !isInsideDir(root, binaryPath)) return null;
+    if (!fs.statSync(binaryPath).isFile()) return null;
     if (process.platform !== "win32") {
-      fs.accessSync(info.binaryPath, fs.constants.X_OK);
+      fs.accessSync(binaryPath, fs.constants.X_OK);
     }
-    return info;
+    return { ...info, binaryPath };
   } catch {
     return null;
   }

@@ -1,3 +1,5 @@
+import { formatSlashResult, inferencePickerStage, parseSessionSlashRequest } from "../../../../../../electron/shared/session-slash-requests.js";
+import { chatHistoryQueryKey, discardCompletedTurns } from "@/features/chat";
 import { useAttachmentTasks } from "../../../../../../src/lib/use-attachment-tasks.js";
 import {
   handleComposerDrag,
@@ -34,14 +36,15 @@ import {
   Square,
   X,
 } from "lucide-react";
-import type {
-  CacheTtl,
-  EditorSelectionView,
-  EffortLevel,
-  ImageAttachmentView,
-  PermissionModeId,
-  ServiceTier,
-  SessionSummaryView,
+import {
+  EffortLevelSchema,
+  type CacheTtl,
+  type EditorSelectionView,
+  type EffortLevel,
+  type ImageAttachmentView,
+  type PermissionModeId,
+  type ServiceTier,
+  type SessionSummaryView,
 } from "@shared/vscodeProtocol";
 import {
   formatEffortLabel as formatSessionCoreEffortLabel,
@@ -379,7 +382,10 @@ export function SessionComposer({
   const [commandBanner, setCommandBanner] = React.useState<{
     tone: "pending" | "success" | "busy" | "error";
     message: string;
+    output?: string;
   } | null>(null);
+  const slashRequestPending = React.useRef(false);
+  const [modelPickerRequest, setModelPickerRequest] = React.useState<{ stage: "effort" | "list" }>();
 
   React.useEffect(() => {
     if (!isSubmitting) {
@@ -388,7 +394,7 @@ export function SessionComposer({
   }, [isSubmitting]);
 
   React.useEffect(() => {
-    if (commandBanner?.tone !== "success") return;
+    if (commandBanner?.tone !== "success" || commandBanner.output) return;
     const timer = window.setTimeout(() => {
       setCommandBanner(null);
     }, 4000);
@@ -659,7 +665,7 @@ export function SessionComposer({
   const executeSlashCommand = React.useCallback(
     async (
       rawInput: string,
-      onFollowUpPrompt?: (prompt: string, permissionMode: PermissionModeId) => void,
+      onFollowUpPrompt?: (prompt: string, permissionMode: PermissionModeId, preserveDraft: boolean) => void,
     ): Promise<boolean> => {
       let parsed = parseSlashInvocation(
         rawInput,
@@ -693,6 +699,19 @@ export function SessionComposer({
         return false;
       }
 
+      if (slashRequestPending.current) return true;
+
+      const pickerStage = parsed.kind === "api_request"
+        ? inferencePickerStage({ kind: "api_request", req: parsed.req })
+        : undefined;
+      if (pickerStage && !parsed.rawArgs) {
+        setTextValue("");
+        setCursorPos(0);
+        setCommandBanner(null);
+        setModelPickerRequest({ stage: pickerStage });
+        return true;
+      }
+
       const matchedDescriptor = slashCatalog.commandDescriptors.find(
         (cmd) => cmd.name.toLowerCase() === parsed.slashName.toLowerCase(),
       );
@@ -710,7 +729,19 @@ export function SessionComposer({
         return true;
       }
 
+      const activeSessionAtSubmit = useAppStore.getState().activeSessionId;
+      const submittedDraft = textareaRef.current?.value;
+      const isCurrentSession = () => useAppStore.getState().activeSessionId === activeSessionAtSubmit;
+      const isCurrentCommandDraft = () => isCurrentSession() && textareaRef.current?.value === submittedDraft;
+      const consumeCommandDraft = () => {
+        if (isCurrentCommandDraft()) {
+          setTextValue("");
+          setCursorPos(0);
+        }
+      };
+
       if (parsed.kind === "api_request") {
+        slashRequestPending.current = true;
         setCommandBanner({
           tone: "pending",
           message: `Running /${parsed.slashName}...`,
@@ -730,16 +761,15 @@ export function SessionComposer({
               });
               if (!res.ok) {
                 setCommandBanner({
-                  tone: "error",
+                  tone: res.code === "busy" ? "busy" : "error",
                   message: res.message || "Failed to compact context.",
                 });
                 return true;
               }
-              setTextValue("");
-              setCursorPos(0);
+              consumeCommandDraft();
               setCommandBanner({
                 tone: "success",
-                message: res.message || "Context compacted",
+                ...formatSlashResult(parsed.slashName, res.message || "Compaction requested"),
               });
               return true;
             }
@@ -770,8 +800,7 @@ export function SessionComposer({
                     tone: "busy",
                     message: res.message || "Applies on next turn",
                   });
-                  setTextValue("");
-                  setCursorPos(0);
+                  consumeCommandDraft();
                   return true;
                 }
                 if (!res.ok) {
@@ -789,8 +818,7 @@ export function SessionComposer({
               if (!effectiveSessionId) {
                 updateActiveDraft({ model: targetModel });
               }
-              setTextValue("");
-              setCursorPos(0);
+              consumeCommandDraft();
               setCommandBanner({
                 tone: "success",
                 message: `Model switched to ${targetModel}`,
@@ -809,23 +837,26 @@ export function SessionComposer({
                 });
                 return true;
               }
-              const normalizedEffort = normalizeEffortLevel(targetEffort);
+              const effort = EffortLevelSchema.safeParse(targetEffort === "x-high" ? "xhigh" : targetEffort);
+              if (!effort.success) {
+                setCommandBanner({ tone: "error", message: `Unknown reasoning effort "${targetEffort}".` });
+                return true;
+              }
               if (effectiveSessionId) {
                 const res = await callRpc("sessions.setEffort", {
                   sessionId: effectiveSessionId,
-                  effort: targetEffort,
+                  effort: effort.data,
                 });
                 if (res.deferred || (!res.ok && res.code === "busy")) {
                   setPendingSessionPrefs(effectiveSessionId, {
-                    effort: normalizedEffort,
+                    effort: effort.data,
                   });
                   setDeferredNotice("Applies on next turn");
                   setCommandBanner({
                     tone: "busy",
                     message: res.message || "Applies on next turn",
                   });
-                  setTextValue("");
-                  setCursorPos(0);
+                  consumeCommandDraft();
                   return true;
                 }
                 if (!res.ok) {
@@ -836,12 +867,11 @@ export function SessionComposer({
                   return true;
                 }
               }
-              setSessionPrefs(sessionOverrideKey, { effort: normalizedEffort });
+              setSessionPrefs(sessionOverrideKey, { effort: effort.data });
               if (!effectiveSessionId) {
-                updateActiveDraft({ reasoningEffort: normalizedEffort });
+                updateActiveDraft({ reasoningEffort: effort.data });
               }
-              setTextValue("");
-              setCursorPos(0);
+              consumeCommandDraft();
               setCommandBanner({
                 tone: "success",
                 message: `Reasoning effort set to ${formatSessionCoreEffortLabel(targetEffort, "header")}`,
@@ -890,8 +920,7 @@ export function SessionComposer({
                     tone: "busy",
                     message: `Permission mode set to ${modeLabel} (applies on next turn)`,
                   });
-                  setTextValue("");
-                  setCursorPos(0);
+                  consumeCommandDraft();
                   return true;
                 }
                 if (res && res.ok === false) {
@@ -911,11 +940,11 @@ export function SessionComposer({
               const trailingPrompt = isOrchestratorShortcut
                 ? String(parsed.params.prompt ?? parsed.rawArgs ?? "").trim()
                 : "";
-              setTextValue("");
-              setCursorPos(0);
-              if (trailingPrompt && onFollowUpPrompt) {
+              const preserveDraft = !isCurrentCommandDraft();
+              consumeCommandDraft();
+              if (trailingPrompt && onFollowUpPrompt && isCurrentSession()) {
                 setCommandBanner(null);
-                onFollowUpPrompt(trailingPrompt, uiMode);
+                onFollowUpPrompt(trailingPrompt, uiMode, preserveDraft);
                 return true;
               }
               setCommandBanner({
@@ -925,26 +954,38 @@ export function SessionComposer({
               return true;
             }
             default: {
-              const res = await callRpc("sessions.runtimeCommand", {
-                sessionId: effectiveSessionId ?? undefined,
-                command: parsed.slashName,
-                args: parsed.rawArgs ? [parsed.rawArgs] : [],
-              });
-              if (!res.ok) {
-                setCommandBanner({
-                  tone: res.code === "busy" ? "busy" : "error",
-                  message:
-                    res.message ||
-                    `Command /${parsed.slashName} could not be completed.`,
-                });
-                return true;
+              const request = parseSessionSlashRequest(parsed.req, parsed.params, parsed.slashName);
+              if (!effectiveSessionId) {
+                throw new Error(`/${parsed.slashName} requires an active chat session.`);
               }
-              setCommandBanner({
-                tone: "success",
-                message: res.message || `Ran /${parsed.slashName}`,
+              const { session } = await callRpc("sessions.runSlashRequest", {
+                sessionId: effectiveSessionId,
+                request,
               });
-              setTextValue("");
-              setCursorPos(0);
+              if (request.req === "rewind") {
+                discardCompletedTurns(effectiveSessionId);
+                void queryClient.invalidateQueries({ queryKey: chatHistoryQueryKey(effectiveSessionId) });
+              }
+              if (useAppStore.getState().activeSessionId === effectiveSessionId) {
+                if (session) {
+                  if (request.req === "fork_session") {
+                    await callRpc("sessions.attach", { sessionId: session.sessionId });
+                    if (!isCurrentSession()) {
+                      void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+                      return true;
+                    }
+                  }
+                  consumeCommandDraft();
+                  setActiveSession(session.sessionId, session.title);
+                } else if (request.req === "rename_session" || (request.req === "set_session_saved" && request.label)) {
+                  useAppStore.getState().setActiveSessionTitle(
+                    request.req === "rename_session" ? request.title : request.label ?? null,
+                  );
+                }
+              }
+              void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+              if (!session) consumeCommandDraft();
+              setCommandBanner({ tone: "success", message: `Ran /${parsed.slashName}` });
               return true;
             }
           }
@@ -957,79 +998,26 @@ export function SessionComposer({
           });
           // Preserve user input on validation/execution error so they can fix typos immediately
           return true;
+        } finally {
+          slashRequestPending.current = false;
         }
       }
 
       // runtime_command
-      if (parsed.command === "bg") {
+      if (parsed.command === "background" && parsed.args.length === 0) {
         setBackgroundDrawerOpen(true);
         setTextValue("");
         setCursorPos(0);
         return true;
       }
-      if (parsed.command === "clear") {
-        setActiveSession(null);
-        setTextValue("");
-        setCursorPos(0);
-        return true;
-      }
-      if (parsed.command === "plan") {
-        if (effectiveSessionId) {
-          try {
-            const res = await callRpc("sessions.setPermissionMode", {
-              sessionId: effectiveSessionId,
-              mode: "plan",
-            });
-            if (res && res.deferred) {
-              setPendingSessionPrefs(effectiveSessionId, {
-                permissionMode: "plan",
-              });
-              onPermissionModeChange?.("plan");
-              setDeferredNotice("Applies on next turn");
-              setCommandBanner({
-                tone: "busy",
-                message: "Permission mode set to Plan (applies on next turn)",
-              });
-              setTextValue("");
-              setCursorPos(0);
-              return true;
-            }
-            if (res && res.ok === false) {
-              setCommandBanner({
-                tone: "error",
-                message: "RayuCode rejected permission mode Plan.",
-              });
-              return true;
-            }
-            clearPendingSessionPrefs(effectiveSessionId, "permissionMode");
-          } catch (error) {
-            setCommandBanner({
-              tone: "error",
-              message: error instanceof Error ? error.message : String(error),
-            });
-            return true;
-          }
-        }
-        setSessionPrefs(sessionOverrideKey, { permissionMode: "plan" });
-        if (!effectiveSessionId) {
-          updateActiveDraft({ permissionMode: "plan" });
-        }
-        onPermissionModeChange?.("plan");
-        setTextValue("");
-        setCursorPos(0);
-        setCommandBanner({
-          tone: "success",
-          message: "Permission mode set to Plan",
-        });
-        return true;
-      }
-      if (parsed.command === "mcp" || parsed.command === "skills") {
+      if ((parsed.command === "mcp" || parsed.command === "skills") && parsed.args.length === 0) {
         setActiveRoute("plugins");
         setTextValue("");
         setCursorPos(0);
         return true;
       }
 
+      slashRequestPending.current = true;
       setCommandBanner({
         tone: "pending",
         message: `Running /${parsed.slashName}...`,
@@ -1045,16 +1033,19 @@ export function SessionComposer({
             tone: res.code === "busy" ? "busy" : "error",
             message:
               res.code === "busy"
-                ? `/${parsed.slashName} is queued until the active turn finishes.`
+                ? res.message || `/${parsed.slashName} is unavailable while the session is busy.`
                 : res.message || `Command /${parsed.slashName} failed.`,
           });
           return true;
         }
-        setTextValue("");
-        setCursorPos(0);
+        if (parsed.command === "refresh_model_list" || parsed.command === "skills" || parsed.command === "mcp") {
+          void queryClient.invalidateQueries({ queryKey: ["composer"] });
+          void queryClient.invalidateQueries({ queryKey: ["plugins"] });
+        }
+        consumeCommandDraft();
         setCommandBanner({
           tone: "success",
-          message: res.message || `Ran /${parsed.slashName}`,
+          ...formatSlashResult(parsed.slashName, res.message, res.data),
         });
         return true;
       } catch (error) {
@@ -1063,12 +1054,15 @@ export function SessionComposer({
           message: error instanceof Error ? error.message : String(error),
         });
         return true;
+      } finally {
+        slashRequestPending.current = false;
       }
     },
     [
       clearPendingSessionPrefs,
       effectiveSessionId,
       onPermissionModeChange,
+      queryClient,
       sessionOverrideKey,
       setActiveRoute,
       setActiveSession,
@@ -1109,19 +1103,22 @@ export function SessionComposer({
         }));
       };
 
+      const opensPicker = Boolean(inferencePickerStage(item.dispatch));
       // Mid-sentence completion (e.g. "Please /rev") or Tab completion always splices the token
       if (
         options?.completeOnly ||
+        images.length > 0 ||
         (slashTrigger && slashTrigger.slashIndex > 0) ||
         item.kind === "skill" ||
-        Boolean(item.argHint)
+        Boolean(item.argHint && !opensPicker) ||
+        Boolean(slashTrigger && textValue.slice(slashTrigger.endIndex).trim())
       ) {
         insertSlashToken();
         return;
       }
 
       // Session-gated check before dispatch
-      if (item.requiresSession && !effectiveSessionId) {
+      if (item.requiresSession && !effectiveSessionId && !opensPicker) {
         setCommandBanner({
           tone: "error",
           message: `${item.command} requires an active chat session.`,
@@ -1132,7 +1129,7 @@ export function SessionComposer({
       // At start of composer with no arg_hint: dispatch immediately via parseSlashInvocation
       void executeSlashCommand(item.command);
     },
-    [effectiveSessionId, executeSlashCommand, setTextValue, slashTrigger, textValue],
+    [effectiveSessionId, executeSlashCommand, images.length, setTextValue, slashTrigger, textValue],
   );
 
   const handleModelSelect = React.useCallback(
@@ -1375,6 +1372,7 @@ export function SessionComposer({
         editorSelection?: EditorSelectionView | null;
         selectionIncluded?: boolean;
         permissionMode?: PermissionModeId;
+        preserveDraft?: boolean;
         skipSlashCheck?: boolean;
       },
     ) => {
@@ -1392,6 +1390,32 @@ export function SessionComposer({
         overrides?.selectionIncluded !== undefined
           ? overrides.selectionIncluded
           : selectionIncluded;
+
+      // Route leading slash/skill commands through packages/session-core parseSlashInvocation
+      if (images.length === 0 && !overrides?.skipSlashCheck) {
+        const parsed = parseSlashInvocation(
+          rawText,
+          slashCatalog.commandDescriptors,
+          slashCatalog.skillDescriptors,
+        );
+        const isModeShortcut =
+          parsed.kind === "plain_prompt" &&
+          /^\/(orchestrator|mode)(?:\s+[\s\S]*)?$/i.test(rawText.trimEnd());
+        if (
+          parsed.kind === "api_request" ||
+          parsed.kind === "runtime_command" ||
+          isModeShortcut
+        ) {
+          void executeSlashCommand(rawText, (followUp, nextMode, preserveDraft) => {
+            submitWithText(followUp, false, {
+              permissionMode: nextMode,
+              preserveDraft,
+              skipSlashCheck: true,
+            });
+          });
+          return;
+        }
+      }
 
       const matchedModels = catalog.models.filter(
         (m) => m.modelSpec === activeModelId || m.id === activeModelId,
@@ -1439,10 +1463,12 @@ export function SessionComposer({
             useAppStore
               .getState()
               .removeMidTurnMessage(effectiveSessionId, clientId);
-            setTextValue(rawText);
+            if (!overrides?.preserveDraft) setTextValue(rawText);
           });
-          setTextValue("");
-          setImages([]);
+          if (!overrides?.preserveDraft) {
+            setTextValue("");
+            setImages([]);
+          }
           return;
         }
 
@@ -1467,35 +1493,13 @@ export function SessionComposer({
           cacheTtl: activeCacheTtl,
         });
         setQueuePausedForSession(effectiveSessionId, false);
-        setTextValue("");
-        setImages([]);
+        if (!overrides?.preserveDraft) {
+          setTextValue("");
+          setImages([]);
+        }
         return;
       }
 
-      // Route leading slash/skill commands through packages/session-core parseSlashInvocation
-      if (images.length === 0 && !overrides?.skipSlashCheck) {
-        const parsed = parseSlashInvocation(
-          rawText,
-          slashCatalog.commandDescriptors,
-          slashCatalog.skillDescriptors,
-        );
-        const isModeShortcut =
-          parsed.kind === "plain_prompt" &&
-          /^\/(orchestrator|mode)(?:\s+[\s\S]*)?$/i.test(rawText.trimEnd());
-        if (
-          parsed.kind === "api_request" ||
-          parsed.kind === "runtime_command" ||
-          isModeShortcut
-        ) {
-          void executeSlashCommand(rawText, (followUp, nextMode) => {
-            submitWithText(followUp, false, {
-              permissionMode: nextMode,
-              skipSlashCheck: true,
-            });
-          });
-          return;
-        }
-      }
       const payload: ComposerSubmitPayload = {
         prompt: trimmed,
         images: images.length > 0 ? images : undefined,
@@ -1519,16 +1523,20 @@ export function SessionComposer({
         ),
       };
 
-      setTextValue("");
-      setImages([]);
+      if (!overrides?.preserveDraft) {
+        setTextValue("");
+        setImages([]);
+      }
       void Promise.resolve(onSubmit?.(payload)).catch((error) => {
         const state = useAppStore.getState();
         const draftKey = effectiveSessionId ?? "__home__";
-        if (!state.composerDrafts[draftKey]) {
+        if (!overrides?.preserveDraft && !state.composerDrafts[draftKey]) {
           state.setComposerDraft(draftKey, rawText);
           setTextValue(rawText);
         }
-        setImages((current) => current.length ? current : payload.images ?? []);
+        if (!overrides?.preserveDraft) {
+          setImages((current) => current.length ? current : payload.images ?? []);
+        }
         toast.error(error instanceof Error ? error.message : "Rayu could not submit the prompt.");
       });
     },
@@ -1633,6 +1641,7 @@ export function SessionComposer({
   ]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.nativeEvent.isComposing) return;
     if (mentionTrigger && mentionEntries.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -1646,7 +1655,7 @@ export function SessionComposer({
         );
         return;
       }
-      if (event.key === "Enter" || event.key === "Tab") {
+      if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
         event.preventDefault();
         const target = mentionEntries[mentionIndex] ?? mentionEntries[0];
         if (target) handleSelectMention(target);
@@ -1681,7 +1690,7 @@ export function SessionComposer({
         if (target) handleSelectSlashCommand(target, { completeOnly: true });
         return;
       }
-      if (event.key === "Enter") {
+      if (event.key === "Enter" && !event.shiftKey) {
         event.preventDefault();
         const target =
           slashCatalog.commands[slashIndex] ?? slashCatalog.commands[0];
@@ -1837,6 +1846,13 @@ export function SessionComposer({
               ) : null}
             </div>
           ) : null}
+
+          {commandBanner?.output && (
+            <details className="max-w-full rounded border border-hairline-soft bg-raised p-2 text-xs">
+              <summary className="cursor-pointer">Command output</summary>
+              <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words">{commandBanner.output}</pre>
+            </details>
+          )}
 
           {/* Inner Surface (.composer-inner: bg-raised border-hairline rounded-[14px], ZERO focus glow ring) */}
           <div
@@ -2223,6 +2239,7 @@ export function SessionComposer({
               </Popover>
 
               <ModelEffortPopover
+                openRequest={modelPickerRequest}
                 modelId={activeModelId}
                 modelLabel={activeModelLabel}
                 effort={activeEffort}

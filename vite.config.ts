@@ -487,5 +487,33 @@ export default defineConfig({
     outDir: "dist",
     sourcemap: Boolean(process.env.RAYU_SOURCEMAP),
     chunkSizeWarningLimit: 1500,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: "vendor-markdown",
+              test: /node_modules[\\/](?:unified|remark-|rehype-|micromark|mdast-|unist-|vfile|hast-|bail|trough|property-information|comma-separated-tokens|space-separated-tokens|zwitch|decode-named-character-reference|character-entities)/,
+              priority: 25,
+            },
+            {
+              name: "vendor-radix",
+              test: /node_modules[\\/](?:@radix-ui|radix-ui|@floating-ui)[\\/]/,
+              priority: 20,
+            },
+            {
+              name: "vendor-state",
+              test: /node_modules[\\/](?:@tanstack|zustand|zod)[\\/]/,
+              priority: 15,
+            },
+          ],
+        },
+      },
+    },
   },
 })

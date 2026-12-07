@@ -410,6 +410,7 @@ describe("@rayu-dev/rayucode-message-ui", () => {
             output: "all passed",
             exitCode: 0,
             statusLabel: "Success",
+            durationMs: 1860,
           }}
         />
         <InlineDiffCard
@@ -489,6 +490,7 @@ describe("@rayu-dev/rayucode-message-ui", () => {
       </MessageHostProvider>,
     );
 
+    expect(screen.getByRole("button", { name: /pnpm test.*1.9s/ })).toBeInTheDocument();
     expect(screen.getByTestId("turn-live-footer-turn_1")).toBeInTheDocument();
     expect(screen.getByTestId("work-reasoning-preview")).toBeInTheDocument();
     expect(screen.getByTestId("turn-file-summary-card")).toBeInTheDocument();

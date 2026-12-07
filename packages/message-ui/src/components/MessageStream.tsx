@@ -124,7 +124,22 @@ export function MessageStream({
   const lastScrollTopRef = React.useRef(0);
   const programmaticScrollUntilRef = React.useRef(0);
   const prevTurnCountRef = React.useRef(turns.length);
+  const scrollRafRef = React.useRef<number | null>(null);
   const [showScrollToBottom, setShowScrollToBottom] = React.useState(false);
+  const INITIAL_VISIBLE_TURNS = 40;
+  const TURN_WINDOW_STEP = 40;
+  const [visibleTurnState, setVisibleTurnState] = React.useState<{
+    sessionId: string | undefined;
+    limit: number;
+  }>({ sessionId, limit: INITIAL_VISIBLE_TURNS });
+  const visibleTurnWindow =
+    visibleTurnState.sessionId === sessionId
+      ? visibleTurnState.limit
+      : INITIAL_VISIBLE_TURNS;
+
+  const setShowScrollIfChanged = React.useCallback((next: boolean) => {
+    setShowScrollToBottom((prev) => (prev === next ? prev : next));
+  }, []);
 
   const isViewportNearBottom = React.useCallback(
     (el: HTMLDivElement): boolean => {
@@ -137,6 +152,10 @@ export function MessageStream({
   const scrollViewportToBottom = React.useCallback(
     (behavior: "auto" | "smooth" = "auto") => {
       autoFollowRef.current = true;
+      if (scrollRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
       const viewport = viewportRef.current;
       if (viewport) {
         programmaticScrollUntilRef.current =
@@ -166,12 +185,38 @@ export function MessageStream({
     [],
   );
 
-  const handleJumpToBottom = React.useCallback(
+  const scheduleScrollToBottom = React.useCallback(
     (behavior: "auto" | "smooth" = "auto") => {
-      setShowScrollToBottom(false);
-      scrollViewportToBottom(behavior);
+      if (behavior === "smooth" || typeof requestAnimationFrame !== "function") {
+        scrollViewportToBottom(behavior);
+        return;
+      }
+      if (scrollRafRef.current !== null) return;
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        if (autoFollowRef.current) {
+          scrollViewportToBottom("auto");
+        }
+      });
     },
     [scrollViewportToBottom],
+  );
+
+  React.useEffect(() => {
+    return () => {
+      if (scrollRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleJumpToBottom = React.useCallback(
+    (behavior: "auto" | "smooth" = "auto") => {
+      setShowScrollIfChanged(false);
+      scrollViewportToBottom(behavior);
+    },
+    [scrollViewportToBottom, setShowScrollIfChanged],
   );
 
   React.useEffect(() => {
@@ -196,8 +241,12 @@ export function MessageStream({
         if (canScroll) {
           autoFollowRef.current = false;
           programmaticScrollUntilRef.current = 0;
+          if (scrollRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+            cancelAnimationFrame(scrollRafRef.current);
+            scrollRafRef.current = null;
+          }
           if (!isViewportNearBottom(viewport)) {
-            setShowScrollToBottom(true);
+            setShowScrollIfChanged(true);
           }
         }
       }
@@ -209,7 +258,7 @@ export function MessageStream({
 
       if (nearBottom) {
         autoFollowRef.current = true;
-        setShowScrollToBottom(false);
+        setShowScrollIfChanged(false);
         lastScrollTopRef.current = currentTop;
         return;
       }
@@ -222,7 +271,7 @@ export function MessageStream({
           autoFollowRef.current = false;
         }
         if (!autoFollowRef.current) {
-          setShowScrollToBottom(true);
+          setShowScrollIfChanged(true);
         }
       }
 
@@ -235,7 +284,7 @@ export function MessageStream({
       viewport.removeEventListener("wheel", handleWheel);
       viewport.removeEventListener("scroll", handleScroll);
     };
-  }, [isViewportNearBottom]);
+  }, [isViewportNearBottom, setShowScrollIfChanged]);
 
   React.useEffect(() => {
     const contentEl = contentRef.current;
@@ -246,24 +295,24 @@ export function MessageStream({
 
     const observer = new ResizeObserver(() => {
       if (autoFollowRef.current) {
-        setShowScrollToBottom(false);
-        scrollViewportToBottom("auto");
+        setShowScrollIfChanged(false);
+        scheduleScrollToBottom("auto");
       } else {
-        setShowScrollToBottom(!isViewportNearBottom(viewport));
+        setShowScrollIfChanged(!isViewportNearBottom(viewport));
       }
     });
     observer.observe(contentEl);
     return () => observer.disconnect();
-  }, [isViewportNearBottom, scrollViewportToBottom]);
+  }, [isViewportNearBottom, scheduleScrollToBottom, setShowScrollIfChanged]);
 
   React.useEffect(() => {
     if (pendingPermission?.requestId || pendingQuestion?.requestId) {
-      scrollViewportToBottom("auto");
+      scheduleScrollToBottom("auto");
     }
   }, [
     pendingPermission?.requestId,
     pendingQuestion?.requestId,
-    scrollViewportToBottom,
+    scheduleScrollToBottom,
   ]);
 
   React.useLayoutEffect(() => {
@@ -296,6 +345,11 @@ export function MessageStream({
     return -1;
   }, [turns]);
   const anchorSummaryInTurnIndex = hasFileChanges ? fileSummaryTurnIndex : -1;
+  const hiddenTurnCount = Math.max(0, turns.length - visibleTurnWindow);
+  const visibleTurns = React.useMemo(
+    () => (hiddenTurnCount > 0 ? turns.slice(hiddenTurnCount) : turns),
+    [hiddenTurnCount, turns],
+  );
 
   return (
     <div
@@ -350,7 +404,30 @@ export function MessageStream({
             loadingFallback
           ) : (
             <>
-              {turns.map((turn, idx) => (
+              {hiddenTurnCount > 0 && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    data-testid="show-earlier-turns-btn"
+                    onClick={() =>
+                      setVisibleTurnState((prev) => ({
+                        sessionId,
+                        limit:
+                          (prev.sessionId === sessionId
+                            ? prev.limit
+                            : INITIAL_VISIBLE_TURNS) + TURN_WINDOW_STEP,
+                      }))
+                    }
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-hairline bg-pane px-3.5 py-1.5 text-xs font-medium text-body transition-colors hover:border-premium hover:bg-hover hover:text-ink"
+                  >
+                    Show earlier turns ({hiddenTurnCount} hidden)
+                  </button>
+                </div>
+              )}
+
+              {visibleTurns.map((turn, visibleIdx) => {
+                const idx = hiddenTurnCount + visibleIdx;
+                return (
                 <TurnView
                   key={turn.id}
                   turn={turn}
@@ -379,7 +456,8 @@ export function MessageStream({
                   onRewind={onRewindTurn}
                   onBackgroundTool={onBackgroundTool}
                 />
-              ))}
+                );
+              })}
 
               {!isStreaming &&
                 hasFileChanges &&

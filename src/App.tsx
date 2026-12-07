@@ -6,7 +6,6 @@ import { toast } from "sonner"
 import { AppProviders } from "@/components/providers/app-providers"
 import { AppShell } from "@/components/shell/AppShell"
 import { AuthSignInDialog } from "@/components/shell/AuthSignInDialog"
-import { AuthWelcomeScreen } from "@/components/shell/AuthWelcomeScreen"
 import {
   AgentsSkeleton,
   AutomationsSkeleton,
@@ -26,6 +25,7 @@ import {
   traceTurnsQueryOptions,
   useLiveTraceStore,
 } from "@/features/execution-trace"
+import { PreviewsHost } from "@/features/previews"
 import {
   HomeView,
   ModelAccessModal,
@@ -41,29 +41,45 @@ import { applyAppearancePreferences } from "@/lib/appearance-prefs"
 import { normalizeFileChangesSnapshot } from "@/lib/harness-adapter"
 import { ipcClient } from "@/lib/ipc-client"
 
+const AuthWelcomeScreen = React.lazy(() =>
+  import("@/components/shell/AuthWelcomeScreen").then((m) => ({
+    default: m.AuthWelcomeScreen,
+  }))
+)
 const AgentsView = React.lazy(() =>
-  import("@/features/agents").then((m) => ({ default: m.AgentsView }))
+  import("@/features/agents/components/agents-view").then((m) => ({
+    default: m.AgentsView,
+  }))
 )
 const AutomationsView = React.lazy(() =>
-  import("@/features/automations").then((m) => ({ default: m.AutomationsView }))
+  import("@/features/automations/components/automations-view").then((m) => ({
+    default: m.AutomationsView,
+  }))
 )
 const ChangesView = React.lazy(() =>
-  import("@/features/changes").then((m) => ({ default: m.ChangesView }))
+  import("@/features/changes/components/changes-view").then((m) => ({
+    default: m.ChangesView,
+  }))
 )
 const PluginsView = React.lazy(() =>
-  import("@/features/plugins").then((m) => ({ default: m.PluginsView }))
-)
-const PreviewsHost = React.lazy(() =>
-  import("@/features/previews").then((m) => ({ default: m.PreviewsHost }))
+  import("@/features/plugins/components/plugins-view").then((m) => ({
+    default: m.PluginsView,
+  }))
 )
 const SettingsView = React.lazy(() =>
-  import("@/features/settings").then((m) => ({ default: m.SettingsView }))
+  import("@/features/settings/components/settings-view").then((m) => ({
+    default: m.SettingsView,
+  }))
 )
 const SwarmView = React.lazy(() =>
-  import("@/features/swarm").then((m) => ({ default: m.SwarmView }))
+  import("@/features/swarm/components/swarm-view").then((m) => ({
+    default: m.SwarmView,
+  }))
 )
 const TelegramView = React.lazy(() =>
-  import("@/features/telegram").then((m) => ({ default: m.TelegramView }))
+  import("@/features/telegram/components/telegram-view").then((m) => ({
+    default: m.TelegramView,
+  }))
 )
 
 function ActiveWorkspaceStage() {
@@ -71,7 +87,7 @@ function ActiveWorkspaceStage() {
   const activeSessionId = useAppStore((s) => s.activeSessionId)
   const pendingStreamPrompt = useAppStore((s) => s.pendingStreamPrompt)
   const isCurrentSessionStreaming = useLiveTraceStore((s) =>
-    Boolean(activeSessionId && s.liveTurnsBySession[activeSessionId]?.isLive)
+    Boolean(activeSessionId && s.liveSessionIds[activeSessionId])
   )
   const isSubmitting = Boolean(
     activeSessionId &&
@@ -617,7 +633,11 @@ export function App() {
       <AuthSignInDialog />
       <ModelAccessModal />
       {showWelcomeGate ? (
-        <AuthWelcomeScreen />
+        <React.Suspense
+          fallback={<div className="h-screen w-screen bg-canvas" />}
+        >
+          <AuthWelcomeScreen />
+        </React.Suspense>
       ) : (
         <AppShell previewFallback={<PreviewsHost />}>
           <ActiveRouteCanvas />

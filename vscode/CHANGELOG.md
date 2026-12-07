@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.11
+
+### Fixed
+
+- **Hosted Model Names:** Composer, Settings, and agent pickers now show the compact hosted model names from the engine presentation layer while keeping the original routing ID for requests. The formatter is shared with RayuCode Desktop and accepts both current-engine typed presentation and legacy catalog detail from the pinned engine, so model selection works on every supported engine build.
+
 ## 3.0.10
 
 ### Added

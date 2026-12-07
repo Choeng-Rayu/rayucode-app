@@ -59,6 +59,7 @@ export interface ModelEffortPopoverProps {
   stale?: boolean
   deferredNotice?: string | null
   defaultOpen?: boolean
+  openRequest?: { stage: "effort" | "list" }
   initialStage?: "effort" | "list"
   disabled?: boolean
   className?: string
@@ -127,6 +128,7 @@ export function ModelEffortPopover({
   stale = false,
   deferredNotice = null,
   defaultOpen = false,
+  openRequest,
   initialStage = "effort",
   disabled = false,
   className,
@@ -166,12 +168,22 @@ export function ModelEffortPopover({
     ? initialStage
     : "list"
 
-  const [open, setOpen] = React.useState(defaultOpen)
+  const [open, setOpen] = React.useState(defaultOpen || Boolean(openRequest))
   const [triggerTipOpen, setTriggerTipOpen] = React.useState(false)
   const [stage, setStage] = React.useState<"effort" | "list" | "access">(
-    effectiveInitialStage
+    openRequest?.stage ?? effectiveInitialStage
   )
   const [lockedModel, setLockedModel] = React.useState<ModelOption | null>(null)
+  const [previousOpenRequest, setPreviousOpenRequest] = React.useState(openRequest)
+  if (openRequest !== previousOpenRequest) {
+    setPreviousOpenRequest(openRequest)
+    if (openRequest) {
+      setLockedModel(null)
+      setStage(openRequest.stage)
+      setOpen(true)
+    }
+  }
+
   const displayedStage: "effort" | "list" | "access" =
     stage === "access" && lockedModel
       ? "access"

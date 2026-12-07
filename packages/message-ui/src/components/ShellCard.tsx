@@ -16,6 +16,7 @@ import {
 } from "../adapter/MessageHostContext";
 import { cn } from "../helpers/cn";
 import type { MessageShellCommandStep } from "../types";
+import { ToolDuration } from "./ToolDuration";
 
 export interface ShellCardProps {
   step: MessageShellCommandStep;
@@ -29,7 +30,7 @@ export interface ShellCardProps {
   className?: string;
 }
 
-export function ShellCard({
+export const ShellCard = React.memo(function ShellCard({
   step,
   sessionId,
   defaultExpanded = false,
@@ -190,6 +191,8 @@ export function ShellCard({
             <span>{step.statusLabel}</span>
           </span>
 
+          {standalone && <ToolDuration durationMs={step.durationMs} />}
+
           <button
             type="button"
             onClick={() => void handleCopy()}
@@ -275,6 +278,7 @@ export function ShellCard({
         >
           {useMonoRow ? `$ ${step.displayCommand}` : step.displayCommand}
         </span>
+        <ToolDuration durationMs={step.durationMs} />
         <ChevronRight
           className={cn(
             "ml-0.5 size-3 shrink-0 text-muted-ink transition-transform duration-150",
@@ -287,4 +291,4 @@ export function ShellCard({
       {isExpanded && cardBody}
     </div>
   );
-}
+});

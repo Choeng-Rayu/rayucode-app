@@ -53,6 +53,7 @@ export interface MessageFileReadTarget {
 }
 
 export interface MessageFileReadStep {
+  durationMs?: number;
   id: string;
   kind: "read";
   label: string;
@@ -79,6 +80,7 @@ export interface MessagePreviewThumb {
 }
 
 export interface MessageListStep {
+  durationMs?: number;
   id: string;
   kind: "list" | "search" | "previews";
   text: string;
@@ -180,6 +182,8 @@ export interface MessageTurn {
   userPrompt: string;
   userMeta?: string;
   workedDuration: string;
+  /** Immutable epoch ms when a live turn began, enabling leaf-only clock ticks. */
+  startedAtMs?: number;
   isLive?: boolean;
   connectionPhaseLabel?: string | null;
   activeToolStatus?: string | null;

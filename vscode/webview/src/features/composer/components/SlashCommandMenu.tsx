@@ -1,3 +1,4 @@
+import { inferencePickerStage } from "../../../../../../electron/shared/session-slash-requests.js";
 import * as React from "react";
 import { Sparkles, Terminal } from "lucide-react";
 
@@ -35,17 +36,7 @@ export function SlashCommandMenu({
     activeSessionId,
   );
 
-  const items = React.useMemo(() => {
-    if (!controlledCommands) return fetchedCommands;
-    const clean = query.trim().replace(/^\/+/, "").toLowerCase();
-    if (!clean) return controlledCommands;
-    return controlledCommands.filter(
-      (c) =>
-        c.command.toLowerCase().includes(clean) ||
-        c.description.toLowerCase().includes(clean) ||
-        (c.argHint ?? "").toLowerCase().includes(clean),
-    );
-  }, [controlledCommands, fetchedCommands, query]);
+  const items = controlledCommands ?? fetchedCommands;
 
   const engineItems = React.useMemo(
     () => items.filter((item) => item.kind !== "skill"),
@@ -79,7 +70,7 @@ export function SlashCommandMenu({
 
   const renderRow = (item: SlashCommandItem, flatIdx: number) => {
     const isSelected = flatIdx === clampedIndex;
-    const isSessionGated = Boolean(item.requiresSession && !activeSessionId);
+    const isSessionGated = Boolean(item.requiresSession && !activeSessionId && !inferencePickerStage(item.dispatch));
     return (
       <button
         key={`${item.kind}:${item.command}`}
@@ -92,10 +83,7 @@ export function SlashCommandMenu({
         data-command={item.command}
         data-kind={item.kind}
         onMouseEnter={() => onActiveIndexChange(flatIdx)}
-        onMouseDown={(event) => {
-          event.preventDefault();
-          onSelectCommand(item);
-        }}
+        onMouseDown={(event) => event.preventDefault()}
         onClick={() => onSelectCommand(item)}
         className={cn(
           "flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg border border-transparent px-2.5 py-1.5 text-left text-xs transition-colors",

@@ -1053,7 +1053,7 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
     })
     expect(softInterruptSpy).not.toHaveBeenCalled()
     expect(
-      screen.getByText(/\/compact is queued until the active turn finishes/i)
+      screen.getByText(/\/compact is unavailable while the session is busy/i)
     ).toBeInTheDocument()
   })
 })

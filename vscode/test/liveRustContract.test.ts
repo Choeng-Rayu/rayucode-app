@@ -804,6 +804,37 @@ test(
       assert.equal(cacheSet.ok, true);
       assert.equal(cacheSet.ttl, "1h");
 
+      // Compose against the same typed requests used by the slash menu.
+      await router.call("sessions.runSlashRequest", {
+        sessionId: idA, request: { req: "rename_session", title: "Slash contract test" },
+      });
+      await router.call("sessions.runSlashRequest", {
+        sessionId: idA, request: { req: "set_session_saved", label: "Saved slash contract" },
+      });
+      const { session: fork } = await router.call("sessions.runSlashRequest", {
+        sessionId: idA, request: { req: "fork_session" },
+      });
+      assert.ok(fork?.sessionId && fork.sessionId !== idA);
+      const forkClient = await sessionHub.ensureAttachedClient(fork.sessionId);
+      await forkClient.sendMessage(fork.sessionId, "Message to remove with slash rewind", { noReply: true });
+      const beforeRewind = await router.call("sessions.history", { sessionId: fork.sessionId });
+      assert.ok(beforeRewind.messages.some((message) => message.content === "Message to remove with slash rewind"));
+      await router.call("sessions.runSlashRequest", {
+        sessionId: fork.sessionId, request: { req: "rewind", message_index: 1 },
+      });
+      const afterRewind = await router.call("sessions.history", { sessionId: fork.sessionId });
+      assert.ok(afterRewind.messages.some((message) => message.content.includes("Worktree A live seed")));
+      assert.ok(!afterRewind.messages.some((message) => message.content === "Message to remove with slash rewind"));
+      const { session: fresh } = await router.call("sessions.runSlashRequest", {
+        sessionId: idA, request: { req: "clear" },
+      });
+      assert.ok(fresh?.sessionId && fresh.sessionId !== idA);
+      assert.equal(fresh.workingDir, wtA);
+      const freshHistory = await router.call("sessions.history", { sessionId: fresh.sessionId });
+      assert.equal(freshHistory.messages.length, 0);
+      const original = await router.call("sessions.history", { sessionId: idA });
+      assert.ok(original.messages.some((message) => message.content.includes("Worktree A live seed")));
+
       // Verify broadcast stream received real host updates
       assert.ok(broadcastEvents.length > 0);
     } finally {

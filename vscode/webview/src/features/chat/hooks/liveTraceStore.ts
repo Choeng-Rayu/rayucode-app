@@ -60,19 +60,54 @@ export interface StartSessionLiveTurnInput {
 
 interface LiveTraceStoreState {
   liveTurnsBySession: Record<string, ChatTurnView>;
+  /** Reference-stable map of actively streaming session IDs (changes only on turn start/end). */
+  liveSessionIds: Record<string, true>;
   completedTurnsBySession: Record<string, ChatTurnView[]>;
   pendingQuestionsBySession: Record<string, ClarifyingQuestionRequest | null>;
   baseHistoryTurnCountBySession: Record<string, number>;
   lastEventAtMsBySession: Record<string, number>;
 }
 
+function deriveLiveSessionIds(
+  prev: Record<string, true>,
+  turns: Record<string, ChatTurnView>,
+): Record<string, true> {
+  let count = 0;
+  let same = true;
+  for (const [sid, turn] of Object.entries(turns)) {
+    if (turn?.isLive) {
+      count += 1;
+      if (!prev[sid]) same = false;
+    }
+  }
+  if (same && count === Object.keys(prev).length) {
+    return prev;
+  }
+  const next: Record<string, true> = {};
+  for (const [sid, turn] of Object.entries(turns)) {
+    if (turn?.isLive) next[sid] = true;
+  }
+  return next;
+}
+
 export const useLiveTraceStore = create<LiveTraceStoreState>(() => ({
   liveTurnsBySession: {},
+  liveSessionIds: {},
   completedTurnsBySession: {},
   pendingQuestionsBySession: {},
   baseHistoryTurnCountBySession: {},
   lastEventAtMsBySession: {},
 }));
+
+useLiveTraceStore.subscribe((state) => {
+  const next = deriveLiveSessionIds(
+    state.liveSessionIds,
+    state.liveTurnsBySession,
+  );
+  if (next !== state.liveSessionIds) {
+    useLiveTraceStore.setState({ liveSessionIds: next });
+  }
+});
 
 const trackersBySession = new Map<string, HarnessStreamTracker>();
 const batchersBySession = new Map<string, StreamBatcher<MappedLiveTraceEvent>>();
@@ -129,41 +164,13 @@ export function settleSessionTurnQueue(
 
 function stopElapsedTimerIfIdle(): void {
   if (!elapsedTimer) return;
-  const hasLive = Object.values(
-    useLiveTraceStore.getState().liveTurnsBySession,
-  ).some((turn) => turn.isLive);
-  if (!hasLive) {
-    clearInterval(elapsedTimer);
-    elapsedTimer = null;
-  }
+  clearInterval(elapsedTimer);
+  elapsedTimer = null;
 }
 
 function ensureElapsedTimer(): void {
-  if (elapsedTimer) return;
-  elapsedTimer = setInterval(() => {
-    const state = useLiveTraceStore.getState();
-    const entries = Object.entries(state.liveTurnsBySession);
-    if (entries.length === 0) {
-      stopElapsedTimerIfIdle();
-      return;
-    }
-    let changed = false;
-    const nextMap: Record<string, ChatTurnView> = { ...state.liveTurnsBySession };
-    for (const [sid, turn] of entries) {
-      if (!turn.isLive) continue;
-      const startedAt = startedAtBySession.get(sid) ?? Date.now();
-      const nextSec = Math.max(1, Math.floor((Date.now() - startedAt) / 1000));
-      const formatted = formatDurationSeconds(nextSec);
-      if (turn.workedDuration !== formatted) {
-        nextMap[sid] = { ...turn, workedDuration: formatted };
-        changed = true;
-      }
-    }
-    if (changed) {
-      useLiveTraceStore.setState({ liveTurnsBySession: nextMap });
-    }
-    stopElapsedTimerIfIdle();
-  }, 1000);
+  // Live elapsed seconds are rendered by the leaf-isolated <LiveElapsedClock />
+  // component using immutable `turn.startedAtMs`, avoiding 1s full-turn store clones.
 }
 
 function getOrCreateTracker(sessionId: string): HarnessStreamTracker {
@@ -181,28 +188,49 @@ export function applyTraceEvents(
 ): ChatTurnView | null {
   if (!current || events.length === 0) return current;
 
-  let next: ChatTurnView = {
-    ...current,
-    notes: [...current.notes],
-    groups: current.groups.map((g) => ({ ...g, steps: [...g.steps] })),
-    timeline: current.timeline
-      ? current.timeline.map((entry) =>
-          entry.type === "group"
-            ? {
-                type: "group",
-                group: { ...entry.group, steps: [...entry.group.steps] },
-              }
-            : { ...entry },
-        )
-      : [],
-    artifacts: current.artifacts ? [...current.artifacts] : undefined,
+  // Copy-on-write per slice so pure text-delta batches preserve referential
+  // equality for `notes`, `groups`, `timeline`, and `artifacts`.
+  let next: ChatTurnView = { ...current };
+  let notesCloned = false;
+  let groupsCloned = false;
+  let timelineCloned = false;
+
+  const ensureNotes = () => {
+    if (!notesCloned) {
+      next.notes = [...next.notes];
+      notesCloned = true;
+    }
+    return next.notes;
+  };
+  const ensureGroups = () => {
+    if (!groupsCloned) {
+      next.groups = next.groups.map((g) => ({ ...g, steps: [...g.steps] }));
+      groupsCloned = true;
+    }
+    return next.groups;
+  };
+  const ensureTimeline = () => {
+    if (!timelineCloned) {
+      next.timeline = next.timeline
+        ? next.timeline.map((entry) =>
+            entry.type === "group"
+              ? {
+                  type: "group" as const,
+                  group: { ...entry.group, steps: [...entry.group.steps] },
+                }
+              : { ...entry },
+          )
+        : [];
+      timelineCloned = true;
+    }
+    return next.timeline!;
   };
 
   for (const ev of events) {
     switch (ev.type) {
       case "reasoning-delta": {
         if (!ev.delta) break;
-        const timeline = next.timeline ?? [];
+        const timeline = ensureTimeline();
         const last = timeline[timeline.length - 1];
         if (last && last.type === "reasoning") {
           timeline[timeline.length - 1] = {
@@ -216,24 +244,26 @@ export function applyTraceEvents(
             text: ev.delta,
           });
         }
-        next.timeline = timeline;
         break;
       }
-      case "note":
-        next.notes.push(ev.text);
-        next.timeline?.push({
+      case "note": {
+        ensureNotes().push(ev.text);
+        const timeline = ensureTimeline();
+        timeline.push({
           type: "note",
-          id: `note_${next.timeline.length + 1}`,
+          id: `note_${timeline.length + 1}`,
           text: ev.text,
         });
         break;
+      }
       case "promote-note": {
         const pendingText = next.answerIntro.trim();
         if (pendingText) {
-          next.notes.push(pendingText);
-          next.timeline?.push({
+          ensureNotes().push(pendingText);
+          const timeline = ensureTimeline();
+          timeline.push({
             type: "note",
-            id: `note_${next.timeline.length + 1}`,
+            id: `note_${timeline.length + 1}`,
             text: pendingText,
           });
           next.answerIntro = "";
@@ -264,35 +294,35 @@ export function applyTraceEvents(
         next.swarmActivity = ev.activity;
         break;
       case "step": {
+        const groups = ensureGroups();
+        const timeline = ensureTimeline();
         const gId =
-          ev.groupId ?? next.groups[next.groups.length - 1]?.id ?? "wg_live";
+          ev.groupId ?? groups[groups.length - 1]?.id ?? "wg_live";
         const gTitle = ev.groupTitle ?? "Read files, ran commands";
-        const idx = next.groups.findIndex((g) => g.id === gId);
+        const idx = groups.findIndex((g) => g.id === gId);
         if (idx === -1) {
           const created = { id: gId, title: gTitle, steps: [ev.step] };
-          next.groups.push(created);
-          next.timeline?.push({
+          groups.push(created);
+          timeline.push({
             type: "group",
             group: { ...created, steps: [...created.steps] },
           });
         } else {
-          const existing = next.groups[idx]!;
+          const existing = groups[idx]!;
           const updated = {
             ...existing,
             title: ev.groupTitle ?? existing.title,
             steps: [...existing.steps, ev.step],
           };
-          next.groups[idx] = updated;
-          if (next.timeline) {
-            const tlIdx = next.timeline.findIndex(
-              (entry) => entry.type === "group" && entry.group.id === gId,
-            );
-            if (tlIdx !== -1) {
-              next.timeline[tlIdx] = {
-                type: "group",
-                group: { ...updated, steps: [...updated.steps] },
-              };
-            }
+          groups[idx] = updated;
+          const tlIdx = timeline.findIndex(
+            (entry) => entry.type === "group" && entry.group.id === gId,
+          );
+          if (tlIdx !== -1) {
+            timeline[tlIdx] = {
+              type: "group",
+              group: { ...updated, steps: [...updated.steps] },
+            };
           }
         }
         break;
@@ -373,6 +403,7 @@ export function startSessionLiveTurn(
     workedDuration: formatDurationSeconds(
       Math.max(1, Math.floor((Date.now() - startedAt) / 1000)),
     ),
+    startedAtMs: startedAt,
     isLive: true,
     notes: [],
     groups: [],
@@ -459,6 +490,15 @@ export function toggleCompletedTurnPin(
         ),
       },
     };
+  });
+}
+
+export function discardCompletedTurns(sessionId: string): void {
+  useLiveTraceStore.setState((state) => {
+    if (!(sessionId in state.completedTurnsBySession)) return state;
+    const next = { ...state.completedTurnsBySession };
+    delete next[sessionId];
+    return { completedTurnsBySession: next };
   });
 }
 

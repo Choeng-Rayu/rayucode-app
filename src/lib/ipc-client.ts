@@ -1,3 +1,4 @@
+import type { SessionSlashRequest } from "../../electron/shared/session-slash-requests.js"
 import type { ReconnectProgress } from "../../electron/shared/reconnect.js"
 import {
   deriveWorkspaceFoldersFromFiles,
@@ -328,6 +329,7 @@ export interface ShellCommandStep {
 }
 
 export interface FileReadStep {
+  durationMs?: number
   id: string
   kind: "read"
   label: string
@@ -335,6 +337,7 @@ export interface FileReadStep {
 }
 
 export interface ListStep {
+  durationMs?: number
   id: string
   kind: "list" | "search" | "previews"
   text: string
@@ -461,6 +464,7 @@ export interface ExecutionTurn {
   userPrompt: string
   userMeta?: string
   workedDuration: string
+  startedAtMs?: number
   isLive?: boolean
   notes: string[]
   groups: TraceGroup[]
@@ -3574,6 +3578,10 @@ export interface RayuBridgeApi {
       workingDir?: string,
       title?: string
     ) => Promise<HarnessSessionInfoLike>
+    runSessionSlashRequest?: (
+      sessionId: string,
+      request: SessionSlashRequest
+    ) => Promise<HarnessSessionInfoLike | undefined>
     renameSession?: (sessionId: string, title: string) => Promise<{ ok: boolean }>
     setSessionSaved?: (
       sessionId: string,
@@ -9425,7 +9433,7 @@ export const ipcClient = {
         }
         return res
       }
-      return { ok: true }
+      return IS_TEST_ENV ? { ok: true } : { ok: false, code: "disconnected", error: "Rayu daemon is not connected." }
     },
     async setReasoningEffort(
       sessionId: string,
@@ -9442,7 +9450,7 @@ export const ipcClient = {
         }
         return res
       }
-      return { ok: true }
+      return IS_TEST_ENV ? { ok: true } : { ok: false, code: "disconnected", error: "Rayu daemon is not connected." }
     },
     async compact(
       sessionId: string
@@ -9451,7 +9459,23 @@ export const ipcClient = {
       if (bridge?.harness?.compact && (await isHarnessLive())) {
         return bridge.harness.compact(sessionId)
       }
-      return { ok: true, message: "Context compacted." }
+      return { ok: false, code: "disconnected", error: "Rayu daemon is not connected." }
+    },
+    async runSessionSlashRequest(
+      sessionId: string,
+      request: SessionSlashRequest
+    ): Promise<SessionSummary | undefined> {
+      const bridge = getBridge()
+      if (!bridge?.harness?.runSessionSlashRequest || !(await isHarnessLive())) {
+        throw new Error("Rayu daemon is not connected.")
+      }
+      const session = await bridge.harness.runSessionSlashRequest(sessionId, request)
+      if (request.req === "rewind") {
+        await ensureRuntimeSessionsHydrated()
+        runtimeTurns = runtimeTurns.filter((turn) => turn.sessionId !== sessionId)
+        persistRuntimeSessions()
+      }
+      return session ? mapSessionInfoToSummary(session) : undefined
     },
     async runtimeCommand(
       sessionId: string,
@@ -9462,7 +9486,7 @@ export const ipcClient = {
       if (bridge?.harness?.runtimeCommand && (await isHarnessLive())) {
         return bridge.harness.runtimeCommand(sessionId, command, args)
       }
-      return { command, data: null, message: `Ran /${command}` }
+      throw new Error("Rayu daemon is not connected.")
     },
     async globalRuntimeCommand(
       command: string,

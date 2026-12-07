@@ -36,7 +36,9 @@ import type {
 } from "../types";
 import { EditorialMarkdown } from "./EditorialMarkdown";
 import { InlineDiffCard } from "./InlineDiffCard";
+import { LiveElapsedClock } from "./LiveElapsedClock";
 import { ShellCard } from "./ShellCard";
+import { ToolDuration } from "./ToolDuration";
 import { ToolStepCard } from "./ToolStepCard";
 
 export interface WorkTraceSummaryMetrics {
@@ -57,7 +59,10 @@ export function coalesceTraceSteps(
 
   for (const step of steps) {
     const prev = out[out.length - 1];
-    if (step.kind === "read" && prev && prev.kind === "read") {
+    if (
+      step.kind === "read" && step.durationMs === undefined &&
+      prev?.kind === "read" && prev.durationMs === undefined
+    ) {
       const existingKeys = new Set(
         prev.files.map((f) => `${f.path}:${f.line}`),
       );
@@ -207,6 +212,7 @@ export function summarizeWorkTraceMetrics(
 
 export interface WorkTraceProps {
   workedDuration: string;
+  startedAtMs?: number;
   isLive?: boolean;
   /** True once answer prose has begun streaming so live Thinking settles cleanly */
   hasAnswer?: boolean;
@@ -385,6 +391,7 @@ function TraceGroupSection({
             );
           })}
         </span>
+        <ToolDuration durationMs={step.durationMs} />
       </div>
     );
   };
@@ -397,13 +404,14 @@ function TraceGroupSection({
           data-slot="work-step-previews"
           className="flex flex-col gap-1.5"
         >
-          {step.text ? (
+          {step.text || step.durationMs !== undefined ? (
             <div className="-ml-2 flex w-full items-center gap-2 rounded-[9px] px-2 py-1 text-[13px] leading-[1.4] text-muted-ink">
               <ImageIcon
                 className="size-3.5 shrink-0 text-muted-ink"
                 aria-hidden="true"
               />
-              <span>{step.text}</span>
+              {step.text && <span>{step.text}</span>}
+              <ToolDuration durationMs={step.durationMs} />
             </div>
           ) : null}
           {step.previews && step.previews.length > 0 && (
@@ -549,6 +557,7 @@ function TraceGroupSection({
             </>
           ) : null}
         </span>
+        <ToolDuration durationMs={step.durationMs} />
       </div>
     );
   };
@@ -803,8 +812,9 @@ function ThinkingDisclosure({
   );
 }
 
-export function WorkTrace({
+export const WorkTrace = React.memo(function WorkTrace({
   workedDuration,
+  startedAtMs,
   isLive = false,
   hasAnswer = false,
   liveStatusPlacement,
@@ -896,12 +906,20 @@ export function WorkTrace({
     [coalescedGroups, workedDuration],
   );
 
-  const liveHeaderLabel = React.useMemo(() => {
-    const dur = workedDuration || "1s";
-    return connectionPhaseLabel
-      ? `Working · ${dur} · ${connectionPhaseLabel}`
-      : `Working · ${dur}`;
-  }, [connectionPhaseLabel, workedDuration]);
+  const liveHeaderContent = React.useMemo(
+    () => (
+      <>
+        Working ·{" "}
+        <LiveElapsedClock
+          startedAtMs={startedAtMs}
+          isLive={isLive}
+          fallback={workedDuration || "1s"}
+        />
+        {connectionPhaseLabel ? ` · ${connectionPhaseLabel}` : null}
+      </>
+    ),
+    [connectionPhaseLabel, isLive, startedAtMs, workedDuration],
+  );
 
   const completedHeaderLabel = React.useMemo(() => {
     if (effectivePlacement === "footer") {
@@ -966,7 +984,7 @@ export function WorkTrace({
               <RayuProcessingMark animated className="size-4 shrink-0" />
             )}
             <span data-testid="work-trace-summary" className="tabular-nums">
-              {isLive ? liveHeaderLabel : completedHeaderLabel}
+              {isLive ? liveHeaderContent : completedHeaderLabel}
             </span>
             <ChevronRight
               className={cn(
@@ -1104,4 +1122,4 @@ export function WorkTrace({
       )}
     </div>
   );
-}
+});

@@ -47,3 +47,8 @@ export {
   formatModelFallbackNotice,
   type ModelFallbackNoticePayload,
 } from "./model-fallback";
+export { readToolDurationMs, splitBatchOutputSections } from "./tool-telemetry";
+export {
+  extractFirstMermaidSource,
+  splitStableMarkdownBlocks,
+} from "./markdown-blocks";

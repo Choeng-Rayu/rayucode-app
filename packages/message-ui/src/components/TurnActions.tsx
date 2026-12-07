@@ -33,7 +33,7 @@ export interface TurnActionsProps {
   className?: string;
 }
 
-export function TurnActions({
+export const TurnActions = React.memo(function TurnActions({
   sessionId,
   turnId,
   upToMessageIndex,
@@ -301,4 +301,4 @@ export function TurnActions({
       )}
     </div>
   );
-}
+});

@@ -1,4 +1,8 @@
-import { extractModelFallbackFromFrame } from "@rayu-dev/rayucode-message-ui/helpers";
+import {
+  extractModelFallbackFromFrame,
+  readToolDurationMs,
+  splitBatchOutputSections,
+} from "@rayu-dev/rayucode-message-ui/helpers";
 import { formatRayuCredits } from "@rayu-dev/rayucode-sdk/browser";
 import {
   extractActiveEditorSelectionFromPrompt,
@@ -42,6 +46,7 @@ export interface FileReadTarget {
 }
 
 export interface FileReadStep {
+  durationMs?: number;
   id: string;
   kind: "read";
   label: string;
@@ -57,6 +62,7 @@ export interface PreviewStepItem {
 }
 
 export interface ListStep {
+  durationMs?: number;
   id: string;
   kind: "list" | "search" | "previews";
   text: string;
@@ -1305,46 +1311,6 @@ function computePhaseGroupTitle(tracker: HarnessStreamTracker): string {
   return "Read files, ran commands";
 }
 
-interface ParsedBatchOutputSection {
-  index: number;
-  tool: string;
-  output: string;
-  isError: boolean;
-}
-
-function splitBatchOutputSections(rawOutput: string): ParsedBatchOutputSection[] {
-  if (!rawOutput.trim()) return [];
-  const cleaned = rawOutput.replace(/^\[batch timing:[^\]]*\]\s*/i, "");
-  const headerRegex = /---\s*\[(\d+)\]\s*([^\n-]+?)\s*---/g;
-  const matches: Array<{
-    index: number;
-    tool: string;
-    start: number;
-    contentStart: number;
-  }> = [];
-  let m: RegExpExecArray | null;
-  while ((m = headerRegex.exec(cleaned)) !== null) {
-    matches.push({
-      index: Number.parseInt(m[1] ?? "0", 10),
-      tool: (m[2] ?? "tool").trim(),
-      start: m.index,
-      contentStart: m.index + m[0].length,
-    });
-  }
-  if (matches.length === 0) return [];
-  return matches.map((cur, idx) => {
-    const nextStart =
-      idx + 1 < matches.length ? matches[idx + 1]!.start : cleaned.length;
-    const sectionText = cleaned.slice(cur.contentStart, nextStart).trim();
-    return {
-      index: cur.index,
-      tool: cur.tool,
-      output: sectionText,
-      isError: /^error:/i.test(sectionText),
-    };
-  });
-}
-
 function extractBatchSubcallArgs(entry: Record<string, unknown>): {
   tool: string;
   args: Record<string, unknown>;
@@ -1398,6 +1364,7 @@ function mapSingleWorkStep(
   output: string,
   error: string | undefined,
   tracker: HarnessStreamTracker,
+  durationMs?: number,
   explicitIntent?: string,
 ): TraceStepItem {
   const lower = name.toLowerCase();
@@ -1407,7 +1374,9 @@ function mapSingleWorkStep(
       ? args.intent.trim()
       : "");
 
-  if (lower === "read_file" || lower === "read") {
+  const timing = durationMs === undefined ? {} : { durationMs };
+
+  if (!error && (lower === "read_file" || lower === "read")) {
     tracker.phaseHasReads = true;
     const relPath =
       typeof args.path === "string"
@@ -1425,6 +1394,7 @@ function mapSingleWorkStep(
     const displayLabel = endLine ? `${relPath}:${startLine}-${endLine}` : relPath;
     const fileStep: FileReadStep = {
       id: callId,
+      ...timing,
       kind: "read",
       label: "Read",
       files: [
@@ -1440,11 +1410,12 @@ function mapSingleWorkStep(
   }
 
   if (
-    lower === "edit_file" ||
-    lower === "write_file" ||
-    lower === "edit" ||
-    lower === "write" ||
-    lower === "apply_patch"
+    !error &&
+    (lower === "edit_file" ||
+      lower === "write_file" ||
+      lower === "edit" ||
+      lower === "write" ||
+      lower === "apply_patch")
   ) {
     tracker.phaseHasReads = true;
     const relPath =
@@ -1455,6 +1426,7 @@ function mapSingleWorkStep(
           : "file";
     const fileStep: FileReadStep = {
       id: callId,
+      ...timing,
       kind: "read",
       label: lower === "write" || lower === "write_file" ? "Wrote" : "Edited",
       files: [
@@ -1469,7 +1441,7 @@ function mapSingleWorkStep(
     return fileStep;
   }
 
-  if (lower === "list_files" || lower === "ls" || lower === "listdir") {
+  if (!error && (lower === "list_files" || lower === "ls" || lower === "listdir")) {
     tracker.phaseHasReads = true;
     const rawDir =
       typeof args.directory === "string"
@@ -1480,6 +1452,7 @@ function mapSingleWorkStep(
     const hasSubdir = Boolean(rawDir && rawDir !== "." && rawDir !== "./");
     const listStep: ListStep = {
       id: callId,
+      ...timing,
       kind: "list",
       text: hasSubdir ? "Listed files in" : "Listed files",
       ...(hasSubdir ? { highlight: rawDir } : {}),
@@ -1488,12 +1461,13 @@ function mapSingleWorkStep(
   }
 
   if (
-    lower === "search_files" ||
-    lower === "grep" ||
-    lower === "rg" ||
-    lower === "agentgrep" ||
-    lower === "glob" ||
-    lower === "find_files"
+    !error &&
+    (lower === "search_files" ||
+      lower === "grep" ||
+      lower === "rg" ||
+      lower === "agentgrep" ||
+      lower === "glob" ||
+      lower === "find_files")
   ) {
     tracker.phaseHasSearches = true;
     const query =
@@ -1504,6 +1478,7 @@ function mapSingleWorkStep(
           : "workspace";
     const searchStep: ListStep = {
       id: callId,
+      ...timing,
       kind: "search",
       text:
         lower === "glob" || lower === "find_files"
@@ -1514,7 +1489,7 @@ function mapSingleWorkStep(
     return searchStep;
   }
 
-  if (lower === "webfetch" || lower === "websearch") {
+  if (!error && (lower === "webfetch" || lower === "websearch")) {
     tracker.phaseHasSearches = true;
     const target =
       typeof args.url === "string"
@@ -1524,6 +1499,7 @@ function mapSingleWorkStep(
           : name;
     const webStep: ListStep = {
       id: callId,
+      ...timing,
       kind: "search",
       text: lower === "websearch" ? "Searched web for" : "Fetched",
       highlight: target,
@@ -1531,10 +1507,11 @@ function mapSingleWorkStep(
     return webStep;
   }
 
-  if (lower === "todo" || lower === "todowrite") {
+  if (!error && (lower === "todo" || lower === "todowrite")) {
     tracker.phaseHasReads = true;
     const todoStep: ListStep = {
       id: callId,
+      ...timing,
       kind: "list",
       text: intent || "Updated task list",
     };
@@ -1559,6 +1536,7 @@ function mapSingleWorkStep(
     statusLabel: error ? "Failed" : "Success",
     isFailed: Boolean(error),
     isMono: false,
+    ...timing,
     toolName: name,
     ...(intent && !isJsonLikeText(intent) ? { intent } : {}),
   };
@@ -1681,9 +1659,8 @@ export function mapHarnessFrameToLiveEvents(
       }
       const events: MappedLiveTraceEvent[] = [];
       if (
-        tracker.hasStreamedTextInPhase ||
-        tracker.textDonePendingTool ||
-        tracker.hasBufferedText
+        ev === "tool_exec" && (tracker.hasStreamedTextInPhase ||
+          tracker.textDonePendingTool || tracker.hasBufferedText)
       ) {
         tracker.hasStreamedTextInPhase = false;
         tracker.hasBufferedText = false;
@@ -1775,6 +1752,9 @@ export function mapHarnessFrameToLiveEvents(
         tracker.toolInputs.get(callId) ?? "",
       );
 
+      tracker.toolInputs.delete(callId);
+      const durationMs = readToolDurationMs(frame.duration_ms);
+      const timing = durationMs === undefined ? {} : { durationMs };
       const epoch = tracker.batchEpoch;
       const workGroupId = `codex_work_${epoch}`;
 
@@ -1786,6 +1766,7 @@ export function mapHarnessFrameToLiveEvents(
             )
           : [];
         const sections = splitBatchOutputSections(output);
+        const sectionsByIndex = new Map(sections.map((section) => [section.index + (sections[0]?.index === 0 ? 1 : 0), section]));
         const events: MappedLiveTraceEvent[] = [{ type: "tool-status", label: null }];
 
         if (rawCalls.length > 0) {
@@ -1793,7 +1774,7 @@ export function mapHarnessFrameToLiveEvents(
             const { tool: subTool, args: subArgs } = extractBatchSubcallArgs(
               rawCalls[i]!,
             );
-            const section = sections[i];
+            const section = sectionsByIndex.get(i + 1);
             const subOutput = section?.output ?? (i === 0 ? output : "");
             const subError =
               error ?? (section?.isError ? section.output : undefined);
@@ -1807,6 +1788,7 @@ export function mapHarnessFrameToLiveEvents(
                   output: subOutput,
                   error: subError,
                   status: subError ? "error" : "done",
+                  ...(section?.durationMs !== undefined ? { durationMs: section.durationMs } : {}),
                   timestampMs: Date.now(),
                 },
                 typeof frame.session_id === "string"
@@ -1825,6 +1807,7 @@ export function mapHarnessFrameToLiveEvents(
               subOutput,
               subError,
               tracker,
+              section?.durationMs,
             );
             events.push({
               type: "step",
@@ -1837,15 +1820,15 @@ export function mapHarnessFrameToLiveEvents(
         }
 
         if (sections.length > 0) {
-          for (let i = 0; i < sections.length; i += 1) {
-            const section = sections[i]!;
+          for (const section of sections) {
             const step = mapSingleWorkStep(
-              `${callId}_${i + 1}`,
+              `${callId}_${section.index}`,
               section.tool,
               {},
               section.output,
               section.isError ? section.output : error,
               tracker,
+              section.durationMs,
             );
             events.push({
               type: "step",
@@ -1862,6 +1845,7 @@ export function mapHarnessFrameToLiveEvents(
           tracker.phaseCommandCount += 1;
           const retryStep: ShellCommandStep = {
             id: callId,
+            ...timing,
             kind: "command",
             command: "batch",
             displayCommand: "Retried parallel tool call",
@@ -1883,11 +1867,6 @@ export function mapHarnessFrameToLiveEvents(
       }
 
       if (isSwarmOrSubagentToolName(lower)) {
-        const durationMs =
-          typeof frame.duration_ms === "number" &&
-          Number.isFinite(frame.duration_ms)
-            ? frame.duration_ms
-            : undefined;
         const activity = upsertTrackerSwarmCall(
           tracker,
           {
@@ -1927,6 +1906,7 @@ export function mapHarnessFrameToLiveEvents(
         const pillLabel = deckTitle || "Slide";
         const previewStep: ListStep = {
           id: callId,
+          ...timing,
           kind: "previews",
           text: "",
           previews: [
@@ -1976,6 +1956,7 @@ export function mapHarnessFrameToLiveEvents(
         const fileName = basenameOf(rawPath);
         const excelStep: ListStep = {
           id: callId,
+          ...timing,
           kind: "previews",
           text:
             lower === "write_excel"
@@ -2029,6 +2010,7 @@ export function mapHarnessFrameToLiveEvents(
         }
         const browserStep: ShellCommandStep = {
           id: callId,
+          ...timing,
           kind: "command",
           command: browserCmd,
           displayCommand: browserCmd,
@@ -2051,10 +2033,6 @@ export function mapHarnessFrameToLiveEvents(
         ];
       }
 
-      const durationMs =
-        typeof frame.duration_ms === "number" && Number.isFinite(frame.duration_ms)
-          ? Math.max(0, Math.round(frame.duration_ms))
-          : undefined;
       const step = mapSingleWorkStep(
         callId,
         name,
@@ -2062,19 +2040,16 @@ export function mapHarnessFrameToLiveEvents(
         output,
         error,
         tracker,
+        durationMs,
         intent,
       );
-      const enrichedStep: TraceStepItem =
-        step.kind === "command" && durationMs !== undefined
-          ? { ...step, durationMs }
-          : step;
       return [
         { type: "tool-status", label: null },
         {
           type: "step",
           groupId: workGroupId,
           groupTitle: computePhaseGroupTitle(tracker),
-          step: enrichedStep,
+          step,
         },
       ];
     }

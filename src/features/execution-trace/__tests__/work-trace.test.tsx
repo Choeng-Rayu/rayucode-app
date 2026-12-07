@@ -557,7 +557,7 @@ describe("execution-trace feature", () => {
     })
 
     fireEvent.click(screen.getByRole("button", { name: /Accept/i }))
-    expect(screen.getByText("Accepted · staged for commit")).toBeTruthy()
+    expect(screen.getByText("Accepted · kept in session")).toBeTruthy()
 
     fireEvent.click(screen.getByRole("button", { name: "Undo" }))
     expect(
@@ -565,12 +565,11 @@ describe("execution-trace feature", () => {
     ).toBeTruthy()
 
     fireEvent.click(screen.getByRole("button", { name: "Reject" }))
-    expect(screen.getByText("Rejected · rayu will revise")).toBeTruthy()
+    expect(screen.getByText("Reverted · changes undone")).toBeTruthy()
   })
 
-  it("supports Copy, Fork from here, and Pin actions in TurnActions", async () => {
+  it("supports Copy and Fork from here in TurnActions and omits unsupported per-turn Pin in Desktop", async () => {
     const forkSpy = vi.spyOn(ipcClient.trace, "forkTurn")
-    const pinSpy = vi.spyOn(ipcClient.trace, "togglePin")
     const onForked = vi.fn()
 
     render(
@@ -601,13 +600,7 @@ describe("execution-trace feature", () => {
       expect(onForked).toHaveBeenCalled()
     })
 
-    const pinButton = screen.getByRole("button", { name: "Pin response" })
-    expect(pinButton.getAttribute("aria-pressed")).toBe("false")
-    fireEvent.click(pinButton)
-    await waitFor(() => {
-      expect(pinSpy).toHaveBeenCalledWith("turn_retire_cache_1")
-      expect(pinButton.getAttribute("aria-pressed")).toBe("true")
-    })
+    expect(screen.queryByRole("button", { name: "Pin response" })).toBeNull()
   })
 
   it("batches streaming trace events at 16ms cadence in useLiveTrace", () => {
@@ -699,8 +692,11 @@ describe("execution-trace feature", () => {
     )
     expect(
       screen.getByTestId("permission-always-allow-btn")
-    ).toHaveTextContent("Always allow")
+    ).toHaveTextContent("Allow for session")
     expect(screen.getByTestId("permission-deny-btn")).toHaveTextContent("Deny")
+    expect(
+      screen.getByTestId("permission-allow-conversation-btn")
+    ).toHaveTextContent("Allow once")
 
     fireEvent.click(screen.getByTestId("permission-allow-conversation-btn"))
 

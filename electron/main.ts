@@ -1,3 +1,5 @@
+import { SessionSlashRequestSchema } from "./shared/session-slash-requests.js"
+import { HostDeltaCoalescer } from "./shared/host-delta-coalescer.js"
 import { resolveDroppedReferences } from "./shared/composer-drop-fs.js"
 import {
   findDirectWorkspaceFiles,
@@ -321,7 +323,7 @@ const trustedOriginOptions = {
 function registerIpcHandlers(): void {
   const handleTrusted: typeof ipcMain.handle = (channel, listener) =>
     ipcMain.handle(channel, (event, ...args) => {
-      assertTrustedSender(event, trustedOriginOptions)
+      assertTrustedSender(event, trustedOriginOptions, mainWindow?.webContents)
       return listener(event, ...args)
     })
 
@@ -403,6 +405,17 @@ function registerIpcHandlers(): void {
         parsed.workingDir ?? activeWorkspaceDir,
         parsed.title
       )
+    }
+  )
+
+  handleTrusted(
+    "rayu:harness:session-slash-request",
+    async (_event, rawPayload: unknown) => {
+      const { sessionId } = HarnessSessionIdSchema.parse(rawPayload)
+      const request = SessionSlashRequestSchema.parse(
+        (rawPayload as { request?: unknown }).request
+      )
+      return daemonClient.runSessionSlashRequest(sessionId, request)
     }
   )
 
@@ -1664,10 +1677,22 @@ function registerIpcHandlers(): void {
     }
   })
 
+  const harnessEventCoalescer = new HostDeltaCoalescer<ServerFrame>(
+    (frame) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("rayu:harness:event", frame)
+      }
+    },
+    { windowMs: 16 }
+  )
+
   daemonClient.on("harness-event", (frame: ServerFrame) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("rayu:harness:event", frame)
-    }
+    harnessEventCoalescer.push(frame)
+  })
+
+  app.once("before-quit", () => {
+    harnessEventCoalescer.flushAll()
+    harnessEventCoalescer.dispose()
   })
 
   subscribeExternalWorkspaceChanges((state) => {

@@ -409,7 +409,8 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
   getConfiguredBinaryPath(): string | undefined {
     const cfg = vscode.workspace.getConfiguration("rayucode");
     const primary = cfg.get<string>("binaryPath")?.trim();
-    const legacy = cfg.get<string>("runtime.binaryPath")?.trim();
+    // The legacy setting is unregistered and has no declared machine scope.
+    const legacy = cfg.inspect<string>("runtime.binaryPath")?.globalValue?.trim();
     return primary || legacy || undefined;
   }
 

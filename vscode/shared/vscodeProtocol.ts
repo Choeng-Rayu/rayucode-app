@@ -2,12 +2,13 @@ import { MAX_ATTACHMENT_BYTES, MAX_DROPPED_FILES } from "../../src/lib/composer-
 /**
  * RayuCode for VS Code — Frozen Host <-> Webview RPC & State Contract.
  *
- * 100% browser-safe (imports ONLY `zod`; zero Node builtins, zero `vscode` imports).
+ * Browser-safe protocol definitions (zero Node builtins or `vscode` imports).
  * Shared by both the Extension Host (Node CJS) and the React 19 Webview (browser ESM).
  * Covers Specs 00..09 and Harness API v1.14 capabilities.
  */
 
 import { z } from "zod";
+import { SessionSlashRequestSchema } from "../../electron/shared/session-slash-requests.js";
 
 // ---------------------------------------------------------------------------
 // 1. Core Enums & Primitives
@@ -125,7 +126,7 @@ export function fromHarnessPermissionMode(mode: string): PermissionModeId {
   return "default";
 }
 
-export const EffortLevelSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
+export const EffortLevelSchema = z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 export type EffortLevel = z.infer<typeof EffortLevelSchema>;
 
 export const EffortChoiceSchema = EffortLevelSchema.nullable();
@@ -1684,7 +1685,7 @@ export const RpcContractSchemas = {
   },
   "workspace.compact": {
     params: z.object({ sessionId: z.string() }),
-    result: OkResultSchema,
+    result: OkResultSchema.extend({ code: z.string().optional() }),
   },
   "workspace.setProjectIcon": {
     params: z.object({
@@ -1770,6 +1771,10 @@ export const RpcContractSchemas = {
   "sessions.history": {
     params: z.object({ sessionId: z.string() }),
     result: SessionHistoryViewSchema,
+  },
+  "sessions.runSlashRequest": {
+    params: z.object({ sessionId: z.string().min(1), request: SessionSlashRequestSchema }),
+    result: z.object({ session: SessionSummaryViewSchema.optional() }),
   },
   "sessions.rename": {
     params: z.object({ sessionId: z.string(), title: z.string().min(1).max(200) }),

@@ -1,3 +1,6 @@
+import { formatSlashResult, inferencePickerStage, parseSessionSlashRequest, prioritizeExactSlashMatch } from "../../../../electron/shared/session-slash-requests.js"
+import { isGlobalRuntimeCommand } from "../../../../electron/shared/runtime-commands.js"
+import { traceKeys } from "@/features/execution-trace"
 import * as React from "react"
 import {
   formatEffortLabel,
@@ -223,6 +226,7 @@ type SlashMenuItem =
 interface CommandFeedbackState {
   status: "running" | "success" | "busy" | "error"
   message: string
+  output?: string
 }
 
 function clampCursorIndex(value: string, cursor: number): number {
@@ -538,13 +542,15 @@ export function SessionComposer({
   const persisted = usePersistedInferenceSettings(models)
   const [commandFeedback, setCommandFeedback] =
     React.useState<CommandFeedbackState | null>(null)
+  const slashRequestPending = React.useRef(false)
+  const [modelPickerRequest, setModelPickerRequest] = React.useState<{ stage: "effort" | "list" }>()
   const liveCommands = React.useMemo<readonly CommandDescriptor[]>(
     () => controlledCommands ?? capabilitiesQuery.data?.commands ?? [],
     [capabilitiesQuery.data?.commands, controlledCommands]
   )
 
   React.useEffect(() => {
-    if (commandFeedback?.status !== "success") return
+    if (commandFeedback?.status !== "success" || commandFeedback.output) return
     const timer = window.setTimeout(() => {
       setCommandFeedback(null)
     }, 4000)
@@ -776,7 +782,7 @@ export function SessionComposer({
           description: cmd.description,
           category: cmd.category,
           argHint: cmd.arg_hint,
-          requiresSession: Boolean(cmd.requires_session),
+          requiresSession: Boolean(cmd.requires_session && !inferencePickerStage(cmd.dispatch)),
           descriptor: cmd,
         }))
 
@@ -796,10 +802,11 @@ export function SessionComposer({
           skillId: skill.id,
         }))
 
+      const rankedEngineItems = prioritizeExactSlashMatch(engineItems, activeSlashQuery, (item) => item.name)
       return {
-        engineSlashItems: engineItems,
+        engineSlashItems: rankedEngineItems,
         skillSlashItems: skillItems,
-        slashMenuItems: [...engineItems, ...skillItems],
+        slashMenuItems: [...rankedEngineItems, ...skillItems],
       }
     }, [activeSlashQuery, enabledLocalSkills, liveCommands])
 
@@ -1408,6 +1415,19 @@ export function SessionComposer({
       return false
     }
 
+    if (slashRequestPending.current) return true
+
+    const pickerStage = invocation.kind === "api_request"
+      ? inferencePickerStage({ kind: "api_request", req: invocation.req })
+      : undefined
+    if (pickerStage && !invocation.rawArgs) {
+      setSlashOpen(false)
+      setTextValue("")
+      setCommandFeedback(null)
+      setModelPickerRequest({ stage: pickerStage })
+      return true
+    }
+
     const descriptor = liveCommands.find(
       (c) => c.name.toLowerCase() === invocation.slashName.toLowerCase()
     )
@@ -1423,6 +1443,15 @@ export function SessionComposer({
       return true
     }
 
+    const submittedDraft = localTextareaRef.current?.value
+    const isCurrentCommandDraft = () =>
+      useAppStore.getState().activeSessionId === sid &&
+      localTextareaRef.current?.value === submittedDraft
+    const consumeCommandDraft = () => {
+      if (isCurrentCommandDraft()) setTextValue("")
+    }
+
+    slashRequestPending.current = true
     setSlashOpen(false)
     setCommandFeedback({
       status: "running",
@@ -1439,15 +1468,15 @@ export function SessionComposer({
               status: res.code === "busy" ? "busy" : "error",
               message:
                 res.code === "busy"
-                  ? "/compact is queued until the active turn finishes."
+                  ? "/compact is unavailable while the session is busy."
                   : (res.error ?? "Failed to compact context."),
             })
             return true
           }
-          setTextValue("")
+          consumeCommandDraft()
           setCommandFeedback({
             status: "success",
-            message: res.message || "Context compacted",
+            ...formatSlashResult(invocation.slashName, res.message || "Compaction requested"),
           })
           return true
         }
@@ -1468,10 +1497,7 @@ export function SessionComposer({
           if (!res.ok) {
             setCommandFeedback({
               status: res.code === "busy" ? "busy" : "error",
-              message:
-                res.code === "busy"
-                  ? "Applies on next turn"
-                  : (res.error ?? `Failed to set reasoning effort to ${effortArg}.`),
+              message: res.error ?? `Failed to set reasoning effort to ${effortArg}.`,
             })
             return true
           }
@@ -1483,7 +1509,7 @@ export function SessionComposer({
               reasoningEffort: effortArg,
             })
           }
-          setTextValue("")
+          consumeCommandDraft()
           setCommandFeedback({
             status: "success",
             message: `Reasoning effort set to ${formatEffortLabel(effortArg, "header")}`,
@@ -1504,14 +1530,11 @@ export function SessionComposer({
           if (!res.ok) {
             setCommandFeedback({
               status: res.code === "busy" ? "busy" : "error",
-              message:
-                res.code === "busy"
-                  ? "Applies on next turn"
-                  : (res.error ?? `Failed to switch model to ${modelArg}.`),
+              message: res.error ?? `Failed to switch model to ${modelArg}.`,
             })
             return true
           }
-          setTextValue("")
+          consumeCommandDraft()
           setCommandFeedback({
             status: "success",
             message: `Model switched to ${modelArg}`,
@@ -1551,10 +1574,7 @@ export function SessionComposer({
             setCommandFeedback({
               status: res.code === "busy" ? "busy" : "error",
               message:
-                res.code === "busy"
-                  ? "Applies on next turn"
-                  : (res.error ??
-                    `Failed to set permission mode to ${parsedMode}.`),
+                res.error ?? `Failed to set permission mode to ${parsedMode}.`,
             })
             return true
           }
@@ -1571,47 +1591,58 @@ export function SessionComposer({
             ? String(invocation.params.prompt ?? invocation.rawArgs ?? "").trim()
             : ""
           const modeLabel = getPermissionMode(parsedMode, modes).label
-          setTextValue("")
-          if (trailingPrompt) {
+          const preserveDraft = !isCurrentCommandDraft()
+          consumeCommandDraft()
+          if (trailingPrompt && useAppStore.getState().activeSessionId === sid) {
             setCommandFeedback(null)
             await submitComposedPayload(trailingPrompt, undefined, {
               permissionModeOverride: parsedMode,
+              preserveDraft,
               skipSlashCheck: true,
             })
             return true
           }
           setCommandFeedback({
             status: "success",
-            message:
-              res.code === "busy"
-                ? `Permission mode set to ${modeLabel} (applies on next turn)`
-                : `Permission mode set to ${modeLabel}`,
+            message: `Permission mode set to ${modeLabel}`,
           })
           return true
         }
 
-        const fallbackRes = await ipcClient.harness.runtimeCommand(
-          targetSid,
-          invocation.slashName,
-          invocation.rawArgs ? [invocation.rawArgs] : []
+        const request = parseSessionSlashRequest(
+          invocation.req, invocation.params, invocation.slashName
         )
-        setTextValue("")
-        setCommandFeedback({
-          status: "success",
-          message: fallbackRes.message || `Ran /${invocation.slashName}`,
-        })
+        if (!sid) throw new Error(`/${invocation.slashName} requires an active chat session.`)
+        const session = await ipcClient.harness.runSessionSlashRequest(sid, request)
+        consumeCommandDraft()
+        if (session && useAppStore.getState().activeSessionId === sid) {
+          useAppStore.getState().setActiveSession(session.id, session.title)
+        }
+        if (request.req === "rewind") {
+          void queryClient.invalidateQueries({ queryKey: traceKeys.turns(sid) })
+        }
+        if (request.req === "rename_session" || (request.req === "set_session_saved" && request.label)) {
+          if (useAppStore.getState().activeSessionId === sid) {
+            useAppStore.getState().setActiveSessionTitle(
+              request.req === "rename_session" ? request.title : request.label ?? null
+            )
+          }
+        }
+        void queryClient.invalidateQueries({ queryKey: ["sessions"] })
+        setCommandFeedback({ status: "success", message: `Ran /${invocation.slashName}` })
         return true
       }
 
-      const res = await ipcClient.harness.runtimeCommand(
-        sid ?? "",
-        invocation.command,
-        invocation.args
-      )
-      setTextValue("")
+      const res = !sid && isGlobalRuntimeCommand(invocation.command)
+        ? await ipcClient.harness.globalRuntimeCommand(invocation.command, invocation.args)
+        : await ipcClient.harness.runtimeCommand(sid ?? "", invocation.command, invocation.args)
+      if (invocation.command === "refresh_model_list") {
+        void queryClient.invalidateQueries({ queryKey: ["models"] })
+      }
+      consumeCommandDraft()
       setCommandFeedback({
         status: "success",
-        message: res.message || `Ran /${invocation.slashName}`,
+        ...formatSlashResult(invocation.slashName, res.message, res.data),
       })
       return true
     } catch (error) {
@@ -1628,9 +1659,11 @@ export function SessionComposer({
           : undefined
       setCommandFeedback({
         status: errCode === "busy" ? "busy" : "error",
-        message: errCode === "busy" ? "Applies on next turn" : msg,
+        message: msg,
       })
       return true
+    } finally {
+      slashRequestPending.current = false
     }
   }
 
@@ -1639,6 +1672,7 @@ export function SessionComposer({
     midTurnOverride?: "steer" | "queue",
     options?: {
       permissionModeOverride?: PermissionModeId
+      preserveDraft?: boolean
       skipSlashCheck?: boolean
     }
   ) => {
@@ -1725,22 +1759,26 @@ export function SessionComposer({
     const prevAttachments = attachments
     const prevSkillTokens = skillTokens
 
-    setTextValue("")
-    setAttachments([])
-    setSkillTokens([])
+    if (!options?.preserveDraft) {
+      setTextValue("")
+      setAttachments([])
+      setSkillTokens([])
+    }
     try {
       const outcome = await onSubmit?.(payload)
-      if (outcome === false) {
+      if (outcome === false && !options?.preserveDraft) {
         setTextValue(prevText)
         onValueChange?.(prevText)
         setAttachments(prevAttachments)
         setSkillTokens(prevSkillTokens)
       }
     } catch (error) {
-      setTextValue(prevText)
-      onValueChange?.(prevText)
-      setAttachments(prevAttachments)
-      setSkillTokens(prevSkillTokens)
+      if (!options?.preserveDraft) {
+        setTextValue(prevText)
+        onValueChange?.(prevText)
+        setAttachments(prevAttachments)
+        setSkillTokens(prevSkillTokens)
+      }
       throw error
     }
   }
@@ -1812,7 +1850,8 @@ export function SessionComposer({
       const trigger = getActiveSlashTrigger(textValue, effectiveCursor)
       const replacement = `/${item.name} `
 
-      if (item.requiresSession && !activeSessionId) {
+      const opensPicker = Boolean(inferencePickerStage(item.descriptor.dispatch))
+      if (item.requiresSession && !activeSessionId && !opensPicker) {
         setSlashOpen(false)
         setCommandFeedback({
           status: "error",
@@ -1824,10 +1863,12 @@ export function SessionComposer({
       // Dispatch immediately on Enter/click if the command takes no required args
       if (
         interaction !== "tab" &&
-        !item.argHint &&
-        (!trigger ||
-          (textValue.slice(0, trigger.slashIndex).trim() === "" &&
-            textValue.slice(trigger.endIndex).trim() === ""))
+        (!item.argHint || opensPicker) &&
+        attachments.length === 0 &&
+        !hasPromptSkillTokens &&
+        (trigger
+          ? trigger.slashIndex === 0 && !textValue.slice(trigger.endIndex).trim()
+          : !textValue.trim())
       ) {
         setSlashOpen(false)
         void executeSlashInput(`/${item.name}`)
@@ -1841,8 +1882,11 @@ export function SessionComposer({
         setTextValue(nextValue)
         restoreCaret(before.length + replacement.length)
       } else {
-        setTextValue(replacement)
-        restoreCaret(replacement.length)
+        const before = textValue.slice(0, effectiveCursor)
+        const after = textValue.slice(effectiveCursor)
+        const prefix = before && !/\s$/.test(before) ? `${before} ` : before
+        setTextValue(`${prefix}${replacement}${after}`)
+        restoreCaret(prefix.length + replacement.length)
       }
       setSlashOpen(false)
       return
@@ -1940,6 +1984,7 @@ export function SessionComposer({
   const handleInputKeyDown = (
     event: React.KeyboardEvent<HTMLTextAreaElement>
   ) => {
+    if (event.nativeEvent.isComposing) return
     if (event.key === "Escape" && slashOpen) {
       event.preventDefault()
       setSlashOpen(false)
@@ -2337,6 +2382,13 @@ export function SessionComposer({
               ) : null}
             </div>
           ) : null}
+
+          {commandFeedback?.output && (
+            <details className="max-w-full rounded border border-hairline-soft bg-raised p-2 text-xs">
+              <summary className="cursor-pointer">Command output</summary>
+              <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words">{commandFeedback.output}</pre>
+            </details>
+          )}
 
           {/* Inner Elevated Composer Surface */}
           <div
@@ -3307,6 +3359,7 @@ export function SessionComposer({
 
               {/* 2-Stage Model & Reasoning Effort Popover */}
               <ModelEffortPopover
+                openRequest={modelPickerRequest}
                 modelId={activeModelId}
                 modelLabel={activeModelLabel}
                 effort={activeEffort}

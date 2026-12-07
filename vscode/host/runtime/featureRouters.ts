@@ -1809,6 +1809,7 @@ export interface FeatureRouterHub {
     },
   ): Promise<void>;
   attachSession(sessionId: string): Promise<SessionSummaryView>;
+  clearSession?(sessionId: string): Promise<SessionSummaryView>;
   getHistory(sessionId: string): Promise<SessionHistoryView>;
   setSessionPinned(sessionId: string, pinned: boolean): Promise<void>;
   setSessionArchived(sessionId: string, archived: boolean): Promise<void>;
@@ -3327,6 +3328,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       } catch (err) {
         return {
           ok: false,
+          code: err instanceof HarnessError ? err.code : undefined,
           message: err instanceof Error ? err.message : String(err),
         };
       }
@@ -3423,6 +3425,31 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       return { session };
     },
     "sessions.history": async (params) => deps.sessionHub.getHistory(params.sessionId),
+    "sessions.runSlashRequest": async ({ sessionId, request }) => {
+      if (request.req === "clear") {
+        if (!deps.sessionHub.clearSession) {
+          throw new HarnessError("unsupported", "This host cannot clear a session.");
+        }
+        return { session: await deps.sessionHub.clearSession(sessionId) };
+      }
+      const client = await getSessionClient(sessionId);
+      switch (request.req) {
+        case "fork_session": {
+          const session = await client.forkSession(sessionId);
+          return { session: deps.sessionHub.mapSessionInfoToSummary(session) };
+        }
+        case "rename_session":
+          await client.renameSession(sessionId, request.title);
+          break;
+        case "rewind":
+          await client.rewind(sessionId, request.message_index);
+          break;
+        case "set_session_saved":
+          await client.setSessionSaved(sessionId, true, request.label);
+          break;
+      }
+      return {};
+    },
     "sessions.rename": async (params) => {
       const client = await getSessionClient(params.sessionId);
       await client.renameSession(params.sessionId, params.title);

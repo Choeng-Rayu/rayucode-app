@@ -157,8 +157,12 @@ function toSharedWorkGroup(group: ExtendedWorkStepGroup): MessageTraceGroup {
   };
 }
 
+const sharedTurnCache = new WeakMap<ChatTurnView, MessageTurn>();
+
 export function toSharedTurn(turn: ChatTurnView): MessageTurn {
-  return {
+  const cached = sharedTurnCache.get(turn);
+  if (cached) return cached;
+  const adapted: MessageTurn = {
     id: turn.id,
     sessionId: turn.sessionId,
     userMessageIndex: turn.userMessageIndex,
@@ -171,6 +175,7 @@ export function toSharedTurn(turn: ChatTurnView): MessageTurn {
     userPrompt: turn.userPrompt,
     userMeta: turn.userMeta,
     workedDuration: turn.workedDuration,
+    startedAtMs: turn.startedAtMs,
     isLive: turn.isLive,
     connectionPhaseLabel: turn.connectionPhaseLabel,
     activeToolStatus: turn.activeToolStatus,
@@ -198,6 +203,8 @@ export function toSharedTurn(turn: ChatTurnView): MessageTurn {
     kvCacheMissReason: turn.kvCacheMissReason,
     pinned: turn.pinned,
   };
+  sharedTurnCache.set(turn, adapted);
+  return adapted;
 }
 
 export function toSharedFileChangesSnapshot(
@@ -275,6 +282,7 @@ export function fromSharedFileChangesSnapshot(
 }
 
 export interface VsCodeMessageAdapterOptions {
+  sessionId?: string;
   onSnapshotUpdated?: (snapshot: FileChangesSnapshotView) => void;
   onForked?: (session: SessionSummaryView) => void;
 }
@@ -282,12 +290,15 @@ export interface VsCodeMessageAdapterOptions {
 export function useVsCodeMessageHostAdapter(
   options: VsCodeMessageAdapterOptions = {},
 ): MessageHostAdapter {
-  const { onSnapshotUpdated, onForked } = options;
+  const { sessionId: explicitSessionId, onSnapshotUpdated, onForked } = options;
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const daemonStatus = useAppStore((s) => s.daemonStatus);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const activeProjectPath = useAppStore((s) => s.activeProjectPath);
-  const fileChangesBySession = useAppStore((s) => s.fileChangesBySession);
+  const scopedSessionId = explicitSessionId ?? activeSessionId;
+  const scopedFileChanges = useAppStore((s) =>
+    scopedSessionId ? s.fileChangesBySession[scopedSessionId] : undefined,
+  );
   const canExactFork =
     !isVsCodeWebview() ||
     daemonStatus.capabilities.includes("exact_session_fork");
@@ -449,7 +460,11 @@ export function useVsCodeMessageHostAdapter(
           ),
         getEntryStatus: (sessionId, filePath) => {
           if (!sessionId) return undefined;
-          const entry = fileChangesBySession[sessionId]?.files.find(
+          const snapshot =
+            sessionId === scopedSessionId
+              ? scopedFileChanges
+              : useAppStore.getState().fileChangesBySession[sessionId];
+          const entry = snapshot?.files.find(
             (file) => file.path === filePath || file.displayPath === filePath,
           );
           if (!entry) return undefined;
@@ -574,10 +589,11 @@ export function useVsCodeMessageHostAdapter(
       canExactFork,
       daemonStatus.capabilities,
       daemonStatus.state,
-      fileChangesBySession,
       onForked,
       onSnapshotUpdated,
       resolvedTheme,
+      scopedFileChanges,
+      scopedSessionId,
     ],
   );
 }
@@ -648,7 +664,7 @@ export function InlineDiffCard({
   onOpenInVSCodeDiff,
   ...rest
 }: InlineDiffCardProps) {
-  const adapter = useVsCodeMessageHostAdapter();
+  const adapter = useVsCodeMessageHostAdapter({ sessionId: rest.sessionId });
   const sharedDiff = React.useMemo(() => toSharedInlineDiffCard(diff), [diff]);
   return (
     <MessageHostProvider adapter={adapter}>
@@ -854,6 +870,7 @@ export function ChatStream({
   ref,
 }: ChatStreamProps) {
   const adapter = useVsCodeMessageHostAdapter({
+    sessionId,
     onSnapshotUpdated: onFileChangesUpdated,
     onForked,
   });
@@ -895,6 +912,26 @@ export function ChatStream({
     return undefined;
   }, [onCancelMidTurnMessage, onCancelSoftInterrupt]);
 
+  const handleFileChangesUpdated = React.useMemo(
+    () =>
+      onFileChangesUpdated
+        ? (next: MessageFileChangesSnapshot) =>
+            onFileChangesUpdated(fromSharedFileChangesSnapshot(next))
+        : undefined,
+    [onFileChangesUpdated],
+  );
+
+  const handlePermissionDecision = React.useMemo(
+    () =>
+      onPermissionDecision
+        ? (
+            decision: "allow_once" | "allow_always" | "deny",
+            req: SharedApprovalCardProps["request"],
+          ) => onPermissionDecision(decision, req as ApprovalCardRequest)
+        : undefined,
+    [onPermissionDecision],
+  );
+
   return (
     <MessageHostProvider adapter={adapter}>
       <MessageStream
@@ -910,12 +947,7 @@ export function ChatStream({
         onResumeSwarmAgent={onResumeSwarmAgent}
         onOpenSwarmFile={onOpenSwarmFile}
         onOpenSwarmView={onOpenSwarmView}
-        onFileChangesUpdated={
-          onFileChangesUpdated
-            ? (next) =>
-                onFileChangesUpdated(fromSharedFileChangesSnapshot(next))
-            : undefined
-        }
+        onFileChangesUpdated={handleFileChangesUpdated}
         pendingPermission={pendingPermission}
         pendingPermissionQueueCount={pendingPermissionQueueCount}
         isPermissionSubmitting={isPermissionSubmitting}
@@ -923,12 +955,7 @@ export function ChatStream({
         midTurnMessages={sharedMidTurnItems}
         isQueuePaused={isQueuePaused}
         rewoundTurnId={rewoundTurnId}
-        onPermissionDecision={
-          onPermissionDecision
-            ? (decision, req) =>
-                onPermissionDecision(decision, req as ApprovalCardRequest)
-            : undefined
-        }
+        onPermissionDecision={handlePermissionDecision}
         onQuestionSubmit={onQuestionSubmit}
         onQuestionDismiss={onQuestionDismiss}
         onPromoteQueuedToSteer={onPromoteQueuedToSteer}

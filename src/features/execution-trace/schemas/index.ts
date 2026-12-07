@@ -1,6 +1,7 @@
 import { z } from "zod"
 
 export const shellCommandStepSchema = z.object({
+  durationMs: z.number().int().nonnegative().optional(),
   id: z.string().min(1),
   kind: z.literal("command"),
   command: z.string(),
@@ -20,6 +21,7 @@ export const fileReadTargetSchema = z.object({
 })
 
 export const fileReadStepSchema = z.object({
+  durationMs: z.number().int().nonnegative().optional(),
   id: z.string().min(1),
   kind: z.literal("read"),
   label: z.string(),
@@ -36,6 +38,7 @@ export const previewThumbSchema = z.object({
 })
 
 export const listStepSchema = z.object({
+  durationMs: z.number().int().nonnegative().optional(),
   id: z.string().min(1),
   kind: z.enum(["list", "search", "previews"]),
   text: z.string(),
