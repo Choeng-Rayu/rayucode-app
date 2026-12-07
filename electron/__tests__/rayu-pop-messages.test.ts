@@ -41,6 +41,7 @@ describe("rayu-pop-messages URL validation and resolution", () => {
     expect(isSafePopMessageUrl("//evil.example")).toBe(false)
     expect(isSafePopMessageUrl("/\\evil.example")).toBe(false)
     expect(isSafePopMessageUrl("https://rayucode.com/a\nb")).toBe(false)
+    expect(isSafePopMessageUrl("https://user:pass@evil.example/docs")).toBe(false)
   })
 
   it("resolves site-relative paths against webBase", () => {

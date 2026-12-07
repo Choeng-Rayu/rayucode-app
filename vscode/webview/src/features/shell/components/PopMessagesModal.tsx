@@ -2,6 +2,7 @@ import * as React from "react";
 import type {
   PopMessageItemView,
   PopMessageToneView,
+  SurfaceKind,
 } from "@shared/vscodeProtocol";
 import {
   AlertTriangle,
@@ -19,6 +20,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useAppStore } from "@/lib/app-store";
 import { callRpc, onHostMessage, postToHost } from "@/lib/rpc-client";
 import { cn } from "@/lib/utils";
 
@@ -82,6 +84,11 @@ export interface PopMessagesModalProps {
 }
 
 export function PopMessagesModal({ blocked = false }: PopMessagesModalProps) {
+  const surface = useAppStore((s) => s.surface);
+  const surfaceRef = React.useRef<SurfaceKind>(surface);
+  React.useEffect(() => {
+    surfaceRef.current = surface;
+  }, [surface]);
   const [queue, setQueue] = React.useState<PopMessageItemView[]>([]);
   const [index, setIndex] = React.useState(0);
   const [open, setOpen] = React.useState(false);
@@ -145,13 +152,22 @@ export function PopMessagesModal({ blocked = false }: PopMessagesModalProps) {
   );
 
   const handleUnseenArrival = React.useCallback(
-    (unseen: PopMessageItemView[], nextWebBase?: string) => {
+    (
+      unseen: PopMessageItemView[],
+      nextWebBase?: string,
+      preferredModalSurface?: SurfaceKind,
+    ) => {
       if (nextWebBase) setWebBase(nextWebBase);
       // Prune anything dismissed from another VS Code surface or native toast.
       const unseenIdSet = new Set(unseen.map((m) => m.id));
       pendingUnseenRef.current = pendingUnseenRef.current.filter((m) =>
         unseenIdSet.has(m.id),
       );
+      // When both sidebar and editor panel are visible, only the host-selected
+      // primary surface auto-opens the modal so the user never dismisses twice.
+      if (preferredModalSurface && preferredModalSurface !== surfaceRef.current) {
+        return;
+      }
       const fresh = unseen.filter((m) => !deliveredIdsRef.current.has(m.id));
       if (fresh.length === 0) return;
       if (effectiveBlockedRef.current) {
@@ -176,13 +192,23 @@ export function PopMessagesModal({ blocked = false }: PopMessagesModalProps) {
     let active = true;
     void callRpc("notifications.list")
       .then((snapshot) => {
-        if (active) handleUnseenArrival(snapshot.unseen, snapshot.webBase);
+        if (active) {
+          handleUnseenArrival(
+            snapshot.unseen,
+            snapshot.webBase,
+            snapshot.preferredModalSurface,
+          );
+        }
       })
       .catch(() => {});
 
     const unsubscribe = onHostMessage((msg) => {
       if (msg.type === "rayucode.notifications.updated" && active) {
-        handleUnseenArrival(msg.snapshot.unseen, msg.snapshot.webBase);
+        handleUnseenArrival(
+          msg.snapshot.unseen,
+          msg.snapshot.webBase,
+          msg.snapshot.preferredModalSurface,
+        );
       }
     });
 

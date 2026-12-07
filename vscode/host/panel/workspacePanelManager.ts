@@ -555,6 +555,12 @@ export class WorkspacePanelManager
     return Boolean(this.sidebarView?.visible || this.editorPanel?.visible);
   }
 
+  getPreferredNotificationSurface(): "editorPanel" | "sidebar" | undefined {
+    if (this.editorPanel?.visible) return "editorPanel";
+    if (this.sidebarView?.visible) return "sidebar";
+    return undefined;
+  }
+
   dispatchToSurface(
     surfaceId: string,
     message: HostToWebviewMessage,

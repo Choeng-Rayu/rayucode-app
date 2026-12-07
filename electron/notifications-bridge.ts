@@ -30,9 +30,10 @@ export class RayuNotificationsBridge extends EventEmitter {
   private pollTimer: ReturnType<typeof setInterval> | null = null
   private startTimer: ReturnType<typeof setTimeout> | null = null
   private inFlight: Promise<PopMessagesSnapshot> | null = null
+  private fetchGeneration = 0
   private started = false
   private readonly onAuthChanged = () => {
-    void this.refresh()
+    void this.refresh({ force: true })
   }
 
   constructor(auth: NotificationsAuthSource) {
@@ -56,6 +57,8 @@ export class RayuNotificationsBridge extends EventEmitter {
   stop(): void {
     if (!this.started) return
     this.started = false
+    this.fetchGeneration += 1
+    this.inFlight = null
     if (this.startTimer) {
       clearTimeout(this.startTimer)
       this.startTimer = null
@@ -81,12 +84,14 @@ export class RayuNotificationsBridge extends EventEmitter {
     )
   }
 
-  async refresh(): Promise<PopMessagesSnapshot> {
+  async refresh(options?: { force?: boolean }): Promise<PopMessagesSnapshot> {
     if (this.startTimer) {
       clearTimeout(this.startTimer)
       this.startTimer = null
     }
-    if (this.inFlight) return this.inFlight
+    const force = Boolean(options?.force)
+    if (!force && this.inFlight) return this.inFlight
+    const gen = ++this.fetchGeneration
     const run = (async () => {
       const prevSignature = this.signatureOf(this.getState())
       let token: string | null = null
@@ -101,6 +106,9 @@ export class RayuNotificationsBridge extends EventEmitter {
         apiBase: getRayuApiBase(),
         webBase: getRayuWebBase(),
       })
+      if (gen !== this.fetchGeneration) {
+        return this.getState()
+      }
       if (fetched !== null) {
         this.activeMessages = fetched
         this.fetchedAt = Date.now()

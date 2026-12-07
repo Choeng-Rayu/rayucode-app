@@ -36,8 +36,11 @@ function toneDotClass(tone: DesktopPopMessageTone): string {
 function summarizeBody(body: string, max = 96): string {
   const flat = body
     .replace(/```[\s\S]*?```/g, " ")
-    .replace(/[#>*_`~]/g, "")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/^>\s?/gm, "")
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
     .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[*`~]/g, "")
     .replace(/\s+/g, " ")
     .trim()
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat

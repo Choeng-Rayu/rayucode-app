@@ -1563,6 +1563,7 @@ export const PopMessagesSnapshotViewSchema = z.object({
   seenIds: z.array(z.number().int().positive()),
   fetchedAt: z.number(),
   webBase: z.string().optional(),
+  preferredModalSurface: SurfaceKindSchema.optional(),
 });
 export type PopMessagesSnapshotView = z.infer<
   typeof PopMessagesSnapshotViewSchema

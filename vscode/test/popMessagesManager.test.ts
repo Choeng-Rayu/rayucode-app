@@ -102,3 +102,83 @@ test("RayuPopMessagesManager fetches ?product=vscode, emits newUnseen once, and 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("RayuPopMessagesManager authChanged mid-fetch forces fresh authenticated fetch and discards stale result", async () => {
+  const dir = makeTempDir();
+  try {
+    const auth = new FakeAuthSource();
+    auth.token = null;
+
+    let releaseFirstFetch!: () => void;
+    const firstFetchStarted = new Promise<void>((resolve) => {
+      releaseFirstFetch = resolve;
+    });
+    let resolveFirstResponse!: (resp: Response) => void;
+    const firstResponseGate = new Promise<Response>((resolve) => {
+      resolveFirstResponse = resolve;
+    });
+    let callCount = 0;
+
+    const manager = new RayuPopMessagesManager({
+      auth,
+      authDirResolver: () => dir,
+      apiBaseResolver: () => "https://api.rayucode.com/api",
+      webBaseResolver: () => "https://rayucode.com",
+      initialDelayMs: 60_000,
+      pollIntervalMs: 60_000,
+      fetchImpl: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        callCount += 1;
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        if (callCount === 1) {
+          assert.equal(headers.Authorization, undefined);
+          releaseFirstFetch();
+          return await firstResponseGate;
+        }
+        assert.equal(headers.Authorization, "Bearer fresh-jwt");
+        return new Response(
+          JSON.stringify([
+            { id: 202, title: "Authenticated notice", body: "Signed-in body", tone: "success" },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }) as typeof fetch,
+    });
+
+    manager.start();
+    try {
+      const slowAnon = manager.refresh();
+      await firstFetchStarted;
+
+      // Sign in while anonymous fetch is still in flight.
+      auth.token = "fresh-jwt";
+      const changedAfterAuth = new Promise<number[]>((resolve) => {
+        manager.once("changed", (snap: { active: Array<{ id: number }> }) => {
+          resolve(snap.active.map((m) => m.id));
+        });
+      });
+      auth.emit("authChanged");
+
+      const ids = await changedAfterAuth;
+      assert.deepEqual(ids, [202]);
+
+      // Now let the slower anonymous response arrive — it MUST NOT overwrite id 202.
+      resolveFirstResponse(
+        new Response(
+          JSON.stringify([
+            { id: 101, title: "Stale anon notice", body: "Old body", tone: "info" },
+          ]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+      );
+      await slowAnon;
+      assert.deepEqual(
+        manager.getState().active.map((m) => m.id),
+        [202],
+      );
+    } finally {
+      manager.stop();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

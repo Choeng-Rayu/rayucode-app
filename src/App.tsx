@@ -624,6 +624,7 @@ export function App() {
   const isTestEnv =
     typeof import.meta !== "undefined" &&
     (import.meta as { env?: { MODE?: string } }).env?.MODE === "test"
+  const authStillLoading = !isTestEnv && !authLoaded
   const showWelcomeGate =
     !isTestEnv && authLoaded && !authState?.signedIn && !authBypassed
 
@@ -637,7 +638,12 @@ export function App() {
       <AuthSignInDialog />
       <ModelAccessModal />
       <PopMessagesModal
-        blocked={showWelcomeGate || authDialogOpen || modelAccessPromptOpen}
+        blocked={
+          authStillLoading ||
+          showWelcomeGate ||
+          authDialogOpen ||
+          modelAccessPromptOpen
+        }
       />
       {showWelcomeGate ? (
         <React.Suspense
