@@ -1,3 +1,4 @@
+import { SessionSlashRequestSchema } from "./shared/session-slash-requests.js"
 import { HostDeltaCoalescer } from "./shared/host-delta-coalescer.js"
 import { resolveDroppedReferences } from "./shared/composer-drop-fs.js"
 import {
@@ -404,6 +405,17 @@ function registerIpcHandlers(): void {
         parsed.workingDir ?? activeWorkspaceDir,
         parsed.title
       )
+    }
+  )
+
+  handleTrusted(
+    "rayu:harness:session-slash-request",
+    async (_event, rawPayload: unknown) => {
+      const { sessionId } = HarnessSessionIdSchema.parse(rawPayload)
+      const request = SessionSlashRequestSchema.parse(
+        (rawPayload as { request?: unknown }).request
+      )
+      return daemonClient.runSessionSlashRequest(sessionId, request)
     }
   )
 

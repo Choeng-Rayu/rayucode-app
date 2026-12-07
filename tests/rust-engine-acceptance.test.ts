@@ -55,7 +55,7 @@ describe("Isolated ./target/selfdev/rayu Engine Acceptance", () => {
   })
 
   it(
-    "boots signed-out, keeps 0 sessions across global runtime commands, rejects signed-out turns with auth_required, forwards fork boundary, and shuts down cleanly",
+    "boots signed-out and verifies global commands, auth, fork boundaries, and typed session slash commands",
     async () => {
       expect(fs.existsSync(SELFDEV_BINARY)).toBe(true)
 
@@ -168,6 +168,22 @@ describe("Isolated ./target/selfdev/rayu Engine Acceptance", () => {
       const forked = await client.forkSession(session.session_id)
       expect(forked.session_id).toBeTruthy()
       expect(forked.session_id).not.toBe(session.session_id)
+
+      await client.runSessionSlashRequest(session.session_id, {
+        req: "rename_session", title: "Slash command title",
+      })
+      await client.runSessionSlashRequest(session.session_id, {
+        req: "set_session_saved", label: "Slash command bookmark",
+      })
+      const slashFork = await client.runSessionSlashRequest(session.session_id, { req: "fork_session" })
+      expect(slashFork?.session_id).toBeTruthy()
+      expect(slashFork?.session_id).not.toBe(session.session_id)
+      const fresh = await client.runSessionSlashRequest(session.session_id, { req: "clear" })
+      expect(fresh?.session_id).toBeTruthy()
+      expect(fresh?.session_id).not.toBe(session.session_id)
+      if (!fresh) throw new Error("Clear did not return a replacement session")
+      expect(fresh.working_dir).toBe(workspace)
+      expect((await client.getHistory(fresh.session_id)).messages).toEqual([])
 
       // 5. Clean owned shutdown
       await client.shutdown()

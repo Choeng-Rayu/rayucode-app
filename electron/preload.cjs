@@ -36,6 +36,8 @@ const rayuApi = {
       ipcRenderer.invoke("rayu:harness:import-external-sessions", payload),
     createSession: (workingDir, title) =>
       ipcRenderer.invoke("rayu:harness:create-session", { workingDir, title }),
+    runSessionSlashRequest: (sessionId, request) =>
+      ipcRenderer.invoke("rayu:harness:session-slash-request", { sessionId, request }),
     renameSession: (sessionId, title) =>
       ipcRenderer.invoke("rayu:harness:rename-session", { sessionId, title }),
     setSessionSaved: (sessionId, saved, label) =>

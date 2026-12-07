@@ -1,3 +1,4 @@
+import { clearAttachedSession } from "../../../electron/shared/session-slash-requests.js";
 import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import path from "node:path";
@@ -33,6 +34,7 @@ import {
 import { evictPooledSession } from "../../../electron/shared/session-pool-compat.js";
 import { HostDeltaCoalescer } from "../../../electron/shared/host-delta-coalescer.js";
 import {
+  EffortLevelSchema,
   fromHarnessPermissionMode,
   toHarnessPermissionMode,
   type AccountStatusView,
@@ -94,18 +96,10 @@ export interface StoredSessionComposerPrefs {
   serviceTier?: ServiceTier;
 }
 
-const VALID_EFFORT_LEVELS = new Set<EffortLevel>([
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-]);
-
 function normalizeStoredEffort(raw: unknown): EffortLevel | undefined {
   if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim().toLowerCase() as EffortLevel;
-  return VALID_EFFORT_LEVELS.has(trimmed) ? trimmed : undefined;
+  const parsed = EffortLevelSchema.safeParse(raw.trim().toLowerCase());
+  return parsed.success ? parsed.data : undefined;
 }
 
 export interface SessionHubWorkspaceFolder {
@@ -2314,6 +2308,23 @@ export class SessionHubCore extends EventEmitter {
       this.emit("stateChanged");
       return this.mapSessionInfoToSummary(info);
     });
+  }
+
+  async clearSession(sessionId: string): Promise<SessionSummaryView> {
+    const replacementId = await this.socketPool.runSerialized(async () => {
+      const client = await this.socketPool.dialFreshClient();
+      try {
+        const source = await client.attachSession(sessionId);
+        const id = await clearAttachedSession(client, sessionId);
+        this.socketPool.register(id, client);
+        this.sessionInfoCache.set(id, { session_id: id, working_dir: source.working_dir, status: "idle" });
+        return id;
+      } catch (error) {
+        await client.close();
+        throw error;
+      }
+    });
+    return this.attachSession(replacementId);
   }
 
   async attachSession(sessionId: string): Promise<SessionSummaryView> {

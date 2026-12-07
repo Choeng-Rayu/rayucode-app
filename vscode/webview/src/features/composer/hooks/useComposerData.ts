@@ -1,3 +1,4 @@
+import { prioritizeExactSlashMatch } from "../../../../../../electron/shared/session-slash-requests.js";
 import { toast } from "sonner";
 import { requireOperation } from "@/lib/operation-result";
 import {
@@ -600,7 +601,9 @@ export function useSlashCommandsCatalog(
     (item.argHint ?? "").toLowerCase().includes(cleanQuery) ||
     (item.category ?? "").toLowerCase().includes(cleanQuery);
 
-  const engineCommands = rawEngineItems.filter(matches);
+  const engineCommands = prioritizeExactSlashMatch(
+    rawEngineItems.filter(matches), cleanQuery, (item) => item.command.slice(1),
+  );
   const skillCommands = rawSkillItems.filter(matches);
   const commands = [...engineCommands, ...skillCommands];
 
@@ -613,27 +616,20 @@ export function useSlashCommandsCatalog(
         requires_session: cmd.requires_session,
         dispatch: cmd.dispatch,
       }))
-    : BUILTIN_SLASH_COMMANDS.map((cmd) => {
-        const cleanName = cmd.command.replace(/^\/+/, "");
-        return {
-          name: cleanName,
-          description: cmd.description,
-          category: (cmd.category ?? "runtime").toLowerCase(),
-          ...(cleanName === "mode" || cleanName === "orchestrator"
-            ? { requires_session: false }
-            : {}),
-          dispatch:
-            cleanName === "compact"
-              ? { kind: "api_request" as const, req: "compact" }
-              : cleanName === "model"
-                ? { kind: "api_request" as const, req: "set_model" }
-                : cleanName === "mode" || cleanName === "orchestrator"
-                  ? { kind: "api_request" as const, req: "set_permission_mode" }
-                  : cleanName === "rewind"
-                    ? { kind: "api_request" as const, req: "rewind" }
-                    : { kind: "runtime_command" as const, command: cleanName },
-        };
-      });
+    : BUILTIN_SLASH_COMMANDS.map((cmd) => ({
+        name: cmd.command.slice(1),
+        description: cmd.description,
+        category: cmd.category ?? "runtime",
+        arg_hint: cmd.argHint,
+        requires_session: cmd.requiresSession,
+        dispatch: cmd.dispatch,
+      }));
+
+  // Keep the established VS Code shortcut for the engine's background command.
+  const backgroundCommand = commandDescriptors.find((cmd) => cmd.name === "background");
+  if (backgroundCommand && !commandDescriptors.some((cmd) => cmd.name === "bg")) {
+    commandDescriptors.push({ ...backgroundCommand, name: "bg" });
+  }
 
   const skillDescriptors: SlashSkillDescriptor[] = (
     skillsQuery.data?.skills ?? []

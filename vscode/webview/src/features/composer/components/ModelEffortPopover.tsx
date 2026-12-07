@@ -80,6 +80,7 @@ export interface ModelEffortPopoverProps {
   isRefreshing?: boolean;
   isStreaming?: boolean;
   defaultOpen?: boolean;
+  openRequest?: { stage: "effort" | "list" };
   initialStage?: "effort" | "list";
   disabled?: boolean;
   className?: string;
@@ -186,11 +187,12 @@ export function ModelEffortPopover({
   isRefreshing = false,
   isStreaming = false,
   defaultOpen = false,
+  openRequest,
   initialStage = "effort",
   disabled = false,
   className,
 }: ModelEffortPopoverProps) {
-  const [open, setOpen] = React.useState(defaultOpen);
+  const [open, setOpen] = React.useState(defaultOpen || Boolean(openRequest));
   const [triggerTipOpen, setTriggerTipOpen] = React.useState(false);
   const [isDragging, setIsDragging] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
@@ -305,11 +307,21 @@ export function ModelEffortPopover({
   const stops = ladder.stops;
 
   const [stage, setStage] = React.useState<"effort" | "list" | "access">(
-    hasEffortLadder ? initialStage : "list",
+    openRequest?.stage ?? (hasEffortLadder ? initialStage : "list"),
   );
   const [lockedModel, setLockedModel] = React.useState<ModelOption | null>(
     null,
   );
+
+  const [previousOpenRequest, setPreviousOpenRequest] = React.useState(openRequest);
+  if (openRequest !== previousOpenRequest) {
+    setPreviousOpenRequest(openRequest);
+    if (openRequest) {
+      setLockedModel(null);
+      setStage(openRequest.stage);
+      setOpen(true);
+    }
+  }
 
   // Sync stage when switching to a 0-stop model while popover is open
   React.useEffect(() => {

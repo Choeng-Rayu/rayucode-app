@@ -1805,6 +1805,32 @@ export async function handleMockRpcCall<M extends RpcMethod>(
         })),
       } as RpcResult<M>;
     }
+    case "sessions.runSlashRequest": {
+      const { sessionId, request } = params as RpcParams<"sessions.runSlashRequest">;
+      switch (request.req) {
+        case "clear": {
+          const source = mockState.sessions.find((s) => s.sessionId === sessionId);
+          return await handleMockRpcCall("sessions.create", { workingDir: source?.workingDir }) as RpcResult<M>;
+        }
+        case "fork_session":
+          return await handleMockRpcCall("sessions.fork", { sessionId }) as RpcResult<M>;
+        case "rename_session":
+          await handleMockRpcCall("sessions.rename", { sessionId, title: request.title });
+          break;
+        case "rewind": {
+          const history = mockState.sessionHistories[sessionId] ?? [];
+          let userIndex = 0;
+          const index = history.findIndex((message) => message.role === "user" && ++userIndex === request.message_index);
+          if (index >= 0) mockState.sessionHistories[sessionId] = history.slice(0, index);
+          break;
+        }
+        case "set_session_saved":
+          await handleMockRpcCall("sessions.pin", { sessionId, pinned: true });
+          if (request.label) await handleMockRpcCall("sessions.rename", { sessionId, title: request.label });
+          break;
+      }
+      return {} as RpcResult<M>;
+    }
     case "sessions.rename": {
       const id = String(params.sessionId ?? "");
       const title = String(params.title ?? "Untitled session");

@@ -9,6 +9,7 @@ import {
   useLiveTraceStore,
 } from "@/features/chat";
 import * as rpcClient from "@/lib/rpc-client";
+import type { EffortLevel } from "@shared/vscodeProtocol";
 import {
   __dispatchHostMessageForTest,
   createQueryClient,
@@ -70,6 +71,150 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
       ],
       isStreamActive: false,
       capabilities: ["sessions", "voice", "skills"],
+    });
+  });
+
+  it.each(["steer", "queue"] as const)("keeps /compact out of the %s path during streaming", async (midTurnSendMode) => {
+    const original = rpcClient.callRpc;
+    const rpc = vi.spyOn(rpcClient, "callRpc").mockImplementation(async (method, params) => {
+      if (method === "capabilities.get") return { supported: false } as never;
+      if (method === "workspace.compact") return { ok: false, code: "busy", message: "Session is busy." } as never;
+      return original(method, params);
+    });
+    const sessionId = "session_busy_slash";
+    useAppStore.setState({ activeSessionId: sessionId, midTurnSendMode });
+    const onSubmit = vi.fn();
+    renderWithQuery(<SessionComposer mode="workspace" sessionId={sessionId} isSubmitting onSubmit={onSubmit} />);
+    const textarea = screen.getByTestId("composer-textarea");
+    fireEvent.change(textarea, { target: { value: "/compact" } });
+    fireEvent.keyDown(textarea, { key: "Escape" });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect((await screen.findByText("Session is busy.")).textContent).toBe("Session is busy.");
+    expect(rpc).toHaveBeenCalledWith("workspace.compact", { sessionId });
+    expect(rpc.mock.calls.some(([method]) => method === "sessions.softInterrupt")).toBe(false);
+    expect(useAppStore.getState().midTurnMessagesBySession[sessionId] ?? []).toHaveLength(0);
+    expect((textarea as HTMLTextAreaElement).value).toBe("/compact");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("uses the typed rewind request and rejects a missing or invalid index", async () => {
+    const original = rpcClient.callRpc;
+    const rpc = vi.spyOn(rpcClient, "callRpc").mockImplementation(async (method, params) => {
+      if (method === "capabilities.get") return { supported: false } as never;
+      if (method === "sessions.runSlashRequest") return {} as never;
+      return original(method, params);
+    });
+    const sessionId = "session_rewind_slash";
+    useAppStore.setState({ activeSessionId: sessionId });
+    renderWithQuery(<SessionComposer mode="workspace" sessionId={sessionId} />);
+    const textarea = screen.getByTestId("composer-textarea");
+    fireEvent.change(textarea, { target: { value: "/rewind 0" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(await screen.findByText("Usage: /rewind <1-based transcript message index>")).toBeTruthy();
+    expect(rpc.mock.calls.some(([method]) => method === "sessions.runSlashRequest")).toBe(false);
+    fireEvent.change(textarea, { target: { value: "/rewind 2" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(rpc).toHaveBeenCalledWith("sessions.runSlashRequest", {
+      sessionId, request: { req: "rewind", message_index: 2 },
+    }));
+  });
+
+  it("runs a pending command once and preserves a newer draft", async () => {
+    const original = rpcClient.callRpc;
+    let resolve!: (result: { ok: true; message: string }) => void;
+    const promise = new Promise<{ ok: true; message: string }>((done) => {
+      resolve = done;
+    });
+    const rpc = vi.spyOn(rpcClient, "callRpc").mockImplementation(async (method, params) => {
+      if (method === "capabilities.get") return { supported: false } as never;
+      if (method === "workspace.compact") return promise as Promise<never>;
+      return original(method, params);
+    });
+    const sessionId = "session_pending_command";
+    useAppStore.setState({ activeSessionId: sessionId });
+    const onSubmit = vi.fn();
+    renderWithQuery(<SessionComposer mode="workspace" sessionId={sessionId} onSubmit={onSubmit} />);
+    const input = screen.getByTestId("composer-textarea");
+    input.focus();
+    fireEvent.change(input, { target: { value: "/compact" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(rpc.mock.calls.filter(([method]) => method === "workspace.compact")).toHaveLength(1);
+    fireEvent.change(input, { target: { value: "My next prompt" } });
+    resolve({ ok: true, message: "Compaction scheduled" });
+    expect(await screen.findByText("Compaction scheduled")).toBeTruthy();
+    expect((input as HTMLTextAreaElement).value).toBe("My next prompt");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("opens the exact /model picker with Enter before fuzzy command matches", async () => {
+    const original = rpcClient.callRpc;
+    const rpc = vi.spyOn(rpcClient, "callRpc").mockImplementation(async (method, params) => {
+      if (method === "capabilities.get") return {
+        supported: true,
+        permissionModes: [],
+        commands: [
+          { name: "models-refresh", description: "Refresh the model list", category: "model",
+            dispatch: { kind: "runtime_command", command: "refresh_model_list" } },
+          { name: "model", description: "Switch model", category: "model", requires_session: true,
+            arg_hint: "<model-id>", dispatch: { kind: "api_request", req: "set_model" } },
+        ],
+      } as never;
+      return original(method, params);
+    });
+    renderWithQuery(<SessionComposer />);
+    const textarea = screen.getByTestId("composer-textarea");
+    fireEvent.change(textarea, { target: { value: "/model" } });
+    await screen.findByText("/models-refresh");
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(screen.getByTestId("model-list-card")).toBeTruthy());
+    expect(rpc.mock.calls.some(([method]) => method === "sessions.runtimeCommand")).toBe(false);
+  });
+
+  it.each(["none", "minimal"] as const)("preserves /effort %s in the request and session settings", async (effort) => {
+    const original = rpcClient.callRpc;
+    const rpc = vi.spyOn(rpcClient, "callRpc").mockImplementation(async (method, params) => {
+      if (method === "capabilities.get") return { supported: false } as never;
+      if (method === "sessions.setEffort") return { ok: true } as never;
+      return original(method, params);
+    });
+    const sessionId = "session_effort_slash";
+    useAppStore.setState({ activeSessionId: sessionId });
+    renderWithQuery(<SessionComposer mode="workspace" sessionId={sessionId} />);
+    const textarea = screen.getByTestId("composer-textarea");
+    fireEvent.change(textarea, { target: { value: `/effort ${effort}` } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => expect(useAppStore.getState().sessionPrefsBySession[sessionId]?.effort).toBe(effort));
+    expect(rpc).toHaveBeenCalledWith("sessions.setEffort", { sessionId, effort });
+  });
+
+  it("preserves /bg as an alias for the background tasks drawer", () => {
+    const sessionId = "session_background_slash";
+    useAppStore.setState({ activeSessionId: sessionId, backgroundDrawerOpen: false });
+    renderWithQuery(<SessionComposer mode="workspace" sessionId={sessionId} />);
+    const textarea = screen.getByTestId("composer-textarea");
+    fireEvent.change(textarea, { target: { value: "/bg" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(useAppStore.getState().backgroundDrawerOpen).toBe(true);
+  });
+
+  it("keeps /skills arguments and the engine's multiline result", async () => {
+    const original = rpcClient.callRpc;
+    const rpc = vi.spyOn(rpcClient, "callRpc").mockImplementation(async (method, params) => {
+      if (method === "capabilities.get") return { supported: false } as never;
+      if (method === "sessions.runtimeCommand") return {
+        ok: true, command: "skills", message: "Skill status\nexample disabled", data: {},
+      } as never;
+      return original(method, params);
+    });
+    renderWithQuery(<SessionComposer />);
+    const textarea = screen.getByTestId("composer-textarea");
+    fireEvent.change(textarea, { target: { value: "/skills disable example" } });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    expect(await screen.findByText("Command output")).toBeTruthy();
+    expect(screen.getByText(/example disabled/)).toBeTruthy();
+    expect(rpc).toHaveBeenCalledWith("sessions.runtimeCommand", {
+      command: "skills", args: ["disable", "example"], sessionId: undefined,
     });
   });
 
@@ -172,9 +317,7 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
     const onSelectCacheTtl = vi.fn();
 
     const Wrapper = () => {
-      const [effort, setEffort] = React.useState<
-        "low" | "medium" | "high" | "xhigh" | "max"
-      >("medium");
+      const [effort, setEffort] = React.useState<EffortLevel>("medium");
       return (
         <ModelEffortPopover
           defaultOpen

@@ -244,6 +244,102 @@ describe("SessionComposer v1.16 live slash commands & skills", () => {
     ).toHaveTextContent("Context compacted")
   })
 
+  it.each([
+    ["/rename Release notes", "rename_session", { title: "Release notes" }],
+    ["/save Important notes", "set_session_saved", { label: "Important notes" }],
+    ["/rewind 2", "rewind", { message_index: 2 }],
+    ["/fork", "fork_session", {}],
+    ["/clear", "clear", {}],
+  ] as const)("routes %s through the typed session request", async (inputText, req, params) => {
+    const route = vi.spyOn(ipcClient.harness, "runSessionSlashRequest").mockResolvedValue(undefined)
+    const runtime = vi.spyOn(ipcClient.harness, "runtimeCommand")
+    const onSubmit = vi.fn()
+    renderComposer({ onSubmit, commands: [{
+      name: inputText.split(" ")[0].slice(1), description: "Session control", category: "session",
+      requires_session: true, dispatch: { kind: "api_request", req },
+    }] })
+    const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })
+    input.focus()
+    fireEvent.change(input, { target: { value: inputText } })
+    fireEvent.keyDown(input, { key: "Escape" })
+    fireEvent.keyDown(input, { key: "Enter" })
+    await waitFor(() => expect(route).toHaveBeenCalledWith("sess_live_42", { req, ...params }))
+    expect(runtime).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it("runs a pending command once and preserves a newer draft", async () => {
+    let resolve!: (result: { ok: true; message: string }) => void
+    const promise = new Promise<{ ok: true; message: string }>((done) => {
+      resolve = done
+    })
+    const compact = vi.spyOn(ipcClient.harness, "compact").mockReturnValue(promise)
+    const onSubmit = vi.fn()
+    renderComposer({ onSubmit })
+    const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })
+    input.focus()
+    fireEvent.change(input, { target: { value: "/compact" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(compact).toHaveBeenCalledTimes(1)
+    fireEvent.change(input, { target: { value: "My next prompt" } })
+    resolve({ ok: true, message: "Compaction scheduled" })
+    expect(await screen.findByText("Compaction scheduled")).toBeInTheDocument()
+    expect(input).toHaveValue("My next prompt")
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
+  it("rejects unexpected /clear arguments without starting a new session", async () => {
+    const route = vi.spyOn(ipcClient.harness, "runSessionSlashRequest")
+    renderComposer({ commands: [{ name: "clear", description: "Start a new session", category: "session",
+      requires_session: true, dispatch: { kind: "api_request", req: "clear" },
+    }] })
+    const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })
+    input.focus()
+    fireEvent.change(input, { target: { value: "/clear extra" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(await screen.findByText("Usage: /clear")).toBeInTheDocument()
+    expect(route).not.toHaveBeenCalled()
+    expect(input).toHaveValue("/clear extra")
+  })
+
+  it("opens the model list for /model without a session", async () => {
+    useAppStore.setState({ activeSessionId: null })
+    const setModel = vi.spyOn(ipcClient.harness, "setModel")
+    renderComposer({ commands: [
+      { name: "models-refresh", description: "Refresh the model list", category: "model",
+        dispatch: { kind: "runtime_command", command: "refresh_model_list" } },
+      { name: "model", description: "Switch model", category: "model",
+        requires_session: true, arg_hint: "<model-id>", dispatch: { kind: "api_request", req: "set_model" } },
+    ] })
+    const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })
+    input.focus()
+    fireEvent.change(input, { target: { value: "/model" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    await waitFor(() => expect(screen.getByTestId("model-list-card")).toBeInTheDocument())
+    expect(setModel).not.toHaveBeenCalled()
+  })
+
+  it("runs a global command from Home and retains its multiline output", async () => {
+    useAppStore.setState({ activeSessionId: null })
+    const global = vi.spyOn(ipcClient.harness, "globalRuntimeCommand").mockResolvedValue({
+      command: "doctor", data: { checks: [] }, message: "Engine healthy\nSocket connected",
+    })
+    const onSubmit = vi.fn()
+    renderComposer({ onSubmit, commands: [{ name: "doctor", description: "Diagnostics", category: "runtime",
+      dispatch: { kind: "runtime_command", command: "doctor" },
+    }] })
+    const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })
+    input.focus()
+    fireEvent.change(input, { target: { value: "/doctor" } })
+    fireEvent.keyDown(input, { key: "Escape" })
+    fireEvent.keyDown(input, { key: "Enter" })
+    expect(await screen.findByText("Command output")).toBeInTheDocument()
+    expect(global).toHaveBeenCalledWith("doctor", [])
+    expect(screen.getByText(/Socket connected/)).toBeInTheDocument()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it("dispatches /effort high via real setReasoningEffort RPC and preserves input on error", async () => {
     const onSubmit = vi.fn()
     const setEffortSpy = vi

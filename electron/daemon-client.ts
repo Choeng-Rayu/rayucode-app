@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events"
+import { clearAttachedSession, type SessionSlashRequest } from "./shared/session-slash-requests.js"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -1738,6 +1739,38 @@ export class RayuDaemonClient extends EventEmitter {
         this.sessionWorkingDirs.set(forked.session_id, forked.working_dir)
       }
       return forked
+    })
+  }
+
+  async runSessionSlashRequest(sessionId: string, request: SessionSlashRequest) {
+    if (request.req === "fork_session") return this.forkSession(sessionId)
+    if (request.req === "rename_session") {
+      await this.renameSession(sessionId, request.title)
+      return
+    }
+    if (request.req === "clear") {
+      const replacement = await this.runSerialized(async () => {
+        await this.connect()
+        const client = await this.dialSessionSocket()
+        try {
+          const source = await client.attachSession(sessionId)
+          const id = await clearAttachedSession(client, sessionId)
+          const workingDir = source.working_dir ?? this.sessionWorkingDirs.get(sessionId)
+          if (workingDir) this.sessionWorkingDirs.set(id, workingDir)
+          this.registerSessionClient(id, client)
+          return { id, workingDir }
+        } catch (error) {
+          await client.close()
+          throw error
+        }
+      })
+      const attached = await this.attachSession(replacement.id)
+      return { ...attached, working_dir: attached.working_dir ?? replacement.workingDir }
+    }
+    await this.runSerialized(async () => {
+      const client = await this.ensureAttached(await this.connect(), sessionId)
+      if (request.req === "rewind") await client.rewind(sessionId, request.message_index)
+      else await client.setSessionSaved(sessionId, true, request.label)
     })
   }
 
