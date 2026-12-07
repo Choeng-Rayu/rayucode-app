@@ -94,7 +94,7 @@ export class RayuNotificationsBridge extends EventEmitter {
     const gen = ++this.fetchGeneration
     const run = (async () => {
       const prevSignature = this.signatureOf(this.getState())
-      let token: string | null = null
+      let token: string | null
       try {
         token = await this.auth.getGatewayCredential()
       } catch {
