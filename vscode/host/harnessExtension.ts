@@ -186,6 +186,8 @@ export function activate(context: vscode.ExtensionContext): void {
     editorBridge,
     authManager,
     notificationsManager,
+    getPreferredNotificationSurface: () =>
+      panelManager.getPreferredNotificationSurface(),
     composerDropDir: path.join(context.globalStorageUri.fsPath, "composer-attachments"),
     getWorkspaceFolders: () => panelManager.getWorkspaceFoldersView(),
     setProjectIcon: (workspacePath, icon) =>
@@ -279,9 +281,12 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   notificationsManager.on("changed", (snapshot: PopMessagesSnapshot) => {
+    const preferredModalSurface = panelManager.getPreferredNotificationSurface();
     sessionHub.broadcast({
       type: "rayucode.notifications.updated",
-      snapshot,
+      snapshot: preferredModalSurface
+        ? { ...snapshot, preferredModalSurface }
+        : snapshot,
     });
   });
 
@@ -308,7 +313,9 @@ export function activate(context: vscode.ExtensionContext): void {
       if (choice === "Read in RayuCode") {
         void vscode.commands.executeCommand(`${SIDEBAR_VIEW_ID}.focus`);
       } else if (lead.ctaLabel && lead.ctaUrl && choice === lead.ctaLabel) {
-        notificationsManager.markSeen(unseen.map((m) => m.id));
+        // Only mark the lead announcement whose CTA the user clicked; leave
+        // any additional unread items available when they open RayuCode.
+        notificationsManager.markSeen([lead.id]);
         void editorBridge.openExternal(lead.ctaUrl);
       } else if (choice === "Dismiss") {
         notificationsManager.markSeen(unseen.map((m) => m.id));

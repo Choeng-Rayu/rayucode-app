@@ -77,6 +77,7 @@ import {
   type ProductivityReportView,
   type ProjectIconView,
   type ProviderEntryView,
+  type SurfaceKind,
   type ProviderTransport,
   type QualityStatusView,
   type RemoteInfraStatusView,
@@ -2008,6 +2009,7 @@ export interface FeatureRouterDeps {
   editorBridge: FeatureRouterEditor;
   authManager?: FeatureRouterAuthManager;
   notificationsManager?: FeatureRouterNotifications;
+  getPreferredNotificationSurface?: () => SurfaceKind | undefined;
   composerDropDir?: string;
   getWorkspaceFolders: () => Promise<WorkspaceFolderView[]>;
   setProjectIcon: (
@@ -6125,27 +6127,36 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       return { ok: true, enabled: params.enabled };
     },
     "notifications.list": async (): Promise<PopMessagesSnapshotView> => {
-      if (deps.notificationsManager) {
-        return deps.notificationsManager.getState();
-      }
-      return { active: [], unseen: [], seenIds: [], fetchedAt: 0 };
+      const preferredModalSurface = deps.getPreferredNotificationSurface?.();
+      const base = deps.notificationsManager
+        ? deps.notificationsManager.getState()
+        : { active: [], unseen: [], seenIds: [], fetchedAt: 0 };
+      return preferredModalSurface
+        ? { ...base, preferredModalSurface }
+        : base;
     },
     "notifications.refresh": async (): Promise<PopMessagesSnapshotView> => {
-      if (deps.notificationsManager) {
-        return deps.notificationsManager.refresh();
-      }
-      return { active: [], unseen: [], seenIds: [], fetchedAt: Date.now() };
+      const preferredModalSurface = deps.getPreferredNotificationSurface?.();
+      const base = deps.notificationsManager
+        ? await deps.notificationsManager.refresh()
+        : { active: [], unseen: [], seenIds: [], fetchedAt: Date.now() };
+      return preferredModalSurface
+        ? { ...base, preferredModalSurface }
+        : base;
     },
     "notifications.markSeen": async (params): Promise<PopMessagesSnapshotView> => {
-      if (deps.notificationsManager) {
-        return deps.notificationsManager.markSeen(params.ids);
-      }
-      return {
-        active: [],
-        unseen: [],
-        seenIds: params.ids,
-        fetchedAt: Date.now(),
-      };
+      const preferredModalSurface = deps.getPreferredNotificationSurface?.();
+      const base = deps.notificationsManager
+        ? deps.notificationsManager.markSeen(params.ids)
+        : {
+            active: [],
+            unseen: [],
+            seenIds: params.ids,
+            fetchedAt: Date.now(),
+          };
+      return preferredModalSurface
+        ? { ...base, preferredModalSurface }
+        : base;
     },
     "settings.analytics.get": async (params): Promise<AnalyticsSummaryView> => ({
       available: false,

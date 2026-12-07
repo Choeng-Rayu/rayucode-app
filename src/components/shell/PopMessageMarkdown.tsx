@@ -22,6 +22,7 @@ function resolveSafeMarkdownLink(raw: string, webBase?: string): string | null {
     const base = (webBase?.trim() || DEFAULT_WEB_BASE).replace(/\/+$/, "")
     try {
       const resolved = new URL(trimmed, `${base}/`)
+      if (resolved.username || resolved.password) return null
       if (
         resolved.protocol === "https:" ||
         (resolved.protocol === "http:" &&
@@ -36,7 +37,18 @@ function resolveSafeMarkdownLink(raw: string, webBase?: string): string | null {
       return null
     }
   }
-  return /^https:\/\/[^/?#]+(?:[/?#].*)?$/i.test(trimmed) ? trimmed : null
+  if (!/^https:\/\/[^/?#]+(?:[/?#].*)?$/i.test(trimmed)) return null
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === "https:" &&
+      Boolean(parsed.hostname) &&
+      !parsed.username &&
+      !parsed.password
+      ? trimmed
+      : null
+  } catch {
+    return null
+  }
 }
 
 function renderInline(
@@ -50,7 +62,7 @@ function renderInline(
   // Markdown images ![alt](url) are intentionally rendered as plain alt text;
   // only the dedicated imageUrl field renders media.
   const pattern =
-    /(`[^`]+`|!?\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*]+\*)/g
+    /(`[^`]+`|!\[[^\]]*\]\([^)]+\)|\[[^\]]+\]\([^)]+\)|\*\*[^*]+\*\*|~~[^~]+~~|\*[^*]+\*)/g
   let lastIndex = 0
   let match: RegExpExecArray | null
   let tokenIdx = 0
