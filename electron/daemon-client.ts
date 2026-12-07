@@ -1,5 +1,14 @@
+import { execFile } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { clearAttachedSession, type SessionSlashRequest } from "./shared/session-slash-requests.js"
+import {
+  checkAndUpdateManagedBinary,
+  compareReleaseVersions,
+  ensureManagedBinary,
+  isValidReleaseTag,
+  readManagedBinaryInfo,
+  type InstallProgressEvent,
+} from "./shared/engine-binary-installer.js"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -303,13 +312,89 @@ function pickNewestExisting(paths: string[]): string | undefined {
   return bestPath
 }
 
-function resolveLocalRayuBinary(): string | undefined {
-  if (process.env.RAYU_BINARY !== undefined) {
-    const overridden = process.env.RAYU_BINARY.trim()
-    return overridden && fs.existsSync(overridden) ? overridden : undefined
+export type DesktopBinarySource = "env" | "dev" | "managed" | "bundled" | "local"
+
+export interface ResolvedDesktopBinary {
+  path: string
+  source: DesktopBinarySource
+  version?: string
+}
+
+export interface ResolveDesktopBinaryOptions {
+  engineStorageDir?: string
+  isPackaged?: boolean
+  bundledEngineVersion?: string
+  preferManaged?: boolean
+  resourcesPath?: string
+  appRoot?: string
+  env?: NodeJS.ProcessEnv
+}
+
+export function getDesktopManagedEngineDir(): string {
+  return path.join(getRayuAppConfigDir(), "engine")
+}
+
+export function extractEngineSemver(raw?: string): string | undefined {
+  if (!raw) return undefined
+  const match = /(?:^|[\s/])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(raw.trim())
+  return match?.[1] ? `v${match[1]}` : undefined
+}
+
+function readBundledManifestVersion(binaryPath: string): string | undefined {
+  try {
+    const manifestPath = path.join(path.dirname(binaryPath), "engine-manifest.json")
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+      version?: unknown
+    }
+    if (typeof parsed.version === "string" && isValidReleaseTag(parsed.version)) {
+      return parsed.version.trim()
+    }
+  } catch {
+    // manifest optional
+  }
+  return undefined
+}
+
+function probeBinarySemver(binaryPath: string): Promise<string | undefined> {
+  return new Promise((resolve) => {
+    try {
+      execFile(
+        binaryPath,
+        ["--version"],
+        {
+          timeout: 2_000,
+          windowsHide: true,
+          env: {
+            ...process.env,
+            RAYU_NO_AUTO_UPDATE: "1",
+          },
+        },
+        (err, stdout, stderr) => {
+          if (err) {
+            resolve(undefined)
+            return
+          }
+          resolve(extractEngineSemver(stdout) ?? extractEngineSemver(stderr))
+        }
+      )
+    } catch {
+      resolve(undefined)
+    }
+  })
+}
+
+export function resolveLocalRayuBinaryWithMeta(
+  options: ResolveDesktopBinaryOptions = {}
+): ResolvedDesktopBinary | undefined {
+  const env = options.env ?? process.env
+  if (env.RAYU_BINARY !== undefined) {
+    const overridden = env.RAYU_BINARY.trim()
+    return overridden && fs.existsSync(overridden)
+      ? { path: overridden, source: "env" }
+      : undefined
   }
   const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
-  const appRoot = path.resolve(__dirname, "..")
+  const appRoot = options.appRoot ?? path.resolve(__dirname, "..")
   const siblingEngineRoot = path.resolve(appRoot, "..", "rayucode-v2")
   const builderOs =
     process.platform === "darwin"
@@ -318,27 +403,87 @@ function resolveLocalRayuBinary(): string | undefined {
         ? "win"
         : "linux"
   const builderArch = process.arch === "arm64" ? "arm64" : "x64"
-  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string })
-    .resourcesPath
+  const resourcesPath =
+    options.resourcesPath ??
+    (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
   const localDevBinary = pickNewestExisting([
     path.join(siblingEngineRoot, "target", "selfdev", binName),
     path.join(siblingEngineRoot, "target", "release", binName),
     path.join(siblingEngineRoot, "target", "debug", binName),
   ])
-  const candidates = [
+
+  // In unpackaged local development, prefer the sibling rayucode-v2 dev build
+  // unless an explicit managed upgrade was requested.
+  if (!options.isPackaged && !options.preferManaged && localDevBinary) {
+    return { path: localDevBinary, source: "dev" }
+  }
+
+  const engineStorageDir = options.engineStorageDir ?? getDesktopManagedEngineDir()
+  const managedInfo = engineStorageDir ? readManagedBinaryInfo(engineStorageDir) : null
+
+  const bundledCandidates = [
     // Packaged desktop app: bundled inside Resources/bin/rayu(.exe)
     resourcesPath ? path.join(resourcesPath, "bin", binName) : undefined,
     // Pre-staged desktop sidecar in local standalone repo
     path.join(appRoot, "resources", "bin", `${builderOs}-${builderArch}`, binName),
-    // Newest local developer build inside sibling rayucode-v2 (selfdev, debug, or release)
-    localDevBinary,
-    // User-installed CLI on ~/.local/bin / Cargo / Homebrew
-    path.join(os.homedir(), ".local", "bin", binName),
-    path.join(os.homedir(), ".cargo", "bin", binName),
+  ].filter((p): p is string => Boolean(p))
+  const bundledPath = bundledCandidates.find((candidate) => fs.existsSync(candidate))
+  const bundledVersion =
+    (bundledPath ? readBundledManifestVersion(bundledPath) : undefined) ??
+    (options.bundledEngineVersion && isValidReleaseTag(options.bundledEngineVersion)
+      ? options.bundledEngineVersion.trim()
+      : undefined)
+
+  if (managedInfo) {
+    const managedIsCurrentOrPreferred =
+      Boolean(options.preferManaged) ||
+      !bundledPath ||
+      !bundledVersion ||
+      compareReleaseVersions(managedInfo.version, bundledVersion) >= 0
+    if (managedIsCurrentOrPreferred) {
+      return {
+        path: managedInfo.binaryPath,
+        source: "managed",
+        version: managedInfo.version,
+      }
+    }
+  }
+
+  if (bundledPath) {
+    return {
+      path: bundledPath,
+      source: "bundled",
+      version: bundledVersion,
+    }
+  }
+
+  if (localDevBinary) {
+    return { path: localDevBinary, source: "dev" }
+  }
+
+  const home = os.homedir()
+  const localAppData = env.LOCALAPPDATA ?? path.join(home, "AppData", "Local")
+  const localCandidates = [
+    path.join(home, ".local", "bin", binName),
+    path.join(home, ".rayu", "builds", "current", binName),
+    path.join(home, ".rayu", "builds", "stable", binName),
+    ...(process.platform === "win32"
+      ? [
+          path.join(localAppData, "rayu", "bin", binName),
+          path.join(localAppData, "rayu", "builds", "current", binName),
+          path.join(localAppData, "rayu", "builds", "stable", binName),
+        ]
+      : []),
+    path.join(home, ".cargo", "bin", binName),
     `/opt/homebrew/bin/${binName}`,
     `/usr/local/bin/${binName}`,
-  ].filter((p): p is string => Boolean(p))
-  return candidates.find((candidate) => fs.existsSync(candidate))
+  ]
+  const localFound = localCandidates.find((candidate) => fs.existsSync(candidate))
+  return localFound ? { path: localFound, source: "local" } : undefined
+}
+
+export function resolveLocalRayuBinary(): string | undefined {
+  return resolveLocalRayuBinaryWithMeta()?.path
 }
 
 const SYNTHETIC_EXTERNAL_SESSION_RE =
@@ -355,6 +500,41 @@ export function parseSyntheticExternalSessionId(
   return { source, externalSessionId }
 }
 
+export interface DaemonEngineUpdateStatus {
+  state:
+    | "idle"
+    | "checking"
+    | "downloading"
+    | "verifying"
+    | "extracting"
+    | "installing"
+    | "restarting"
+    | "up_to_date"
+    | "updated"
+    | "pending_restart"
+    | "error"
+  currentVersion?: string
+  latestVersion?: string
+  percent?: number
+  downloadedBytes?: number
+  totalBytes?: number
+  message?: string
+  error?: string
+  checkedAt?: number
+}
+
+export interface DesktopEngineUpdateResult {
+  checked: boolean
+  updated: boolean
+  restarted: boolean
+  deferred: boolean
+  currentVersion?: string
+  latestVersion?: string
+  message: string
+  error?: string
+  status: DaemonConnectionStatus
+}
+
 export interface DaemonConnectionStatus {
   connected: boolean
   reconnecting: boolean
@@ -365,6 +545,24 @@ export interface DaemonConnectionStatus {
   mode?: "live" | "demo"
   capabilities?: string[]
   lastError?: string | null
+  engineSource?: DesktopBinarySource
+  managedEngineVersion?: string
+  engineUpdate?: DaemonEngineUpdateStatus
+}
+
+export interface RayuDaemonClientOptions {
+  socketPath?: string
+  resolveBinary?: () => string | undefined
+  appVersion?: string
+  isPackaged?: boolean
+  engineStorageDir?: string
+  bundledEngineVersion?: string
+  autoUpdateEngine?: boolean
+  initialEngineUpdateDelayMs?: number
+  periodicEngineUpdateIntervalMs?: number
+  readAutoUpdateEnginePreference?: () => boolean
+  ensureManagedBinaryImpl?: typeof ensureManagedBinary
+  checkAndUpdateManagedBinaryImpl?: typeof checkAndUpdateManagedBinary
 }
 
 function readClientCapabilities(client: RayucodeClient): string[] {
@@ -469,38 +667,75 @@ export class RayuDaemonClient extends EventEmitter {
   private historyRequestSeq = 0
   private latestHistorySessionId: string | null = null
   private status: DaemonConnectionStatus
+  private readonly customResolveBinary?: () => string | undefined
   private readonly resolveBinary: () => string | undefined
   private readonly appVersion: string
+  private readonly isPackaged: boolean
+  private readonly engineStorageDir?: string
+  private readonly bundledEngineVersion?: string
+  private readonly autoUpdateEngine: boolean
+  private readonly initialEngineUpdateDelayMs: number
+  private readonly periodicEngineUpdateIntervalMs: number
+  private readonly readAutoUpdateEnginePreference?: () => boolean
+  private readonly ensureManagedBinaryImpl: typeof ensureManagedBinary
+  private readonly checkAndUpdateManagedBinaryImpl: typeof checkAndUpdateManagedBinary
+  private activeBinarySource?: DesktopBinarySource
+  private managedEngineVersion?: string
+  private engineUpdateStatus?: DaemonEngineUpdateStatus
+  private preferManagedBinary = false
+  private engineInstallPromise: Promise<{ binaryPath: string; version: string; updated: boolean }> | null = null
+  private engineUpdatePromise: Promise<DesktopEngineUpdateResult> | null = null
+  private pendingEngineUpgradeVersion?: string
+  private pendingEngineUpgradeBinaryPath?: string
+  private initialEngineUpdateTimer: ReturnType<typeof setTimeout> | null = null
+  private periodicEngineUpdateTimer: ReturnType<typeof setInterval> | null = null
 
   private readonly todoRefreshSeqBySession = new Map<string, number>()
   private readonly todosCacheBySession = new Map<string, SessionTodoItem[]>()
 
   constructor(
-    customSocketPathOrOptions?:
-      | string
-      | {
-          socketPath?: string
-          resolveBinary?: () => string | undefined
-          appVersion?: string
-        },
-    options?: { resolveBinary?: () => string | undefined; appVersion?: string }
+    customSocketPathOrOptions?: string | RayuDaemonClientOptions,
+    options?: Omit<RayuDaemonClientOptions, "socketPath">
   ) {
     super()
-    const customSocketPath =
-      typeof customSocketPathOrOptions === "string"
-        ? customSocketPathOrOptions
-        : customSocketPathOrOptions?.socketPath
-    this.resolveBinary =
-      options?.resolveBinary ??
-      (typeof customSocketPathOrOptions === "object"
-        ? customSocketPathOrOptions?.resolveBinary
-        : undefined) ??
-      resolveLocalRayuBinary
+    const mergedOptions: RayuDaemonClientOptions =
+      typeof customSocketPathOrOptions === "object" && customSocketPathOrOptions !== null
+        ? { ...customSocketPathOrOptions, ...options }
+        : {
+            ...(customSocketPathOrOptions ? { socketPath: customSocketPathOrOptions } : {}),
+            ...options,
+          }
+    const customSocketPath = mergedOptions.socketPath
+    this.customResolveBinary = mergedOptions.resolveBinary
+    this.isPackaged = mergedOptions.isPackaged ?? false
+    this.bundledEngineVersion = mergedOptions.bundledEngineVersion
+    const isTestEnv =
+      Boolean(process.env.VITEST) || process.env.NODE_ENV === "test"
+    this.autoUpdateEngine =
+      mergedOptions.autoUpdateEngine ??
+      (!mergedOptions.resolveBinary && !isTestEnv)
+    this.engineStorageDir =
+      mergedOptions.engineStorageDir ??
+      (this.autoUpdateEngine ? getDesktopManagedEngineDir() : undefined)
+    this.initialEngineUpdateDelayMs =
+      mergedOptions.initialEngineUpdateDelayMs ?? 1_500
+    this.periodicEngineUpdateIntervalMs =
+      mergedOptions.periodicEngineUpdateIntervalMs ?? 60 * 60 * 1000
+    this.readAutoUpdateEnginePreference =
+      mergedOptions.readAutoUpdateEnginePreference
+    this.ensureManagedBinaryImpl =
+      mergedOptions.ensureManagedBinaryImpl ?? ensureManagedBinary
+    this.checkAndUpdateManagedBinaryImpl =
+      mergedOptions.checkAndUpdateManagedBinaryImpl ?? checkAndUpdateManagedBinary
+
+    const existingManaged = this.engineStorageDir
+      ? readManagedBinaryInfo(this.engineStorageDir)
+      : null
+    this.managedEngineVersion = existingManaged?.version
+
+    this.resolveBinary = () => this.resolveBinaryWithSource()?.path
     this.appVersion =
-      options?.appVersion ??
-      (typeof customSocketPathOrOptions === "object"
-        ? customSocketPathOrOptions?.appVersion
-        : undefined) ??
+      mergedOptions.appVersion ??
       process.env.npm_package_version ??
       "dev"
     this.socketPath = customSocketPath ?? apiSocketPath(DESKTOP_PRODUCT)
@@ -512,6 +747,9 @@ export class RayuDaemonClient extends EventEmitter {
       latencyMs: 0,
       mode: "demo",
       lastError: null,
+      ...(this.managedEngineVersion
+        ? { managedEngineVersion: this.managedEngineVersion }
+        : {}),
     }
     this.pool = new SessionSocketPool<RayucodeClient>({
       maxIdleClients: this.MAX_SESSION_CLIENTS,
@@ -595,18 +833,27 @@ export class RayuDaemonClient extends EventEmitter {
           }
         }
         if (
-          (frame.ev === "turn_done" || frame.ev === "turn_stopped") &&
+          (frame.ev === "turn_done" ||
+            frame.ev === "turn_stopped" ||
+            frame.ev === "turn_aborted") &&
           sessionId
         ) {
-          if (this.pendingToolSync.has(sessionId)) {
+          if (
+            frame.ev !== "turn_aborted" &&
+            this.pendingToolSync.has(sessionId)
+          ) {
             this.pendingToolSync.delete(sessionId)
             void this.syncSessionTools(client, sessionId)
           }
-          const queuedMode = this.pendingPermissionSync.get(sessionId)
+          const queuedMode =
+            frame.ev !== "turn_aborted"
+              ? this.pendingPermissionSync.get(sessionId)
+              : undefined
           if (queuedMode) {
             this.pendingPermissionSync.delete(sessionId)
             void this.sendPermissionModeToClient(client, sessionId, queuedMode)
           }
+          this.applyPendingEngineUpgradeIfIdle()
         }
       },
       onClientEvicted: (sessionId: string) => {
@@ -662,7 +909,546 @@ export class RayuDaemonClient extends EventEmitter {
       ...(this.status.capabilities
         ? { capabilities: [...this.status.capabilities] }
         : {}),
+      ...(this.activeBinarySource ? { engineSource: this.activeBinarySource } : {}),
+      ...(this.managedEngineVersion
+        ? { managedEngineVersion: this.managedEngineVersion }
+        : {}),
+      ...(this.engineUpdateStatus
+        ? { engineUpdate: { ...this.engineUpdateStatus } }
+        : {}),
       ...(reconnect ? { reconnect, reconnecting: !reconnect.exhausted } : {}),
+    }
+  }
+
+  getManagedEngineVersion(): string | undefined {
+    if (this.managedEngineVersion) return this.managedEngineVersion
+    if (!this.engineStorageDir) return undefined
+    const info = readManagedBinaryInfo(this.engineStorageDir)
+    if (info?.version) {
+      this.managedEngineVersion = info.version
+      return info.version
+    }
+    return undefined
+  }
+
+  private resolveBinaryWithSource(): ResolvedDesktopBinary | undefined {
+    if (this.customResolveBinary) {
+      if (this.preferManagedBinary && this.engineStorageDir) {
+        const managed = readManagedBinaryInfo(this.engineStorageDir)
+        if (managed) {
+          return {
+            path: managed.binaryPath,
+            source: "managed",
+            version: managed.version,
+          }
+        }
+      }
+      const p = this.customResolveBinary()
+      return p ? { path: p, source: "local" } : undefined
+    }
+    return resolveLocalRayuBinaryWithMeta({
+      engineStorageDir: this.engineStorageDir,
+      isPackaged: this.isPackaged,
+      bundledEngineVersion: this.bundledEngineVersion,
+      preferManaged: this.preferManagedBinary,
+    })
+  }
+
+  private canAutoDownloadEngine(): boolean {
+    return (
+      this.autoUpdateEngine &&
+      Boolean(this.engineStorageDir) &&
+      !process.env.RAYU_BINARY?.trim()
+    )
+  }
+
+  private isBackgroundEngineAutoUpdateEnabled(): boolean {
+    if (!this.canAutoDownloadEngine()) return false
+    if (
+      process.env.RAYU_NO_AUTO_UPDATE === "1" ||
+      process.env.RAYU_NO_AUTO_UPDATE === "true"
+    ) {
+      return false
+    }
+    if (this.readAutoUpdateEnginePreference) {
+      return this.readAutoUpdateEnginePreference()
+    }
+    return true
+  }
+
+  private emitEngineUpdateStatus(update: DaemonEngineUpdateStatus): void {
+    this.engineUpdateStatus = update
+    this.emit("status", this.getStatus())
+  }
+
+  private mapInstallProgress(event: InstallProgressEvent): DaemonEngineUpdateStatus {
+    const state: DaemonEngineUpdateStatus["state"] =
+      event.phase === "ready" ? "restarting" : event.phase
+    return {
+      state,
+      currentVersion: this.managedEngineVersion ?? extractEngineSemver(this.status.version),
+      latestVersion: event.version,
+      percent: event.percent,
+      downloadedBytes: event.downloadedBytes,
+      totalBytes: event.totalBytes,
+      message: event.message,
+    }
+  }
+
+  private async ensureManagedEngineBinaryLocked(options?: {
+    force?: boolean
+  }): Promise<{ binaryPath: string; version: string; updated: boolean }> {
+    if (!this.engineStorageDir) {
+      throw new Error("Desktop managed engine storage directory is unavailable.")
+    }
+    if (this.engineInstallPromise) {
+      return this.engineInstallPromise
+    }
+
+    const storageDir = this.engineStorageDir
+    const task = (async () => {
+      try {
+        const res = await this.ensureManagedBinaryImpl({
+          storageDir,
+          extensionVersion: this.appVersion,
+          force: Boolean(options?.force),
+          userAgent: "rayucode-desktop",
+          onProgress: (event) => {
+            this.emitEngineUpdateStatus(this.mapInstallProgress(event))
+          },
+        })
+        this.preferManagedBinary = true
+        this.managedEngineVersion = res.version
+        this.activeBinarySource = "managed"
+        return {
+          binaryPath: res.binaryPath,
+          version: res.version,
+          updated: res.updated,
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        this.emitEngineUpdateStatus({
+          state: "error",
+          currentVersion:
+            this.managedEngineVersion ?? extractEngineSemver(this.status.version),
+          message: msg,
+          error: msg,
+          checkedAt: Date.now(),
+        })
+        throw err
+      }
+    })()
+
+    this.engineInstallPromise = task
+    try {
+      return await task
+    } finally {
+      if (this.engineInstallPromise === task) {
+        this.engineInstallPromise = null
+      }
+    }
+  }
+
+  private async stopExternalDesktopInstanceDaemonBestEffort(
+    binaryPath: string,
+    instanceHome: string
+  ): Promise<void> {
+    const runtimeDir = path.join(instanceHome, "run")
+    const daemonSocket = path.join(runtimeDir, "rayu.sock")
+    await new Promise<void>((resolve) => {
+      try {
+        execFile(
+          binaryPath,
+          ["--no-update", "server", "stop"],
+          {
+            timeout: 3_000,
+            windowsHide: true,
+            env: {
+              ...process.env,
+              RAYU_RUNTIME_DIR: runtimeDir,
+              RAYU_SOCKET: daemonSocket,
+              RAYU_NO_AUTO_UPDATE: "1",
+            },
+          },
+          () => resolve()
+        )
+      } catch {
+        resolve()
+      }
+    })
+  }
+
+  private async restartForEngineUpgrade(
+    newBinaryPath?: string
+  ): Promise<DaemonConnectionStatus> {
+    if (this.shuttingDown) return this.getStatus()
+    const instanceHome = getDesktopInstanceHome()
+    const instanceSocket = path.join(instanceHome, "run", "rayu-api.sock")
+    this.recoverySessionId = this.attachedSessionId ?? this.recoverySessionId
+    this.reconnectLoop.reset()
+
+    const previousClient = this.client
+    const previousLauncher = this.ownsLaunchedDaemon ? this.launchedClient : null
+    const wasOnDesktopInstance = this.socketPath === instanceSocket
+
+    this.client = null
+    this.launchedClient = null
+    this.ownsLaunchedDaemon = false
+    this.attachedSessionId = null
+    this.configuredToolSessions.clear()
+    this.pool.closeAll()
+
+    if (previousClient && previousClient !== previousLauncher) {
+      await previousClient.close().catch(() => {})
+    }
+    if (previousLauncher) {
+      await previousLauncher.close().catch(() => {})
+    } else if (wasOnDesktopInstance && newBinaryPath) {
+      await this.stopExternalDesktopInstanceDaemonBestEffort(
+        newBinaryPath,
+        instanceHome
+      )
+    }
+
+    this.preferManagedBinary = true
+    return this.launchAndConnect(this.activeWorkingDir ?? undefined)
+  }
+
+  private applyPendingEngineUpgradeIfIdle(): void {
+    if (
+      this.shuttingDown ||
+      !this.pendingEngineUpgradeVersion ||
+      this.engineUpdatePromise ||
+      this.pool.getActiveTurnSessionIds().length > 0
+    ) {
+      return
+    }
+    const version = this.pendingEngineUpgradeVersion
+    const binaryPath = this.pendingEngineUpgradeBinaryPath
+    this.pendingEngineUpgradeVersion = undefined
+    this.pendingEngineUpgradeBinaryPath = undefined
+    this.emitEngineUpdateStatus({
+      state: "restarting",
+      currentVersion: version,
+      latestVersion: version,
+      percent: 100,
+      message: `Applying Rust engine ${version}...`,
+    })
+    void this.restartForEngineUpgrade(binaryPath)
+      .then((nextStatus) => {
+        if (nextStatus.connected) {
+          this.emitEngineUpdateStatus({
+            state: "updated",
+            currentVersion: version,
+            latestVersion: version,
+            percent: 100,
+            message: `Rust engine updated to ${version}`,
+            checkedAt: Date.now(),
+          })
+        }
+      })
+      .catch(() => {})
+  }
+
+  startEngineAutoUpdater(): void {
+    if (this.shuttingDown || !this.isBackgroundEngineAutoUpdateEnabled()) {
+      return
+    }
+    if (this.initialEngineUpdateTimer === null) {
+      this.initialEngineUpdateTimer = setTimeout(() => {
+        this.initialEngineUpdateTimer = null
+        if (!this.shuttingDown && this.isBackgroundEngineAutoUpdateEnabled()) {
+          void this.checkAndUpdateEngine({ force: false, background: true })
+        }
+      }, this.initialEngineUpdateDelayMs)
+      this.initialEngineUpdateTimer.unref?.()
+    }
+    if (this.periodicEngineUpdateTimer === null) {
+      this.periodicEngineUpdateTimer = setInterval(() => {
+        if (!this.shuttingDown && this.isBackgroundEngineAutoUpdateEnabled()) {
+          void this.checkAndUpdateEngine({ force: false, background: true })
+        }
+      }, this.periodicEngineUpdateIntervalMs)
+      this.periodicEngineUpdateTimer.unref?.()
+    }
+  }
+
+  stopEngineAutoUpdater(): void {
+    if (this.initialEngineUpdateTimer !== null) {
+      clearTimeout(this.initialEngineUpdateTimer)
+      this.initialEngineUpdateTimer = null
+    }
+    if (this.periodicEngineUpdateTimer !== null) {
+      clearInterval(this.periodicEngineUpdateTimer)
+      this.periodicEngineUpdateTimer = null
+    }
+  }
+
+  setAutoUpdateEngineEnabled(enabled: boolean): void {
+    if (enabled) {
+      this.startEngineAutoUpdater()
+    } else {
+      this.stopEngineAutoUpdater()
+    }
+  }
+
+  async checkAndUpdateEngine(options?: {
+    force?: boolean
+    background?: boolean
+  }): Promise<DesktopEngineUpdateResult> {
+    if (this.engineUpdatePromise) {
+      return this.engineUpdatePromise
+    }
+    const force = Boolean(options?.force)
+    const background = Boolean(options?.background)
+
+    const task = (async (): Promise<DesktopEngineUpdateResult> => {
+      if (this.shuttingDown) {
+        const msg = "RayuCode is shutting down."
+        return {
+          checked: false,
+          updated: false,
+          restarted: false,
+          deferred: false,
+          message: msg,
+          status: this.getStatus(),
+        }
+      }
+      if (process.env.RAYU_BINARY?.trim()) {
+        const msg = "Engine auto-update skipped because RAYU_BINARY is overridden."
+        return {
+          checked: false,
+          updated: false,
+          restarted: false,
+          deferred: false,
+          currentVersion: extractEngineSemver(this.status.version),
+          message: msg,
+          status: this.getStatus(),
+        }
+      }
+      if (!this.engineStorageDir) {
+        const msg = "Desktop managed engine storage is unavailable."
+        return {
+          checked: false,
+          updated: false,
+          restarted: false,
+          deferred: false,
+          error: msg,
+          message: msg,
+          status: this.getStatus(),
+        }
+      }
+
+      const resolved = this.resolveBinaryWithSource()
+      if (background && resolved?.source === "dev") {
+        const msg = "Using local developer rayu build; skipping background engine update."
+        return {
+          checked: false,
+          updated: false,
+          restarted: false,
+          deferred: false,
+          currentVersion: extractEngineSemver(this.status.version),
+          message: msg,
+          status: this.getStatus(),
+        }
+      }
+
+      const existingManaged = readManagedBinaryInfo(this.engineStorageDir)
+      const runningSemver = this.status.connected
+        ? extractEngineSemver(this.status.version)
+        : undefined
+      const installedVersionHint = existingManaged
+        ? undefined
+        : runningSemver ??
+          resolved?.version ??
+          (this.bundledEngineVersion && isValidReleaseTag(this.bundledEngineVersion)
+            ? this.bundledEngineVersion.trim()
+            : undefined) ??
+          (resolved?.path ? await probeBinarySemver(resolved.path) : undefined)
+
+      if (force) {
+        this.emitEngineUpdateStatus({
+          state: "checking",
+          currentVersion:
+            runningSemver ?? existingManaged?.version ?? installedVersionHint,
+          message: "Checking for latest Rust engine release...",
+        })
+      }
+
+      const res = await this.checkAndUpdateManagedBinaryImpl({
+        storageDir: this.engineStorageDir,
+        extensionVersion: this.appVersion,
+        installedVersionHint,
+        force,
+        checkIntervalMs: this.periodicEngineUpdateIntervalMs,
+        userAgent: "rayucode-desktop",
+        onProgress: (event) => {
+          const isActiveTransfer =
+            event.phase === "downloading" ||
+            event.phase === "verifying" ||
+            event.phase === "extracting" ||
+            event.phase === "installing" ||
+            event.phase === "ready"
+          if (force || isActiveTransfer) {
+            this.emitEngineUpdateStatus(this.mapInstallProgress(event))
+          }
+        },
+      })
+
+      if (res.error) {
+        const msg = res.error
+        if (force) {
+          this.emitEngineUpdateStatus({
+            state: "error",
+            currentVersion:
+              runningSemver ?? res.currentVersion ?? existingManaged?.version,
+            latestVersion: res.latestVersion,
+            message: msg,
+            error: msg,
+            checkedAt: Date.now(),
+          })
+        }
+        return {
+          checked: res.checked,
+          updated: false,
+          restarted: false,
+          deferred: false,
+          currentVersion:
+            runningSemver ?? res.currentVersion ?? existingManaged?.version,
+          latestVersion: res.latestVersion,
+          error: msg,
+          message: msg,
+          status: this.getStatus(),
+        }
+      }
+
+      const targetVersion = res.currentVersion ?? res.latestVersion
+      const cachedManagedIsNewerThanRunning =
+        Boolean(res.binaryPath && res.currentVersion) &&
+        (!this.status.connected ||
+          (runningSemver !== undefined &&
+            compareReleaseVersions(res.currentVersion!, runningSemver) > 0))
+      const shouldSwitchToManaged =
+        Boolean(res.binaryPath) &&
+        (res.updated || cachedManagedIsNewerThanRunning)
+
+      if (res.binaryPath && res.currentVersion) {
+        this.managedEngineVersion = res.currentVersion
+      }
+
+      if (shouldSwitchToManaged && res.binaryPath && res.currentVersion) {
+        this.preferManagedBinary = true
+        this.activeBinarySource = "managed"
+        if (this.pool.getActiveTurnSessionIds().length > 0) {
+          this.pendingEngineUpgradeVersion = res.currentVersion
+          this.pendingEngineUpgradeBinaryPath = res.binaryPath
+          const msg = `Rust engine ${res.currentVersion} downloaded; will apply when active turn finishes.`
+          this.emitEngineUpdateStatus({
+            state: "pending_restart",
+            currentVersion: res.currentVersion,
+            latestVersion: res.latestVersion ?? res.currentVersion,
+            percent: 100,
+            message: msg,
+            checkedAt: Date.now(),
+          })
+          return {
+            checked: res.checked,
+            updated: res.updated,
+            restarted: false,
+            deferred: true,
+            currentVersion: res.currentVersion,
+            latestVersion: res.latestVersion ?? res.currentVersion,
+            message: msg,
+            status: this.getStatus(),
+          }
+        }
+
+        this.emitEngineUpdateStatus({
+          state: "restarting",
+          currentVersion: res.currentVersion,
+          latestVersion: res.latestVersion ?? res.currentVersion,
+          percent: 100,
+          message: `Switching to Rust engine ${res.currentVersion}...`,
+        })
+        const nextStatus = await this.restartForEngineUpgrade(res.binaryPath)
+        if (!nextStatus.connected) {
+          const errMsg =
+            nextStatus.lastError ??
+            `Installed Rust engine ${res.currentVersion}, but failed to start daemon.`
+          this.emitEngineUpdateStatus({
+            state: "error",
+            currentVersion: res.currentVersion,
+            latestVersion: res.latestVersion ?? res.currentVersion,
+            message: errMsg,
+            error: errMsg,
+            checkedAt: Date.now(),
+          })
+          return {
+            checked: res.checked,
+            updated: res.updated,
+            restarted: false,
+            deferred: false,
+            currentVersion: res.currentVersion,
+            latestVersion: res.latestVersion ?? res.currentVersion,
+            error: errMsg,
+            message: errMsg,
+            status: this.getStatus(),
+          }
+        }
+
+        const msg = `Rust engine updated to ${res.currentVersion}.`
+        this.emitEngineUpdateStatus({
+          state: "updated",
+          currentVersion: res.currentVersion,
+          latestVersion: res.latestVersion ?? res.currentVersion,
+          percent: 100,
+          message: msg,
+          checkedAt: Date.now(),
+        })
+        return {
+          checked: res.checked,
+          updated: true,
+          restarted: true,
+          deferred: false,
+          currentVersion: res.currentVersion,
+          latestVersion: res.latestVersion ?? res.currentVersion,
+          message: msg,
+          status: this.getStatus(),
+        }
+      }
+
+      const upToDateMsg = targetVersion
+        ? `Rust engine ${targetVersion} is up to date.`
+        : "Rust engine is up to date."
+      if (force || res.checked) {
+        this.emitEngineUpdateStatus({
+          state: "up_to_date",
+          currentVersion: runningSemver ?? targetVersion,
+          latestVersion: res.latestVersion ?? targetVersion,
+          percent: 100,
+          message: upToDateMsg,
+          checkedAt: Date.now(),
+        })
+      }
+      return {
+        checked: res.checked,
+        updated: false,
+        restarted: false,
+        deferred: false,
+        currentVersion: runningSemver ?? targetVersion,
+        latestVersion: res.latestVersion ?? targetVersion,
+        message: upToDateMsg,
+        status: this.getStatus(),
+      }
+    })()
+
+    this.engineUpdatePromise = task
+    try {
+      return await task
+    } finally {
+      if (this.engineUpdatePromise === task) {
+        this.engineUpdatePromise = null
+      }
     }
   }
 
@@ -942,7 +1728,7 @@ export class RayuDaemonClient extends EventEmitter {
             // Fall through to launch
           }
         }
-        if (allowAutoLaunch && this.resolveBinary()) {
+        if (allowAutoLaunch && (this.resolveBinary() || this.canAutoDownloadEngine())) {
           const launchedStatus = await this.launchAndConnect(workingDir)
           if (this.client) return this.client
           if (launchedStatus.lastError) {
@@ -993,8 +1779,21 @@ export class RayuDaemonClient extends EventEmitter {
 
     const launch = (async () => {
       try {
-        const binary = this.resolveBinary()
-        if (!binary) {
+        let resolved = this.resolveBinaryWithSource()
+        let usedFreshManaged = false
+        if (!resolved && this.canAutoDownloadEngine()) {
+          const downloaded = await this.ensureManagedEngineBinaryLocked({
+            force: false,
+          })
+          if (this.shuttingDown) return this.getStatus()
+          resolved = {
+            path: downloaded.binaryPath,
+            source: "managed",
+            version: downloaded.version,
+          }
+          usedFreshManaged = downloaded.updated
+        }
+        if (!resolved) {
           throw new Error("Local rayu binary not found.")
         }
         const previousLauncher = this.launchedClient
@@ -1020,34 +1819,68 @@ export class RayuDaemonClient extends EventEmitter {
           Boolean(explicitRayuHome) ||
           path.resolve(canonicalHome) !== path.resolve(defaultRayuHome)
 
-        const launched = await RayucodeClient.launch({
-          binary,
-          workingDir,
-          product: DESKTOP_PRODUCT,
-          rayuHome: instanceHome,
-          // Keep the private runtime socket in desktop-instance/run while
-          // sharing the canonical ~/.rayu home + RAYU_AUTH_CONFIG_DIR so CLI,
-          // VS Code, and Desktop share sessions, config, skills, MCP, and
-          // provider credentials while protocol 1.17+ engines keep Desktop's
-          // own Rayu sign-in under auth/desktop.json.
-          env: {
-            RAYU_HOME: forwardRayuHome ? canonicalHome : undefined,
-            RAYU_AUTH_CONFIG_DIR: canonicalHome,
-            RAYU_ENABLE_MERMAID: process.env.RAYU_ENABLE_MERMAID ?? "false",
-          },
-          inheritLogins: true,
-          allowSignedOut: true,
-          clientName: `rayucode-desktop/${this.appVersion}`,
-          supportsUserResponse: true,
-          supportsUserQuestions: true,
-          supportsPermissions: true,
-          requestTimeoutMs: 45_000,
-        } as Parameters<typeof RayucodeClient.launch>[0] & {
-          supportsPermissions?: boolean
-        })
+        const spawnLaunch = (binaryPath: string) =>
+          RayucodeClient.launch({
+            binary: binaryPath,
+            workingDir,
+            product: DESKTOP_PRODUCT,
+            rayuHome: instanceHome,
+            // Keep the private runtime socket in desktop-instance/run while
+            // sharing the canonical ~/.rayu home + RAYU_AUTH_CONFIG_DIR so CLI,
+            // VS Code, and Desktop share sessions, config, skills, MCP, and
+            // provider credentials while protocol 1.17+ engines keep Desktop's
+            // own Rayu sign-in under auth/desktop.json.
+            env: {
+              RAYU_HOME: forwardRayuHome ? canonicalHome : undefined,
+              RAYU_AUTH_CONFIG_DIR: canonicalHome,
+              RAYU_ENABLE_MERMAID: process.env.RAYU_ENABLE_MERMAID ?? "false",
+            },
+            inheritLogins: true,
+            allowSignedOut: true,
+            clientName: `rayucode-desktop/${this.appVersion}`,
+            supportsUserResponse: true,
+            supportsUserQuestions: true,
+            supportsPermissions: true,
+            requestTimeoutMs: 45_000,
+          } as Parameters<typeof RayucodeClient.launch>[0] & {
+            supportsPermissions?: boolean
+          })
+
+        let launched: RayucodeClient
+        try {
+          launched = await spawnLaunch(resolved.path)
+        } catch (initialLaunchErr) {
+          const canRecoverWithLatest =
+            !this.shuttingDown &&
+            this.canAutoDownloadEngine() &&
+            !usedFreshManaged &&
+            resolved.source !== "env" &&
+            resolved.source !== "dev"
+          if (!canRecoverWithLatest) {
+            throw initialLaunchErr
+          }
+          const downloaded = await this.ensureManagedEngineBinaryLocked({
+            force: true,
+          })
+          if (this.shuttingDown) return this.getStatus()
+          if (downloaded.binaryPath === resolved.path && !downloaded.updated) {
+            throw initialLaunchErr
+          }
+          resolved = {
+            path: downloaded.binaryPath,
+            source: "managed",
+            version: downloaded.version,
+          }
+          launched = await spawnLaunch(resolved.path)
+        }
+
         if (this.shuttingDown) {
           await launched.close()
           return this.getStatus()
+        }
+        this.activeBinarySource = resolved.source
+        if (resolved.source === "managed" && resolved.version) {
+          this.managedEngineVersion = resolved.version
         }
         this.launchedClient = launched
         this.ownsLaunchedDaemon = true
@@ -1092,7 +1925,8 @@ export class RayuDaemonClient extends EventEmitter {
     const startedAt = Date.now()
 
     this.checking = (async () => {
-      const canAutoLaunch = Boolean(this.resolveBinary())
+      const canAutoLaunch =
+        Boolean(this.resolveBinary()) || this.canAutoDownloadEngine()
       let connectedViaConnect = false
       try {
         const current = this.client
@@ -1137,7 +1971,7 @@ export class RayuDaemonClient extends EventEmitter {
         }
         // Auto-launch a private local rayu engine even before sign-in so
         // signed-out inspection routes work against real Rust metadata.
-        if (this.resolveBinary()) {
+        if (this.resolveBinary() || this.canAutoDownloadEngine()) {
           return this.launchAndConnect(workingDir)
         }
         const reason =
@@ -2758,6 +3592,7 @@ export class RayuDaemonClient extends EventEmitter {
 
   async shutdown(): Promise<void> {
     this.shuttingDown = true
+    this.stopEngineAutoUpdater()
     this.reconnectLoop.reset()
     const extraClients = new Set<RayucodeClient>()
     if (this.client && !this.pool.isClientBound(this.client)) {

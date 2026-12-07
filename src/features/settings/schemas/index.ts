@@ -45,6 +45,7 @@ export const settingsPreferencesSchema = z.object({
   autoCompactContext: z.boolean(),
   showMiniPet: z.boolean(),
   defaultPermissionMode: permissionModeIdSchema,
+  autoUpdateEngine: z.boolean().optional(),
   codeFont: z.enum(["JetBrains Mono", "SF Mono", "Berkeley Mono"]).optional(),
   fontScale: z.enum(["compact", "default", "large"]).optional(),
   reduceMotion: z.boolean().optional(),
@@ -56,12 +57,40 @@ export const settingsStateSchema = z.object({
   preferences: settingsPreferencesSchema,
 })
 
+export const daemonEngineUpdateStatusSchema = z.object({
+  state: z.enum([
+    "idle",
+    "checking",
+    "downloading",
+    "verifying",
+    "extracting",
+    "installing",
+    "restarting",
+    "up_to_date",
+    "updated",
+    "pending_restart",
+    "error",
+  ]),
+  currentVersion: z.string().optional(),
+  latestVersion: z.string().optional(),
+  percent: z.number().optional(),
+  downloadedBytes: z.number().optional(),
+  totalBytes: z.number().optional(),
+  message: z.string().optional(),
+  error: z.string().optional(),
+  checkedAt: z.number().optional(),
+})
+
 export const daemonStatusSchema = z.object({
   connected: z.boolean(),
   reconnecting: z.boolean(),
   socketPath: z.string().min(1),
-  version: z.string().min(1),
+  version: z.string(),
   latencyMs: z.number().nonnegative(),
+  lastError: z.string().nullable().optional(),
+  engineSource: z.enum(["env", "dev", "managed", "bundled", "local"]).optional(),
+  managedEngineVersion: z.string().optional(),
+  engineUpdate: daemonEngineUpdateStatusSchema.optional(),
 })
 
 export const updatePreferencesPatchSchema = settingsPreferencesSchema.partial()

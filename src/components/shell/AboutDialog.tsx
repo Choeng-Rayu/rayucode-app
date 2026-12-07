@@ -49,6 +49,7 @@ export function AboutDialog({
   const [fetchedUpdaterState, setFetchedUpdaterState] =
     React.useState<DesktopUpdateState | null>(null)
   const [checking, setChecking] = React.useState(false)
+  const [updatingEngine, setUpdatingEngine] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
 
   React.useEffect(() => {
@@ -69,27 +70,67 @@ export function AboutDialog({
         if (active) setFetchedUpdaterState(state)
       })
     }
-    const unsubscribe = ipcClient.updater.onStateChange((state) => {
+    const unsubscribeUpdater = ipcClient.updater.onStateChange((state) => {
       if (active) setFetchedUpdaterState(state)
+    })
+    const unsubscribeDaemon = ipcClient.daemon.onStatusChange((status) => {
+      if (active) setFetchedDaemonStatus(status)
     })
     return () => {
       active = false
-      unsubscribe()
+      unsubscribeUpdater()
+      unsubscribeDaemon()
     }
   }, [open, propDaemonStatus, propUpdaterState, propVersionInfo])
 
-  const versionInfo = propVersionInfo ?? fetchedVersionInfo
-  const daemonStatus = propDaemonStatus ?? fetchedDaemonStatus
+  const versionInfo = fetchedVersionInfo ?? propVersionInfo
+  const daemonStatus = fetchedDaemonStatus ?? propDaemonStatus
   const updaterState = fetchedUpdaterState ?? propUpdaterState ?? null
 
   const desktopVersion =
     versionInfo?.appVersion ?? updaterState?.currentVersion ?? "dev"
   const pinnedEngine = versionInfo?.pinnedEngineVersion ?? "unknown"
+  const tracksLatestEngine =
+    versionInfo?.engineChannel === "latest" ||
+    pinnedEngine.toLowerCase() === "latest"
+  const managedEngine =
+    daemonStatus?.managedEngineVersion ?? versionInfo?.managedEngineVersion
+  const bundledEngine = versionInfo?.bundledEngineVersion
+  const fallbackEngineVersion =
+    managedEngine ??
+    bundledEngine ??
+    (!tracksLatestEngine && pinnedEngine !== "unknown" ? pinnedEngine : undefined)
   const engineVersion = daemonStatus?.version
     ? formatDaemonVersionLabel(daemonStatus.version) || daemonStatus.version
-    : pinnedEngine !== "unknown"
-      ? `${pinnedEngine} (bundled)`
+    : fallbackEngineVersion
+      ? `${fallbackEngineVersion} (${managedEngine ? "managed" : "bundled"})`
       : "offline"
+  const engineChannelLabel = tracksLatestEngine
+    ? managedEngine
+      ? `latest · managed ${managedEngine}`
+      : bundledEngine
+        ? `latest · bundled ${bundledEngine}`
+        : "latest (auto-update)"
+    : pinnedEngine
+  const engineUpdate = daemonStatus?.engineUpdate
+  const isEngineBusy =
+    updatingEngine ||
+    engineUpdate?.state === "checking" ||
+    engineUpdate?.state === "downloading" ||
+    engineUpdate?.state === "verifying" ||
+    engineUpdate?.state === "extracting" ||
+    engineUpdate?.state === "installing" ||
+    engineUpdate?.state === "restarting"
+  const isEngineTransfer =
+    engineUpdate?.state === "downloading" ||
+    engineUpdate?.state === "verifying" ||
+    engineUpdate?.state === "extracting" ||
+    engineUpdate?.state === "installing" ||
+    engineUpdate?.state === "restarting"
+  const engineUpdatePct = Math.max(
+    0,
+    Math.min(100, engineUpdate?.percent ?? 0)
+  )
   const installChannel = updaterState
     ? `${updaterState.installMode} · ${updaterState.channel}`
     : "dev"
@@ -127,10 +168,40 @@ export function AboutDialog({
     }
   }
 
+  const handleUpdateEngine = async () => {
+    setUpdatingEngine(true)
+    try {
+      const res = await ipcClient.daemon.updateEngine({ force: true })
+      if (res.status) {
+        setFetchedDaemonStatus(res.status)
+      }
+      const nextInfo = await ipcClient.app.getVersionInfo().catch(() => null)
+      if (nextInfo) {
+        setFetchedVersionInfo(nextInfo)
+      }
+      if (res.error) {
+        toast.error(res.error)
+      } else if (res.updated || res.restarted || res.deferred) {
+        toast.success(res.message)
+      } else {
+        toast.success(res.message)
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to check Rust engine updates"
+      )
+    } finally {
+      setUpdatingEngine(false)
+    }
+  }
+
   const handleCopyDiagnostics = async () => {
+    const engineMetaSuffix = tracksLatestEngine
+      ? `(channel latest${managedEngine ? `, managed ${managedEngine}` : bundledEngine ? `, bundled ${bundledEngine}` : ""})`
+      : `(pinned ${pinnedEngine})`
     const lines = [
       `RayuCode Desktop: v${desktopVersion} (${installChannel})`,
-      `Rust Engine: ${engineVersion} (pinned ${pinnedEngine})`,
+      `Rust Engine: ${engineVersion} ${engineMetaSuffix}`,
       `Daemon Connected: ${daemonStatus?.connected ? "yes" : "no"} (${daemonStatus?.latencyMs ?? 0} ms)`,
       `Daemon Socket: ${daemonStatus?.socketPath ?? "unknown"}`,
       `Runtime: ${platformLabel}`,
@@ -196,9 +267,14 @@ export function AboutDialog({
             </span>
           </div>
           <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
-            <span className="text-muted-ink">Pinned engine</span>
-            <span className="font-mono text-body tabular-nums">
-              {pinnedEngine}
+            <span className="text-muted-ink">
+              {tracksLatestEngine ? "Engine channel" : "Pinned engine"}
+            </span>
+            <span
+              data-testid="about-engine-channel"
+              className="font-mono text-body tabular-nums"
+            >
+              {engineChannelLabel}
             </span>
           </div>
           <div className="flex items-center justify-between gap-4 px-3.5 py-2.5">
@@ -224,6 +300,37 @@ export function AboutDialog({
             </code>
           </div>
         </div>
+
+        {isEngineTransfer ? (
+          <div
+            data-testid="about-engine-update-progress"
+            className="space-y-1.5 rounded-xl border border-hairline bg-pane px-3.5 py-2.5 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate font-medium text-ink">
+                {engineUpdate?.message ??
+                  `Updating Rust engine ${engineUpdate?.latestVersion ?? ""}...`}
+              </span>
+              <span className="font-mono text-[11px] text-muted-ink tabular-nums">
+                {engineUpdatePct}%
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-inset">
+              <div
+                className="h-full rounded-full bg-brand transition-[width]"
+                style={{ width: `${engineUpdatePct}%` }}
+              />
+            </div>
+          </div>
+        ) : engineUpdate?.state === "pending_restart" && engineUpdate.message ? (
+          <div className="rounded-xl border border-brand/30 bg-brand-soft px-3.5 py-2.5 text-xs text-brand-text">
+            {engineUpdate.message}
+          </div>
+        ) : engineUpdate?.state === "error" && engineUpdate.error ? (
+          <div className="rounded-xl border border-danger/30 bg-danger-soft px-3.5 py-2 font-mono text-[11px] text-danger">
+            {engineUpdate.error}
+          </div>
+        ) : null}
 
         {isDownloadingUpdate ? (
           <div
@@ -282,7 +389,23 @@ export function AboutDialog({
             )}
             <span>{copied ? "Copied" : "Copy diagnostics"}</span>
           </Button>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="about-update-engine-btn"
+              disabled={isEngineBusy}
+              onClick={() => void handleUpdateEngine()}
+            >
+              <RefreshCw
+                className={isEngineBusy ? "size-3.5 animate-spin" : "size-3.5"}
+                aria-hidden="true"
+              />
+              <span>
+                {isEngineBusy ? "Updating engine..." : "Check & update engine"}
+              </span>
+            </Button>
             {updaterState?.status === "available" ? (
               <Button
                 type="button"

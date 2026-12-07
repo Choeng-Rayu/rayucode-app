@@ -32,6 +32,7 @@ export interface PersistedDesktopPreferences {
   disabledSkills?: string[]
   engineConfigMigratedV1?: boolean
   autoUpdateEnabled?: boolean
+  autoUpdateEngine?: boolean
   updateChannel?: "stable" | "preview"
   codeFont?: "JetBrains Mono" | "SF Mono" | "Berkeley Mono"
   fontScale?: "compact" | "default" | "large"
@@ -181,6 +182,7 @@ const DEFAULT_PREFERENCES: PersistedDesktopPreferences = {
   defaultPermissionMode: "default",
   useAllCredits: false,
   autoUpdateEnabled: true,
+  autoUpdateEngine: true,
   codeFont: "JetBrains Mono",
   fontScale: "default",
   reduceMotion: false,

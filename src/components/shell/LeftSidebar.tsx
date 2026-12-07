@@ -961,17 +961,21 @@ export function SessionPane() {
     : updaterState?.currentVersion
       ? `v${updaterState.currentVersion}`
       : "dev"
-  const pinnedEngineLabel =
-    versionInfoQuery.data?.pinnedEngineVersion &&
-    versionInfoQuery.data.pinnedEngineVersion !== "unknown"
+  const fallbackEngineLabel =
+    daemonStatusQuery.data?.managedEngineVersion ??
+    versionInfoQuery.data?.managedEngineVersion ??
+    versionInfoQuery.data?.bundledEngineVersion ??
+    (versionInfoQuery.data?.pinnedEngineVersion &&
+    versionInfoQuery.data.pinnedEngineVersion !== "unknown" &&
+    versionInfoQuery.data.pinnedEngineVersion.toLowerCase() !== "latest"
       ? versionInfoQuery.data.pinnedEngineVersion
-      : null
+      : null)
   const engineVersionLabel =
     daemonStatusQuery.data?.connected && daemonStatusQuery.data?.version
       ? formatDaemonVersionLabel(daemonStatusQuery.data.version) ||
         daemonStatusQuery.data.version
       : daemonStatusQuery.data?.connected
-        ? (pinnedEngineLabel ?? "connected")
+        ? (fallbackEngineLabel ?? "connected")
         : "offline"
   const hasPendingUpdate =
     updaterState?.status === "ready" || updaterState?.status === "available"

@@ -32,7 +32,10 @@ import {
   type RayuAuthState,
 } from "./auth-bridge.js"
 import { BrowserCdpController } from "./browser-cdp.js"
-import { RayuDaemonClient } from "./daemon-client.js"
+import {
+  getDesktopManagedEngineDir,
+  RayuDaemonClient,
+} from "./daemon-client.js"
 import type { DesktopArtifactEvent } from "./desktop-tools.js"
 import {
   assertTrustedSender,
@@ -63,6 +66,7 @@ import {
   CloudCancelStreamPayloadSchema,
   CloudStreamChatPayloadSchema,
   DaemonInvokePayloadSchema,
+  DaemonUpdateEnginePayloadSchema,
   ExtensionCreateSkillSchema,
   ExtensionRemoveMcpSchema,
   ExtensionToggleSkillSchema,
@@ -219,26 +223,87 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const appVersion = app.getVersion()
-const pinnedEngineVersion = (() => {
+const engineConfigMeta = (() => {
   const candidates = [
     path.resolve(__dirname, "..", "engine.json"),
     path.resolve(process.cwd(), "engine.json"),
   ]
+  let configuredVersion = "latest"
+  let bundledVersion: string | undefined
   for (const candidate of candidates) {
     try {
       const parsed = JSON.parse(fs.readFileSync(candidate, "utf8")) as {
         version?: string
+        bundledVersion?: string
       }
       if (typeof parsed.version === "string" && parsed.version.trim()) {
-        return parsed.version.trim()
+        configuredVersion = parsed.version.trim()
       }
+      if (
+        typeof parsed.bundledVersion === "string" &&
+        parsed.bundledVersion.trim()
+      ) {
+        bundledVersion = parsed.bundledVersion.trim()
+      }
+      break
     } catch {
       // try next path
     }
   }
-  return "unknown"
+  const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string })
+    .resourcesPath
+  const builderOs =
+    process.platform === "darwin"
+      ? "mac"
+      : process.platform === "win32"
+        ? "win"
+        : "linux"
+  const builderArch = process.arch === "arm64" ? "arm64" : "x64"
+  const manifestCandidates = [
+    resourcesPath
+      ? path.join(resourcesPath, "bin", "engine-manifest.json")
+      : undefined,
+    path.resolve(
+      __dirname,
+      "..","resources",
+      "bin",
+      `${builderOs}-${builderArch}`,
+      "engine-manifest.json"
+    ),
+  ].filter((p): p is string => Boolean(p))
+  if (!bundledVersion) {
+    for (const manifestPath of manifestCandidates) {
+      try {
+        const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+          version?: string
+        }
+        if (typeof manifest.version === "string" && manifest.version.trim()) {
+          bundledVersion = manifest.version.trim()
+          break
+        }
+      } catch {
+        // manifest optional
+      }
+    }
+  }
+  const engineChannel: "latest" | "pinned" =
+    configuredVersion.toLowerCase() === "latest" ? "latest" : "pinned"
+  return {
+    configuredVersion,
+    engineChannel,
+    bundledEngineVersion:
+      bundledVersion ?? (engineChannel === "pinned" ? configuredVersion : undefined),
+  }
 })()
-const daemonClient = new RayuDaemonClient({ appVersion })
+const daemonClient = new RayuDaemonClient({
+  appVersion,
+  isPackaged: app.isPackaged,
+  engineStorageDir: getDesktopManagedEngineDir(),
+  bundledEngineVersion: engineConfigMeta.bundledEngineVersion,
+  autoUpdateEngine: true,
+  readAutoUpdateEnginePreference: () =>
+    readDesktopPreferences().autoUpdateEngine !== false,
+})
 const authManager = new RayuAuthManager()
 const terminalPty = new TerminalPtyManager()
 const browserCdp = new BrowserCdpController({
@@ -329,9 +394,16 @@ function registerIpcHandlers(): void {
 
   // App metadata & version info
   handleTrusted("rayu:app:version-info", async () => {
+    const managedEngineVersion = daemonClient.getManagedEngineVersion()
     return {
       appVersion,
-      pinnedEngineVersion,
+      pinnedEngineVersion:
+        engineConfigMeta.engineChannel === "latest"
+          ? "latest"
+          : engineConfigMeta.configuredVersion,
+      engineChannel: engineConfigMeta.engineChannel,
+      bundledEngineVersion: engineConfigMeta.bundledEngineVersion,
+      managedEngineVersion,
       electronVersion: process.versions.electron ?? "",
       nodeVersion: process.versions.node ?? "",
       platform: process.platform,
@@ -347,6 +419,14 @@ function registerIpcHandlers(): void {
 
   handleTrusted("rayu:daemon:launch", async () => {
     return daemonClient.launchOrRetry(activeWorkspaceDir)
+  })
+
+  handleTrusted("rayu:daemon:update-engine", async (_event, rawPayload: unknown) => {
+    const parsed = DaemonUpdateEnginePayloadSchema.parse(rawPayload)
+    return daemonClient.checkAndUpdateEngine({
+      force: parsed?.force ?? true,
+      background: false,
+    })
   })
 
   handleTrusted("rayu:daemon:invoke", async (_event, rawPayload: unknown) => {
@@ -848,7 +928,11 @@ function registerIpcHandlers(): void {
     "rayu:storage:update-preferences",
     async (_event, rawPayload: unknown) => {
       const parsed = StoragePreferencesPatchSchema.parse(rawPayload)
-      return writeDesktopPreferences(parsed)
+      const saved = writeDesktopPreferences(parsed)
+      if (parsed.autoUpdateEngine !== undefined) {
+        daemonClient.setAutoUpdateEngineEnabled(parsed.autoUpdateEngine)
+      }
+      return saved
     }
   )
 
@@ -2037,8 +2121,9 @@ app.whenReady().then(async () => {
   protocol.handle(RAYU_MEDIA_SCHEME, handleMediaProtocolRequest)
   registerIpcHandlers()
   await createMainWindow()
-  // Probe local rayu api-bridge, refresh Rayu Cloud session, and check desktop updates in background
+  // Probe local rayu api-bridge, refresh Rayu Cloud session, and check desktop & engine updates in background
   void daemonClient.checkConnection(activeWorkspaceDir)
+  daemonClient.startEngineAutoUpdater()
   void authManager.refreshAccountDetails()
   desktopUpdater.start()
 

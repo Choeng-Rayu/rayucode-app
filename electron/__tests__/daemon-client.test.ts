@@ -15,6 +15,7 @@ import {
   DESKTOP_PRODUCT,
   hasLocalRayuCredentials,
   RayuDaemonClient,
+  resolveLocalRayuBinaryWithMeta,
   syncRayuCredentialsToInstanceHome,
   wrapTransportWithSupportsPermissions,
 } from "../daemon-client"
@@ -1749,5 +1750,254 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     await shutdownPromise
     expect(closeFinished).toBe(true)
     expect(shutdownResolved).toBe(true)
+  })
+})
+
+describe("RayuDaemonClient managed latest engine auto-download & update", () => {
+  const originalEnv = { ...process.env }
+  let tmpDir: string
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-engine-auto-test-"))
+    process.env.RAYU_HOME = path.join(tmpDir, "rayu-home")
+    process.env.XDG_CONFIG_HOME = path.join(tmpDir, "xdg")
+    delete process.env.RAYU_BINARY
+    delete process.env.RAYU_NO_AUTO_UPDATE
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    process.env = { ...originalEnv }
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  it("prefers a newer managed binary over a stale bundled binary in packaged builds", () => {
+    const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+    const resourcesPath = path.join(tmpDir, "resources")
+    const bundledDir = path.join(resourcesPath, "bin")
+    fs.mkdirSync(bundledDir, { recursive: true })
+    const bundledBin = path.join(bundledDir, binName)
+    fs.writeFileSync(bundledBin, "bundled", { mode: 0o755 })
+    fs.writeFileSync(
+      path.join(bundledDir, "engine-manifest.json"),
+      JSON.stringify({ version: "v3.0.38" })
+    )
+
+    const engineStorageDir = path.join(tmpDir, "engine-storage")
+    const managedDir = path.join(engineStorageDir, "versions", "v3.0.52")
+    fs.mkdirSync(managedDir, { recursive: true })
+    const managedBin = path.join(managedDir, binName)
+    fs.writeFileSync(managedBin, "managed", { mode: 0o755 })
+    fs.writeFileSync(
+      path.join(engineStorageDir, "current.json"),
+      JSON.stringify({ version: "v3.0.52", binaryPath: managedBin })
+    )
+
+    const resolved = resolveLocalRayuBinaryWithMeta({
+      isPackaged: true,
+      resourcesPath,
+      engineStorageDir,
+      appRoot: path.join(tmpDir, "app"),
+      env: {},
+    })
+    expect(resolved?.source).toBe("managed")
+    expect(resolved?.version).toBe("v3.0.52")
+    expect(resolved?.path).toBe(fs.realpathSync(managedBin))
+
+    // When a newly packaged Desktop ships an even newer bundled binary, prefer it until updated
+    fs.writeFileSync(
+      path.join(bundledDir, "engine-manifest.json"),
+      JSON.stringify({ version: "v3.0.60" })
+    )
+    const newerBundled = resolveLocalRayuBinaryWithMeta({
+      isPackaged: true,
+      resourcesPath,
+      engineStorageDir,
+      appRoot: path.join(tmpDir, "app"),
+      env: {},
+    })
+    expect(newerBundled?.source).toBe("bundled")
+    expect(newerBundled?.version).toBe("v3.0.60")
+  })
+
+  it("auto-downloads the latest engine when no local binary exists and launches it", async () => {
+    vi.spyOn(RayucodeClient, "connect").mockRejectedValue(
+      new Error("ENOENT: no shared socket")
+    )
+    const downloadedPath = path.join(tmpDir, "managed", "v3.0.52", "rayu")
+    const fakeClient = Object.assign(new EventEmitter(), {
+      server: "rayu/3.0.52",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+
+    const launchSpy = vi
+      .spyOn(RayucodeClient, "launch")
+      .mockResolvedValueOnce(fakeClient)
+    const ensureImpl = vi.fn().mockResolvedValue({
+      binaryPath: downloadedPath,
+      version: "v3.0.52",
+      updated: true,
+      source: "managed-downloaded" as const,
+    })
+
+    const daemon = new RayuDaemonClient({
+      socketPath: path.join(tmpDir, "missing.sock"),
+      resolveBinary: () => undefined,
+      engineStorageDir: path.join(tmpDir, "engine-storage"),
+      autoUpdateEngine: true,
+      ensureManagedBinaryImpl: ensureImpl,
+    })
+
+    try {
+      const status = await daemon.launchAndConnect("/tmp")
+      expect(ensureImpl).toHaveBeenCalledTimes(1)
+      expect(launchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ binary: downloadedPath })
+      )
+      expect(status.connected).toBe(true)
+      expect(status.managedEngineVersion).toBe("v3.0.52")
+      expect(status.engineSource).toBe("managed")
+    } finally {
+      await daemon.shutdown()
+    }
+  })
+
+  it("self-heals by downloading the latest managed engine when launching a stale binary fails", async () => {
+    vi.spyOn(RayucodeClient, "connect").mockRejectedValue(
+      new Error("ENOENT: no shared socket")
+    )
+    const downloadedPath = path.join(tmpDir, "managed", "v3.0.52", "rayu")
+    const fakeClient = Object.assign(new EventEmitter(), {
+      server: "rayu/3.0.52",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+
+    const launchSpy = vi
+      .spyOn(RayucodeClient, "launch")
+      .mockRejectedValueOnce(new Error("harness connection closed"))
+      .mockResolvedValueOnce(fakeClient)
+    const ensureImpl = vi.fn().mockResolvedValue({
+      binaryPath: downloadedPath,
+      version: "v3.0.52",
+      updated: true,
+      source: "managed-downloaded" as const,
+    })
+
+    const daemon = new RayuDaemonClient({
+      socketPath: path.join(tmpDir, "self-heal.sock"),
+      resolveBinary: () => "/tmp/stale-v3.0.38/rayu",
+      engineStorageDir: path.join(tmpDir, "engine-storage"),
+      autoUpdateEngine: true,
+      ensureManagedBinaryImpl: ensureImpl,
+    })
+
+    try {
+      const status = await daemon.launchAndConnect("/tmp")
+      expect(ensureImpl).toHaveBeenCalledWith(
+        expect.objectContaining({ force: true })
+      )
+      expect(launchSpy).toHaveBeenCalledTimes(2)
+      expect(launchSpy).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ binary: "/tmp/stale-v3.0.38/rayu" })
+      )
+      expect(launchSpy).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ binary: downloadedPath })
+      )
+      expect(status.connected).toBe(true)
+      expect(status.version).toBe("rayu/3.0.52")
+    } finally {
+      await daemon.shutdown()
+    }
+  })
+
+  it("checkAndUpdateEngine downloads latest, emits progress, and restarts onto the upgraded engine", async () => {
+    const engineStorageDir = path.join(tmpDir, "engine-storage")
+    const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+    const upgradedDir = path.join(engineStorageDir, "versions", "v3.0.52")
+    fs.mkdirSync(upgradedDir, { recursive: true })
+    const upgradedBin = path.join(upgradedDir, binName)
+    fs.writeFileSync(upgradedBin, "upgraded", { mode: 0o755 })
+
+    const oldClient = Object.assign(new EventEmitter(), {
+      server: "rayu/3.0.38",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+    const newClient = Object.assign(new EventEmitter(), {
+      server: "rayu/3.0.52",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+
+    vi.spyOn(RayucodeClient, "connect").mockRejectedValue(
+      new Error("ENOENT: no shared socket")
+    )
+    const launchSpy = vi
+      .spyOn(RayucodeClient, "launch")
+      .mockResolvedValueOnce(oldClient)
+      .mockResolvedValueOnce(newClient)
+
+    const checkUpdateImpl = vi.fn().mockImplementation(async (opts) => {
+      opts.onProgress?.({
+        phase: "downloading",
+        version: "v3.0.52",
+        percent: 50,
+        message: "Downloading Rayu engine v3.0.52 (50%)...",
+      })
+      fs.writeFileSync(
+        path.join(engineStorageDir, "current.json"),
+        JSON.stringify({ version: "v3.0.52", binaryPath: upgradedBin })
+      )
+      return {
+        checked: true,
+        updated: true,
+        currentVersion: "v3.0.52",
+        latestVersion: "v3.0.52",
+        binaryPath: upgradedBin,
+      }
+    })
+
+    const daemon = new RayuDaemonClient({
+      socketPath: path.join(tmpDir, "upgrade.sock"),
+      resolveBinary: () => "/tmp/bundled-v3.0.38/rayu",
+      engineStorageDir,
+      autoUpdateEngine: true,
+      checkAndUpdateManagedBinaryImpl: checkUpdateImpl,
+    })
+
+    const observedStates: string[] = []
+    daemon.on("status", (st) => {
+      if (st.engineUpdate?.state) {
+        observedStates.push(st.engineUpdate.state)
+      }
+    })
+
+    try {
+      await daemon.launchAndConnect("/tmp")
+      const res = await daemon.checkAndUpdateEngine({ force: true })
+      expect(res.updated).toBe(true)
+      expect(res.restarted).toBe(true)
+      expect(res.currentVersion).toBe("v3.0.52")
+      expect(oldClient.close).toHaveBeenCalled()
+      expect(launchSpy).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ binary: fs.realpathSync(upgradedBin) })
+      )
+      expect(observedStates).toContain("checking")
+      expect(observedStates).toContain("downloading")
+      expect(observedStates).toContain("restarting")
+      expect(observedStates).toContain("updated")
+      expect(daemon.getStatus().version).toBe("rayu/3.0.52")
+    } finally {
+      await daemon.shutdown()
+    }
   })
 })

@@ -131,4 +131,75 @@ describe("Desktop <-> Rust parity utilities & AboutDialog", () => {
       expect(installSpy).toHaveBeenCalledWith({ relaunch: true })
     })
   })
+
+  it("displays latest engine channel and triggers on-demand Check & update engine in AboutDialog", async () => {
+    vi.spyOn(ipcClient.app, "getVersionInfo").mockResolvedValue({
+      appVersion: "0.1.11",
+      pinnedEngineVersion: "latest",
+      engineChannel: "latest",
+      bundledEngineVersion: "v3.0.52",
+      managedEngineVersion: "v3.0.52",
+      electronVersion: "45.5.0",
+      nodeVersion: "22.22.1",
+      platform: "linux",
+      arch: "x64",
+      isPackaged: true,
+    })
+    vi.spyOn(ipcClient.daemon, "getStatus").mockResolvedValue({
+      connected: true,
+      reconnecting: false,
+      socketPath: "/tmp/rayu-api.sock",
+      version: "rayu/3.0.52",
+      latencyMs: 2,
+      mode: "live",
+      managedEngineVersion: "v3.0.52",
+      engineSource: "managed",
+    })
+    vi.spyOn(ipcClient.updater, "getState").mockResolvedValue({
+      status: "up-to-date",
+      currentVersion: "0.1.11",
+      channel: "stable",
+      autoUpdateEnabled: true,
+      installMode: "linux-appimage",
+      canSelfInstall: true,
+    })
+    const updateEngineSpy = vi
+      .spyOn(ipcClient.daemon, "updateEngine")
+      .mockResolvedValue({
+        checked: true,
+        updated: true,
+        restarted: true,
+        deferred: false,
+        currentVersion: "v3.0.53",
+        latestVersion: "v3.0.53",
+        message: "Rust engine updated to v3.0.53.",
+        status: {
+          connected: true,
+          reconnecting: false,
+          socketPath: "/tmp/rayu-api.sock",
+          version: "rayu/3.0.53",
+          latencyMs: 2,
+          mode: "live",
+          managedEngineVersion: "v3.0.53",
+          engineSource: "managed",
+        },
+      })
+
+    render(<AboutDialog open onOpenChange={vi.fn()} />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId("about-engine-channel")).toHaveTextContent(
+        "latest · managed v3.0.52"
+      )
+      expect(screen.getByTestId("about-update-engine-btn")).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByTestId("about-update-engine-btn"))
+    await waitFor(() => {
+      expect(updateEngineSpy).toHaveBeenCalledWith({ force: true })
+      expect(screen.getByTestId("about-engine-version")).toHaveTextContent(
+        "v3.0.53"
+      )
+    })
+  })
 })

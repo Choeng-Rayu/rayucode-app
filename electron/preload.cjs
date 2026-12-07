@@ -12,6 +12,7 @@ const rayuApi = {
   daemon: {
     getStatus: () => ipcRenderer.invoke("rayu:daemon:status"),
     launch: () => ipcRenderer.invoke("rayu:daemon:launch"),
+    updateEngine: (opts) => ipcRenderer.invoke("rayu:daemon:update-engine", opts),
     invoke: (method, params) =>
       ipcRenderer.invoke("rayu:daemon:invoke", { method, params }),
     onStatusChange: (callback) => {
