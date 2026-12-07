@@ -1,5 +1,39 @@
 # Changelog
 
+## 3.0.13
+
+### Added
+
+- **Notifications and Announcements:** A bell inbox in the TopBar, a centered queued announcement modal rendered from Markdown, and native VS Code toast fallbacks for system admin messages. Hidden retained webviews no longer mark announcements as seen, and refreshes fire after sign-in.
+
+### Changed
+
+- **Shared Binary Installer:** The SHA-256 verified managed `rayu` installer now lives in one implementation shared with RayuCode Desktop, so engine download, verification, and update behaviour can no longer drift between the two products.
+
+### Fixed
+
+- **Stale Engine Handling:** The extension now defaults to the latest published engine release instead of a hard-pinned tag, so a stale bundled engine no longer blocks launch after an upstream release.
+
+## 3.0.12
+
+### Added
+
+- **Tool Execution Durations:** Tool cards now show how long each tool call took, with batched tool output split into clearly separated sections shared with RayuCode Desktop.
+- **Session Slash Requests & Effort Levels:** Slash commands issued inside a session are routed through a typed request path, and the composer reasoning-effort picker exposes the expanded engine effort levels.
+- **Plan Approval Previews:** Clarifying questions and `exit_plan_mode` approvals render the selected option's preview as scrollable Markdown.
+
+### Changed
+
+- **Faster Host IPC and Streaming UI:** A 16 ms delta coalescer and per-session operation locks replace global session serialization, so background sessions no longer block active chat. Completed turns render with content visibility windowing, Markdown blocks are memoized, and the webview bundle is split into lazy chunks (webview.js drops roughly 40%).
+- **Swarm Telemetry:** Swarm refresh digests now include rolling output tails and telemetry metrics, with leading-plus-trailing throttling so spawn and completion events are never dropped.
+
+### Fixed
+
+- **Explicit Offline Errors:** Commands issued while the engine is disconnected now fail with a clear error instead of reporting silent success.
+- **Stale Running State:** Settled turns no longer resurrect as stuck `running` on re-attach; session status is reconciled from engine idle snapshots and live events.
+- **Managed Binary Containment:** Tightened path containment checks for the auto-downloaded `rayu` binary.
+- **Live Engine Wiring:** Removed fabricated controls across Shell, Composer, Swarm, Automations, Plugins, Remote, and Settings, and wired the real engine capabilities behind them, including MCP OAuth login/logout, Wake All, exact turn-level fork, self-dev build/reload, and all nine lifecycle hooks.
+
 ## 3.0.11
 
 ### Fixed
