@@ -61,6 +61,9 @@ export function openFileInPreview(
     case "data":
       store.openDataFile(parsed.cleanPath, pill)
       return category
+    case "notebook":
+      store.openNotebookFile(parsed.cleanPath, pill)
+      return category
     case "markdown":
       store.openMarkdownFile(parsed.cleanPath, pill)
       return category

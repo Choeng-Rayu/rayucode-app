@@ -10,6 +10,7 @@ export type PreviewTabKind =
   | "image"
   | "pdf"
   | "data"
+  | "notebook"
 
 export type BrowserDeviceMode = "desktop" | "mobile"
 

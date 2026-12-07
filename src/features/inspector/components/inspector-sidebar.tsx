@@ -1,6 +1,7 @@
 import * as React from "react"
 import {
   ArrowLeft,
+  BookOpen,
   Braces,
   FileSpreadsheet,
   FileText,
@@ -111,6 +112,11 @@ function DefaultPreviewPlaceholder({ tab }: { tab: PreviewDocumentTab }) {
       description: "Interactive JSON / YAML structured tree inspector.",
       Icon: Braces,
     },
+    notebook: {
+      label: activeDocPill ?? "Notebook",
+      description: "Interactive Jupyter Notebook (.ipynb) cell & output viewer.",
+      Icon: BookOpen,
+    },
   }
 
   const { label, description, Icon } = meta[tab]
@@ -183,7 +189,8 @@ export function InspectorSidebar({
       case "audio":
       case "image":
       case "pdf":
-      case "data": {
+      case "data":
+      case "notebook": {
         if (typeof previewFallback === "function") {
           return previewFallback(activeRightTab)
         }

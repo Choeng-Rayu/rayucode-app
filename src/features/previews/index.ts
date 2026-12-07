@@ -31,6 +31,10 @@ export {
   DataTreePane,
   type DataTreePaneProps,
 } from "./components/data-tree-pane"
+export {
+  NotebookPane,
+  type NotebookPaneProps,
+} from "./components/notebook-pane"
 
 export {
   useBrowserBounds,

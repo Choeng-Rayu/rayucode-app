@@ -55,6 +55,7 @@ describe("Universal file-preview router & rich media/Office/data panes", () => {
       activeMediaFilePath: null,
       activeImageDataUrl: null,
       activeDataFilePath: null,
+      activeNotebookFilePath: null,
       slideDeck: null,
       liveWordDocument: null,
     })
@@ -75,6 +76,7 @@ describe("Universal file-preview router & rich media/Office/data panes", () => {
     expect(classifyFilePreviewCategory("decks/pitch.pptx")).toBe("slide")
     expect(classifyFilePreviewCategory("package.json")).toBe("data")
     expect(classifyFilePreviewCategory("config/app.yaml")).toBe("data")
+    expect(classifyFilePreviewCategory("notebooks/train.ipynb")).toBe("notebook")
     expect(classifyFilePreviewCategory("docs/guide.md")).toBe("markdown")
     expect(classifyFilePreviewCategory("src/main.rs:42")).toBe("code")
     expect(classifyFilePreviewCategory("src/features/")).toBe("folder")
@@ -104,7 +106,7 @@ describe("Universal file-preview router & rich media/Office/data panes", () => {
       <EditorialMarkdown
         content={[
           "Play `video/brag.mp4` or inspect [Board Deck](decks/Board.pptx).",
-          "Also check reports/annual.pdf, data/metrics.csv, config/app.yaml, and `docs/nested/guide.md`.",
+          "Also check reports/annual.pdf, data/metrics.csv, config/app.yaml, notebooks/train.ipynb, and `docs/nested/guide.md`.",
         ].join("\n\n")}
       />
     )
@@ -133,6 +135,11 @@ describe("Universal file-preview router & rich media/Office/data panes", () => {
     fireEvent.click(screen.getByRole("button", { name: "config/app.yaml" }))
     expect(useAppStore.getState().activeRightTab).toBe("data")
     expect(useAppStore.getState().activeDataFilePath).toBe("config/app.yaml")
+
+    // 5b. Plain-text Jupyter notebook path -> Notebook tab
+    fireEvent.click(screen.getByRole("button", { name: "notebooks/train.ipynb" }))
+    expect(useAppStore.getState().activeRightTab).toBe("notebook")
+    expect(useAppStore.getState().activeNotebookFilePath).toBe("notebooks/train.ipynb")
 
     // 6. Nested markdown path preserves full path in activeMarkdownFilePath
     fireEvent.click(screen.getByRole("button", { name: "docs/nested/guide.md" }))

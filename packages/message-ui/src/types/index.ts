@@ -12,7 +12,8 @@ export type MessageCitationKind =
   | "video"
   | "audio"
   | "image"
-  | "data";
+  | "data"
+  | "notebook";
 
 export interface MessageCitationItem {
   label: string;

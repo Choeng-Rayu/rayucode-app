@@ -30,6 +30,21 @@ import { useSaveCodeFile } from "../hooks/use-context-stats"
 import { useHighlightedCodeLines } from "../hooks/use-highlighted-code"
 import type { InspectorCodeFile } from "../types"
 
+function formatFileSizeLabel(bytes: number | undefined): string | null {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
+    return null
+  }
+  if (bytes < 1024) return `${Math.round(bytes)} B`
+  const units = ["KB", "MB", "GB"]
+  let value = bytes / 1024
+  let idx = 0
+  while (value >= 1024 && idx < units.length - 1) {
+    value /= 1024
+    idx += 1
+  }
+  return `${value >= 100 ? value.toFixed(0) : value >= 10 ? value.toFixed(1) : value.toFixed(2)} ${units[idx]}`
+}
+
 function computeCursorPosition(
   value: string,
   selectionStart: number
@@ -129,12 +144,17 @@ function SourceCodeEditorInner({
 }: SourceCodeEditorProps) {
   const saveMutation = useSaveCodeFile()
   const theme = useAppStore((s) => s.theme)
+  const openNotebookFile = useAppStore((s) => s.openNotebookFile)
+  const isNotebookFile = file.path.toLowerCase().endsWith(".ipynb")
+  const sizeLabel = formatFileSizeLabel(file.sizeBytes)
   const savedText = React.useMemo(() => file.lines.join("\n"), [file.lines])
   const canEdit = Boolean(file.path) && !file.isBinary && !file.truncated
   const readOnlyReason = file.isBinary
     ? "Binary files are read-only"
     : file.truncated
-      ? "Large files (>256 KB) open read-only — open in VS Code to edit"
+      ? sizeLabel
+        ? `Large file (${sizeLabel}, >2 MB limit) opens read-only — open in VS Code to edit`
+        : "Large files (>2 MB) open read-only — open in VS Code to edit"
       : !file.path
         ? "Select a workspace file to edit"
         : null
@@ -614,6 +634,41 @@ function SourceCodeEditorInner({
         >
           <AlertCircle className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate">{saveError}</span>
+        </div>
+      ) : file.truncated ? (
+        <div
+          role="status"
+          data-testid="code-editor-truncated-banner"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-pane px-3.5 py-1.5 text-xs text-muted-ink"
+        >
+          <span className="min-w-0 flex-1">
+            {sizeLabel
+              ? `Showing first 2 MB of ${sizeLabel} file (read-only).`
+              : "Large file (>2 MB) truncated to first 2 MB (read-only)."}
+          </span>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {isNotebookFile ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                data-testid="code-editor-open-notebook-btn"
+                onClick={() => openNotebookFile(file.path, file.pill)}
+              >
+                <Eye className="size-3" aria-hidden="true" />
+                <span>View notebook</span>
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={handleOpenInVSCode}
+            >
+              <ExternalLink className="size-3" aria-hidden="true" />
+              <span>Open in VS Code</span>
+            </Button>
+          </div>
         </div>
       ) : null}
 

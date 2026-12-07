@@ -375,6 +375,10 @@ export function createDesktopMessageHostAdapter(
           store.openMarkdownFile(filePath, pillLabel)
           return
         }
+        if (kind === "notebook") {
+          store.openNotebookFile(filePath, pillLabel)
+          return
+        }
       }
       const validTabs = new Set([
         "browser",
@@ -388,6 +392,7 @@ export function createDesktopMessageHostAdapter(
         "audio",
         "image",
         "data",
+        "notebook",
       ])
       const tab = validTabs.has(kind)
         ? (kind as
@@ -401,7 +406,8 @@ export function createDesktopMessageHostAdapter(
             | "video"
             | "audio"
             | "image"
-            | "data")
+            | "data"
+            | "notebook")
         : "markdown"
       store.openDocPreview(tab, pillLabel)
     },

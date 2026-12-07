@@ -31,6 +31,9 @@ export interface UseHighlightedCodeOptions {
  * `CodeViewer`, and `FilesTabPanel` so preview and edit modes share identical coloring.
  */
 const PLAIN_TEXT_LANGS = new Set(["text", "txt", "plaintext", "plain"])
+const MAX_HIGHLIGHT_CHARS = 262_144
+const MAX_HIGHLIGHT_LINES = 5_000
+const MAX_HIGHLIGHT_LINE_LENGTH = 8_000
 
 export function useHighlightedCodeLines(
   lines: string[],
@@ -42,16 +45,29 @@ export function useHighlightedCodeLines(
   const isPlainText = PLAIN_TEXT_LANGS.has(language.toLowerCase().trim())
 
   const source = React.useMemo(() => lines.join("\n"), [lines])
-  const highlightKey = `${language}::${theme}::${source}`
+  const isTooLargeToHighlight = React.useMemo(() => {
+    if (lines.length > MAX_HIGHLIGHT_LINES || source.length > MAX_HIGHLIGHT_CHARS) {
+      return true
+    }
+    for (let i = 0; i < lines.length; i += 1) {
+      if ((lines[i]?.length ?? 0) > MAX_HIGHLIGHT_LINE_LENGTH) {
+        return true
+      }
+    }
+    return false
+  }, [lines, source.length])
+
+  const skipHighlighting = disabled || isPlainText || isTooLargeToHighlight
+  const highlightKey = `${language}::${theme}::${isTooLargeToHighlight ? "plain" : source}`
 
   const fallbackTokens = React.useMemo<HighlightedToken[][]>(
     () =>
-      isPlainText
+      isPlainText || isTooLargeToHighlight
         ? lines.map((line) => [
             { content: line || " ", tokenClass: "text-[var(--code-plain)]" },
           ])
         : lines.map(tokenizeLineFallback),
-    [isPlainText, lines]
+    [isPlainText, isTooLargeToHighlight, lines]
   )
 
   const [shikiResult, setShikiResult] = React.useState<{
@@ -60,7 +76,7 @@ export function useHighlightedCodeLines(
   } | null>(null)
 
   React.useEffect(() => {
-    if (disabled || isPlainText || lines.length === 0) return
+    if (skipHighlighting || lines.length === 0) return
     let cancelled = false
 
     const runHighlight = () => {
@@ -87,11 +103,10 @@ export function useHighlightedCodeLines(
     return () => {
       cancelled = true
     }
-  }, [debounceMs, disabled, highlightKey, isPlainText, language, lines, theme])
+  }, [debounceMs, highlightKey, language, lines, skipHighlighting, theme])
 
   if (
-    !disabled &&
-    !isPlainText &&
+    !skipHighlighting &&
     shikiResult &&
     shikiResult.key === highlightKey &&
     shikiResult.tokens.length === lines.length

@@ -64,6 +64,7 @@ const LANG_ALIASES: Record<string, SupportedLang> = {
   python: "python",
   json: "json",
   jsonc: "jsonc",
+  ipynb: "json",
   sh: "bash",
   zsh: "bash",
   shell: "bash",

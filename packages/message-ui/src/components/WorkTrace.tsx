@@ -371,7 +371,8 @@ function TraceGroupSection({
                       category === "audio" ||
                       category === "image" ||
                       category === "pdf" ||
-                      category === "data"
+                      category === "data" ||
+                      category === "notebook"
                     ) {
                       host.onOpenFile({
                         path: targetPath,

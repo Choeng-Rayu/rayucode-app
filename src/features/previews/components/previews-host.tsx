@@ -40,6 +40,9 @@ const PdfPane = React.lazy(() =>
 const DataTreePane = React.lazy(() =>
   import("./data-tree-pane").then((m) => ({ default: m.DataTreePane }))
 )
+const NotebookPane = React.lazy(() =>
+  import("./notebook-pane").then((m) => ({ default: m.NotebookPane }))
+)
 
 export interface PreviewsHostProps {
   /** Optional explicit preview tab override; defaults to `useAppStore((s) => s.activeRightTab)`. */
@@ -95,6 +98,8 @@ export function PreviewsHost({ tab, className }: PreviewsHostProps) {
         return <PdfPane />
       case "data":
         return <DataTreePane />
+      case "notebook":
+        return <NotebookPane />
       default:
         return null
     }

@@ -49,6 +49,7 @@ export type RightTabId =
   | "image"
   | "pdf"
   | "data"
+  | "notebook"
 
 export type DocPreviewKind =
   | "code"
@@ -66,6 +67,7 @@ export type DocPreviewKind =
   | "image"
   | "pdf"
   | "data"
+  | "notebook"
 
 export interface ActiveDiagramState {
   title: string
@@ -247,6 +249,7 @@ export interface AppStoreState {
   activeMediaFilePath: string | null
   activeImageDataUrl: string | null
   activeDataFilePath: string | null
+  activeNotebookFilePath: string | null
   activeDiagram: ActiveDiagramState
   sessionFileChangesBySession: Record<string, FileChangesSnapshot>
   sessionTodosBySession: Record<string, SessionTodoItem[]>
@@ -365,6 +368,7 @@ export interface AppStoreState {
   openImageDataUrl: (dataUrl: string, pillLabel?: string) => void
   openPdfFile: (filePath: string, pillLabel?: string) => void
   openDataFile: (filePath: string, pillLabel?: string) => void
+  openNotebookFile: (filePath: string, pillLabel?: string) => void
   setActiveSlideIndex: (index: number) => void
   updateSlide: (slideId: string, patch: Partial<SlideItem>) => void
   addSlide: (slide?: Partial<SlideItem>) => void
@@ -463,6 +467,7 @@ const DEFAULT_TAB_PILLS: Record<RightTabId, string | null> = {
   image: "Image",
   pdf: "PDF",
   data: "Data",
+  notebook: "Notebook",
 }
 
 const DEFAULT_DIAGRAM_STATE: ActiveDiagramState = {
@@ -630,6 +635,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   activeMediaFilePath: null,
   activeImageDataUrl: null,
   activeDataFilePath: null,
+  activeNotebookFilePath: null,
   activeDiagram: DEFAULT_DIAGRAM_STATE,
   sessionFileChangesBySession: {},
   sessionTodosBySession: {},
@@ -1206,6 +1212,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           if (tab === "image") pathPatch.activeImageDataUrl = null
         } else if (tab === "data")
           pathPatch.activeDataFilePath = effectiveFilePath
+        else if (tab === "notebook")
+          pathPatch.activeNotebookFilePath = effectiveFilePath
         else if (tab === "code") pathPatch.activeCodeFile = effectiveFilePath
       }
       const nextTabs = resolvedPill
@@ -1361,6 +1369,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       image: "image",
       pdf: "pdf",
       data: "data",
+      notebook: "notebook",
     }
     const targetTab = tabMap[kind]
     set((state) => ({
@@ -1422,6 +1431,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             if (fallback.tab === "image") pathPatch.activeImageDataUrl = null
           } else if (fallback.tab === "data")
             pathPatch.activeDataFilePath = fallback.filePath
+          else if (fallback.tab === "notebook")
+            pathPatch.activeNotebookFilePath = fallback.filePath
           else if (fallback.tab === "code")
             pathPatch.activeCodeFile = fallback.filePath
         }
@@ -1596,6 +1607,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     get().openDocPreview("data", base, clean || undefined)
   },
 
+  openNotebookFile: (filePath, pillLabel) => {
+    const clean = filePath.trim()
+    const base = pillLabel?.trim() || clean.split(/[\\/]/).pop() || "Notebook"
+    set({ activeNotebookFilePath: clean || null })
+    get().openDocPreview("notebook", base, clean || undefined)
+  },
+
   setActiveSlideIndex: (activeSlideIndex) => {
     set((state) => {
       if (!state.slideDeck || state.slideDeck.slides.length === 0) return state
@@ -1717,6 +1735,7 @@ const VALID_TABS = new Set<RightTabId>([
   "image",
   "pdf",
   "data",
+  "notebook",
 ])
 
 export function applyUrlQueryParamsToStore(search?: string): void {

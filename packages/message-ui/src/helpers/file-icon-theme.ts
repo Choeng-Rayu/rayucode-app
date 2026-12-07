@@ -27,7 +27,7 @@ export function getFileColorClass(filenameOrPath: string): string {
   if (/\.(md|mdx|txt|log)$/.test(lower)) return "text-code-type";
   if (/\.(xlsx|xlsm|xls|csv|tsv)$/.test(lower)) return "text-office-excel";
   if (/\.(docx?|rtf)$/.test(lower)) return "text-office-word";
-  if (/\.(pptx|ppt|key)$/.test(lower)) return "text-office-ppt";
+  if (/\.(pptx|ppt|key|ipynb)$/.test(lower)) return "text-office-ppt";
   if (/\.pdf$/.test(lower)) return "text-danger";
   if (/\.(mp4|m4v|webm|mov|mkv|ogv|avi)$/.test(lower)) return "text-code-type";
   if (/\.(mp3|wav|m4a|ogg|flac|aac|opus)$/.test(lower)) return "text-code-kw";
@@ -78,7 +78,7 @@ function classifyPathLikeFile(rawToken: string): InlineCodeCategory | null {
     return "file-ts";
   }
   if (
-    /\.(rs|toml|go|py|pyi|sh|zsh|bash|fish|ps1|bat|cmd|c|h|cc|cpp|cxx|hpp|java|kt|kts|swift|rb|php|zig|lua|ex|exs|dart|scala|r|jl|dockerfile|prisma|proto|tf|hcl|sql|graphql|gql)$/i.test(
+    /\.(rs|toml|go|py|pyi|ipynb|sh|zsh|bash|fish|ps1|bat|cmd|c|h|cc|cpp|cxx|hpp|java|kt|kts|swift|rb|php|zig|lua|ex|exs|dart|scala|r|jl|dockerfile|prisma|proto|tf|hcl|sql|graphql|gql)$/i.test(
       baseName,
     )
   ) {
