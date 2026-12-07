@@ -47,6 +47,8 @@ export interface AutomationSchedule {
   nextRunAt?: string | null
   lastRunAt?: string | null
   lastStatus?: string | null
+  lastSessionId?: string | null
+  lastError?: string | null
 }
 
 export interface AmbientApprovalItem {

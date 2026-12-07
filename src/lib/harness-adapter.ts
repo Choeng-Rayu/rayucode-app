@@ -2238,18 +2238,22 @@ export function mapHarnessFrameToLiveEvents(
         return events
       }
 
-      // Map create_powerpoint into visual slide preview thumbnail card with real deck metadata
-      if (lower === "create_powerpoint" && !error) {
-        const deckTitle =
-          typeof args.title === "string" && args.title.trim()
-            ? args.title.trim()
-            : "Presentation"
+      // Map create_powerpoint / read_powerpoint into visual slide preview card with real deck path
+      if ((lower === "create_powerpoint" || lower === "read_powerpoint") && !error) {
         const rawPath =
           typeof args.file_path === "string"
             ? args.file_path
             : typeof args.filePath === "string"
               ? args.filePath
-              : ""
+              : typeof args.path === "string"
+                ? args.path
+                : ""
+        const deckTitle =
+          typeof args.title === "string" && args.title.trim()
+            ? args.title.trim()
+            : rawPath
+              ? basenameOf(rawPath)
+              : "Presentation"
         const slideCount = Array.isArray(args.slides)
           ? args.slides.length
           : undefined
@@ -2258,7 +2262,10 @@ export function mapHarnessFrameToLiveEvents(
           id: callId,
           ...timing,
           kind: "previews",
-          text: "",
+          text:
+            lower === "create_powerpoint"
+              ? `Updated ${rawPath ? basenameOf(rawPath) : deckTitle}`
+              : `Read ${rawPath ? basenameOf(rawPath) : deckTitle}`,
           previews: [
             {
               id: `slide_${callId}`,
@@ -2266,18 +2273,24 @@ export function mapHarnessFrameToLiveEvents(
               badge: ".pptx",
               label: deckTitle,
               pillLabel,
+              filePath: rawPath || undefined,
             },
           ],
         }
-        return [
+        const events: MappedLiveTraceEvent[] = [
           { type: "tool-status", label: null },
           {
             type: "step",
             groupId: `codex_slide_${epoch}`,
-            groupTitle: "Built presentation",
+            groupTitle:
+              lower === "create_powerpoint"
+                ? "Built presentation"
+                : "Read presentation",
             step: previewStep,
           },
-          {
+        ]
+        if (lower === "create_powerpoint") {
+          events.push({
             type: "artifact",
             artifact: {
               kind: "slide",
@@ -2288,9 +2301,11 @@ export function mapHarnessFrameToLiveEvents(
                   ? basenameOf(rawPath)
                   : "PowerPoint deck (.pptx)",
               pillLabel,
+              filePath: rawPath || undefined,
             },
-          },
-        ]
+          })
+        }
+        return events
       }
 
       // Map write_excel / read_excel into real Excel artifact step card

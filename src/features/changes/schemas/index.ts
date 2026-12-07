@@ -26,7 +26,13 @@ export const changedFileDiffSchema = z.object({
 })
 
 export const changesStateSchema = z.object({
-  branch: z.string().min(1),
+  isGitRepo: z.boolean().optional(),
+  branch: z.string(),
+  upstream: z.string().nullable().optional(),
+  remoteName: z.string().nullable().optional(),
+  hasRemote: z.boolean().optional(),
+  ahead: z.number().int().nonnegative().optional(),
+  behind: z.number().int().nonnegative().optional(),
   pullRequestBase: z.string().optional(),
   aheadOfPullRequestBase: z.number().int().nonnegative().optional(),
   totalChangedFiles: z.number().int().nonnegative().optional(),

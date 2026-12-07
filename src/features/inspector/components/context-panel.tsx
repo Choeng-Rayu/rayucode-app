@@ -469,7 +469,9 @@ export function ContextPanel({ className }: ContextPanelProps) {
                   key={out.id}
                   type="button"
                   onClick={() =>
-                    useAppStore.getState().openDocPreview(out.kind, out.pillLabel)
+                    useAppStore
+                      .getState()
+                      .openDocPreview(out.kind, out.pillLabel, out.filePath)
                   }
                   className="group -mx-1.5 flex w-[calc(100%+12px)] cursor-pointer items-center gap-2.5 rounded-lg px-1.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-hover hover:text-brand-text"
                 >

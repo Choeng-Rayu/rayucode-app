@@ -47,13 +47,18 @@ import {
 import {
   checkoutGitBranch,
   commitGitStaged,
+  createGitBranch,
   createGitPullRequest,
   createGitWorktree,
   discardGitFile,
+  fetchGitOrigin,
   getGitChanges,
   getGitCommits,
   getGitFileDiff,
+  initGitRepo,
   listGitBranches,
+  pullGitBranch,
+  pushGitBranch,
   setAllGitStaged,
   toggleGitStage,
 } from "./git-bridge.js"
@@ -70,19 +75,23 @@ import {
   DaemonInvokePayloadSchema,
   DaemonUpdateEnginePayloadSchema,
   ExtensionCreateSkillSchema,
+  ExtensionReadInstructionSchema,
   ExtensionRemoveMcpSchema,
   ExtensionToggleSkillSchema,
   ExtensionUpsertMcpSchema,
+  ExtensionWriteInstructionSchema,
   FileChangesActionPayloadSchema,
   FileChangesDiffPayloadSchema,
   FileChangesGetPayloadSchema,
   TodosGetPayloadSchema,
   GitCheckoutBranchPayloadSchema,
   GitCommitPayloadSchema,
+  GitCreateBranchPayloadSchema,
   GitCreatePrPayloadSchema,
   GitCreateWorktreePayloadSchema,
   GitDiscardFilePayloadSchema,
   GitFileDiffPayloadSchema,
+  GitPushPayloadSchema,
   GitStageAllPayloadSchema,
   GitToggleStagePayloadSchema,
   HarnessCreateSessionSchema,
@@ -111,6 +120,7 @@ import {
   MediaPickPayloadSchema,
   OfficeCreatePptxPayloadSchema,
   OfficeReadExcelPayloadSchema,
+  OfficeReadMarkdownPayloadSchema,
   OfficeReadPptxPayloadSchema,
   OfficeReadWordPayloadSchema,
   OfficeWriteExcelPayloadSchema,
@@ -176,6 +186,7 @@ import {
   allowExternalOfficePath,
   createRealPowerPointDeck,
   readRealExcelWorkbook,
+  readRealMarkdownFile,
   readRealPowerPointDeck,
   readRealWordDocument,
   writeRealExcelWorkbook,
@@ -188,6 +199,8 @@ import {
   ensureRegisteredWorkspace,
   importProjectGroupInRegistry,
   listLocalExtensions,
+  readInstructionFile,
+  writeInstructionFile,
   listWorkspaceFiles,
   migrateLegacyEngineSettingsOnce,
   readCustomTemplates,
@@ -1056,7 +1069,11 @@ function registerIpcHandlers(): void {
     "rayu:extensions:create-skill",
     async (_event, rawPayload: unknown) => {
       const parsed = ExtensionCreateSkillSchema.parse(rawPayload)
-      return createLocalSkill(activeWorkspaceDir, parsed)
+      const snapshot = createLocalSkill(activeWorkspaceDir, parsed)
+      await daemonClient
+        .runGlobalRuntimeCommand("skills", ["reload"], activeWorkspaceDir)
+        .catch(() => {})
+      return snapshot
     }
   )
 
@@ -1065,6 +1082,26 @@ function registerIpcHandlers(): void {
     async (_event, rawPayload: unknown) => {
       const parsed = ExtensionToggleSkillSchema.parse(rawPayload)
       return toggleLocalSkill(activeWorkspaceDir, parsed.skillId)
+    }
+  )
+
+  handleTrusted(
+    "rayu:extensions:read-instruction",
+    async (_event, rawPayload: unknown) => {
+      const parsed = ExtensionReadInstructionSchema.parse(rawPayload)
+      return readInstructionFile(activeWorkspaceDir, parsed.filePath)
+    }
+  )
+
+  handleTrusted(
+    "rayu:extensions:write-instruction",
+    async (_event, rawPayload: unknown) => {
+      const parsed = ExtensionWriteInstructionSchema.parse(rawPayload)
+      return writeInstructionFile(
+        activeWorkspaceDir,
+        parsed.filePath,
+        parsed.content
+      )
     }
   )
 
@@ -1127,6 +1164,35 @@ function registerIpcHandlers(): void {
       return checkoutGitBranch(activeWorkspaceDir, parsed.branch)
     }
   )
+
+  handleTrusted(
+    "rayu:git:create-branch",
+    async (_event, rawPayload: unknown) => {
+      const parsed = GitCreateBranchPayloadSchema.parse(rawPayload)
+      return createGitBranch(
+        activeWorkspaceDir,
+        parsed.branch,
+        parsed.checkout ?? true
+      )
+    }
+  )
+
+  handleTrusted("rayu:git:fetch", async () => {
+    return fetchGitOrigin(activeWorkspaceDir)
+  })
+
+  handleTrusted("rayu:git:pull", async () => {
+    return pullGitBranch(activeWorkspaceDir)
+  })
+
+  handleTrusted("rayu:git:push", async (_event, rawPayload: unknown) => {
+    const parsed = GitPushPayloadSchema.parse(rawPayload)
+    return pushGitBranch(activeWorkspaceDir, parsed?.setUpstream ?? true)
+  })
+
+  handleTrusted("rayu:git:init", async () => {
+    return initGitRepo(activeWorkspaceDir)
+  })
 
   handleTrusted(
     "rayu:git:create-worktree",
@@ -1525,6 +1591,38 @@ function registerIpcHandlers(): void {
     async (_event, rawPayload: unknown) => {
       const parsed = OfficeWriteWordPayloadSchema.parse(rawPayload)
       return writeRealWordDocument(activeWorkspaceDir, parsed)
+    }
+  )
+
+  handleTrusted("rayu:office:pick-markdown", async () => {
+    const win = mainWindow ?? undefined
+    const result = win
+      ? await dialog.showOpenDialog(win, {
+          title: "Open Markdown Document",
+          properties: ["openFile"],
+          filters: [
+            { name: "Markdown Documents", extensions: ["md", "mdx", "markdown"] },
+          ],
+        })
+      : await dialog.showOpenDialog({
+          title: "Open Markdown Document",
+          properties: ["openFile"],
+          filters: [
+            { name: "Markdown Documents", extensions: ["md", "mdx", "markdown"] },
+          ],
+        })
+    if (result.canceled || result.filePaths.length === 0) {
+      return null
+    }
+    allowExternalOfficePath(result.filePaths[0])
+    return readRealMarkdownFile(activeWorkspaceDir, result.filePaths[0])
+  })
+
+  handleTrusted(
+    "rayu:office:read-markdown",
+    async (_event, rawPayload: unknown) => {
+      const parsed = OfficeReadMarkdownPayloadSchema.parse(rawPayload)
+      return readRealMarkdownFile(activeWorkspaceDir, parsed.filePath)
     }
   )
 

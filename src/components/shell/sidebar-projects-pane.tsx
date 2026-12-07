@@ -1009,12 +1009,15 @@ export function SidebarProjectsPane({
         normalizePathForMatch(activeWorkspacePath)
     ) {
       useAppStore.getState().setActiveWorkspacePath(targetDir)
-      void ipcClient.workspace.setPath(targetDir).then(() => {
-        void queryClient.invalidateQueries({ queryKey: ["changes"] })
-        void queryClient.invalidateQueries({ queryKey: ["inspector"] })
-        void queryClient.invalidateQueries({ queryKey: ["plugins"] })
-        void queryClient.invalidateQueries({ queryKey: ["workspace", "files"] })
-      })
+      void ipcClient.workspace
+        .setPath(targetDir)
+        .catch(() => null)
+        .then(() => {
+          void queryClient.invalidateQueries({ queryKey: ["changes"] })
+          void queryClient.invalidateQueries({ queryKey: ["inspector"] })
+          void queryClient.invalidateQueries({ queryKey: ["plugins"] })
+          void queryClient.invalidateQueries({ queryKey: ["workspace", "files"] })
+        })
     }
 
     const parsedSynthetic = parseSyntheticExternalId(chat.id)

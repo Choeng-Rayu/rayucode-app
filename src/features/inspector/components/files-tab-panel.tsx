@@ -17,6 +17,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { MoreOptionsMenu } from "@/components/shell/TopBar"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -337,6 +338,7 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
   const openDocPreview = useAppStore((s) => s.openDocPreview)
   const fullView = useAppStore((s) => s.fullView)
   const setFullView = useAppStore((s) => s.setFullView)
+  const chatCollapsedByRight = useAppStore((s) => s.chatCollapsedByRight)
   const toggleRightSidebar = useAppStore((s) => s.toggleRightSidebar)
 
   const [fileFilter, setFileFilter] = React.useState("")
@@ -403,6 +405,7 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
   const handleSelectFile = (filePath: string) => {
     const category = classifyFilePreviewCategory(filePath)
     if (
+      category === "markdown" ||
       category === "excel" ||
       category === "word" ||
       category === "slide" ||
@@ -573,6 +576,7 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
         <span className="flex-1" />
 
         <div className="flex items-center gap-0.5">
+          {(fullView || chatCollapsedByRight) && <MoreOptionsMenu />}
           <Tooltip>
             <TooltipTrigger asChild>
               <button
@@ -680,7 +684,9 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
             {inspector.outputs.map((out) => (
               <DropdownMenuItem
                 key={out.id}
-                onClick={() => openDocPreview(out.kind, out.pillLabel)}
+                onClick={() =>
+                  openDocPreview(out.kind, out.pillLabel, out.filePath)
+                }
               >
                 <span className="truncate">{out.label}</span>
               </DropdownMenuItem>

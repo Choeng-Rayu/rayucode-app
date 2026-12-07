@@ -2947,3 +2947,52 @@ export async function readPowerPointDeckWithSources(
   }
   return { deck, sources, entries }
 }
+
+export interface OfficeMarkdownPayload {
+  fileName: string
+  filePath: string
+  content: string
+  mtimeMs?: number
+  truncated?: boolean
+}
+
+const MAX_MARKDOWN_PREVIEW_BYTES = 2 * 1024 * 1024
+
+export function readRealMarkdownFile(
+  workspaceDir: string,
+  targetPath: string
+): OfficeMarkdownPayload {
+  const resolved = expandPath(targetPath, workspaceDir)
+  if (!/\.(md|mdx|markdown|mkd|mdown)$/i.test(resolved)) {
+    throw new Error(`Unsupported markdown file: ${path.basename(resolved)}`)
+  }
+  if (!fs.existsSync(resolved)) {
+    throw new Error(`Markdown file not found: ${path.basename(resolved)}`)
+  }
+  const stat = fs.statSync(resolved)
+  if (!stat.isFile()) {
+    throw new Error(`Path is not a file: ${path.basename(resolved)}`)
+  }
+  let content: string
+  let truncated = false
+  if (stat.size > MAX_MARKDOWN_PREVIEW_BYTES) {
+    const fd = fs.openSync(resolved, "r")
+    try {
+      const buf = Buffer.alloc(MAX_MARKDOWN_PREVIEW_BYTES)
+      const bytesRead = fs.readSync(fd, buf, 0, MAX_MARKDOWN_PREVIEW_BYTES, 0)
+      content = buf.subarray(0, bytesRead).toString("utf8")
+      truncated = true
+    } finally {
+      fs.closeSync(fd)
+    }
+  } else {
+    content = fs.readFileSync(resolved, "utf8")
+  }
+  return {
+    fileName: path.basename(resolved),
+    filePath: resolved,
+    content,
+    mtimeMs: stat.mtimeMs,
+    ...(truncated ? { truncated: true } : {}),
+  }
+}

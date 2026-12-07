@@ -96,6 +96,7 @@ import {
 } from "@/lib/composer-drop"
 import { activeMention, matchWorkspaceMentions, type WorkspaceMention } from "../../../../electron/shared/composer-context.js"
 import { useAttachmentTasks } from "@/lib/use-attachment-tasks"
+import { resolveSkillIcon } from "@/lib/skill-icons"
 import { cn } from "@/lib/utils"
 
 import {
@@ -426,7 +427,13 @@ function PluginBadgeIcon({
   }
 }
 
-function SkillTokenIcon({ icon }: { icon: SkillTokenIconId }) {
+function SkillTokenIcon({
+  icon,
+  label,
+}: {
+  icon: SkillTokenIconId
+  label?: string
+}) {
   const cls = "size-[15px] shrink-0 text-muted-ink"
   switch (icon) {
     case "goal":
@@ -469,8 +476,19 @@ function SkillTokenIcon({ icon }: { icon: SkillTokenIconId }) {
       return <FileText className="size-[15px] shrink-0 text-info" strokeWidth={1.7} aria-hidden="true" />
     case "mcp":
       return <Plug className="size-[15px] shrink-0 text-brand-text" strokeWidth={1.7} aria-hidden="true" />
-    default:
+    default: {
+      if (label) {
+        const { Icon, iconClass } = resolveSkillIcon(label)
+        return (
+          <Icon
+            className={cn("size-[15px] shrink-0", iconClass)}
+            strokeWidth={1.7}
+            aria-hidden="true"
+          />
+        )
+      }
       return <Sparkles className={cls} strokeWidth={1.7} aria-hidden="true" />
+    }
   }
 }
 
@@ -2563,7 +2581,7 @@ export function SessionComposer({
                     token.tone === "brand" && "text-brand-text"
                   )}
                 >
-                  <SkillTokenIcon icon={token.icon} />
+                  <SkillTokenIcon icon={token.icon} label={token.label} />
                   <span>{token.label}</span>
                 </button>
               ))}
@@ -2769,6 +2787,8 @@ export function SessionComposer({
                                     engineSlashItems.length + skillIdx
                                   const isHighlighted =
                                     flatIdx === clampedSlashHighlightIndex
+                                  const { Icon: SkillIcon, iconClass: skillIconClass } =
+                                    resolveSkillIcon(item.name, item.description)
                                   return (
                                     <button
                                       key={item.key}
@@ -2792,8 +2812,11 @@ export function SessionComposer({
                                           : "hover:bg-hover"
                                       )}
                                     >
-                                      <Sparkles
-                                        className="size-3.5 shrink-0 text-code-type"
+                                      <SkillIcon
+                                        className={cn(
+                                          "size-3.5 shrink-0",
+                                          skillIconClass
+                                        )}
                                         aria-hidden="true"
                                       />
                                       <span className="shrink-0 font-mono text-xs font-medium text-ink">

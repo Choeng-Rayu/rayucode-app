@@ -47,6 +47,7 @@ import { sessionsQueryOptions } from "@/features/sessions"
 import { settingsQueryOptions } from "@/features/settings"
 import { swarmStateQueryOptions } from "@/features/swarm"
 import { telegramQueryOptions } from "@/features/telegram"
+import { useAnimatedPresence } from "@/hooks/use-animated-presence"
 import { useAppStore, type AppRoute } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
@@ -1023,18 +1024,17 @@ export function SessionPane() {
     }
   }
 
-  if (leftCollapsed) {
-    return null
-  }
+  const isSessionPaneRoute =
+    activeRoute !== "plugins" &&
+    activeRoute !== "changes" &&
+    activeRoute !== "automations" &&
+    activeRoute !== "telegram"
+  const { mounted: paneMounted, visible: paneVisible } = useAnimatedPresence(
+    !leftCollapsed && isSessionPaneRoute,
+    180
+  )
 
-  // Integrations (Plugins), Changes, Automations, and Telegram own their full workspace layout
-  // (Plugins & Changes have their own sub-sidebar) — never render a duplicate chat sidebar next to them.
-  if (
-    activeRoute === "plugins" ||
-    activeRoute === "changes" ||
-    activeRoute === "automations" ||
-    activeRoute === "telegram"
-  ) {
+  if (!paneMounted) {
     return null
   }
 
@@ -1044,7 +1044,15 @@ export function SessionPane() {
     const worktrees = swarm?.worktrees ?? []
 
     return (
-      <div className="flex min-w-0 flex-1 flex-col bg-chrome pr-2.5 pb-2.5 pl-1 select-none">
+      <div
+        data-sidebar-pane-state={paneVisible ? "open" : "closing"}
+        className={cn(
+          "rayu-panel-slide flex w-[243px] min-w-[243px] flex-1 flex-col bg-chrome pr-2.5 pb-2.5 pl-1 select-none",
+          paneVisible
+            ? "translate-x-0 opacity-100"
+            : "pointer-events-none -translate-x-3 opacity-0"
+        )}
+      >
         <div className="flex h-[46px] shrink-0 items-center justify-end gap-1 pr-0.5">
           <button
             type="button"
@@ -1225,7 +1233,15 @@ export function SessionPane() {
   }
 
   return (
-    <div className="flex min-w-0 flex-1 flex-col bg-chrome pr-2.5 pb-2.5 pl-1 select-none">
+    <div
+      data-sidebar-pane-state={paneVisible ? "open" : "closing"}
+      className={cn(
+        "rayu-panel-slide flex w-[243px] min-w-[243px] flex-1 flex-col bg-chrome pr-2.5 pb-2.5 pl-1 select-none",
+        paneVisible
+          ? "translate-x-0 opacity-100"
+          : "pointer-events-none -translate-x-3 opacity-0"
+      )}
+    >
       {/* Top 46px Back / Forward row */}
       <div className="flex h-[46px] shrink-0 items-center justify-end gap-1 pr-0.5">
         <button
@@ -1433,8 +1449,9 @@ export function LeftSidebar() {
   return (
     <aside
       aria-label="Navigation and conversations"
+      data-sidebar-collapsed={leftCollapsed ? "true" : "false"}
       className={cn(
-        "flex h-full shrink-0 overflow-hidden transition-[width] duration-150",
+        "rayu-panel-slide flex h-full shrink-0 overflow-hidden",
         showSessionPane
           ? "w-[var(--sidebar-w)] bg-chrome"
           : leftCollapsed

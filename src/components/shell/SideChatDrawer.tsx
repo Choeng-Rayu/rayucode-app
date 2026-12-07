@@ -1,6 +1,7 @@
 import * as React from "react"
 import { ArrowUp, MessageSquareDashed, X } from "lucide-react"
 
+import { useAnimatedPresence } from "@/hooks/use-animated-presence"
 import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
@@ -35,7 +36,9 @@ export function SideChatDrawer() {
     listEndRef.current?.scrollIntoView({ block: "end" })
   }, [messages.length])
 
-  if (!sideChatOpen) {
+  const { mounted, visible, phase } = useAnimatedPresence(sideChatOpen, 180)
+
+  if (!mounted) {
     return null
   }
 
@@ -113,7 +116,13 @@ export function SideChatDrawer() {
     <section
       aria-label="Quick prompt"
       data-testid="side-chat-drawer"
-      className="absolute top-[54px] right-4 z-30 flex max-h-[max(96px,calc(100%-190px))] w-[348px] max-w-[calc(100%-32px)] flex-col overflow-hidden rounded-xl border border-premium bg-popover-solid shadow-rayu-2"
+      data-panel-phase={phase}
+      className={cn(
+        "rayu-panel-slide absolute top-[54px] right-4 z-30 flex max-h-[max(96px,calc(100%-190px))] w-[348px] max-w-[calc(100%-32px)] flex-col overflow-hidden rounded-xl border border-premium bg-popover-solid shadow-rayu-2",
+        visible
+          ? "translate-x-0 translate-y-0 scale-100 opacity-100"
+          : "pointer-events-none translate-x-4 -translate-y-1 scale-[0.98] opacity-0"
+      )}
     >
       <div className="flex h-10 shrink-0 items-center gap-2 border-b border-hairline px-3 select-none">
         <MessageSquareDashed

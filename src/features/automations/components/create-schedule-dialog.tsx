@@ -293,6 +293,19 @@ export function CreateScheduleDialog({
                     </button>
                   ))}
                 </div>
+                <p className="text-[11px] text-muted-ink">
+                  Cron uses UTC ({Intl.DateTimeFormat().resolvedOptions().timeZone || "local"}{" "}
+                  is{" "}
+                  {(() => {
+                    const offsetMins = -new Date().getTimezoneOffset()
+                    const sign = offsetMins >= 0 ? "+" : "-"
+                    const abs = Math.abs(offsetMins)
+                    const h = Math.floor(abs / 60)
+                    const m = abs % 60
+                    return `UTC${sign}${h}${m > 0 ? `:${String(m).padStart(2, "0")}` : ""}`
+                  })()}
+                  ). Runs automatically in a standalone session.
+                </p>
               </div>
             ) : recurrenceKind === "interval" ? (
               <div className="flex items-center gap-2">

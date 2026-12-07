@@ -43,6 +43,7 @@ export const inspectorOutputSchema = z.object({
   kind: z.enum(["browser", "markdown", "excel", "slide", "word"]),
   label: z.string().min(1),
   pillLabel: z.string().min(1),
+  filePath: z.string().optional(),
 })
 
 export const inspectorChangesSummarySchema = z.object({

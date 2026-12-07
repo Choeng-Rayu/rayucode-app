@@ -547,6 +547,7 @@ export interface InspectorState {
     kind: "browser" | "markdown" | "excel" | "slide" | "word"
     label: string
     pillLabel: string
+    filePath?: string
   }>
   changesSummary: {
     additions: number
@@ -731,6 +732,32 @@ export interface OfficeWordDocumentStats {
   tables: number
   pages: number
   images?: number
+}
+
+export interface OfficeMarkdownPayload {
+  fileName: string
+  filePath: string
+  content: string
+  mtimeMs?: number
+  truncated?: boolean
+}
+
+export interface InstructionFilePayload {
+  path: string
+  label: string
+  scope: "project" | "global"
+  exists: boolean
+  content: string
+  mtimeMs?: number
+  saved?: boolean
+}
+
+export interface GitSyncActionResult {
+  ok: boolean
+  branch: string
+  remote?: string | null
+  output?: string
+  error?: string
 }
 
 export interface OfficeWordDocumentPayload {
@@ -935,6 +962,8 @@ export interface AutomationSchedule {
   nextRunAt?: string | null
   lastRunAt?: string | null
   lastStatus?: string | null
+  lastSessionId?: string | null
+  lastError?: string | null
 }
 
 export interface AmbientApprovalItem {
@@ -1031,6 +1060,8 @@ export interface SkillItem {
 export interface MemoryFileItem {
   id: string
   path: string
+  filePath?: string
+  scope?: "project" | "global"
   tokens: string
   updatedAt: string
   preview: string
@@ -1085,7 +1116,13 @@ export interface ChangedFileDiff {
 }
 
 export interface ChangesState {
+  isGitRepo?: boolean
   branch: string
+  upstream?: string | null
+  remoteName?: string | null
+  hasRemote?: boolean
+  ahead?: number
+  behind?: number
   pullRequestBase?: string
   aheadOfPullRequestBase?: number
   totalChangedFiles?: number
@@ -3882,6 +3919,11 @@ export interface RayuBridgeApi {
       instructions?: string
     }) => Promise<ExtensionSnapshotBridgePayload>
     toggleSkill?: (skillId: string) => Promise<ExtensionSnapshotBridgePayload>
+    readInstruction?: (filePath: string) => Promise<InstructionFilePayload>
+    writeInstruction?: (
+      filePath: string,
+      content: string
+    ) => Promise<InstructionFilePayload>
   }
   git?: {
     getChanges?: () => Promise<ChangesState | null>
@@ -3891,6 +3933,14 @@ export interface RayuBridgeApi {
     checkoutBranch?: (
       branch: string
     ) => Promise<{ ok: boolean; branch: string; error?: string }>
+    createBranch?: (
+      branch: string,
+      checkout?: boolean
+    ) => Promise<{ ok: boolean; branch: string; error?: string }>
+    fetch?: () => Promise<GitSyncActionResult>
+    pull?: () => Promise<GitSyncActionResult>
+    push?: (setUpstream?: boolean) => Promise<GitSyncActionResult>
+    init?: () => Promise<GitSyncActionResult>
     createWorktree?: (
       baseBranch?: string,
       options?: { switchWorkspace?: boolean }
@@ -4049,6 +4099,8 @@ export interface RayuBridgeApi {
       conflict?: boolean
       patched?: boolean
     }>
+    pickMarkdownFile?: () => Promise<OfficeMarkdownPayload | null>
+    readMarkdown?: (filePath: string) => Promise<OfficeMarkdownPayload>
     createPowerPoint?: (input: {
       filePath?: string
       fileName?: string
@@ -5274,6 +5326,9 @@ export function mapRustAutomationsState(input: {
         nextRunAt: typeof s.next_run === "string" ? s.next_run : null,
         lastRunAt: typeof s.last_run_at === "string" ? s.last_run_at : null,
         lastStatus: typeof s.last_status === "string" ? s.last_status : null,
+        lastSessionId:
+          typeof s.last_session_id === "string" ? s.last_session_id : null,
+        lastError: typeof s.last_error === "string" ? s.last_error : null,
       }
     })
 
@@ -6858,8 +6913,9 @@ export const ipcClient = {
         const appState = useAppStore.getState()
         const activeSessionId = appState.activeSessionId
 
-        // Populate live outputs from active previews/artifacts in workspace
+        // Populate live outputs from active previews/artifacts and top workspace docs
         const liveOutputs: InspectorState["outputs"] = []
+        const seenOutputPaths = new Set<string>()
         if (appState.activeRightTab === "browser" && appState.activeDocPill) {
           liveOutputs.push({
             id: "out_live_browser",
@@ -6871,20 +6927,26 @@ export const ipcClient = {
         if (appState.liveExcelWorkbook) {
           const excelLabel =
             appState.liveExcelWorkbook.fileName || "Workbook.xlsx"
+          const fp = appState.liveExcelWorkbook.filePath
+          if (fp) seenOutputPaths.add(fp)
           liveOutputs.push({
             id: "out_live_excel",
             kind: "excel",
             label: excelLabel,
             pillLabel: excelLabel,
+            ...(fp ? { filePath: fp } : {}),
           })
         }
         if (appState.slideDeck) {
           const slideLabel = appState.slideDeck.title || "Presentation"
+          const fp = appState.slideDeck.filePath
+          if (fp) seenOutputPaths.add(fp)
           liveOutputs.push({
             id: "out_live_slides",
             kind: "slide",
             label: slideLabel,
             pillLabel: slideLabel,
+            ...(fp ? { filePath: fp } : {}),
           })
         }
         if (appState.liveWordDocument) {
@@ -6892,20 +6954,65 @@ export const ipcClient = {
             appState.liveWordDocument.fileName ||
             appState.liveWordDocument.title ||
             "Document.docx"
+          const fp = appState.liveWordDocument.filePath
+          if (fp) seenOutputPaths.add(fp)
           liveOutputs.push({
             id: "out_live_word",
             kind: "word",
             label: wordLabel,
             pillLabel: wordLabel,
+            ...(fp ? { filePath: fp } : {}),
           })
         }
-        if (appState.activeRightTab === "markdown" && appState.activeDocPill) {
+        if (appState.activeMarkdownFilePath) {
+          const fp = appState.activeMarkdownFilePath
+          const mdLabel = fp.split(/[\\/]/).pop() || appState.activeDocPill || "Markdown"
+          seenOutputPaths.add(fp)
+          liveOutputs.push({
+            id: "out_live_md",
+            kind: "markdown",
+            label: mdLabel,
+            pillLabel: mdLabel,
+            filePath: fp,
+          })
+        } else if (appState.activeRightTab === "markdown" && appState.activeDocPill) {
           liveOutputs.push({
             id: "out_live_md",
             kind: "markdown",
             label: appState.activeDocPill,
             pillLabel: appState.activeDocPill,
           })
+        }
+        if (bridge?.workspace?.listFiles && liveOutputs.length < 6) {
+          try {
+            const wsFiles = await bridge.workspace.listFiles()
+            for (const f of wsFiles) {
+              if (liveOutputs.length >= 6) break
+              if (seenOutputPaths.has(f.path)) continue
+              const lower = f.path.toLowerCase()
+              const kind: InspectorState["outputs"][number]["kind"] | null =
+                lower.endsWith(".xlsx") || lower.endsWith(".xlsm")
+                  ? "excel"
+                  : lower.endsWith(".pptx")
+                    ? "slide"
+                    : lower.endsWith(".docx")
+                      ? "word"
+                      : lower.endsWith(".md") || lower.endsWith(".mdx")
+                        ? "markdown"
+                        : null
+              if (!kind) continue
+              seenOutputPaths.add(f.path)
+              liveOutputs.push({
+                id: `out_ws_${kind}_${liveOutputs.length}`,
+                kind,
+                label: f.name || f.path.split(/[\\/]/).pop() || f.path,
+                pillLabel: f.name || f.path.split(/[\\/]/).pop() || f.path,
+                filePath: f.path,
+              })
+            }
+          } catch {
+            // ignore workspace file scan errors
+          }
         }
         state.outputs = liveOutputs
 
@@ -8634,9 +8741,20 @@ export const ipcClient = {
             ? rawFiles.map((f, idx) => {
                 const modMs =
                   typeof f.modified_ms === "number" ? f.modified_ms : null
+                const label = String(f.name ?? f.path ?? "AGENTS.md")
+                const realPath =
+                  typeof f.path === "string" && f.path.trim()
+                    ? f.path.trim()
+                    : label
+                const scope: "project" | "global" =
+                  f.scope === "global" || label.startsWith("~")
+                    ? "global"
+                    : "project"
                 return {
-                  id: `mem_${idx}_${String(f.name ?? "file")}`,
-                  path: String(f.name ?? f.path ?? "AGENTS.md"),
+                  id: `mem_${idx}_${label}`,
+                  path: label,
+                  filePath: realPath,
+                  scope,
                   tokens: formatTok(
                     typeof f.tokens === "number" ? f.tokens : 0
                   ),
@@ -8874,6 +8992,12 @@ export const ipcClient = {
               : {}),
           }
         }
+        throw new Error(
+          `No default MCP configuration for "${target?.name ?? pluginId}". Use Configure to enter its server command or URL.`
+        )
+      }
+      if (!IS_TEST_ENV) {
+        throw new Error("MCP extensions bridge is unavailable.")
       }
       mockPlugins = {
         ...mockPlugins,
@@ -8996,6 +9120,125 @@ export const ipcClient = {
       }
       return structuredClone(mockPlugins)
     },
+    async readInstruction(filePath: string): Promise<InstructionFilePayload> {
+      const bridge = getBridge()
+      if (!IS_TEST_ENV && bridge?.extensions?.readInstruction) {
+        return bridge.extensions.readInstruction(filePath)
+      }
+      const existing = mockPlugins.memories.find(
+        (m) => m.path === filePath || m.filePath === filePath
+      )
+      return {
+        path: filePath,
+        label: existing?.path ?? filePath,
+        scope: filePath.startsWith("~") ? "global" : "project",
+        exists: Boolean(existing),
+        content: existing?.preview ?? "",
+      }
+    },
+    async writeInstruction(
+      filePath: string,
+      content: string
+    ): Promise<InstructionFilePayload> {
+      const bridge = getBridge()
+      if (!IS_TEST_ENV && bridge?.extensions?.writeInstruction) {
+        return bridge.extensions.writeInstruction(filePath, content)
+      }
+      const nextItem: MemoryFileItem = {
+        id: `mem_${filePath}`,
+        path: filePath,
+        filePath,
+        scope: filePath.startsWith("~") ? "global" : "project",
+        tokens: `${Math.max(1, Math.round(content.length / 4))} tok`,
+        updatedAt: "Just now",
+        preview: content.slice(0, 180) || "Instruction file",
+      }
+      const exists = mockPlugins.memories.some(
+        (m) => m.path === filePath || m.filePath === filePath
+      )
+      mockPlugins = {
+        ...mockPlugins,
+        memories: exists
+          ? mockPlugins.memories.map((m) =>
+              m.path === filePath || m.filePath === filePath ? nextItem : m
+            )
+          : [nextItem, ...mockPlugins.memories],
+      }
+      return {
+        path: filePath,
+        label: filePath,
+        scope: filePath.startsWith("~") ? "global" : "project",
+        exists: true,
+        content,
+        saved: true,
+      }
+    },
+    async addMemoryEntry(input: {
+      scope: "project" | "global"
+      category: string
+      content: string
+    }): Promise<PluginsState> {
+      const bridge = getBridge()
+      if (
+        !IS_TEST_ENV &&
+        bridge?.harness?.globalRuntimeCommand &&
+        (await isHarnessLive())
+      ) {
+        const wsDir = useAppStore.getState().activeWorkspacePath?.trim()
+        const wdArgs = wsDir ? ["--working-dir", wsDir] : []
+        await bridge.harness.globalRuntimeCommand("memory", [
+          "add",
+          input.scope,
+          input.category || "fact",
+          input.content.trim(),
+          ...wdArgs,
+        ])
+        return this.getState()
+      }
+      if (!IS_TEST_ENV) {
+        throw new Error("Rayu daemon is not connected.")
+      }
+      const nextEntry: MemoryGraphItem = {
+        id: `mem_local_${Date.now()}`,
+        scope: input.scope,
+        category: input.category || "fact",
+        content: input.content.trim(),
+        tags: [],
+        confidence: 1,
+        updatedAt: "Just now",
+        tokens: `${Math.max(1, Math.round(input.content.length / 4))} tok`,
+      }
+      mockPlugins = {
+        ...mockPlugins,
+        memoryGraph: [nextEntry, ...(mockPlugins.memoryGraph ?? [])],
+      }
+      return structuredClone(mockPlugins)
+    },
+    async deleteMemoryEntry(id: string): Promise<PluginsState> {
+      const bridge = getBridge()
+      if (
+        !IS_TEST_ENV &&
+        bridge?.harness?.globalRuntimeCommand &&
+        (await isHarnessLive())
+      ) {
+        const wsDir = useAppStore.getState().activeWorkspacePath?.trim()
+        const wdArgs = wsDir ? ["--working-dir", wsDir] : []
+        await bridge.harness.globalRuntimeCommand("memory", [
+          "delete",
+          id,
+          ...wdArgs,
+        ])
+        return this.getState()
+      }
+      if (!IS_TEST_ENV) {
+        throw new Error("Rayu daemon is not connected.")
+      }
+      mockPlugins = {
+        ...mockPlugins,
+        memoryGraph: (mockPlugins.memoryGraph ?? []).filter((e) => e.id !== id),
+      }
+      return structuredClone(mockPlugins)
+    },
     async setFeatured(pluginId: string): Promise<PluginsState> {
       mockPlugins = {
         ...mockPlugins,
@@ -9026,7 +9269,8 @@ export const ipcClient = {
       }
       if (!IS_TEST_ENV) {
         return {
-          branch: "main",
+          isGitRepo: false,
+          branch: "",
           totalAdditions: 0,
           totalDeletions: 0,
           files: [],
@@ -9106,6 +9350,49 @@ export const ipcClient = {
         if (updated) return updated
       }
       return null
+    },
+    async createBranch(
+      branch: string,
+      checkout = true
+    ): Promise<{ ok: boolean; branch: string; error?: string }> {
+      const bridge = getBridge()
+      if (bridge?.git?.createBranch) {
+        return bridge.git.createBranch(branch, checkout)
+      }
+      return { ok: true, branch }
+    },
+    async fetch(): Promise<GitSyncActionResult> {
+      const bridge = getBridge()
+      if (bridge?.git?.fetch) {
+        return bridge.git.fetch()
+      }
+      return { ok: true, branch: mockChanges.branch, output: "Fetched origin." }
+    },
+    async pull(): Promise<GitSyncActionResult> {
+      const bridge = getBridge()
+      if (bridge?.git?.pull) {
+        return bridge.git.pull()
+      }
+      return { ok: true, branch: mockChanges.branch, output: "Already up to date." }
+    },
+    async push(setUpstream = true): Promise<GitSyncActionResult> {
+      const bridge = getBridge()
+      if (bridge?.git?.push) {
+        return bridge.git.push(setUpstream)
+      }
+      return {
+        ok: true,
+        branch: mockChanges.branch,
+        remote: "origin",
+        output: `Pushed ${mockChanges.branch} to origin.`,
+      }
+    },
+    async initRepo(): Promise<GitSyncActionResult> {
+      const bridge = getBridge()
+      if (bridge?.git?.init) {
+        return bridge.git.init()
+      }
+      return { ok: true, branch: "main", output: "Initialized git repository." }
     },
     async commitStaged(input: { message: string }) {
       const bridge = getBridge()
@@ -10528,6 +10815,20 @@ export const ipcClient = {
           0
         ),
       }
+    },
+    async pickMarkdownFile(): Promise<OfficeMarkdownPayload | null> {
+      const bridge = getBridge()
+      if (bridge?.office?.pickMarkdownFile) {
+        return bridge.office.pickMarkdownFile()
+      }
+      return null
+    },
+    async readMarkdown(filePath: string): Promise<OfficeMarkdownPayload | null> {
+      const bridge = getBridge()
+      if (bridge?.office?.readMarkdown) {
+        return bridge.office.readMarkdown(filePath)
+      }
+      return null
     },
   },
 

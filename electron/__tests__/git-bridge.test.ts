@@ -6,8 +6,10 @@ import { describe, expect, it } from "vitest"
 
 import {
   checkoutGitBranch,
+  createGitBranch,
   discardGitFile,
   getGitChanges,
+  initGitRepo,
   parsePorcelainZStatus,
   parseUnifiedDiff,
 } from "../git-bridge"
@@ -145,6 +147,35 @@ describe("git-bridge NUL parser, >40 changes, staged-safe discard, and dirty che
       expect(dirtySwitch.branch).toBe("main")
     } finally {
       fs.rmSync(repo, { recursive: true, force: true })
+    }
+  })
+
+  it("initializes a non-git folder, inspects unborn repos, and creates branches", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-git-init-"))
+    try {
+      expect(await getGitChanges(dir)).toBeNull()
+
+      const initRes = await initGitRepo(dir)
+      expect(initRes.ok).toBe(true)
+
+      fs.writeFileSync(path.join(dir, "README.md"), "# Hello\n", "utf8")
+      const unbornChanges = await getGitChanges(dir)
+      expect(unbornChanges).not.toBeNull()
+      expect(unbornChanges?.isGitRepo).toBe(true)
+      expect(unbornChanges?.files.some((f) => f.path === "README.md")).toBe(true)
+
+      execFileSync("git", ["config", "user.name", "Rayu Test"], { cwd: dir })
+      execFileSync("git", ["config", "user.email", "test@example.com"], {
+        cwd: dir,
+      })
+      execFileSync("git", ["add", "README.md"], { cwd: dir })
+      execFileSync("git", ["commit", "-m", "Initial"], { cwd: dir })
+
+      const created = await createGitBranch(dir, "feat/audit-verify", true)
+      expect(created.ok).toBe(true)
+      expect(created.branch).toBe("feat/audit-verify")
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
     }
   })
 })

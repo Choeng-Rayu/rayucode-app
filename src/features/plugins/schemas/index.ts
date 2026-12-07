@@ -51,6 +51,8 @@ export const skillItemSchema = z.object({
 export const memoryFileItemSchema = z.object({
   id: z.string().min(1),
   path: z.string().min(1),
+  filePath: z.string().optional(),
+  scope: z.enum(["project", "global"]).optional(),
   tokens: z.string().min(1),
   updatedAt: z.string().min(1),
   preview: z.string(),
