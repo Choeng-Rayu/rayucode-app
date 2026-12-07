@@ -474,7 +474,11 @@ export const TurnView = React.memo(function TurnView({
           )}
 
           {hasPrimaryDiff && turn.diffCard && (
-            <InlineDiffCard diff={turn.diffCard} sessionId={turn.sessionId} />
+            <InlineDiffCard
+              diff={turn.diffCard}
+              sessionId={turn.sessionId}
+              isLive={turn.isLive}
+            />
           )}
 
           {hasDiffCards &&
@@ -483,6 +487,7 @@ export const TurnView = React.memo(function TurnView({
                 key={dc.id}
                 diff={dc}
                 sessionId={turn.sessionId}
+                isLive={turn.isLive}
               />
             ))}
 

@@ -12,6 +12,8 @@ import type { InlineDiffCardData } from "../types"
 
 export interface InlineDiffCardProps {
   diff: InlineDiffCardData
+  isLive?: boolean
+  defaultExpanded?: boolean
   onAccept?: (diffId: string) => void
   onReject?: (diffId: string) => void
   onReset?: (diffId: string) => void
@@ -21,6 +23,8 @@ export interface InlineDiffCardProps {
 
 export function InlineDiffCard({
   diff,
+  isLive,
+  defaultExpanded,
   onAccept,
   onReject,
   onReset,
@@ -32,6 +36,8 @@ export function InlineDiffCard({
     <MessageHostProvider adapter={DEFAULT_DESKTOP_MESSAGE_ADAPTER}>
       <SharedInlineDiffCard
         diff={mappedDiff}
+        isLive={isLive}
+        defaultExpanded={defaultExpanded}
         onAccept={onAccept}
         onReject={onReject}
         onReset={onReset}

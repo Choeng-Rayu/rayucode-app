@@ -507,7 +507,7 @@ describe("TurnFileSummaryCard & Live File Changes Sync", () => {
     ).toMatch(/10 MiB snapshot limit/i);
   });
 
-  it("shows TurnFileSummaryCard during live edits and enables review after completion", () => {
+  it("collapses TurnFileSummaryCard by default during live edits, allows toggle, and auto-expands on completion", () => {
     const sampleTurn: ChatTurnView = {
       id: "turn_stream_guard",
       sessionId: "ses_review_1",
@@ -542,8 +542,19 @@ describe("TurnFileSummaryCard & Live File Changes Sync", () => {
     );
 
     expect(screen.getByText("Live session changes")).toBeTruthy();
+    expect(
+      screen.getByTestId("turn-file-summary-card").getAttribute("data-expanded"),
+    ).toBe("false");
+    expect(screen.queryByTestId("file-summary-row-src/auth.ts")).toBeNull();
     expect((screen.getByTestId("file-summary-undo-all-btn") as HTMLButtonElement).disabled).toBe(true);
 
+    // User can manually expand and collapse while live
+    fireEvent.click(screen.getByTestId("file-summary-card-toggle"));
+    expect(screen.getByTestId("file-summary-row-src/auth.ts")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("file-summary-card-toggle"));
+    expect(screen.queryByTestId("file-summary-row-src/auth.ts")).toBeNull();
+
+    // Auto-expands once streaming finishes
     rerender(
       <QueryClientProvider client={createQueryClient()}>
         <ChatStream
@@ -556,7 +567,41 @@ describe("TurnFileSummaryCard & Live File Changes Sync", () => {
     );
 
     expect(screen.getAllByTestId("turn-file-summary-card")).toHaveLength(1);
+    expect(
+      screen.getByTestId("turn-file-summary-card").getAttribute("data-expanded"),
+    ).toBe("true");
+    expect(screen.getByTestId("file-summary-row-src/auth.ts")).toBeTruthy();
     expect((screen.getByTestId("file-summary-undo-all-btn") as HTMLButtonElement).disabled).toBe(false);
+
+    // User can collapse and expand finished card
+    fireEvent.click(screen.getByTestId("file-summary-card-toggle"));
+    expect(screen.queryByTestId("file-summary-row-src/auth.ts")).toBeNull();
+    fireEvent.click(screen.getByTestId("file-summary-card-toggle"));
+    expect(screen.getByTestId("file-summary-row-src/auth.ts")).toBeTruthy();
+  });
+
+  it("forwards isLive through the VS Code TurnFileSummaryCard wrapper", () => {
+    const snap = makeSnapshot();
+    const { rerender } = renderWithQuery(
+      <TurnFileSummaryCard snapshot={snap} isLive={true} />,
+    );
+
+    expect(screen.getByText("Live session changes")).toBeTruthy();
+    expect(
+      screen.getByTestId("turn-file-summary-card").getAttribute("data-expanded"),
+    ).toBe("false");
+    expect(screen.queryByTestId("file-summary-row-src/auth.ts")).toBeNull();
+
+    rerender(
+      <QueryClientProvider client={createQueryClient()}>
+        <TurnFileSummaryCard snapshot={snap} isLive={false} />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      screen.getByTestId("turn-file-summary-card").getAttribute("data-expanded"),
+    ).toBe("true");
+    expect(screen.getByTestId("file-summary-row-src/auth.ts")).toBeTruthy();
   });
 
   it("shows only the 3 most recently changed files by default and toggles expand/collapse for all files", () => {

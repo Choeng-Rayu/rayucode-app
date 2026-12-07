@@ -68,7 +68,7 @@ describe("@rayu-dev/rayucode-message-ui", () => {
     vi.restoreAllMocks();
   });
 
-  it("shows the engine file snapshot during a live turn and enables review on settlement", () => {
+  it("collapses TurnFileSummaryCard by default during live work, supports manual toggle, and auto-expands when finished", () => {
     const host = createMockHost({
       fileReview: { runAction: vi.fn(), loadFileDiff: vi.fn() },
     });
@@ -94,11 +94,110 @@ describe("@rayu-dev/rayucode-message-ui", () => {
       </MessageHostProvider>
     );
     const { rerender } = render(view(true));
-    expect(screen.getByTestId("file-summary-row-checklist.rs")).toBeInTheDocument();
+
+    // Collapsed by default while working
+    const card = screen.getByTestId("turn-file-summary-card");
+    const toggle = screen.getByTestId("file-summary-card-toggle");
+    expect(card).toHaveAttribute("data-expanded", "false");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByTestId("file-summary-row-checklist.rs")).toBeNull();
     expect(screen.getByTestId("summary-undo-all-btn")).toBeDisabled();
+
+    // User can manually expand and collapse while live
+    fireEvent.click(toggle);
+    expect(card).toHaveAttribute("data-expanded", "true");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("file-summary-row-checklist.rs")).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(card).toHaveAttribute("data-expanded", "false");
+    expect(screen.queryByTestId("file-summary-row-checklist.rs")).toBeNull();
+
+    // Auto-expands when the turn finishes
     rerender(view(false));
+    expect(screen.getByTestId("turn-file-summary-card")).toHaveAttribute("data-expanded", "true");
+    expect(screen.getByTestId("file-summary-card-toggle")).toHaveAttribute("aria-expanded", "true");
     expect(screen.getAllByTestId("file-summary-row-checklist.rs")).toHaveLength(1);
     expect(screen.getByTestId("summary-undo-all-btn")).toBeEnabled();
+
+    // User can manually collapse and re-expand after completion
+    fireEvent.click(screen.getByTestId("file-summary-card-toggle"));
+    expect(screen.getByTestId("turn-file-summary-card")).toHaveAttribute("data-expanded", "false");
+    expect(screen.queryByTestId("file-summary-row-checklist.rs")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("file-summary-card-toggle"));
+    expect(screen.getByTestId("turn-file-summary-card")).toHaveAttribute("data-expanded", "true");
+    expect(screen.getByTestId("file-summary-row-checklist.rs")).toBeInTheDocument();
+
+    // Re-collapses if a subsequent live turn starts on the same mounted card
+    rerender(view(true));
+    expect(screen.getByTestId("turn-file-summary-card")).toHaveAttribute("data-expanded", "false");
+    expect(screen.queryByTestId("file-summary-row-checklist.rs")).toBeNull();
+  });
+
+  it("collapses InlineDiffCard by default while live, supports manual toggle, and auto-expands when finished", () => {
+    const host = createMockHost();
+    const diff = {
+      id: "d_live_1",
+      file: "src/worker.ts",
+      additions: 2,
+      deletions: 1,
+      hint: "Refactored worker loop",
+      lines: [
+        { kind: "del" as const, lineNumber: 4, mark: "−", text: "oldCall();" },
+        { kind: "add" as const, lineNumber: 4, mark: "+", text: "newCall();" },
+      ],
+    };
+
+    const view = (isLive: boolean) => (
+      <MessageHostProvider adapter={host}>
+        <TurnView
+          turn={{
+            id: "turn_inline_diff",
+            sessionId: "ses_inline_diff",
+            userPrompt: "Refactor worker loop",
+            workedDuration: "2s",
+            isLive,
+            notes: [],
+            groups: [],
+            answerIntro: "",
+            answerBullets: [],
+            diffCard: diff,
+            timestamp: "Just now",
+          }}
+        />
+      </MessageHostProvider>
+    );
+
+    const { rerender } = render(view(true));
+    const card = screen.getByTestId("inline-diff-card-d_live_1");
+    const toggle = screen.getByTestId("toggle-diff-d_live_1");
+
+    // Collapsed by default while live
+    expect(card).toHaveAttribute("data-expanded", "false");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(card.querySelector('[data-slot="inline-diff-body"]')).toBeNull();
+
+    // Can expand manually while live (review buttons stay disabled while live)
+    fireEvent.click(toggle);
+    expect(card).toHaveAttribute("data-expanded", "true");
+    expect(card.querySelector('[data-slot="inline-diff-body"]')).not.toBeNull();
+    expect(screen.getByTestId("accept-diff-d_live_1")).toBeDisabled();
+
+    // Collapse manually while live, then finish -> auto-expands with review buttons enabled
+    fireEvent.click(toggle);
+    expect(card).toHaveAttribute("data-expanded", "false");
+
+    rerender(view(false));
+    expect(card).toHaveAttribute("data-expanded", "true");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    expect(card.querySelector('[data-slot="inline-diff-body"]')).not.toBeNull();
+    expect(screen.getByTestId("accept-diff-d_live_1")).toBeEnabled();
+
+    // Can collapse/re-expand after completion
+    fireEvent.click(toggle);
+    expect(card).toHaveAttribute("data-expanded", "false");
+    expect(card.querySelector('[data-slot="inline-diff-body"]')).toBeNull();
   });
 
   it("streams a live rolling 3-line thinking tail like the CLI TUI and expands only the clicked thinking block", () => {

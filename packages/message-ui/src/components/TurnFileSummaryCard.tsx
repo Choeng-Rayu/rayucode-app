@@ -36,6 +36,7 @@ export interface TurnFileSummaryCardProps {
   snapshot: MessageFileChangesSnapshot;
   sessionId?: string;
   isLive?: boolean;
+  defaultExpanded?: boolean;
   onSnapshotUpdated?: (snapshot: MessageFileChangesSnapshot) => void;
   className?: string;
 }
@@ -180,10 +181,12 @@ function TurnFileSummaryCardInner({
   snapshot,
   sessionId,
   isLive = false,
+  defaultExpanded,
   onSnapshotUpdated,
   className,
 }: TurnFileSummaryCardProps) {
   const host = useMessageHost();
+  const cardBodyId = React.useId();
   const isDesktop = host.capabilities?.testIdProfile === "desktop";
   const resolvedSessionId = snapshot.sessionId || sessionId || "";
   const canReview =
@@ -281,6 +284,38 @@ function TurnFileSummaryCardInner({
     const resolvedNext =
       typeof next === "function" ? next(receiptExpanded) : next;
     setExpandedResolvedKey(resolvedNext ? resolvedReceiptKey : null);
+  };
+
+  const [prevIsLive, setPrevIsLive] = React.useState(isLive);
+  const [prevFullyResolved, setPrevFullyResolved] =
+    React.useState(isFullyResolved);
+  const [userCardExpanded, setUserCardExpanded] = React.useState<
+    boolean | null
+  >(null);
+
+  if (prevIsLive !== isLive) {
+    setPrevIsLive(isLive);
+    setUserCardExpanded(null);
+    if (isLive) {
+      setExpandedResolvedKey(null);
+    }
+  }
+  if (prevFullyResolved !== isFullyResolved) {
+    setPrevFullyResolved(isFullyResolved);
+    if (!isFullyResolved) {
+      setUserCardExpanded(null);
+    }
+  }
+
+  const isCardExpanded = userCardExpanded ?? defaultExpanded ?? !isLive;
+  const isBodyVisible = isFullyResolved ? true : isCardExpanded;
+
+  const handleToggleCard = () => {
+    if (isFullyResolved) {
+      setReceiptExpanded(false);
+    } else {
+      setUserCardExpanded(!isCardExpanded);
+    }
   };
 
   if (files.length === 0) {
@@ -477,6 +512,8 @@ function TurnFileSummaryCardInner({
         <div
           data-slot="turn-file-summary-receipt"
           data-testid="turn-file-summary-receipt"
+          data-expanded="false"
+          data-live={isLive ? "true" : "false"}
           className={cn(
             "rayu-card-bevel flex flex-wrap items-center gap-2 rounded-xl border border-premium bg-pane px-3.5 py-2 text-xs",
             className,
@@ -559,48 +596,79 @@ function TurnFileSummaryCardInner({
       <section
         data-slot="turn-file-summary-card"
         data-testid="turn-file-summary-card"
+        data-expanded={isBodyVisible ? "true" : "false"}
+        data-live={isLive ? "true" : "false"}
         aria-label="Turn file changes summary"
         className={cn(
           "@container/file-summary rayu-card-bevel overflow-hidden rounded-xl border border-premium bg-pane",
           className,
         )}
       >
-        <header className="flex flex-wrap items-center gap-2 border-b border-hairline px-3.5 py-2.5 text-xs">
-          <FileDiff
-            className="size-3.5 shrink-0 text-muted-ink"
-            aria-hidden="true"
-          />
-          <span
-            data-testid={isDesktop ? "summary-file-count" : "file-summary-count"}
-            className="font-medium text-ink"
+        <header
+          className={cn(
+            "flex flex-wrap items-center gap-2 px-2.5 py-2 text-xs",
+            (isBodyVisible || Boolean(actionError)) && "border-b border-hairline",
+          )}
+        >
+          <button
+            type="button"
+            data-testid="file-summary-card-toggle"
+            aria-expanded={isBodyVisible}
+            aria-controls={cardBodyId}
+            title={isBodyVisible ? "Collapse file changes" : "Expand file changes"}
+            onClick={handleToggleCard}
+            className="flex min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-2 rounded-lg px-1 py-0.5 text-left transition-colors hover:bg-hover/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {fileCountLabel}
-          </span>
-          {isLive && <span className="text-muted-ink">Live session changes</span>}
-          {showTurnBadge && (
+            <ChevronRight
+              className={cn(
+                "size-3.5 shrink-0 text-muted-ink transition-transform duration-150",
+                isBodyVisible && "rotate-90 text-ink",
+              )}
+              aria-hidden="true"
+            />
+            <FileDiff
+              className="size-3.5 shrink-0 text-muted-ink"
+              aria-hidden="true"
+            />
+            <span
+              data-testid={isDesktop ? "summary-file-count" : "file-summary-count"}
+              className="font-medium text-ink"
+            >
+              {fileCountLabel}
+            </span>
+            {isLive && (
+              <span className="inline-flex items-center gap-1.5 text-muted-ink">
+                <span
+                  className="size-1.5 shrink-0 animate-pulse rounded-full bg-brand"
+                  aria-hidden="true"
+                />
+                <span>Live session changes</span>
+              </span>
+            )}
+            {showTurnBadge && (
+              <span
+                data-testid={
+                  isDesktop
+                    ? "summary-turn-scoped-badge"
+                    : "file-summary-turn-count"
+                }
+                className="rounded-full border border-hairline bg-raised px-2 py-0.5 text-[11px] text-muted-ink tabular-nums"
+              >
+                {latestTurnCount} in this turn
+              </span>
+            )}
             <span
               data-testid={
-                isDesktop
-                  ? "summary-turn-scoped-badge"
-                  : "file-summary-turn-count"
+                isDesktop ? "summary-diff-totals" : "file-summary-stats"
               }
-              className="rounded-full border border-hairline bg-raised px-2 py-0.5 text-[11px] text-muted-ink tabular-nums"
+              className="font-mono text-[11.5px] font-medium tabular-nums"
             >
-              {latestTurnCount} in this turn
+              <span className="text-brand-text">+{displayAdditions}</span>{" "}
+              <span className="text-danger">−{displayDeletions}</span>
             </span>
-          )}
-          <span
-            data-testid={
-              isDesktop ? "summary-diff-totals" : "file-summary-stats"
-            }
-            className="font-mono text-[11.5px] font-medium tabular-nums"
-          >
-            <span className="text-brand-text">+{displayAdditions}</span>{" "}
-            <span className="text-danger">−{displayDeletions}</span>
-          </span>
-          <span className="flex-1" />
+          </button>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             {!isFullyResolved ? (
               <>
                 <UiButton
@@ -687,7 +755,9 @@ function TurnFileSummaryCardInner({
           </div>
         )}
 
-        <div role="list" className="divide-y divide-hairline-soft">
+        {isBodyVisible && (
+          <div id={cardBodyId} data-slot="turn-file-summary-body">
+            <div role="list" className="divide-y divide-hairline-soft">
           {visibleFiles.map((entry) => {
             const rowKey = `${resolvedSessionId}:${entry.path}`;
             const isExpanded = Boolean(expandedRows[rowKey]);
@@ -1103,7 +1173,9 @@ function TurnFileSummaryCardInner({
                   </span>
                 </>
               )}
-            </button>
+              </button>
+            </div>
+          )}
           </div>
         )}
       </section>

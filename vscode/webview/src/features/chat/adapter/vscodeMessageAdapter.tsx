@@ -741,6 +741,8 @@ export interface TurnFileSummaryCardProps
 export function TurnFileSummaryCard({
   snapshot,
   sessionId,
+  isLive,
+  defaultExpanded,
   onSnapshotUpdated,
   className,
 }: TurnFileSummaryCardProps) {
@@ -756,6 +758,8 @@ export function TurnFileSummaryCard({
       <SharedTurnFileSummaryCard
         snapshot={sharedSnapshot}
         sessionId={sessionId}
+        isLive={isLive}
+        defaultExpanded={defaultExpanded}
         onSnapshotUpdated={
           onSnapshotUpdated
             ? (next) => onSnapshotUpdated(fromSharedFileChangesSnapshot(next))
