@@ -6,6 +6,7 @@ import { toast } from "sonner"
 import { AppProviders } from "@/components/providers/app-providers"
 import { AppShell } from "@/components/shell/AppShell"
 import { AuthSignInDialog } from "@/components/shell/AuthSignInDialog"
+import { PopMessagesModal } from "@/components/shell/PopMessagesModal"
 import {
   AgentsSkeleton,
   AutomationsSkeleton,
@@ -626,12 +627,18 @@ export function App() {
   const showWelcomeGate =
     !isTestEnv && authLoaded && !authState?.signedIn && !authBypassed
 
+  const authDialogOpen = useAppStore((s) => s.authDialogOpen)
+  const modelAccessPromptOpen = useAppStore((s) => s.modelAccessPrompt !== null)
+
   return (
     <AppProviders>
       <AuthQuerySync />
       <LiveTraceController />
       <AuthSignInDialog />
       <ModelAccessModal />
+      <PopMessagesModal
+        blocked={showWelcomeGate || authDialogOpen || modelAccessPromptOpen}
+      />
       {showWelcomeGate ? (
         <React.Suspense
           fallback={<div className="h-screen w-screen bg-canvas" />}

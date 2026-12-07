@@ -25,6 +25,7 @@ import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import {
   ASSET_MAP,
+  isLatestEngineSelector,
   readEngineConfig,
   resolveLatestEngineVersion,
 } from "./lib/engine-release.mjs"
@@ -161,9 +162,12 @@ async function main() {
   }
 
   const { repo, version: pinnedVersion } = readEngineConfig(engineConfigPath)
-  const version = useLatest
+  const configuredVersion =
+    explicitVersion || process.env.RAYU_ENGINE_VERSION || pinnedVersion
+  const resolveLatest = useLatest || isLatestEngineSelector(configuredVersion)
+  const version = resolveLatest
     ? await resolveLatestEngineVersion({ repo, targetKey })
-    : explicitVersion || process.env.RAYU_ENGINE_VERSION || pinnedVersion
+    : configuredVersion
   if (!version) {
     throw new Error("Missing engine version in engine.json / --engine-version")
   }
@@ -174,7 +178,7 @@ async function main() {
 
   const baseUrl = `https://github.com/${repo}/releases/download/${version}`
   console.log(
-    `${useLatest ? "Latest published engine" : "Downloading engine"} ${version} (${targetSpec.assetName}) from ${repo}...`
+    `${resolveLatest ? "Latest published engine" : "Downloading engine"} ${version} (${targetSpec.assetName}) from ${repo}...`
   )
 
   const sumsBuf = await fetchWithRetry(`${baseUrl}/SHA256SUMS`)
@@ -253,7 +257,7 @@ async function main() {
         source: "github-release",
         repo,
         version,
-        resolved: useLatest ? "latest" : "pinned",
+        resolved: resolveLatest ? "latest" : "pinned",
         assetName: targetSpec.assetName,
         sha256: actualSha,
         target: targetKey,

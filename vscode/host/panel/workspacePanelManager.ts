@@ -551,6 +551,10 @@ export class WorkspacePanelManager
     return this.editorPanel?.viewColumn;
   }
 
+  hasVisibleWebview(): boolean {
+    return Boolean(this.sidebarView?.visible || this.editorPanel?.visible);
+  }
+
   dispatchToSurface(
     surfaceId: string,
     message: HostToWebviewMessage,

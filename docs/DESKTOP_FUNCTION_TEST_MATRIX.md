@@ -220,6 +220,7 @@ Legend for **Caller Surface**: `[UI]` = direct production React caller; `[Adp]` 
 | 87 | 6426 | `harness.setPermissionMode` | `rayu:harness:set-permission-mode` | `[UI]` | `App.tsx` awaited submit + `composer` + `permission-popover` |
 | 88 | 6446 | `daemon.getStatus` | `rayu:daemon:status` | `[UI]` | `App.tsx:311`, `DaemonBanner`, `settings-view` |
 | 89 | 6461 | `daemon.launch` | `rayu:daemon:launch` | `[UI]` | `settings-view:1916` |
+| 89a | 6468 | `daemon.updateEngine` | `rayu:daemon:update-engine` | `[UI]` | `AboutDialog`, `settings-view` |
 | 90 | 6472 | `daemon.onStatusChange` | `rayu:daemon:status-changed` listener | `[UI]` | `App.tsx:316`, `DaemonBanner` |
 | 91 | 6489 | `auth.getState` | `rayu:auth:state` | `[UI]` | `App.tsx:294`, `AuthWelcomeScreen` |
 | 92 | 6507 | `auth.refresh` | `rayu:auth:refresh` | `[UI]` | `App.tsx:298`, `LeftSidebar:520` |
@@ -282,7 +283,7 @@ Legend for **Caller Surface**: `[UI]` = direct production React caller; `[Adp]` 
 
 | Domain (#) | Channels (`rayu:*`) | Preload & Schema Guard (`ipc-schemas.ts`) | Verification Target |
 |---|---|---|---|
-| **Daemon (3)** | `rayu:daemon:status`, `rayu:daemon:launch`, `rayu:daemon:invoke` | Sender origin check + Zod payload schema | `daemon-client.test` |
+| **Daemon (4)** | `rayu:daemon:status`, `rayu:daemon:launch`, `rayu:daemon:update-engine`, `rayu:daemon:invoke` | Sender origin check + Zod payload schema | `daemon-client.test` |
 | **Harness (28)** | `rayu:harness:list-sessions`, `rayu:harness:list-external-projects`, `rayu:harness:import-external-sessions`, `rayu:harness:create-session`, `rayu:harness:rename-session`, `rayu:harness:set-session-saved`, `rayu:harness:archive-session`, `rayu:harness:restore-session`, `rayu:harness:attach-session`, `rayu:harness:fork-session`, `rayu:harness:session-slash-request`, `rayu:harness:get-history`, `rayu:harness:send-message`, `rayu:harness:soft-interrupt`, `rayu:harness:cancel-soft-interrupts`, `rayu:harness:cancel`, `rayu:harness:permission-response`, `rayu:harness:question-response`, `rayu:harness:set-permission-mode`, `rayu:harness:runtime-info`, `rayu:harness:set-model`, `rayu:harness:set-effort`, `rayu:harness:compact`, `rayu:harness:get-capabilities`, `rayu:harness:get-config`, `rayu:harness:patch-config`, `rayu:harness:runtime-command`, `rayu:harness:global-runtime-command` | Attachment 20MB cap (`HarnessSendMessageSchema`), explicit `upToMessageId` fork, non-swallowed errors, `QuestionResponse` (`deny_unknown_fields`), global command isolation, session saved/pin sync | `daemon-client.test`, `rust-engine-acceptance.test`, `wave3-engine-parity.test` |
 | **FileChanges + Todos (4)** | `rayu:file-changes:get`, `rayu:file-changes:diff`, `rayu:file-changes:action`, `rayu:todos:get` | Session-scoped change tracking & todo state | `daemon-client.test`, `changes-view.test` |
 | **Workspace (12)** | `rayu:workspace:info`, `rayu:workspace:set`, `rayu:workspace:ensure`, `rayu:workspace:import-project-group`, `rayu:workspace:pick-folder`, `rayu:workspace:pick-files`, `rayu:workspace:capture-appshot`, `rayu:workspace:read-file`, `rayu:workspace:write-file`, `rayu:workspace:list-files`, `rayu:workspace:resolve-dropped`, `rayu:workspace:list-recent` | `realpathSync` symlink containment, binary NUL detection, UTF-8 safe slice, atomic revision-checked text write, >250 file listing, dropped folder/file stat resolution | `workspace-bridge.test`, `composer-slash-skills.test` |
@@ -299,12 +300,13 @@ Legend for **Caller Surface**: `[UI]` = direct production React caller; `[Adp]` 
 | **Telegram (8)** | `rayu:telegram:state`, `rayu:telegram:start-hosted`, `rayu:telegram:connect-bot-token`, `rayu:telegram:disconnect`, `rayu:telegram:resolve-approval`, `rayu:telegram:set-remote-uninstall`, `rayu:telegram:select-session`, `rayu:telegram:ping` | Global calls use `GlobalRuntimeCommand` (`0 phantom chats`) | `telegram-bridge.test`, `telegram-view.test` |
 | **Agents (5)** | `rayu:agents:state`, `rayu:agents:set-role-model`, `rayu:agents:set-subagent-model`, `rayu:agents:upsert-profile`, `rayu:agents:delete-profile` | Global scope uses `GlobalRuntimeCommand`; `--` flag separator | `agents-bridge.test`, `agents-view.test` |
 | **Updater (6)** | `rayu:updater:state`, `rayu:updater:check`, `rayu:updater:download`, `rayu:updater:install`, `rayu:updater:dismiss`, `rayu:updater:set-preferences` | SHA-256 verified GitHub Releases auto-updater (`update-bridge.ts`) + trusted sender check | `update-bridge.test`, `update-banner.test` |
+| **Notifications (3)** | `rayu:notifications:state`, `rayu:notifications:refresh`, `rayu:notifications:mark-seen` | Admin pop-messages fetcher (`notifications-bridge.ts`) with per-product seen persistence + trusted sender check | `rayu-pop-messages.test` |
 | **App Info (1)** | `rayu:app:version-info` | Trusted sender check; returns live Electron app version, platform, arch, and connected Rust engine version | `AboutDialog`, `LeftSidebar`, `SettingsView` |
 
 *(Count check: 3 Daemon + 26 Harness + 3 FileChanges + 1 Todos + 11 Workspace + 9 Storage + 5 Extensions + 11 Git + 5 Terminal + 7 Auth + 2 Cloud + 8 Native + 9 Office + 2 Media + 5 Browser + 8 Telegram + 5 Agents + 6 Updater + 1 App Info = **127 channels** exact.)*
 
-### C.2 All 9 Push Events (`webContents.send`)
-`rayu:daemon:status-changed` · `rayu:harness:event` · `rayu:terminal:pty-data` · `rayu:terminal:pty-exit` · `rayu:auth:changed` · `rayu:storage:sidebar-changed` · `rayu:desktop:artifact` · `rayu:browser:ensure-open` · `rayu:updater:state-changed`
+### C.2 All 10 Push Events (`webContents.send`)
+`rayu:daemon:status-changed` · `rayu:harness:event` · `rayu:terminal:pty-data` · `rayu:terminal:pty-exit` · `rayu:auth:changed` · `rayu:storage:sidebar-changed` · `rayu:desktop:artifact` · `rayu:browser:ensure-open` · `rayu:updater:state-changed` · `rayu:notifications:changed`
 
 ### C.3 All 27 `rayu:daemon:invoke` Operations (`desktop/electron/daemon-client.ts`)
 `sessions.list` · `sessions.create` · `sessions.attach` · `sessions.fork` · `sessions.history` · `sessions.send` · `sessions.softInterrupt` · `sessions.cancelSoftInterrupts` · `sessions.cancel` · `sessions.permission` · `sessions.questionResponse` · `sessions.setPermissionMode` · `sessions.compact` · `models.runtimeInfo` · `models.list` · `models.setModel` · `models.setEffort` · `capabilities.get` · `config.get` · `config.patch` · `runtime.command` · `runtime.globalCommand` · `fileChanges.get` · `fileChanges.diff` · `fileChanges.action` · `todos.get`

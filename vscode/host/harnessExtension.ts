@@ -13,6 +13,11 @@ import {
   RayuHostAuthManager,
   ownsVscodeSignIn,
 } from "./auth/rayuHostAuthManager.js";
+import { RayuPopMessagesManager } from "./notifications/popMessagesManager.js";
+import type {
+  PopMessagesSnapshot,
+  RayuPopMessage,
+} from "../../electron/shared/rayu-pop-messages.js";
 import {
   RayuCodeActionProvider,
   buildDiagnosticInjection,
@@ -168,6 +173,10 @@ export function activate(context: vscode.ExtensionContext): void {
     (url) => editorBridge.openExternal(url),
   );
 
+  const notificationsManager = new RayuPopMessagesManager({
+    auth: authManager,
+  });
+
   let panelManager: WorkspacePanelManager;
 
   const featureRouter = createFeatureRouter({
@@ -176,6 +185,7 @@ export function activate(context: vscode.ExtensionContext): void {
     gitBridge,
     editorBridge,
     authManager,
+    notificationsManager,
     composerDropDir: path.join(context.globalStorageUri.fsPath, "composer-attachments"),
     getWorkspaceFolders: () => panelManager.getWorkspaceFoldersView(),
     setProjectIcon: (workspacePath, icon) =>
@@ -267,6 +277,47 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     })();
   });
+
+  notificationsManager.on("changed", (snapshot: PopMessagesSnapshot) => {
+    sessionHub.broadcast({
+      type: "rayucode.notifications.updated",
+      snapshot,
+    });
+  });
+
+  notificationsManager.on("newUnseen", (unseen: RayuPopMessage[]) => {
+    if (unseen.length === 0 || panelManager.hasVisibleWebview()) {
+      return;
+    }
+    const lead = unseen[0];
+    const headline = lead.title?.trim() || "Announcement";
+    const extra = unseen.length > 1 ? ` (+${unseen.length - 1} more)` : "";
+    const text = `RayuCode: ${headline}${extra}`;
+    const actions: string[] = ["Read in RayuCode"];
+    if (lead.ctaLabel && lead.ctaUrl) {
+      actions.push(lead.ctaLabel);
+    }
+    actions.push("Dismiss");
+
+    const showToast =
+      lead.tone === "warning" || lead.tone === "danger"
+        ? vscode.window.showWarningMessage
+        : vscode.window.showInformationMessage;
+
+    void showToast(text, ...actions).then((choice) => {
+      if (choice === "Read in RayuCode") {
+        void vscode.commands.executeCommand(`${SIDEBAR_VIEW_ID}.focus`);
+      } else if (lead.ctaLabel && lead.ctaUrl && choice === lead.ctaLabel) {
+        notificationsManager.markSeen(unseen.map((m) => m.id));
+        void editorBridge.openExternal(lead.ctaUrl);
+      } else if (choice === "Dismiss") {
+        notificationsManager.markSeen(unseen.map((m) => m.id));
+      }
+    });
+  });
+
+  notificationsManager.start();
+  context.subscriptions.push({ dispose: () => notificationsManager.stop() });
 
   bridgeManager.on("statusChanged", syncStatusBar);
   // Keep the extension's sign-in file in step with the engine it talks to:

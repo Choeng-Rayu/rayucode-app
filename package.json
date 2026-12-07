@@ -43,7 +43,7 @@
     "verify:vscode": "pnpm --filter @rayu-dev/rayucode-vscode typecheck && pnpm --filter @rayu-dev/rayucode-vscode lint:design && pnpm --filter @rayu-dev/rayucode-vscode test && pnpm --filter @rayu-dev/rayucode-vscode build",
     "package:vscode": "pnpm build:vscode && pnpm --filter @rayu-dev/rayucode-vscode package:vsix",
     "release:vscode": "node scripts/publish_vscode.mjs",
-    "test:release-scripts": "node --test scripts/test_publish_vscode.mjs"
+    "test:release-scripts": "node --test scripts/test_publish_vscode.mjs && node --test scripts/test_use_latest_engine.mjs"
   },
   "dependencies": {
     "@rayu-dev/rayucode-message-ui": "workspace:*",

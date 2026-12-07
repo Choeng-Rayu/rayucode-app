@@ -9,6 +9,7 @@ import {
   ArrowUpRight,
   ChevronDown,
   ChevronRight,
+  Cpu,
   Info,
   Keyboard,
   LogIn,
@@ -213,6 +214,7 @@ export function SettingsView({
   const [updaterState, setUpdaterState] =
     React.useState<DesktopUpdateState | null>(null)
   const [isCheckingUpdate, setIsCheckingUpdate] = React.useState(false)
+  const [isUpdatingEngine, setIsUpdatingEngine] = React.useState(false)
 
   React.useEffect(() => {
     let active = true
@@ -305,6 +307,61 @@ export function SettingsView({
       },
     })
   }
+
+  const handleCheckEngineUpdates = async () => {
+    setIsUpdatingEngine(true)
+    try {
+      const res = await ipcClient.daemon.updateEngine({ force: true })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["settings", "daemon"] }),
+        queryClient.invalidateQueries({ queryKey: ["daemon", "status"] }),
+        queryClient.invalidateQueries({ queryKey: ["app", "version-info"] }),
+      ])
+      if (res.error) {
+        toast.error(res.error)
+      } else {
+        toast.success(res.message)
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to check Rust engine updates"
+      )
+    } finally {
+      setIsUpdatingEngine(false)
+    }
+  }
+
+  const engineFallbackVersion =
+    daemonStatus?.managedEngineVersion ??
+    versionInfoQuery.data?.managedEngineVersion ??
+    versionInfoQuery.data?.bundledEngineVersion ??
+    (versionInfoQuery.data?.pinnedEngineVersion &&
+    versionInfoQuery.data.pinnedEngineVersion !== "unknown" &&
+    versionInfoQuery.data.pinnedEngineVersion.toLowerCase() !== "latest"
+      ? versionInfoQuery.data.pinnedEngineVersion
+      : null)
+  const engineDisplayVersion = daemonStatus?.version
+    ? formatDaemonVersionLabel(daemonStatus.version) || daemonStatus.version
+    : (engineFallbackVersion ?? "offline")
+  const engineUpdate = daemonStatus?.engineUpdate
+  const isEngineUpdateBusy =
+    isUpdatingEngine ||
+    engineUpdate?.state === "checking" ||
+    engineUpdate?.state === "downloading" ||
+    engineUpdate?.state === "verifying" ||
+    engineUpdate?.state === "extracting" ||
+    engineUpdate?.state === "installing" ||
+    engineUpdate?.state === "restarting"
+  const isEngineUpdateTransferring =
+    engineUpdate?.state === "downloading" ||
+    engineUpdate?.state === "verifying" ||
+    engineUpdate?.state === "extracting" ||
+    engineUpdate?.state === "installing" ||
+    engineUpdate?.state === "restarting"
+  const engineUpdatePct = Math.max(
+    0,
+    Math.min(100, engineUpdate?.percent ?? 0)
+  )
 
   const handleCheckDesktopUpdates = async () => {
     setIsCheckingUpdate(true)
@@ -455,14 +512,7 @@ export function SettingsView({
                   : updaterState?.currentVersion
                     ? `v${updaterState.currentVersion}`
                     : "dev"}{" "}
-                · Rust{" "}
-                {daemonStatus?.version
-                  ? formatDaemonVersionLabel(daemonStatus.version) ||
-                    daemonStatus.version
-                  : versionInfoQuery.data?.pinnedEngineVersion &&
-                      versionInfoQuery.data.pinnedEngineVersion !== "unknown"
-                    ? versionInfoQuery.data.pinnedEngineVersion
-                    : "offline"}
+                · Rust {engineDisplayVersion}
               </span>
               <Info className="size-3 shrink-0 text-faint" aria-hidden="true" />
             </button>
@@ -2117,15 +2167,7 @@ export function SettingsView({
                         data-testid="updates-card-engine-version"
                         className="rounded-full border border-hairline bg-raised px-2 py-0.5 font-mono text-[11px] text-body tabular-nums"
                       >
-                        Engine{" "}
-                        {daemonStatus?.version
-                          ? formatDaemonVersionLabel(daemonStatus.version) ||
-                            daemonStatus.version
-                          : versionInfoQuery.data?.pinnedEngineVersion &&
-                              versionInfoQuery.data.pinnedEngineVersion !==
-                                "unknown"
-                            ? versionInfoQuery.data.pinnedEngineVersion
-                            : "offline"}
+                        Engine {engineDisplayVersion}
                       </span>
                       <span className="rounded-full border border-hairline bg-raised px-2 py-0.5 font-mono text-[11px] text-muted-ink">
                         {updaterState?.installMode ?? "dev"}
@@ -2163,7 +2205,26 @@ export function SettingsView({
                       ) : null}
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="check-engine-updates-btn"
+                        disabled={isEngineUpdateBusy}
+                        onClick={() => {
+                          void handleCheckEngineUpdates()
+                        }}
+                      >
+                        {isEngineUpdateBusy ? (
+                          <RefreshCw className="size-3.5 animate-spin" />
+                        ) : (
+                          <Cpu className="size-3.5" />
+                        )}
+                        {isEngineUpdateBusy
+                          ? "Updating engine..."
+                          : "Check & update engine"}
+                      </Button>
                       {updaterState?.status === "available" ? (
                         <Button
                           type="button"
@@ -2221,6 +2282,40 @@ export function SettingsView({
                       </Button>
                     </div>
                   </div>
+
+                  {isEngineUpdateTransferring ? (
+                    <div
+                      data-testid="settings-engine-update-progress"
+                      className="mt-3.5 space-y-1.5"
+                    >
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-inset">
+                        <div
+                          className="h-full rounded-full bg-brand transition-[width]"
+                          style={{ width: `${engineUpdatePct}%` }}
+                        />
+                      </div>
+                      <div className="flex justify-between font-mono text-[11px] text-muted-ink tabular-nums">
+                        <span className="truncate">
+                          {engineUpdate?.message ??
+                            `Updating Rust engine ${engineUpdate?.latestVersion ?? ""}...`}
+                        </span>
+                        <span>{engineUpdatePct}%</span>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {engineUpdate?.state === "pending_restart" &&
+                  engineUpdate.message ? (
+                    <div className="mt-3 rounded-lg border border-brand/30 bg-brand-soft px-3 py-2 text-xs text-brand-text">
+                      {engineUpdate.message}
+                    </div>
+                  ) : null}
+
+                  {engineUpdate?.state === "error" && engineUpdate.error ? (
+                    <div className="mt-3 rounded-lg border border-danger/30 bg-danger-soft px-3 py-2 font-mono text-[11px] text-danger">
+                      {engineUpdate.error}
+                    </div>
+                  ) : null}
 
                   {updaterState?.status === "downloading" ||
                   updaterState?.status === "verifying" ? (
@@ -2294,6 +2389,30 @@ export function SettingsView({
                                   : "Desktop auto-update disabled"
                               )
                             })
+                        }}
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between gap-6 py-2.5">
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[13px] font-medium text-ink">
+                          Auto-update Rust engine
+                        </div>
+                        <div className="mt-0.5 text-xs text-muted-ink">
+                          Automatically download, verify SHA-256, and switch to the latest Rust engine release
+                        </div>
+                      </div>
+                      <Switch
+                        aria-label="Auto-update Rust engine"
+                        data-testid="auto-update-engine-switch"
+                        checked={preferences.autoUpdateEngine ?? true}
+                        onCheckedChange={(checked) => {
+                          handleUpdatePreferences(
+                            { autoUpdateEngine: checked },
+                            checked
+                              ? "Rust engine auto-update enabled"
+                              : "Rust engine auto-update disabled"
+                          )
                         }}
                       />
                     </div>

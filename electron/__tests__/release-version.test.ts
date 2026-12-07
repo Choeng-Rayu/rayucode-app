@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest"
 
 // @ts-expect-error ESM release helper script has no .d.ts declaration
-import { computeNextMainRelease, highestStableTag, isVsCodeOnlyPath, parsePackageBaseVersion } from "../../scripts/resolve-release-version.mjs"
+import {
+  computeNextMainRelease,
+  highestStableTag,
+  isVsCodeOnlyPath,
+  parsePackageBaseVersion,
+  resolveReleaseEngineVersion,
+} from "../../scripts/resolve-release-version.mjs"
 
 describe("resolve-release-version auto-bump logic", () => {
   it("cuts the first stable release from package.json when only preview tags exist", () => {
@@ -105,5 +111,32 @@ describe("resolve-release-version auto-bump logic", () => {
     })
     expect(mixedChange.should_release).toBe("true")
     expect(mixedChange.tag).toBe("v0.1.1")
+  })
+
+  it("resolves engine.json 'latest' to the newest complete release tag while preserving explicit overrides", async () => {
+    const calls: string[] = []
+    const resolved = await resolveReleaseEngineVersion(
+      "Choeng-Rayu/rayucode-v2",
+      "latest",
+      {
+        resolveLatestImpl: async ({ repo }: { repo: string }) => {
+          calls.push(repo)
+          return "v3.0.52"
+        },
+      }
+    )
+    expect(resolved).toBe("v3.0.52")
+    expect(calls).toEqual(["Choeng-Rayu/rayucode-v2"])
+
+    const explicit = await resolveReleaseEngineVersion(
+      "Choeng-Rayu/rayucode-v2",
+      "v3.0.49",
+      {
+        resolveLatestImpl: async () => {
+          throw new Error("should not query latest when explicitly pinned")
+        },
+      }
+    )
+    expect(explicit).toBe("v3.0.49")
   })
 })

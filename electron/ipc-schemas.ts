@@ -5,6 +5,12 @@ export const DaemonInvokePayloadSchema = z.object({
   params: z.unknown().optional(),
 })
 
+export const DaemonUpdateEnginePayloadSchema = z
+  .object({
+    force: z.boolean().optional(),
+  })
+  .optional()
+
 export const OpenInExcelPayloadSchema = z.object({
   filePath: z.string().min(1),
 })
@@ -431,6 +437,7 @@ export const StoragePreferencesPatchSchema = z.object({
   defaultModel: z.string().min(1).max(128).optional(),
   kvCacheTtl: z.string().min(1).max(64).optional(),
   autoUpdateEnabled: z.boolean().optional(),
+  autoUpdateEngine: z.boolean().optional(),
   updateChannel: z.enum(["stable", "preview"]).optional(),
   codeFont: z.enum(["JetBrains Mono", "SF Mono", "Berkeley Mono"]).optional(),
   fontScale: z.enum(["compact", "default", "large"]).optional(),
@@ -785,6 +792,10 @@ export const UpdaterDismissPayloadSchema = z
 export const UpdaterPreferencesPayloadSchema = z.object({
   autoUpdateEnabled: z.boolean().optional(),
   updateChannel: z.enum(["stable", "preview"]).optional(),
+})
+
+export const NotificationsMarkSeenPayloadSchema = z.object({
+  ids: z.array(z.number().int().positive()).max(200),
 })
 
 export type DaemonInvokePayload = z.infer<typeof DaemonInvokePayloadSchema>

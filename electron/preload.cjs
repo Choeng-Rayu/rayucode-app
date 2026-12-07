@@ -12,6 +12,7 @@ const rayuApi = {
   daemon: {
     getStatus: () => ipcRenderer.invoke("rayu:daemon:status"),
     launch: () => ipcRenderer.invoke("rayu:daemon:launch"),
+    updateEngine: (opts) => ipcRenderer.invoke("rayu:daemon:update-engine", opts),
     invoke: (method, params) =>
       ipcRenderer.invoke("rayu:daemon:invoke", { method, params }),
     onStatusChange: (callback) => {
@@ -433,6 +434,21 @@ const rayuApi = {
       ipcRenderer.on("rayu:updater:state-changed", listener)
       return () => {
         ipcRenderer.removeListener("rayu:updater:state-changed", listener)
+      }
+    },
+  },
+  notifications: {
+    getState: () => ipcRenderer.invoke("rayu:notifications:state"),
+    refresh: () => ipcRenderer.invoke("rayu:notifications:refresh"),
+    markSeen: (ids) =>
+      ipcRenderer.invoke("rayu:notifications:mark-seen", { ids }),
+    onChange: (callback) => {
+      const listener = (_event, snapshot) => {
+        callback(snapshot)
+      }
+      ipcRenderer.on("rayu:notifications:changed", listener)
+      return () => {
+        ipcRenderer.removeListener("rayu:notifications:changed", listener)
       }
     },
   },

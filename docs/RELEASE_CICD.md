@@ -6,11 +6,13 @@ This document explains how [`Choeng-Rayu/rayucode-app`](https://github.com/Choen
 
 ## 1. Architecture Overview
 
-1. **No Rust Compilation in `rayucode-app` CI:**
-   [`engine.json`](../engine.json) pins a tested release tag (e.g. `v3.0.10`) of [`Choeng-Rayu/rayucode-v2`](https://github.com/Choeng-Rayu/rayucode-v2).
-   - [`scripts/sync-engine.mjs`](../scripts/sync-engine.mjs) fetches `@rayu-dev/rayucode-sdk`, `@rayu-dev/rayucode-session-core`, and `@rayu-dev/rayucode-ui` at that exact tag (or from sibling `../rayucode-v2` locally).
+1. **No Rust Compilation in `rayucode-app` CI (Latest by Default):**
+   [`engine.json`](../engine.json) defaults to `"version": "latest"` against [`Choeng-Rayu/rayucode-v2`](https://github.com/Choeng-Rayu/rayucode-v2) so builds never stay stuck on a stale pinned engine release.
+   - [`scripts/resolve-release-version.mjs`](../scripts/resolve-release-version.mjs) resolves `"latest"` **once** in the release `prepare` job (fail-closed across all 6 targets: `SHA256SUMS` plus every platform asset must be downloadable) and passes that single concrete tag to every matrix job.
+   - [`scripts/sync-engine.mjs`](../scripts/sync-engine.mjs) fetches `@rayu-dev/rayucode-sdk`, `@rayu-dev/rayucode-session-core`, and `@rayu-dev/rayucode-ui` at that tag (or from sibling `../rayucode-v2` locally).
    - [`scripts/stage-rayu-binary.mjs`](../scripts/stage-rayu-binary.mjs) downloads `SHA256SUMS` + the target `rayu` / `rayu.exe` binary from `rayucode-v2` Releases, fails closed on any checksum mismatch, and stages it into `resources/bin/<os>-<arch>/`.
-   - **Opt-in build-time "latest" (not used by CI):** `pnpm engine:latest` ([`scripts/use-latest-engine.mjs`](../scripts/use-latest-engine.mjs)) resolves the newest published engine release **once**, then syncs the TypeScript packages *and* stages the Rust sidecar from that single tag, and fails if the two artifacts ever disagree. Resolution is fail-closed: the tag is only accepted once its `SHA256SUMS` and the target's asset are actually downloadable, because upstream publishes `releases/latest/version` *before* uploading assets. `--pin` additionally writes the resolved tag into `engine.json`; without it `engine.json` is left untouched so release builds stay reproducible.
+   - Packaged Desktop apps also stamp `bundledVersion` alongside `"version": "latest"` and automatically download/upgrade to newer `rayucode-v2` releases at runtime (plus a manual **Check & update engine** action in Settings and About).
+   - `pnpm engine:latest` ([`scripts/use-latest-engine.mjs`](../scripts/use-latest-engine.mjs)) resolves the newest published engine release **once** locally, syncs the TypeScript packages and stages the Rust sidecar from that exact tag, and verifies both artifacts match. Pass `--pin` only when intentionally pinning a specific tag in `engine.json`.
 2. **Release Channels (Preview & Stable):**
    - **Preview Release (Prerelease):** Push a tag with a prerelease suffix such as `v0.1.0-preview.1`, `v0.1.0-beta.1`, or `v0.1.0-rc.1` (or run **Release Desktop** via **Actions → Run workflow** with `prerelease: true`). Published on GitHub Releases as a **Prerelease**.
    - **Stable Release (Latest):** Push a clean SemVer tag such as `v0.1.0` (or run **Actions → Run workflow** with `prerelease: false`). Published as **Latest**.

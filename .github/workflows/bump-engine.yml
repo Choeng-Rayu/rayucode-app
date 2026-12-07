@@ -50,15 +50,17 @@ jobs:
             throw new Error(`Invalid engine version tag '${version}'`)
           }
           const repo = cfg.repo || "Choeng-Rayu/rayucode-v2"
-          const changed = cfg.version !== version
+          const tracksLatest = String(cfg.version || "").trim().toLowerCase() === "latest"
+          const changed = !tracksLatest && cfg.version !== version
           console.log(`repo=${repo}`)
           console.log(`version=${version}`)
           console.log(`prev_version=${cfg.version || ""}`)
+          console.log(`tracks_latest=${tracksLatest ? "true" : "false"}`)
           console.log(`changed=${changed ? "true" : "false"}`)
           EOF
 
       - name: Verify published engine release & SHA256SUMS
-        if: steps.target.outputs.changed == 'true'
+        if: steps.target.outputs.changed == 'true' || steps.target.outputs.tracks_latest == 'true'
         shell: bash
         run: |
           set -euo pipefail
@@ -81,28 +83,28 @@ jobs:
           EOF
 
       - name: Sync shared engine TypeScript packages
-        if: steps.target.outputs.changed == 'true'
+        if: steps.target.outputs.changed == 'true' || steps.target.outputs.tracks_latest == 'true'
         run: node scripts/sync-engine.mjs --remote --version "${{ steps.target.outputs.version }}"
 
       - name: Setup pnpm
-        if: steps.target.outputs.changed == 'true'
+        if: steps.target.outputs.changed == 'true' || steps.target.outputs.tracks_latest == 'true'
         uses: pnpm/action-setup@v4
         with:
           version: 10
 
       - name: Setup Node.js
-        if: steps.target.outputs.changed == 'true'
+        if: steps.target.outputs.changed == 'true' || steps.target.outputs.tracks_latest == 'true'
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
 
       - name: Install dependencies
-        if: steps.target.outputs.changed == 'true'
+        if: steps.target.outputs.changed == 'true' || steps.target.outputs.tracks_latest == 'true'
         run: pnpm install --frozen-lockfile
 
       - name: Build shared engine packages & run Desktop + VS Code verification gates
-        if: steps.target.outputs.changed == 'true'
+        if: steps.target.outputs.changed == 'true' || steps.target.outputs.tracks_latest == 'true'
         run: |
           pnpm build:engine
           pnpm verify

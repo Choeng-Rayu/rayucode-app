@@ -38,6 +38,7 @@ import { callRpc, postToHost } from "@/lib/rpc-client";
 import { cn } from "@/lib/utils";
 
 import { SHELL_ROUTES } from "../hooks/useShellNavigation";
+import { NotificationsBell } from "./NotificationsBell";
 import { StatusBarPill } from "./StatusBarPill";
 
 export function MoreOptionsMenu({
@@ -468,6 +469,7 @@ export function TopBar() {
           </Tooltip>
         )}
 
+        <NotificationsBell />
         <MoreOptionsMenu />
       </div>
     </header>

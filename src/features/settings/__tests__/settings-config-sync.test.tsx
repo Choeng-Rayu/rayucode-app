@@ -89,7 +89,9 @@ const MOCK_CONFIG: ConfigStatePayload = {
   ],
 }
 
-function renderSettings(initialSection: "models" | "appearance" = "models") {
+function renderSettings(
+  initialSection: "models" | "appearance" | "connections" = "models"
+) {
   const client = createQueryClient()
   return render(
     <QueryClientProvider client={client}>
@@ -211,5 +213,45 @@ describe("SettingsView v1.16 ~/.rayu/config.toml sync & local preference separat
     ).toHaveTextContent("Local to Desktop")
     expect(screen.getByTestId("appearance-panel")).toBeInTheDocument()
     expect(screen.queryByTestId("mini-pet-switch")).not.toBeInTheDocument()
+  })
+
+  it("checks & updates the Rust engine and persists Auto-update Rust engine preference", async () => {
+    const updateEngineSpy = vi
+      .spyOn(ipcClient.daemon, "updateEngine")
+      .mockResolvedValue({
+        checked: true,
+        updated: true,
+        restarted: true,
+        deferred: false,
+        currentVersion: "v3.0.52",
+        latestVersion: "v3.0.52",
+        message: "Rust engine updated to v3.0.52.",
+        status: {
+          connected: true,
+          reconnecting: false,
+          socketPath: "/tmp/rayu-api.sock",
+          version: "rayu/3.0.52",
+          latencyMs: 2,
+          mode: "live",
+        },
+      })
+    const updatePrefsSpy = vi.spyOn(ipcClient.settings, "updatePreferences")
+
+    renderSettings("connections")
+
+    const updateBtn = await screen.findByTestId("check-engine-updates-btn")
+    fireEvent.click(updateBtn)
+    await waitFor(() => {
+      expect(updateEngineSpy).toHaveBeenCalledWith({ force: true })
+    })
+
+    const autoUpdateEngineSwitch = await screen.findByTestId(
+      "auto-update-engine-switch"
+    )
+    expect(autoUpdateEngineSwitch).toHaveAttribute("aria-checked", "true")
+    fireEvent.click(autoUpdateEngineSwitch)
+    await waitFor(() => {
+      expect(updatePrefsSpy).toHaveBeenCalledWith({ autoUpdateEngine: false })
+    })
   })
 })
