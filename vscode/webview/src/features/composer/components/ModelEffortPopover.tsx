@@ -391,6 +391,7 @@ export function ModelEffortPopover({
       const nextEffort = stops[clamped];
       if (!nextEffort) return;
       if (nextEffort.toLowerCase() !== activeStop.toLowerCase()) {
+        const previousEffort = activeStop as EffortLevel;
         onSelectEffort(nextEffort as EffortLevel);
         if (sessionId) {
           if (isStreaming) {
@@ -419,9 +420,27 @@ export function ModelEffortPopover({
                     .clearPendingSessionPrefs(sessionId, "effort");
                 }
                 onDeferredChange?.(null);
+              } else {
+                onSelectEffort(previousEffort);
+                useAppStore
+                  .getState()
+                  .clearPendingSessionPrefs(sessionId, "effort");
+                toast.error(
+                  res.message || "Could not update reasoning effort.",
+                );
               }
             })
-            .catch(() => {});
+            .catch((err: unknown) => {
+              onSelectEffort(previousEffort);
+              useAppStore
+                .getState()
+                .clearPendingSessionPrefs(sessionId, "effort");
+              toast.error(
+                err instanceof Error
+                  ? err.message
+                  : "Failed to update reasoning effort.",
+              );
+            });
         }
       }
     },
@@ -539,7 +558,11 @@ export function ModelEffortPopover({
         }
         onSelectServiceTier?.(result.tier);
       })
-      .catch(() => {});
+      .catch(() => {
+        useAppStore
+          .getState()
+          .clearPendingSessionPrefs(sessionId, "serviceTier");
+      });
   };
 
   const handleFastToggle = () => {
@@ -549,7 +572,12 @@ export function ModelEffortPopover({
   };
 
   const handleCacheTtlSelect = (nextTtl: CacheTtl) => {
-    void requireOperation(callRpc("settings.models.setCacheTtl", { ttl: nextTtl }))
+    void requireOperation(
+      callRpc("settings.models.setCacheTtl", {
+        ttl: nextTtl,
+        ...(sessionId ? { sessionId } : {}),
+      }),
+    )
       .then((result) => onSelectCacheTtl?.(result.ttl))
       .catch(() => {});
   };
@@ -573,6 +601,8 @@ export function ModelEffortPopover({
   );
 
   const handleReset = () => {
+    const previousModel = activeModel;
+    const previousEffort = activeStop as EffortLevel;
     if (resetTargetModel) {
       const defaultSpec =
         resetTargetModel.modelSpec ||
@@ -598,9 +628,19 @@ export function ModelEffortPopover({
               onDeferredChange?.("Applies on next turn");
             } else if (res.ok) {
               onDeferredChange?.(null);
+            } else {
+              if (previousModel) onSelectModel(previousModel);
+              toast.error(res.message || "Could not reset session model.");
             }
           })
-          .catch(() => {});
+          .catch((err: unknown) => {
+            if (previousModel) onSelectModel(previousModel);
+            toast.error(
+              err instanceof Error
+                ? err.message
+                : "Failed to reset session model.",
+            );
+          });
       }
     }
     if (resetTargetLadder.defaultStop) {
@@ -616,12 +656,32 @@ export function ModelEffortPopover({
               onDeferredChange?.("Applies on next turn");
             } else if (res.ok) {
               onDeferredChange?.(null);
+            } else {
+              onSelectEffort(previousEffort);
+              toast.error(res.message || "Could not reset reasoning effort.");
             }
           })
-          .catch(() => {});
+          .catch((err: unknown) => {
+            onSelectEffort(previousEffort);
+            toast.error(
+              err instanceof Error
+                ? err.message
+                : "Failed to reset reasoning effort.",
+            );
+          });
       }
     }
-    handleServiceTierSelect(DEFAULT_SERVICE_TIER);
+    const targetSupportsFast =
+      (resetTargetModel as { supportsFast?: boolean } | undefined)
+        ?.supportsFast === true ||
+      (resetTargetModel === undefined && activeModelSupportsFast);
+    if (targetSupportsFast || serviceTier !== DEFAULT_SERVICE_TIER) {
+      if (targetSupportsFast) {
+        handleServiceTierSelect(DEFAULT_SERVICE_TIER);
+      } else {
+        onSelectServiceTier?.(DEFAULT_SERVICE_TIER);
+      }
+    }
   };
 
   const handleSelectModel = (model: ModelOption) => {
@@ -630,6 +690,7 @@ export function ModelEffortPopover({
       setStage("access");
       return;
     }
+    const previousModel = activeModel;
     setLockedModel(null);
     onSelectModel(model);
     const spec =
@@ -671,9 +732,25 @@ export function ModelEffortPopover({
                 .clearPendingSessionPrefs(sessionId, "modelId");
             }
             onDeferredChange?.(null);
+          } else {
+            if (previousModel) onSelectModel(previousModel);
+            useAppStore
+              .getState()
+              .clearPendingSessionPrefs(sessionId, "modelId");
+            toast.error(res.message || "Could not switch session model.");
           }
         })
-        .catch(() => {});
+        .catch((err: unknown) => {
+          if (previousModel) onSelectModel(previousModel);
+          useAppStore
+            .getState()
+            .clearPendingSessionPrefs(sessionId, "modelId");
+          toast.error(
+            err instanceof Error
+              ? err.message
+              : "Failed to switch session model.",
+          );
+        });
     }
     const nextLadder =
       model.supportedEfforts !== undefined

@@ -6,7 +6,7 @@ import { UiButton } from "../../primitives";
 import {
   getDefaultWorkerName,
   INHERIT_MODEL_VALUE,
-  SWARM_WORKER_ROLES,
+  SWARM_EFFORT_OPTIONS,
   SWARM_WORKTREE_SCOPES,
   validateSpawnWorkerInput,
 } from "../helpers";
@@ -46,7 +46,7 @@ export function SharedSpawnWorkerBar({
   const [name, setName] = React.useState(() =>
     getDefaultWorkerName(existingAgentNames),
   );
-  const [role, setRole] = React.useState<string>("Worker");
+  const [effort, setEffort] = React.useState<string>("auto");
   const [model, setModel] = React.useState<string>(
     resolvedModels[0]?.value ?? INHERIT_MODEL_VALUE,
   );
@@ -70,7 +70,14 @@ export function SharedSpawnWorkerBar({
     event.preventDefault();
 
     const validation = validateSpawnWorkerInput(
-      { name, role, model: effectiveModel, worktree, task },
+      {
+        name,
+        role: "Worker",
+        effort,
+        model: effectiveModel,
+        worktree,
+        task,
+      },
       existingAgentNames,
     );
     if (!validation.ok) {
@@ -144,14 +151,11 @@ export function SharedSpawnWorkerBar({
         />
 
         <SwarmSelect
-          ariaLabel="Worker role"
-          value={role}
-          onValueChange={setRole}
-          options={SWARM_WORKER_ROLES.map((item) => ({
-            value: item,
-            label: item,
-          }))}
-          className="min-w-[126px]"
+          ariaLabel="Reasoning effort"
+          value={effort}
+          onValueChange={setEffort}
+          options={SWARM_EFFORT_OPTIONS}
+          className="min-w-[136px]"
         />
 
         <SwarmSelect

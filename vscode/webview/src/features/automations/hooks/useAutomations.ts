@@ -73,7 +73,7 @@ export interface StartOvernightInput {
   mission: string;
   duration: string;
   maxAgents: number;
-  permissionMode: PermissionModeId;
+  permissionMode?: PermissionModeId;
   workingDir?: string;
   mode?: string;
   repo?: string;
@@ -341,6 +341,25 @@ export function useDecideAmbientApproval() {
   });
 }
 
+export function useToggleAmbient() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: async (enabled: boolean) => {
+      const res = await requireOperation(
+        callRpc("config.patch", { patch: { "ambient.enabled": enabled } }),
+      );
+      return { enabled, requiresRestart: Boolean(res.requiresRestart) };
+    },
+    onSuccess: ({ enabled }) => {
+      queryClient.setQueryData<AmbientStatusView>(
+        AUTOMATIONS_KEYS.ambient(),
+        (prev) => (prev ? { ...prev, enabled } : prev),
+      );
+      void queryClient.invalidateQueries({ queryKey: AUTOMATIONS_KEYS.ambient() });
+    },
+  });
+}
+
 export function useQualityStatus() {
   return useQuery(qualityStatusQueryOptions());
 }
@@ -401,10 +420,8 @@ export function useQualityActions() {
   });
 
   const productivityMutation = useMutation({
-    mutationFn: async (
-      range: "7d" | "30d" = "7d",
-    ): Promise<ProductivityReportView> => {
-      return callRpc("automations.quality.productivity", { range });
+    mutationFn: async (): Promise<ProductivityReportView> => {
+      return callRpc("automations.quality.productivity", undefined);
     },
     onSuccess: (report) => {
       queryClient.setQueryData<QualityStatusView>(

@@ -175,8 +175,8 @@ export const NATIVE_10_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
     category: "native",
     status: "needs_key",
     authMethod: "none",
-    modelCount: 18,
     supportsOAuth: true,
+    supportsLogout: true,
   },
   {
     id: "anthropic",
@@ -184,8 +184,8 @@ export const NATIVE_10_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
     category: "native",
     status: "needs_key",
     authMethod: "none",
-    modelCount: 9,
     supportsOAuth: true,
+    supportsLogout: true,
   },
   {
     id: "openai",
@@ -193,8 +193,8 @@ export const NATIVE_10_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
     category: "native",
     status: "needs_key",
     authMethod: "none",
-    modelCount: 14,
     supportsOAuth: true,
+    supportsLogout: true,
   },
   {
     id: "gemini",
@@ -202,8 +202,8 @@ export const NATIVE_10_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
     category: "native",
     status: "needs_key",
     authMethod: "none",
-    modelCount: 10,
     supportsOAuth: true,
+    supportsLogout: false,
   },
   {
     id: "openrouter",
@@ -211,8 +211,8 @@ export const NATIVE_10_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
     category: "native",
     status: "needs_key",
     authMethod: "none",
-    modelCount: 120,
     supportsOAuth: false,
+    supportsLogout: true,
   },
   {
     id: "copilot",
@@ -220,8 +220,8 @@ export const NATIVE_10_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
     category: "native",
     status: "needs_key",
     authMethod: "none",
-    modelCount: 12,
     supportsOAuth: true,
+    supportsLogout: false,
   },
   {
     id: "bedrock",
@@ -229,8 +229,8 @@ export const NATIVE_10_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
     category: "native",
     status: "needs_key",
     authMethod: "none",
-    modelCount: 16,
     supportsOAuth: false,
+    supportsLogout: true,
   },
   {
     id: "antigravity",
@@ -238,8 +238,8 @@ export const NATIVE_10_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
     category: "native",
     status: "needs_key",
     authMethod: "none",
-    modelCount: 8,
     supportsOAuth: true,
+    supportsLogout: false,
   },
   {
     id: "cursor",
@@ -247,8 +247,8 @@ export const NATIVE_10_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
     category: "native",
     status: "needs_key",
     authMethod: "none",
-    modelCount: 7,
     supportsOAuth: true,
+    supportsLogout: true,
   },
   {
     id: "grok",
@@ -256,8 +256,8 @@ export const NATIVE_10_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
     category: "native",
     status: "needs_key",
     authMethod: "none",
-    modelCount: 6,
     supportsOAuth: false,
+    supportsLogout: true,
   },
 ];
 
@@ -319,10 +319,11 @@ export const OPENAI_COMPAT_45_PROVIDERS: ReadonlyArray<ProviderEntryView> =
     id: p.id,
     name: p.name,
     category: "openai_compatible",
-    status: p.localNoKey ? "ready" : "needs_key",
+    status: "needs_key",
     authMethod: "none",
     baseUrl: p.baseUrl,
     supportsOAuth: false,
+    supportsLogout: true,
   }));
 
 export const ENTERPRISE_2_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
@@ -333,6 +334,7 @@ export const ENTERPRISE_2_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
     status: "needs_key",
     authMethod: "none",
     supportsOAuth: true,
+    supportsLogout: true,
   },
   {
     id: "google_workspace",
@@ -341,6 +343,7 @@ export const ENTERPRISE_2_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
     status: "needs_key",
     authMethod: "none",
     supportsOAuth: true,
+    supportsLogout: false,
   },
 ];
 
@@ -392,9 +395,13 @@ export const ALL_57_DEFAULT_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
   ...ENTERPRISE_2_PROVIDERS,
 ];
 
-export const ALL_7_DEFAULT_HOOKS: ReadonlyArray<
+export const ALL_9_DEFAULT_HOOKS: ReadonlyArray<
   HookEntryView & {
-    kindLabel: "1 Sync Gate" | "1 Sync Feedback" | "5 Async Observers";
+    kindLabel:
+      | "Sync Gate"
+      | "Sync Feedback"
+      | "Sync Context"
+      | "Async Observer";
     description: string;
   }
 > = [
@@ -402,9 +409,8 @@ export const ALL_7_DEFAULT_HOOKS: ReadonlyArray<
     event: "pre_tool",
     label: "pre_tool",
     mode: "sync",
-    kindLabel: "1 Sync Gate",
-    configured: true,
-    commandSummary: "rayu-policy-gate --verify-paths",
+    kindLabel: "Sync Gate",
+    configured: false,
     description:
       "Synchronous pre-execution gate; non-zero exit blocks tool execution and returns stderr to agent",
   },
@@ -412,9 +418,8 @@ export const ALL_7_DEFAULT_HOOKS: ReadonlyArray<
     event: "post_tool_feedback",
     label: "post_tool_feedback",
     mode: "sync",
-    kindLabel: "1 Sync Feedback",
-    configured: true,
-    commandSummary: "cargo check --message-format=short",
+    kindLabel: "Sync Feedback",
+    configured: false,
     description:
       "Synchronous post-tool feedback injector; appends compiler/linter diagnostics directly into tool result",
   },
@@ -422,7 +427,7 @@ export const ALL_7_DEFAULT_HOOKS: ReadonlyArray<
     event: "post_tool",
     label: "post_tool",
     mode: "async",
-    kindLabel: "5 Async Observers",
+    kindLabel: "Async Observer",
     configured: false,
     description:
       "Asynchronous observer fired after each tool call without delaying turn latency",
@@ -431,18 +436,26 @@ export const ALL_7_DEFAULT_HOOKS: ReadonlyArray<
     event: "turn_start",
     label: "turn_start",
     mode: "async",
-    kindLabel: "5 Async Observers",
+    kindLabel: "Async Observer",
     configured: false,
     description:
       "Asynchronous observer triggered when a user prompt begins a new execution turn",
   },
   {
+    event: "turn_start_context",
+    label: "turn_start_context",
+    mode: "sync",
+    kindLabel: "Sync Context",
+    configured: false,
+    description:
+      "Synchronous context injector; stdout is appended to the turn prompt before model execution",
+  },
+  {
     event: "turn_end",
     label: "turn_end",
     mode: "async",
-    kindLabel: "5 Async Observers",
-    configured: true,
-    commandSummary: "notify-send 'RayuCode Turn Complete'",
+    kindLabel: "Async Observer",
+    configured: false,
     description:
       "Asynchronous observer triggered when an execution turn completes or halts",
   },
@@ -450,39 +463,50 @@ export const ALL_7_DEFAULT_HOOKS: ReadonlyArray<
     event: "session_start",
     label: "session_start",
     mode: "async",
-    kindLabel: "5 Async Observers",
+    kindLabel: "Async Observer",
     configured: false,
     description:
       "Asynchronous observer triggered when a session is created or attached",
   },
   {
+    event: "session_start_context",
+    label: "session_start_context",
+    mode: "sync",
+    kindLabel: "Sync Context",
+    configured: false,
+    description:
+      "Synchronous context injector run on session start and after compaction",
+  },
+  {
     event: "session_end",
     label: "session_end",
     mode: "async",
-    kindLabel: "5 Async Observers",
+    kindLabel: "Async Observer",
     configured: false,
     description:
       "Asynchronous observer triggered when a session is archived or closed",
   },
 ];
 
+export const ALL_7_DEFAULT_HOOKS = ALL_9_DEFAULT_HOOKS;
+
 export const DEFAULT_5_ROLE_OVERRIDES: ReadonlyArray<AgentRoleOverrideView> = [
   {
     role: "swarm",
     label: "Swarm Workers",
-    model: "claude-sonnet-4-5",
+    model: "inherit",
     scope: "global",
   },
   {
     role: "review",
     label: "Code Review (/review & autoreview)",
-    model: "claude-sonnet-4-5",
+    model: "inherit",
     scope: "global",
   },
   {
     role: "judge",
     label: "Acceptance Judge (/judge & autojudge)",
-    model: "claude-opus-4-5",
+    model: "inherit",
     scope: "global",
   },
   {
@@ -494,7 +518,7 @@ export const DEFAULT_5_ROLE_OVERRIDES: ReadonlyArray<AgentRoleOverrideView> = [
   {
     role: "ambient",
     label: "Ambient Autonomous Cycles",
-    model: "claude-sonnet-4-5",
+    model: "inherit",
     scope: "global",
   },
 ];
@@ -586,16 +610,14 @@ export const DEFAULT_SHORTCUT_ENTRIES: ReadonlyArray<
     id: "cycle-permission-mode",
     label: "Cycle Permission Mode (Ask / Auto-edit / Plan / Full Manage / Orchestrator)",
     keybinding: "Shift+Tab",
-    when: "rayucode.focused",
-    commandId: "rayucode.cyclePermissionMode",
+    when: "In-panel shortcut (Composer Focus)",
     category: "Composer & Execution",
   },
   {
     id: "background-running-tool",
     label: "Move Running Foreground Tool to Background Task Manager",
     keybinding: "Alt+B",
-    when: "rayucode.turnRunning",
-    commandId: "rayucode.backgroundRunningTool",
+    when: "In-panel shortcut (Active Turn)",
     category: "Composer & Execution",
   },
   {
@@ -610,48 +632,42 @@ export const DEFAULT_SHORTCUT_ENTRIES: ReadonlyArray<
     id: "toggle-sessions-pane",
     label: "Toggle Sessions & Projects Sidebar Pane",
     keybinding: "Shift+Cmd/Ctrl+S",
-    when: "rayucode.focused",
-    commandId: "rayucode.toggleSessionsPane",
+    when: "In-panel shortcut (RayuCode Panel)",
     category: "Workspace & Navigation",
   },
   {
     id: "search-sessions",
     label: "Cross-Tool Session Search (Rayu, Claude, Codex, Cursor, OpenCode, Pi)",
     keybinding: "Cmd/Ctrl+K",
-    when: "rayucode.focused",
-    commandId: "rayucode.searchSessions",
+    when: "In-panel shortcut (RayuCode Panel)",
     category: "Workspace & Navigation",
   },
   {
     id: "nav-history-back",
     label: "Navigate Back in Session & Route History",
     keybinding: "Cmd/Ctrl+[",
-    when: "rayucode.focused",
-    commandId: "rayucode.navigateBack",
+    when: "In-panel shortcut (RayuCode Panel)",
     category: "Workspace & Navigation",
   },
   {
     id: "nav-history-forward",
     label: "Navigate Forward in Session & Route History",
     keybinding: "Cmd/Ctrl+]",
-    when: "rayucode.focused",
-    commandId: "rayucode.navigateForward",
+    when: "In-panel shortcut (RayuCode Panel)",
     category: "Workspace & Navigation",
   },
   {
     id: "send-prompt",
     label: "Send Prompt or Soft-Interrupt Steer",
     keybinding: "Cmd/Ctrl+Enter",
-    when: "rayucode.composerFocused",
-    commandId: "rayucode.sendPrompt",
+    when: "In-panel shortcut (Composer Focus)",
     category: "Composer & Execution",
   },
   {
     id: "stop-turn",
     label: "Stop Active Streaming Turn",
     keybinding: "Esc",
-    when: "rayucode.turnRunning",
-    commandId: "rayucode.stopTurn",
+    when: "In-panel shortcut (Active Turn)",
     category: "Composer & Execution",
   },
 ];
@@ -988,10 +1004,18 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
           const id = normalizeProviderIdForUi(p.id);
           byId.set(id, { ...p, id });
         }
-        return ALL_57_DEFAULT_PROVIDERS.map((def) => {
+        const seen = new Set<string>();
+        const merged = ALL_57_DEFAULT_PROVIDERS.map((def) => {
+          seen.add(def.id);
           const live = byId.get(def.id);
           return live ? { ...def, ...live, id: def.id } : def;
         });
+        for (const [id, live] of byId.entries()) {
+          if (!seen.has(id)) {
+            merged.push(live);
+          }
+        }
+        return merged;
       },
     }),
   );
@@ -1020,11 +1044,7 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
             fallbackRoute?.model ??
             "rayu:claude-sonnet-4-5",
           roleOverrides,
-          swarmAllowlist: res.swarmAllowlist ?? [
-            "claude-opus-4-5",
-            "claude-sonnet-4-5",
-            "gpt-5.2",
-          ],
+          swarmAllowlist: res.swarmAllowlist ?? [],
         };
       },
     }),
@@ -1045,15 +1065,19 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
         const byEvent = new Map(res.hooks.map((h) => [h.event, h]));
         return {
           configPath: res.configPath ?? "~/.rayu/config.toml",
-          hooks: ALL_7_DEFAULT_HOOKS.map((def) => {
+          detectedPluginHooks: res.detectedPluginHooks ?? [],
+          hooks: ALL_9_DEFAULT_HOOKS.map((def) => {
             const live = byEvent.get(def.event);
             return live
               ? {
                   ...def,
-                  configured: live.configured || def.configured,
-                  commandSummary: live.commandSummary ?? def.commandSummary,
+                  configured: Boolean(live.configured),
+                  commandSummary: live.commandSummary,
                 }
-              : def;
+              : {
+                  ...def,
+                  configured: false,
+                };
           }),
         };
       },
@@ -1431,18 +1455,14 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
 
   const setFastTierMutation = useMutation({
     mutationFn: (tier: ServiceTier) =>
-      requireOperation(
-        callRpc("settings.models.setFast", {
-          tier,
-          sessionId: activeSessionId ?? undefined,
-        }),
-      ),
+      requireOperation(callRpc("settings.models.setFast", { tier })),
     onSuccess: (_res, tier) => {
       queryClient.setQueryData(
         ["settings", "models", activeSessionId ?? "global"],
         (prev: Record<string, unknown> | undefined) =>
           prev ? { ...prev, serviceTier: tier } : prev,
       );
+      void queryClient.invalidateQueries({ queryKey: ["settings", "config"] });
       void queryClient.invalidateQueries({
         queryKey: ["composer", "model-settings"],
       });
@@ -1457,18 +1477,14 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
 
   const setCacheTtlMutation = useMutation({
     mutationFn: (ttl: CacheTtl) =>
-      requireOperation(
-        callRpc("settings.models.setCacheTtl", {
-          ttl,
-          sessionId: activeSessionId ?? undefined,
-        }),
-      ),
+      requireOperation(callRpc("settings.models.setCacheTtl", { ttl })),
     onSuccess: (_res, ttl) => {
       queryClient.setQueryData(
         ["settings", "models", activeSessionId ?? "global"],
         (prev: Record<string, unknown> | undefined) =>
           prev ? { ...prev, cacheTtl: ttl } : prev,
       );
+      void queryClient.invalidateQueries({ queryKey: ["settings", "config"] });
       void queryClient.invalidateQueries({
         queryKey: ["composer", "model-settings"],
       });
@@ -1537,13 +1553,22 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
           : input.key === "integration_tools"
             ? "sponsors.enabled"
             : `features.${String(input.key)}`;
-      if (configSupported) {
+      const isInConfigSchema =
+        configSupported && configSchema.some((f) => f.key === configKey);
+      if (isInConfigSchema) {
         const patchRes = await patchConfig({ [configKey]: input.value });
         if (!patchRes.ok) {
           throw new Error(
             patchRes.message || `Failed to update ${configKey}.`,
           );
         }
+        return {
+          ok: true,
+          features: {
+            ...(featuresQuery.data?.features ?? {}),
+            [input.key]: input.value,
+          } as FeatureFlagsView,
+        };
       }
       return requireOperation(
         callRpc("settings.features.set", {
@@ -1710,7 +1735,11 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
 
   const reloadDaemonMutation = useMutation({
     mutationFn: async () => {
-      await requireOperation(callRpc("daemon.reload"));
+      const isCurrentlyConnected =
+        (daemonQuery.data ?? daemonStatusFromStore).state === "connected";
+      if (isCurrentlyConnected) {
+        await callRpc("daemon.reload").catch(() => null);
+      }
       try {
         return await callRpc("daemon.restart");
       } catch (err) {
@@ -1806,6 +1835,7 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
             transport: patch.transport,
           }),
         );
+        void queryClient.invalidateQueries({ queryKey: ["settings", "config"] });
       }
       return requireOperation(
         callRpc("settings.runtime.update", {

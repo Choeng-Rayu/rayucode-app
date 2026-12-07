@@ -708,7 +708,7 @@ describe("TurnFileSummaryCard & file-change sync", () => {
     ).toHaveTextContent(/10 MiB snapshot limit/i)
   })
 
-  it("hides TurnFileSummaryCard while a turn is actively streaming and reveals it once finished", async () => {
+  it("updates the file summary during streaming and enables review after completion", async () => {
     const snap = createSnapshot()
     let listener: ((frame: Record<string, unknown>) => void) | null = null
     vi.spyOn(ipcClient.harness, "onEvent").mockImplementation((cb) => {
@@ -731,7 +731,7 @@ describe("TurnFileSummaryCard & file-change sync", () => {
       await screen.findByTestId("turn-file-summary-card")
     ).toBeInTheDocument()
 
-    // While a new turn is actively streaming, card stays hidden even when file_changes_state arrives mid-turn
+    // The engine publishes file changes before the turn finishes.
     act(() => {
       listener?.({
         ev: "text_delta",
@@ -741,16 +741,17 @@ describe("TurnFileSummaryCard & file-change sync", () => {
       listener?.({
         ev: "file_changes_state",
         session_id: SESSION_ID,
-        snapshot: snap,
+        snapshot: { ...snap, files: [{
+          ...snap.files[0]!,
+          path: "/repo/src/new-edit.ts",
+          display_path: "src/new-edit.ts",
+        }] },
       })
     })
-    await waitFor(() => {
-      expect(
-        screen.queryByTestId("turn-file-summary-card")
-      ).not.toBeInTheDocument()
-    })
+    expect(await screen.findByTestId("file-summary-row-src/new-edit.ts")).toBeInTheDocument()
+    expect(screen.getByTestId("summary-undo-all-btn")).toBeDisabled()
 
-    // Once the turn finishes, the summary card reappears
+    // Review becomes available on the same summary once the turn finishes.
     act(() => {
       listener?.({
         ev: "turn_done",
@@ -758,7 +759,7 @@ describe("TurnFileSummaryCard & file-change sync", () => {
       })
     })
     await waitFor(() => {
-      expect(screen.getByTestId("turn-file-summary-card")).toBeInTheDocument()
+      expect(screen.getByTestId("summary-undo-all-btn")).toBeEnabled()
     })
   })
 

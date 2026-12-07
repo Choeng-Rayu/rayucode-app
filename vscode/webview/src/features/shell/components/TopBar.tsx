@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
   ChevronDown,
   ChevronLeft,
@@ -27,7 +28,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { NavGlyph } from "@/components/ui/rayu-symbols";
-import { Switch } from "@/components/ui/switch";
 import {
   Tooltip,
   TooltipContent,
@@ -49,23 +49,12 @@ export function MoreOptionsMenu({
   const activeRoute = useAppStore((s) => s.activeRoute);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const activeProjectPath = useAppStore((s) => s.activeProjectPath);
-  const keepAwake = useAppStore((s) => s.keepAwake);
   const theme = useAppStore((s) => s.theme);
   const accent = useAppStore((s) => s.accent);
-  const setKeepAwake = useAppStore((s) => s.setKeepAwake);
   const toggleBackgroundDrawer = useAppStore((s) => s.toggleBackgroundDrawer);
   const openSettingsSection = useAppStore((s) => s.openSettingsSection);
   const cycleTheme = useAppStore((s) => s.cycleTheme);
   const toggleAccent = useAppStore((s) => s.toggleAccent);
-
-  const handleToggleKeepAwake = (checked: boolean) => {
-    setKeepAwake(checked);
-    void callRpc("plugins.workspace.trigger", {
-      integration: "companion",
-      action: "setKeepAwake",
-      payload: { keepAwake: checked },
-    }).catch(() => {});
-  };
 
   return (
     <DropdownMenu>
@@ -178,25 +167,6 @@ export function MoreOptionsMenu({
             Switch accent ({accent === "green" ? "Rayu Green" : "Ocean Blue"})
           </span>
         </DropdownMenuItem>
-
-        <DropdownMenuSeparator />
-
-        <div className="flex items-center justify-between gap-3 rounded-md px-2.5 py-1.5 transition-colors hover:bg-hover">
-          <div className="min-w-0">
-            <div className="text-xs leading-snug text-ink">
-              Keep computer awake
-            </div>
-            <div className="text-[10.5px] leading-snug text-muted-ink">
-              Via Rayu Companion
-            </div>
-          </div>
-          <Switch
-            size="sm"
-            checked={keepAwake}
-            onCheckedChange={handleToggleKeepAwake}
-            aria-label="Keep computer awake"
-          />
-        </div>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -229,27 +199,48 @@ export function TopBar() {
 
   const handleForkCurrent = async () => {
     if (!activeSessionId) return;
-    const res = await callRpc("sessions.fork", { sessionId: activeSessionId });
-    await callRpc("sessions.attach", {
-      sessionId: res.session.sessionId,
-    }).catch(() => {});
-    setActiveSession(res.session.sessionId, res.session.title);
-    void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+    try {
+      const res = await callRpc("sessions.fork", { sessionId: activeSessionId });
+      await callRpc("sessions.attach", {
+        sessionId: res.session.sessionId,
+      }).catch(() => {});
+      setActiveSession(res.session.sessionId, res.session.title);
+      void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      toast.success("Session forked.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to fork session.");
+    }
   };
 
   const handleCompactCurrent = async () => {
     if (!activeSessionId) return;
-    await callRpc("workspace.compact", { sessionId: activeSessionId });
+    try {
+      const res = await callRpc("workspace.compact", { sessionId: activeSessionId });
+      if (res && res.ok === false) {
+        toast.error(res.message || "Could not compact session.");
+        return;
+      }
+      toast.success(res.message || "Session context compacted.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to compact session.");
+    }
   };
 
   const handleExportCurrent = async () => {
     if (!activeSessionId) return;
-    const res = await callRpc("sessions.export", {
-      sessionId: activeSessionId,
-      format: "markdown",
-    });
-    if (res.content) {
-      postToHost({ type: "rayucode.host.copyToClipboard", text: res.content });
+    try {
+      const res = await callRpc("sessions.export", {
+        sessionId: activeSessionId,
+        format: "markdown",
+      });
+      if (res.content) {
+        postToHost({ type: "rayucode.host.copyToClipboard", text: res.content });
+        toast.success("Session markdown copied to clipboard.");
+      } else {
+        toast.error("Session has no messages to export.");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to export session.");
     }
   };
 

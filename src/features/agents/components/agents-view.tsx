@@ -106,7 +106,8 @@ function pickPresetModel(
 
 function buildConfigPreview(
   defaults: Record<AgentRoleId, string | null>,
-  profiles: ReadonlyArray<AgentProfileItem>
+  profiles: ReadonlyArray<AgentProfileItem>,
+  sessionId?: string | null
 ): string {
   const lines: string[] = ["[agents]"]
   if (defaults.swarm) lines.push(`swarm_model = "${defaults.swarm}"`)
@@ -120,10 +121,12 @@ function buildConfigPreview(
   if (defaults.ambient) {
     lines.push("", "[ambient]", `model = "${defaults.ambient}"`)
   }
-  for (const profile of profiles) {
+  const globalProfiles = profiles.filter((p) => p.scope === "global")
+  const sessionProfiles = profiles.filter((p) => p.scope === "session")
+
+  for (const profile of globalProfiles) {
     lines.push(
       "",
-      `# ${profile.scope === "global" ? "Global (~/.rayu/config.toml)" : "Session override"}`,
       "[[agents.profiles]]",
       `name = "${profile.name}"`,
       `model = "${profile.model}"`
@@ -134,6 +137,17 @@ function buildConfigPreview(
     if (profile.description) {
       lines.push(
         `description = "${profile.description.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
+      )
+    }
+  }
+  if (sessionProfiles.length > 0) {
+    lines.push(
+      "",
+      `# Session sidecar (${sessionId ?? "active"}.agent-profiles.meta — not written to config.toml)`
+    )
+    for (const profile of sessionProfiles) {
+      lines.push(
+        `# persona "${profile.name}" -> ${profile.model}${profile.effort ? ` (effort=${profile.effort})` : ""}`
       )
     }
   }
@@ -155,7 +169,7 @@ export function AgentsView({ className }: AgentsViewProps) {
   const upsertProfileMutation = useUpsertAgentProfile(activeSessionId)
   const deleteProfileMutation = useDeleteAgentProfile(activeSessionId)
 
-  const [scope, setScope] = React.useState<AgentScope>("global")
+  const [selectedScope, setScope] = React.useState<AgentScope>("global")
   const [dialogOpen, setDialogOpen] = React.useState(false)
   const [draft, setDraft] = React.useState<PersonaDraft>({
     editingExisting: false,
@@ -203,12 +217,23 @@ export function AgentsView({ className }: AgentsViewProps) {
     return out
   }, [data])
 
+  const hasLiveSession = Boolean(
+    data?.sessionId && !data.sessionId.startsWith("ses_")
+  )
+  const scope: AgentScope = hasLiveSession ? selectedScope : "global"
+
   const roleSelectOptions = React.useMemo(() => {
-    const out: Array<{ value: string; label: string }> = [
-      { value: "inherit", label: "Inherit active session model" },
-      { value: "default", label: "Use global default" },
-    ]
-    const seen = new Set<string>(["inherit", "default"])
+    const out: Array<{ value: string; label: string }> =
+      scope === "global"
+        ? [{ value: "default", label: "Inherit active session model" }]
+        : [
+            { value: "default", label: "Use global default" },
+            {
+              value: "inherit",
+              label: "Inherit active session model (bypass global)",
+            },
+          ]
+    const seen = new Set<string>(out.map((o) => o.value))
 
     for (const profile of data?.profiles ?? []) {
       if (seen.has(profile.name)) continue
@@ -233,9 +258,39 @@ export function AgentsView({ className }: AgentsViewProps) {
         out.push({ value: current, label: current })
       }
     }
-    if (data?.subagentModel && !seen.has(data.subagentModel)) {
-      seen.add(data.subagentModel)
-      out.push({ value: data.subagentModel, label: data.subagentModel })
+    return out
+  }, [data, modelChoices, scope])
+
+  const subagentSelectOptions = React.useMemo(() => {
+    const out: Array<{ value: string; label: string }> = [
+      {
+        value: "default",
+        label:
+          scope === "global"
+            ? "Inherit active session model"
+            : "Use global default / inherit session",
+      },
+    ]
+    const seen = new Set<string>(["default"])
+
+    for (const profile of data?.profiles ?? []) {
+      if (seen.has(profile.name)) continue
+      seen.add(profile.name)
+      out.push({
+        value: profile.name,
+        label: `Persona: ${profile.name} (${profile.model})`,
+      })
+    }
+    for (const choice of modelChoices) {
+      if (seen.has(choice.value)) continue
+      seen.add(choice.value)
+      out.push(choice)
+    }
+    const current =
+      scope === "global" ? data?.defaults.swarm : data?.subagentModel
+    if (current && !seen.has(current)) {
+      seen.add(current)
+      out.push({ value: current, label: current })
     }
     return out
   }, [data, modelChoices, scope])
@@ -258,7 +313,7 @@ export function AgentsView({ className }: AgentsViewProps) {
       useCustomModel: false,
       effort: preset?.effort ?? "medium",
       description: preset?.description ?? "",
-      scope,
+      scope: hasLiveSession ? scope : "global",
     })
     setDialogOpen(true)
   }
@@ -394,9 +449,13 @@ export function AgentsView({ className }: AgentsViewProps) {
   const isDaemonOffline = data.daemonConnected === false
   const currentSubagentValue =
     scope === "global"
-      ? (data.defaults.swarm ?? "inherit")
-      : (data.subagentModel ?? data.defaults.swarm ?? "inherit")
-  const configPreview = buildConfigPreview(data.defaults, data.profiles)
+      ? (data.defaults.swarm ?? "default")
+      : (data.subagentModel ?? "default")
+  const configPreview = buildConfigPreview(
+    data.defaults,
+    data.profiles,
+    data.sessionId
+  )
 
   return (
     <div
@@ -451,23 +510,36 @@ export function AgentsView({ className }: AgentsViewProps) {
                   { id: "global", label: "Global Default" },
                   { id: "session", label: "This Session" },
                 ] as const
-              ).map((option) => (
-                <button
-                  key={option.id}
-                  type="button"
-                  data-testid={`agents-scope-${option.id}`}
-                  aria-pressed={scope === option.id}
-                  onClick={() => setScope(option.id)}
-                  className={cn(
-                    "cursor-pointer rounded-lg px-2.5 py-1 text-xs font-medium transition-colors",
-                    scope === option.id
-                      ? "bg-active text-ink shadow-bevel-surface"
-                      : "text-muted-ink hover:text-ink"
-                  )}
-                >
-                  {option.label}
-                </button>
-              ))}
+              ).map((option) => {
+                const isSessionDisabled =
+                  option.id === "session" && !hasLiveSession
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    disabled={isSessionDisabled}
+                    title={
+                      isSessionDisabled
+                        ? "Open or select a live Rust session to edit session overrides"
+                        : undefined
+                    }
+                    data-testid={`agents-scope-${option.id}`}
+                    aria-pressed={scope === option.id}
+                    onClick={() => setScope(option.id)}
+                    className={cn(
+                      "rounded-lg px-2.5 py-1 text-xs font-medium transition-colors",
+                      isSessionDisabled
+                        ? "cursor-not-allowed text-faint opacity-50"
+                        : "cursor-pointer",
+                      scope === option.id
+                        ? "bg-active text-ink shadow-bevel-surface"
+                        : !isSessionDisabled && "text-muted-ink hover:text-ink"
+                    )}
+                  >
+                    {option.label}
+                  </button>
+                )
+              })}
             </div>
 
             <Button
@@ -586,7 +658,7 @@ export function AgentsView({ className }: AgentsViewProps) {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent align="end">
-                  {roleSelectOptions.map((opt) => (
+                  {subagentSelectOptions.map((opt) => (
                     <SelectItem key={opt.value} value={opt.value}>
                       {opt.label}
                     </SelectItem>
@@ -602,7 +674,7 @@ export function AgentsView({ className }: AgentsViewProps) {
               const effectiveVal = data.effective[roleDef.id]
               const currentValue =
                 scope === "global"
-                  ? (globalVal ?? "inherit")
+                  ? (globalVal ?? "default")
                   : (sessionVal ?? "default")
               const resolvedViaPersona =
                 effectiveVal &&
@@ -998,6 +1070,7 @@ export function AgentsView({ className }: AgentsViewProps) {
                 </label>
                 <Select
                   value={draft.scope}
+                  disabled={draft.editingExisting}
                   onValueChange={(value) =>
                     setDraft((prev) => ({
                       ...prev,
@@ -1016,9 +1089,16 @@ export function AgentsView({ className }: AgentsViewProps) {
                     <SelectItem value="global">
                       Global (~/.rayu/config.toml)
                     </SelectItem>
-                    <SelectItem value="session">This Session only</SelectItem>
+                    <SelectItem value="session" disabled={!hasLiveSession}>
+                      This Session only
+                    </SelectItem>
                   </SelectContent>
                 </Select>
+                {draft.editingExisting ? (
+                  <span className="text-[11px] text-muted-ink">
+                    Scope is fixed when editing an existing persona.
+                  </span>
+                ) : null}
               </div>
             </div>
 

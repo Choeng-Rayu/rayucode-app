@@ -32,6 +32,8 @@ export function RemoteView({ className }: RemoteViewProps) {
     refetchAll,
     activeSessionId,
     navigateToSettings,
+    reloadDaemon,
+    isReloadingDaemon,
     copyToClipboard,
     openExternalUrl,
     linkHosted,
@@ -117,9 +119,8 @@ export function RemoteView({ className }: RemoteViewProps) {
                 </span>
               </div>
               <p className="mt-1 max-w-[66ch] text-xs text-muted-ink">
-                Drive RayuCode sessions from Telegram, pair mobile devices over
-                the local :7643 WebSocket Gateway, or hand off active sessions
-                to Rayu Cloud and SSH remote targets.
+                Drive RayuCode sessions from Telegram or pair mobile devices
+                over the local :7643 WebSocket Gateway.
               </p>
             </div>
 
@@ -173,7 +174,7 @@ export function RemoteView({ className }: RemoteViewProps) {
                   onClick={() => setActiveTab("cloud-gateway")}
                   data-testid="remote-tab-cloud-gateway"
                 >
-                  Cloud, SSH &amp; Mobile Gateway
+                  Mobile Gateway (:7643)
                 </TabsTrigger>
               </TabsList>
             </div>
@@ -216,6 +217,8 @@ export function RemoteView({ className }: RemoteViewProps) {
                 isPairingGateway={isPairingGateway}
                 onRevokeDevice={revokeDevice}
                 isRevokingDevice={isRevokingDevice}
+                onReloadDaemon={reloadDaemon}
+                isReloadingDaemon={isReloadingDaemon}
                 onMoveToCloud={moveToCloud}
                 onReturnLocal={returnLocal}
                 onAttachRemote={attachRemote}

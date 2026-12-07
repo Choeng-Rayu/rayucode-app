@@ -20,6 +20,7 @@ export interface SafetyHooksSectionProps {
       description?: string;
     }
   >;
+  detectedPluginHooks?: ReadonlyArray<string>;
   configPath?: string;
   configSupported?: boolean;
   configRequiresRestart?: boolean;
@@ -62,7 +63,7 @@ const FIVE_PERMISSION_MODES: ReadonlyArray<{
     label: "Full Manage",
     badge: "full_manage",
     description:
-      "Autonomous workspace edits and bounded commands; Stage-2 Command-Risk Gate still guards high-risk ops",
+      "Auto-approve workspace edits and bounded commands; catastrophic operations still require confirmation",
   },
   {
     id: "orchestrator",
@@ -104,6 +105,7 @@ export function SafetyHooksSection({
   defaultPermissionMode,
   onSelectPermissionMode,
   hooks,
+  detectedPluginHooks = [],
   configPath = "~/.rayu/config.toml",
   configSupported = true,
   configRequiresRestart = false,
@@ -129,11 +131,10 @@ export function SafetyHooksSection({
           >
             Safety &amp; Hooks
           </h1>
-          <ConfigScopeBadge scope="synced" configPath={configPath} />
         </div>
         <p className="mt-1 text-xs text-muted-ink">
           Configure the 5-mode permission policy, inspect the 2-stage
-          Command-Risk Gate rules, and manage all 7 Rust lifecycle hooks.
+          Command-Risk Gate rules, and manage all 9 Rust lifecycle hooks.
         </p>
       </div>
 
@@ -146,9 +147,12 @@ export function SafetyHooksSection({
 
       {/* 5 Default Permission Modes */}
       <div>
-        <h2 className="mb-3 text-xs font-semibold text-ink">
-          Default Permission Mode (5 Modes · Cycle anytime with Shift+Tab)
-        </h2>
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <h2 className="m-0 text-xs font-semibold text-ink">
+            Default Permission Mode (5 Modes · Cycle anytime with Shift+Tab)
+          </h2>
+          <ConfigScopeBadge scope="local" />
+        </div>
         <FieldValidationError
           fieldKey="safety.default_permission_mode"
           message={configFieldErrors["safety.default_permission_mode"]}
@@ -235,14 +239,17 @@ export function SafetyHooksSection({
         </div>
       </div>
 
-      {/* All 7 Lifecycle Hooks Inventory */}
+      {/* All 9 Lifecycle Hooks Inventory */}
       <div>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 className="m-0 text-xs font-semibold text-ink">
-              Lifecycle Hooks Inventory (7 Hooks: 1 Sync Gate, 1 Sync Feedback,
-              5 Async Observers)
-            </h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="m-0 text-xs font-semibold text-ink">
+                Lifecycle Hooks Inventory (9 Hooks: 1 Sync Gate, 1 Sync
+                Feedback, 2 Sync Context, 5 Async Observers)
+              </h2>
+              <ConfigScopeBadge scope="synced" configPath={configPath} />
+            </div>
             <p className="mt-0.5 text-[11px] text-muted-ink">
               Configured in{" "}
               <code className="rounded bg-inset px-1.5 py-0.5 font-mono text-[10.5px] text-body">
@@ -310,13 +317,31 @@ export function SafetyHooksSection({
             </div>
           ))}
         </div>
+
+        {detectedPluginHooks.length > 0 && (
+          <div
+            data-testid="detected-plugin-hooks"
+            className="mt-3 rounded-xl border border-warn/30 bg-warn-soft px-3.5 py-2.5 text-xs"
+          >
+            <div className="font-medium text-warn">
+              Detected external plugin hooks ({detectedPluginHooks.length} — not
+              run automatically)
+            </div>
+            <ul className="mt-1.5 list-disc space-y-1 pl-4 font-mono text-[11px] text-body">
+              {detectedPluginHooks.map((entry) => (
+                <li key={entry}>{entry}</li>
+              ))}
+            </ul>
+          </div>
+        )}
       </div>
 
       <div className="flex items-center gap-2 rounded-xl border border-hairline bg-inset px-3.5 py-2.5 text-[11px] text-muted-ink">
         <ShieldAlert className="size-3.5 shrink-0 text-warn" />
         <span>
-          Synchronous hooks (pre_tool and post_tool_feedback) run with bounded
-          timeouts so runaway scripts cannot deadlock an active session.
+          Synchronous hooks (pre_tool, post_tool_feedback, session_start_context,
+          and turn_start_context) run with bounded timeouts so runaway scripts
+          cannot deadlock an active session.
         </span>
       </div>
     </section>

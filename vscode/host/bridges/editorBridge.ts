@@ -936,7 +936,7 @@ export class EditorBridge implements vscode.Disposable {
     );
   }
 
-  openTerminal(options: { cwd?: string; name?: string } = {}): void {
+  openTerminal(options: { cwd?: string; name?: string; command?: string } = {}): void {
     const vscodeApi = getVscode();
     const defaultCwd = vscodeApi.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const cwd = options.cwd?.trim() || defaultCwd;
@@ -951,6 +951,10 @@ export class EditorBridge implements vscode.Disposable {
       this.terminals.set(key, terminal);
     }
     terminal.show(false);
+    const command = options.command?.trim();
+    if (command) {
+      terminal.sendText(command, true);
+    }
   }
 
   async openWorktreeWindow(folderPath: string): Promise<void> {

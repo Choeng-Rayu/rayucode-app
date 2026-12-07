@@ -1,4 +1,4 @@
-import { operationAvailable } from "@/lib/operation-result";
+import { useOperationAvailable } from "@/lib/operation-result";
 import * as React from "react";
 import {
   Check,
@@ -23,7 +23,7 @@ import {
   type RunStatusTone,
   Switch,
 } from "@/components/ui";
-import { cn, useAppStore } from "@/lib";
+import { cn, postToHost, useAppStore } from "@/lib";
 
 import {
   CATALOG_CONNECTOR_TEMPLATES,
@@ -94,9 +94,10 @@ export function McpConnectorsTab() {
     oauthMutation,
   } = useMcpActions();
 
+  const canMcpLoginRpc = useOperationAvailable("plugins.mcp.login");
   const servers = data?.servers ?? [];
-  const totalBudget = data?.totalTokenBudget ?? 8000;
-  const usedBudget = data?.usedTokenBudget ?? 0;
+  const totalBudget = data?.totalTokenBudget;
+  const usedBudget = data?.usedTokenBudget;
 
   const [searchQuery, setSearchQuery] = React.useState("");
   const [scopeFilter, setScopeFilter] = React.useState<ScopeFilterId>("all");
@@ -168,7 +169,9 @@ export function McpConnectorsTab() {
         : "global";
     const workspacePath =
       server.configPath && /^(\/|[A-Za-z]:[/\\])/.test(server.configPath)
-        ? server.configPath.replace(/[/\\]\.mcp\.json$/, "")
+        ? server.configPath
+            .replace(/[/\\]\.rayu[/\\]mcp\.json$/, "")
+            .replace(/[/\\]\.mcp\.json$/, "")
         : (activeProjectPath ?? undefined);
     setDialogDraft({
       mode: "edit",
@@ -177,6 +180,7 @@ export function McpConnectorsTab() {
       brandId: server.brandId ?? server.id,
       scope,
       workspacePath,
+      configPath: server.configPath,
       transport: server.transport,
       command: server.command ?? "",
       argsText: (server.args ?? []).join(" "),
@@ -415,9 +419,11 @@ export function McpConnectorsTab() {
             </span>
           </div>
 
-          <span className="font-mono text-[11px] text-body tabular-nums">
-            Adaptive Budget: {usedBudget} / {totalBudget} tok
-          </span>
+          {totalBudget !== undefined && (
+            <span className="font-mono text-[11px] text-body tabular-nums">
+              Adaptive Budget: {usedBudget ?? 0} / {totalBudget} tok
+            </span>
+          )}
         </div>
 
         {/* Search + Scope Filter + Category Filter Row */}
@@ -619,16 +625,35 @@ export function McpConnectorsTab() {
                           }
                           size="xs"
                           data-testid={`mcp-oauth-btn-${srv.id}`}
-                          disabled={!operationAvailable("plugins.mcp.login")}
-                          title="Use Rayu MCP login or logout in the terminal"
-                          onClick={() =>
-                            oauthMutation.mutate({
-                              id: srv.id,
-                              action: srv.oauthAuthenticated
-                                ? "logout"
-                                : "login",
-                            })
+                          title={
+                            canMcpLoginRpc
+                              ? undefined
+                              : `Open VS Code terminal to run rayu mcp ${srv.oauthAuthenticated ? "logout" : "login"} ${srv.id}`
                           }
+                          onClick={() => {
+                            if (canMcpLoginRpc) {
+                              oauthMutation.mutate({
+                                id: srv.id,
+                                action: srv.oauthAuthenticated
+                                  ? "logout"
+                                  : "login",
+                              });
+                              return;
+                            }
+                            if (/^[a-zA-Z0-9._-]+$/.test(srv.id)) {
+                              postToHost({
+                                type: "rayucode.editor.openTerminal",
+                                name: "Rayu MCP Auth",
+                                cwd: activeProjectPath ?? undefined,
+                                cliAction: {
+                                  kind: srv.oauthAuthenticated
+                                    ? "mcp.logout"
+                                    : "mcp.login",
+                                  serverId: srv.id,
+                                },
+                              });
+                            }
+                          }}
                         >
                           {srv.oauthAuthenticated ? (
                             <>
@@ -785,8 +810,13 @@ export function McpConnectorsTab() {
         onSave={async (draft) => {
           await saveServerMutation.mutateAsync(draft);
         }}
-        onRemove={async (id, scope, workspacePath) => {
-          await removeServerMutation.mutateAsync({ id, scope, workspacePath });
+        onRemove={async (id, scope, workspacePath, configPath) => {
+          await removeServerMutation.mutateAsync({
+            id,
+            scope,
+            workspacePath,
+            configPath,
+          });
         }}
       />
     </div>

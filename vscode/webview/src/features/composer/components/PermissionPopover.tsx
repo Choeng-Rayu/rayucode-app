@@ -1,4 +1,5 @@
 import * as React from "react";
+import { toast } from "sonner";
 import {
   Check,
   ChevronDown,
@@ -115,19 +116,41 @@ export function PermissionPopover({
         mode: nextId,
       })
         .then((res) => {
+          if (res && res.deferred) {
+            useAppStore.getState().setPendingSessionPrefs(targetSessionId, {
+              permissionMode: nextId,
+            });
+            toast.info("Permission mode applies on next turn.");
+            return;
+          }
           if (res && res.ok === false) {
             onChange(previousId);
+            useAppStore
+              .getState()
+              .clearPendingSessionPrefs(targetSessionId, "permissionMode");
             setSyncError("RayuCode rejected the permission mode change.");
+            toast.error("RayuCode rejected the permission mode change.");
             setOpen(true);
+            return;
           }
+          useAppStore.getState().setSessionPrefs(targetSessionId, {
+            permissionMode: nextId,
+          });
+          useAppStore
+            .getState()
+            .clearPendingSessionPrefs(targetSessionId, "permissionMode");
         })
         .catch((err: unknown) => {
           onChange(previousId);
-          setSyncError(
+          useAppStore
+            .getState()
+            .clearPendingSessionPrefs(targetSessionId, "permissionMode");
+          const msg =
             err instanceof Error
               ? err.message
-              : "Failed to update permission mode.",
-          );
+              : "Failed to update permission mode.";
+          setSyncError(msg);
+          toast.error(msg);
           setOpen(true);
         });
     },

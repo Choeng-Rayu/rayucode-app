@@ -31,6 +31,8 @@ export const swarmAgentSchema = z.object({
   commands: z.array(shellCommandStepSchema),
   readFiles: z.array(z.string()).optional(),
   note: z.string().optional(),
+  sessionId: z.string().optional(),
+  canResume: z.boolean().optional(),
 })
 
 export const swarmBoardMessageSchema = z.object({
@@ -58,16 +60,25 @@ export const swarmWorktreeSchema = z.object({
   branch: z.string().min(1),
   owner: z.string().min(1),
   file: z.string().min(1),
+  path: z.string().optional(),
   additions: z.number().int().min(0),
   deletions: z.number().int().min(0),
+})
+
+export const swarmSummarySchema = z.object({
+  swarmId: z.string().min(1),
+  title: z.string().min(1),
+  memberCount: z.number().int().min(0),
 })
 
 export const swarmStateSchema = z.object({
   swarmId: z.string().min(1),
   title: z.string().min(1),
   planVersion: z.string().min(1),
-  credits: z.string(),
-  kvCachePct: z.number(),
+  credits: z.string().optional(),
+  kvCachePct: z.number().optional(),
+  conflictCount: z.number().int().min(0).optional(),
+  swarms: z.array(swarmSummarySchema).optional(),
   agents: z.array(swarmAgentSchema),
   messages: z.array(swarmBoardMessageSchema),
   planScopes: z.array(swarmPlanScopeSchema),
@@ -86,7 +97,8 @@ export const spawnWorkerInputSchema = z.object({
       /^[a-zA-Z0-9][a-zA-Z0-9_-]*$/,
       "Use letters, numbers, hyphens, or underscores only"
     ),
-  role: z.string().trim().min(1, "Select or enter a worker role"),
+  role: z.string().trim().min(1).default("Worker"),
+  effort: z.string().trim().optional(),
   model: z.string().trim().min(1, "Select a model"),
   worktree: z.string().trim().min(1, "Select a workspace worktree"),
   task: z

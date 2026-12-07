@@ -116,7 +116,7 @@ describe("Remote Access Feature (Real Telegram & Gateway)", () => {
     });
   });
 
-  it("renders Cloud, SSH & Mobile Gateway tab with :7643 WebSocket controls and SSH hosts", async () => {
+  it("renders Mobile Gateway (:7643) tab with live WebSocket controls and zero fabricated Cloud/SSH stubs", async () => {
     renderWithQuery(<RemoteView />);
 
     await waitFor(() => {
@@ -134,8 +134,8 @@ describe("Remote Access Feature (Real Telegram & Gateway)", () => {
     expect(screen.getByTestId("gateway-bind-address").textContent).toBe(
       "127.0.0.1:7643",
     );
-    expect(screen.getByTestId("ssh-hosts-list")).toBeTruthy();
-    expect(screen.getByTestId("cloud-26-ops-grid").children.length).toBe(26);
+    expect(screen.queryByTestId("ssh-hosts-list")).toBeNull();
+    expect(screen.queryByTestId("cloud-26-ops-grid")).toBeNull();
 
     fireEvent.click(screen.getByTestId("gateway-toggle-btn"));
     await waitFor(() => {
@@ -282,7 +282,7 @@ describe("Remote Access Feature (Real Telegram & Gateway)", () => {
     }
   });
 
-  it("keeps unsupported Cloud session & environment controls disabled in VS Code webview host mode", async () => {
+  it("omits unsupported Cloud session & environment stubs in VS Code webview host mode", async () => {
     const prevAcquire = window.acquireVsCodeApi;
     window.acquireVsCodeApi = () => ({
       postMessage: (msg: unknown) => {
@@ -307,13 +307,9 @@ describe("Remote Access Feature (Real Telegram & Gateway)", () => {
         expect(screen.getByTestId("cloud-gateway-tab")).toBeTruthy();
       });
 
-      expect(
-        (screen.getByTestId("cloud-sync-env-btn") as HTMLButtonElement).disabled,
-      ).toBe(true);
-      expect(
-        (screen.getByTestId("cloud-move-session-btn") as HTMLButtonElement)
-          .disabled,
-      ).toBe(true);
+      expect(screen.queryByTestId("cloud-sync-env-btn")).toBeNull();
+      expect(screen.queryByTestId("cloud-move-session-btn")).toBeNull();
+      expect(screen.getByTestId("gateway-toggle-btn")).toBeTruthy();
     } finally {
       window.acquireVsCodeApi = prevAcquire;
     }

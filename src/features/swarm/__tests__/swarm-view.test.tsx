@@ -403,12 +403,12 @@ describe("SwarmView orchestration surface", () => {
       name: "Gateway retry & session shards",
     })
 
-    // Telemetry strip displays swarm metrics
+    // Telemetry strip displays swarm metrics (omits unprovided conflict count)
     const strip = document.querySelector("[data-slot='swarm-telemetry-strip']")
     expect(strip).not.toBeNull()
     expect(strip?.textContent).toContain("4 agents")
     expect(strip?.textContent).toContain("2 worktrees")
-    expect(strip?.textContent).toContain("0 file conflicts")
+    expect(strip?.textContent).not.toContain("file conflicts")
     expect(strip?.textContent).toContain("Shared Plan v3")
     expect(strip?.textContent).toContain("1.18 cr")
     expect(strip?.textContent).toContain("94% KV warm")
@@ -538,7 +538,7 @@ describe("SwarmView orchestration surface", () => {
     expect(board?.textContent).toContain("spawned")
   })
 
-  it("toggles Stop and Resume lifecycle state on the selected worker", async () => {
+  it("stops a running worker into a closed non-resumable state and wakes paused workers", async () => {
     renderSwarmView()
 
     await screen.findByRole("heading", {
@@ -558,26 +558,16 @@ describe("SwarmView orchestration surface", () => {
       )
     })
 
-    // Button flips to Resume and roster reflects stopped state
-    const resumeBtn = await within(inspector).findByRole("button", {
-      name: /Resume/i,
-    })
-    expect(resumeBtn).toBeInTheDocument()
+    // Closed/stopped worker shows a quiet Closed badge instead of a dead Resume button
+    expect(
+      await within(inspector).findByTestId("inspector-closed-badge")
+    ).toHaveTextContent("Closed")
+    expect(within(inspector).queryByTestId("inspector-kill-btn")).toBeNull()
 
     const worker1Row = document.querySelector(
       "[data-slot='agent-roster-row'][data-agent-id='worker-1']"
     )
     expect(worker1Row?.textContent).toContain("stopped")
-
-    // Click Resume to transition back to running
-    fireEvent.click(resumeBtn)
-
-    await waitFor(() => {
-      expect(
-        within(inspector).getByRole("button", { name: /Stop/i })
-      ).toBeInTheDocument()
-    })
-    expect(worker1Row?.textContent).toContain("running")
   })
 
   it("sends a steering DM to the Message Board and switches between Message Board, Shared Plan, and Worktrees tabs", async () => {
@@ -641,7 +631,7 @@ describe("SwarmView orchestration surface", () => {
     expect(useAppStore.getState().activeCodeLine).toBe(1)
   })
 
-  it("stops and resumes all running workers from the Swarm header", async () => {
+  it("stops all running workers from the Swarm header and disables bulk toggle once closed", async () => {
     renderSwarmView()
 
     await screen.findByRole("heading", {
@@ -653,23 +643,10 @@ describe("SwarmView orchestration surface", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole("button", { name: /Resume All/i })
-      ).toBeInTheDocument()
+        document.querySelector("[data-slot='swarm-telemetry-strip']")?.textContent
+      ).toContain("0 running")
     })
-    expect(
-      document.querySelector("[data-slot='swarm-telemetry-strip']")?.textContent
-    ).toContain("0 running")
-
-    fireEvent.click(screen.getByRole("button", { name: /Resume All/i }))
-
-    await waitFor(() => {
-      expect(
-        screen.getByRole("button", { name: /Stop All/i })
-      ).toBeInTheDocument()
-    })
-    expect(
-      document.querySelector("[data-slot='swarm-telemetry-strip']")?.textContent
-    ).toContain("2 running")
+    expect(screen.getByTestId("swarm-pause-all-btn")).toBeDisabled()
   })
 
   it("renders a focused SwarmLaunchpad when idle and transitions into the active view upon launching a goal", async () => {

@@ -347,6 +347,7 @@ export function SchedulesTab() {
                 <SelectItem value="plan">Plan Only</SelectItem>
                 <SelectItem value="acceptEdits">Auto-edit</SelectItem>
                 <SelectItem value="fullManage">Full Manage</SelectItem>
+                <SelectItem value="orchestrator">Orchestrator</SelectItem>
                 <SelectItem value="default">Ask</SelectItem>
               </SelectContent>
             </Select>

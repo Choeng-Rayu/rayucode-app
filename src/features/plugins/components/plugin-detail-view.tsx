@@ -138,7 +138,7 @@ export function PluginDetailView({
     setSaving(true)
     try {
       const env = parseEnvLines(envText)
-      await ipcClient.plugins.upsertMcp({
+      const savedState = await ipcClient.plugins.upsertMcp({
         id: cleanId,
         scope,
         ...(transport === "url"
@@ -148,11 +148,21 @@ export function PluginDetailView({
               args: argsText.trim().split(/\s+/).filter(Boolean),
             }),
         ...(Object.keys(env).length > 0 ? { env } : {}),
+        ...(plugin.revision ? { expectedRevision: plugin.revision } : {}),
       })
       await onSavedMcp()
-      toast.success(
-        `Saved "${cleanId}" to ${scope === "workspace" ? ".mcp.json" : "~/.rayu/mcp.json"}`
-      )
+      if (
+        savedState.lastWriteStatus &&
+        !savedState.lastWriteStatus.daemonReloaded
+      ) {
+        toast.warning(
+          `Saved "${cleanId}" on disk, but the Rayu daemon did not reload MCP yet (${savedState.lastWriteStatus.reloadError ?? "offline"}).`
+        )
+      } else {
+        toast.success(
+          `Saved "${cleanId}" to ${scope === "workspace" ? ".mcp.json" : "~/.rayu/mcp.json"}`
+        )
+      }
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : "Failed to save MCP configuration."
@@ -165,9 +175,21 @@ export function PluginDetailView({
   const handleRemove = async () => {
     setSaving(true)
     try {
-      await ipcClient.plugins.removeMcp(serverId.trim(), scope)
+      const removedState = await ipcClient.plugins.removeMcp(
+        serverId.trim(),
+        scope
+      )
       await onSavedMcp()
-      toast(`Removed "${serverId.trim()}" from MCP configuration`)
+      if (
+        removedState.lastWriteStatus &&
+        !removedState.lastWriteStatus.daemonReloaded
+      ) {
+        toast.warning(
+          `Removed "${serverId.trim()}" from disk, but the Rayu daemon did not reload MCP yet (${removedState.lastWriteStatus.reloadError ?? "offline"}).`
+        )
+      } else {
+        toast(`Removed "${serverId.trim()}" from MCP configuration`)
+      }
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : "Failed to remove MCP server."

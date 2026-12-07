@@ -31,6 +31,7 @@ import type {
   ExtendedWorkStepGroup,
 } from "../adapter/vscodeMessageAdapter";
 import {
+  acknowledgeSessionTurn,
   applyTraceEvents,
   chatHistoryQueryKey,
   clearSessionLiveTurn,
@@ -55,6 +56,7 @@ export interface ChatTurnView
   isLive?: boolean;
   baseHistoryTurnCount?: number;
   compactedNotice?: string;
+  modelFallbackNotice?: string;
   userRefFiles?: string;
   userImages?: Array<{ name: string; dataUrl: string }>;
   userMeta?: string;
@@ -427,9 +429,10 @@ export function useChatStream(
     if (options.initialFileChanges !== undefined) return;
     if (!sessionId) return;
     let cancelled = false;
+    const before = useAppStore.getState().fileChangesBySession[sessionId];
     void callRpc("changes.getSessionSummary", { sessionId })
       .then((snapshot) => {
-        if (cancelled) return;
+        if (cancelled || useAppStore.getState().fileChangesBySession[sessionId] !== before) return;
         setStoreFileChangesSnapshot(sessionId, snapshot);
       })
       .catch(() => {
@@ -679,9 +682,10 @@ export function useChatStream(
       const prefs = { ...ackPrefs, ...pendingPrefs };
       const permissionMode =
         prefs.permissionMode ?? state.defaultPermissionMode;
-      startSessionLiveTurn({
+      const submittedTurn = startSessionLiveTurn({
         sessionId: targetSessionId,
         userPrompt: trimmed,
+        awaitingAcceptance: true,
         userRefFiles: opts?.refFiles,
         userImages: opts?.images,
         baseHistoryTurnCount: Math.max(
@@ -702,6 +706,7 @@ export function useChatStream(
         ...(prefs.effort ? { effort: prefs.effort } : {}),
         ...(permissionMode ? { permission_mode: permissionMode } : {}),
         ...(prefs.serviceTier ? { service_tier: prefs.serviceTier } : {}),
+        ...(opts?.images && opts.images.length > 0 ? { images: opts.images } : {}),
       })
         .then(() => {
           const current = useAppStore.getState();
@@ -716,6 +721,7 @@ export function useChatStream(
           current.clearPendingSessionPrefs(targetSessionId);
         })
         .catch((error) => {
+          if (useLiveTraceStore.getState().liveTurnsBySession[targetSessionId]?.id !== submittedTurn.id) return;
           clearSessionLiveTurn(targetSessionId);
           if (useAppStore.getState().activeSessionId === targetSessionId) {
             useAppStore.getState().setIsStreamActive(false);
@@ -725,7 +731,8 @@ export function useChatStream(
               ? error.message
               : "Rayu could not submit the prompt.",
           );
-        });
+        })
+        .finally(() => acknowledgeSessionTurn(targetSessionId, submittedTurn.id));
     },
     [isStreaming, sessionId, visibleHistoryTurns.length],
   );
@@ -823,10 +830,18 @@ export function useChatStream(
   );
 
   const backgroundActiveTool = React.useCallback(async () => {
+    if (!sessionId) return;
     try {
-      await callRpc("background.backgroundTool", { sessionId });
-    } catch {
-      // ignore offline errors
+      const res = await callRpc("background.backgroundTool", { sessionId });
+      if (res && res.ok === false) {
+        toast.error("No running foreground tool to move to background.");
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error
+          ? err.message
+          : "Failed to move tool to background.",
+      );
     }
   }, [sessionId]);
 
@@ -839,11 +854,16 @@ export function useChatStream(
       const prevRewound = rewoundTurnId;
       setRewoundTurnId(turnId);
       try {
-        await callRpc("sessions.rewind", {
+        const res = await callRpc("sessions.rewind", {
           sessionId,
           turnId,
           ...(messageIndex !== undefined ? { messageIndex } : {}),
         });
+        if (res && res.ok === false) {
+          setRewoundTurnId(prevRewound);
+          toast.error(res.message || "Could not rewind session.");
+          return;
+        }
         // Prune local completed turns after rewind and refresh canonical history
         useLiveTraceStore.setState((state) => {
           if (!(sessionId in state.completedTurnsBySession)) return state;
@@ -856,26 +876,39 @@ export function useChatStream(
             queryKey: chatHistoryQueryKey(sessionId),
           });
         }
-      } catch {
+      } catch (err) {
         setRewoundTurnId(prevRewound);
+        toast.error(
+          err instanceof Error ? err.message : "Failed to rewind session.",
+        );
       }
     },
     [isMockDemoSession, options.initialTurns, queryClient, rewoundTurnId, sessionId],
   );
 
   const undoRewind = React.useCallback(async () => {
+    const prevRewound = rewoundTurnId;
     setRewoundTurnId(null);
     try {
-      await callRpc("sessions.rewindUndo", { sessionId });
-    } catch {
-      // ignore offline errors
+      const res = await callRpc("sessions.rewindUndo", { sessionId });
+      if (res && res.ok === false) {
+        setRewoundTurnId(prevRewound);
+        toast.error(res.message || "Could not undo rewind.");
+        return;
+      }
+    } catch (err) {
+      setRewoundTurnId(prevRewound);
+      toast.error(
+        err instanceof Error ? err.message : "Failed to undo rewind.",
+      );
+      return;
     }
     if (!options.initialTurns && !isMockDemoSession && sessionId) {
       await queryClient.invalidateQueries({
         queryKey: chatHistoryQueryKey(sessionId),
       });
     }
-  }, [isMockDemoSession, options.initialTurns, queryClient, sessionId]);
+  }, [isMockDemoSession, options.initialTurns, queryClient, rewoundTurnId, sessionId]);
 
   const queueSoftInterrupt = React.useCallback(
     async (text: string, urgent = false) => {

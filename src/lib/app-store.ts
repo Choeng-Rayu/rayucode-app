@@ -288,7 +288,7 @@ export interface AppStoreState {
   setPendingStreamPrompt: (prompt: PendingStreamPrompt | null) => void
   setIsStreamActive: (active: boolean) => void
   setMidTurnSendMode: (mode: MidTurnSendMode) => void
-  addMidTurnMessage: (sessionId: string, item: MidTurnMessageItem) => void
+  addMidTurnMessage: (sessionId: string, item: MidTurnMessageItem, restoreFirst?: boolean) => void
   removeMidTurnMessage: (sessionId: string, id: string) => void
   updateMidTurnMessage: (
     sessionId: string,
@@ -1006,7 +1006,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ midTurnSendMode })
   },
 
-  addMidTurnMessage: (sessionId, item) => {
+  addMidTurnMessage: (sessionId, item, restoreFirst) => {
     if (!sessionId) return
     set((state) => {
       const prev = state.midTurnMessagesBySession[sessionId] ?? []
@@ -1014,7 +1014,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       return {
         midTurnMessagesBySession: {
           ...state.midTurnMessagesBySession,
-          [sessionId]: [...prev, item],
+          [sessionId]: restoreFirst ? [item, ...prev] : [...prev, item],
         },
       }
     })

@@ -18,7 +18,7 @@ import {
 import { ipcClient, type ExecutionTurn } from "@/lib/ipc-client"
 import { createQueryClient } from "@/lib/query-client"
 
-import { ChatStream } from "../index"
+import { ChatStream, LiveTraceController } from "../index"
 
 if (typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = class ResizeObserver {
@@ -378,6 +378,7 @@ describe("mapHarnessFrameToLiveEvents tool mappings", () => {
     const qc = createQueryClient()
     render(
       <QueryClientProvider client={qc}>
+        <LiveTraceController />
         <ChatStream
           sessionId={SESSION_ID}
           composerSlot={<div data-testid="desktop-mock-composer">Composer</div>}
@@ -412,6 +413,7 @@ describe("mapHarnessFrameToLiveEvents tool mappings", () => {
     expect(await screen.findByTestId("task-checklist-card")).toBeInTheDocument()
     expect(screen.getByTestId("task-checklist-progress")).toHaveTextContent("1/2")
     expect(screen.getByText("Wiring Desktop IPC")).toBeInTheDocument()
+    expect(screen.getByText(/Chat idle.*1 unfinished task/)).toBeInTheDocument()
 
     act(() => {
       holder.listener?.({

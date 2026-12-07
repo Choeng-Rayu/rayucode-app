@@ -9,7 +9,7 @@ import {
   type SwarmAgentNode,
   type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client";
-import { TaskChecklistCard } from "@rayu-dev/rayucode-ui/tasks";
+import { ChatTaskChecklist } from "@rayu-dev/rayucode-message-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -19,6 +19,7 @@ import {
   cn,
   postToHost,
   useAppStore,
+  useOperationAvailable,
   type MidTurnMessageItem,
 } from "@/lib";
 
@@ -54,6 +55,7 @@ export function ChatWorkspaceView({
 }: ChatWorkspaceViewProps) {
   const queryClient = useQueryClient();
   const setActiveSession = useAppStore((s) => s.setActiveSession);
+  const canControlSwarmLifecycle = useOperationAvailable("swarm.kill");
   const stream = useChatStream({
     sessionId,
     initialTurns,
@@ -195,7 +197,7 @@ export function ChatWorkspaceView({
             isStreaming={stream.isStreaming}
             fileChangesSnapshot={stream.fileChangesSnapshot}
             latestSwarmActivityOverride={mergedLatestSwarmActivity}
-            canControlSwarmLifecycle
+            canControlSwarmLifecycle={canControlSwarmLifecycle}
             isSwarmMutating={isSwarmMutating}
             onStopSwarmAgent={handleStopSwarmAgent}
             onResumeSwarmAgent={handleResumeSwarmAgent}
@@ -270,7 +272,7 @@ export function ChatWorkspaceView({
           <SharedChatSwarmDock
             sessionId={stream.sessionId}
             model={liveDockSwarmModel}
-            canControlLifecycle
+            canControlLifecycle={canControlSwarmLifecycle}
             isMutating={isSwarmMutating}
             onStopAgent={handleStopSwarmAgent}
             onResumeAgent={handleResumeSwarmAgent}
@@ -285,9 +287,11 @@ export function ChatWorkspaceView({
               data-slot="chat-tasks-dock-slot"
               className="mx-auto w-full max-w-[732px] shrink-0 px-3 pb-2 @min-[420px]/workspace:px-4 @min-[640px]/workspace:px-6"
             >
-              <TaskChecklistCard
+              <ChatTaskChecklist
                 sessionId={stream.sessionId}
                 todos={stream.todos}
+                isStreaming={stream.isStreaming}
+                waitingForUser={Boolean(effectivePermission || effectiveQuestion)}
               />
             </div>
           )}

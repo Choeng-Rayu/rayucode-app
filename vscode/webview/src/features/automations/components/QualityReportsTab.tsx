@@ -10,33 +10,12 @@ import {
 } from "lucide-react";
 
 import { Badge, Button, Switch } from "@/components/ui";
-import { cn, postToHost, useAppStore } from "@/lib";
+import { postToHost, useAppStore } from "@/lib";
 
 import {
   useQualityActions,
   useQualityStatus,
 } from "../hooks/useAutomations";
-
-const QUALITY_METRICS = [
-  {
-    id: "pass-rate",
-    label: "Test & Lint Gate Pass Trend",
-    value: "96.4%",
-    delta: "+4.2% vs last week",
-  },
-  {
-    id: "kv-savings",
-    label: "Warm KV Cache Savings",
-    value: "94% hit",
-    delta: "1,420 credits saved",
-  },
-  {
-    id: "blocker-catch",
-    label: "Pre-Commit Blockers Caught",
-    value: "18",
-    delta: "0 escaped regressions",
-  },
-] as const;
 
 export function QualityReportsTab() {
   const activeProjectPath = useAppStore((s) => s.activeProjectPath);
@@ -49,24 +28,21 @@ export function QualityReportsTab() {
     productivityMutation,
   } = useQualityActions();
 
-  const setActiveRoute = useAppStore((s) => s.setActiveRoute);
+  const openSettingsSection = useAppStore((s) => s.openSettingsSection);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
 
-  const [range, setRange] = React.useState<"7d" | "30d">("7d");
   const [lastGateResult, setLastGateResult] = React.useState<{
     kind: "review" | "judge";
     summary: string;
   } | null>(null);
 
   const handleRunReview = async () => {
+    if (!activeSessionId) return;
     try {
-      const res = await runReviewMutation.mutateAsync(
-        activeSessionId ?? undefined,
-      );
+      const res = await runReviewMutation.mutateAsync(activeSessionId);
       setLastGateResult({
         kind: "review",
-        summary:
-          res.summary ?? "Independent review worker completed with 0 blockers.",
+        summary: res.summary ?? "Independent review started.",
       });
     } catch {
       // Error surfaced via requireOperation toast; do not set lastGateResult
@@ -74,15 +50,12 @@ export function QualityReportsTab() {
   };
 
   const handleRunJudge = async () => {
+    if (!activeSessionId) return;
     try {
-      const res = await runJudgeMutation.mutateAsync(
-        activeSessionId ?? undefined,
-      );
+      const res = await runJudgeMutation.mutateAsync(activeSessionId);
       setLastGateResult({
         kind: "judge",
-        summary:
-          res.summary ??
-          "Acceptance judge verified all spec requirements passed.",
+        summary: res.summary ?? "Acceptance judge started.",
       });
     } catch {
       // Error surfaced via requireOperation toast; do not set lastGateResult
@@ -90,7 +63,7 @@ export function QualityReportsTab() {
   };
 
   const handleGenerateReport = () => {
-    productivityMutation.mutate(range);
+    productivityMutation.mutate();
   };
 
   const report =
@@ -98,28 +71,6 @@ export function QualityReportsTab() {
 
   return (
     <div data-testid="quality-reports-tab" className="flex flex-col gap-6">
-      {/* Quality Gate Metrics & Savings Breakdown */}
-      <section
-        aria-label="Quality gate metrics and credit savings"
-        className="grid grid-cols-1 gap-3 @min-[540px]/automations:grid-cols-3"
-      >
-        {QUALITY_METRICS.map((metric) => (
-          <div
-            key={metric.id}
-            data-testid={`quality-metric-${metric.id}`}
-            className="rayu-card-bevel rounded-xl border border-premium bg-pane p-4"
-          >
-            <div className="text-xs text-muted-ink">{metric.label}</div>
-            <div className="mt-1.5 font-mono text-xl font-semibold text-ink tabular-nums">
-              {metric.value}
-            </div>
-            <div className="mt-1 font-mono text-[11px] text-brand-text tabular-nums">
-              {metric.delta}
-            </div>
-          </div>
-        ))}
-      </section>
-
       {/* Auto-Review & Auto-Judge Gate Cards */}
       <div className="grid grid-cols-1 gap-4 @min-[620px]/automations:grid-cols-2">
         {/* Auto-Review Card */}
@@ -160,11 +111,11 @@ export function QualityReportsTab() {
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
               <span className="text-muted-ink">Role override:</span>
               <Badge variant="outline" className="font-mono">
-                {quality?.autoReviewModel ?? "claude-sonnet-4-5"}
+                {quality?.autoReviewModel || "Inherit session model"}
               </Badge>
               <button
                 type="button"
-                onClick={() => setActiveRoute("settings")}
+                onClick={() => openSettingsSection("models")}
                 className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-brand-text hover:underline"
               >
                 <Settings className="size-3" aria-hidden="true" />
@@ -179,7 +130,8 @@ export function QualityReportsTab() {
               type="button"
               variant="default"
               size="sm"
-              disabled={runReviewMutation.isPending}
+              disabled={!activeSessionId || runReviewMutation.isPending}
+              title={!activeSessionId ? "Open a session first to run /review" : undefined}
               data-testid="run-independent-review-btn"
               onClick={() => {
                 void handleRunReview();
@@ -230,11 +182,11 @@ export function QualityReportsTab() {
             <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
               <span className="text-muted-ink">Role override:</span>
               <Badge variant="outline" className="font-mono">
-                {quality?.autoJudgeModel ?? "claude-opus-4-5"}
+                {quality?.autoJudgeModel || "Inherit session model"}
               </Badge>
               <button
                 type="button"
-                onClick={() => setActiveRoute("settings")}
+                onClick={() => openSettingsSection("models")}
                 className="inline-flex cursor-pointer items-center gap-1 text-[11px] text-brand-text hover:underline"
               >
                 <Settings className="size-3" aria-hidden="true" />
@@ -249,7 +201,8 @@ export function QualityReportsTab() {
               type="button"
               variant="default"
               size="sm"
-              disabled={runJudgeMutation.isPending}
+              disabled={!activeSessionId || runJudgeMutation.isPending}
+              title={!activeSessionId ? "Open a session first to run /judge" : undefined}
               data-testid="run-acceptance-judge-btn"
               onClick={() => {
                 void handleRunJudge();
@@ -307,24 +260,6 @@ export function QualityReportsTab() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex rounded-lg border border-hairline bg-inset p-0.5 text-xs">
-              {(["7d", "30d"] as const).map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  onClick={() => setRange(r)}
-                  className={cn(
-                    "cursor-pointer rounded-md px-2.5 py-1 font-mono text-[11px] font-medium transition-colors",
-                    range === r
-                      ? "bg-active text-ink"
-                      : "text-muted-ink hover:text-ink",
-                  )}
-                >
-                  {r}
-                </button>
-              ))}
-            </div>
-
             <Button
               type="button"
               variant="primary"
@@ -363,7 +298,7 @@ export function QualityReportsTab() {
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-ink">
               <span className="font-mono text-[11px]">
-                Range: {range} · KV prompt cache warm
+                Generated by Rayu engine
               </span>
               <Button
                 type="button"

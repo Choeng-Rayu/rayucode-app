@@ -1,4 +1,4 @@
-import { operationAvailable } from "@/lib/operation-result";
+import { useOperationAvailable } from "@/lib/operation-result";
 import { formatDaemonVersionLabel } from "@rayu-dev/rayucode-session-core/client";
 import * as React from "react";
 import {
@@ -30,6 +30,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { postToHost, useAppStore } from "@/lib";
 import { cn } from "@/lib/utils";
 
 export interface RuntimeDoctorSectionProps {
@@ -135,6 +136,8 @@ export function RuntimeDoctorSection({
   const [socketPath, setSocketPath] = React.useState(runtime.socketPath);
   const [binaryPath, setBinaryPath] = React.useState(runtime.binaryPath);
   const [feedbackSummary, setFeedbackSummary] = React.useState("");
+  const activeProjectPath = useAppStore((s) => s.activeProjectPath);
+  const canSubmitFeedback = useOperationAvailable("settings.feedback.submit");
 
   React.useEffect(() => {
     setSocketPath(runtime.socketPath);
@@ -592,9 +595,15 @@ export function RuntimeDoctorSection({
               type="button"
               variant="default"
               size="xs"
-              disabled
-              title="Use Rayu self-dev in the terminal"
-              onClick={() => void onRunSelfDev("build").catch(() => {})}
+              title="Open VS Code terminal to run rayu self-dev --build"
+              onClick={() =>
+                postToHost({
+                  type: "rayucode.editor.openTerminal",
+                  name: "Rayu Self-Dev",
+                  cwd: activeProjectPath ?? undefined,
+                  cliAction: { kind: "selfdev.build" },
+                })
+              }
               data-testid="selfdev-build-btn"
             >
               Build Self-Dev
@@ -603,9 +612,15 @@ export function RuntimeDoctorSection({
               type="button"
               variant="primary"
               size="xs"
-              disabled
-              title="Use Rayu self-dev in the terminal"
-              onClick={() => void onRunSelfDev("reload").catch(() => {})}
+              title="Open VS Code terminal to run rayu self-dev --reload"
+              onClick={() =>
+                postToHost({
+                  type: "rayucode.editor.openTerminal",
+                  name: "Rayu Self-Dev",
+                  cwd: activeProjectPath ?? undefined,
+                  cliAction: { kind: "selfdev.reload" },
+                })
+              }
               data-testid="selfdev-reload-btn"
             >
               Repoint &amp; Reload
@@ -690,44 +705,41 @@ export function RuntimeDoctorSection({
         </div>
       </div>
 
-      {/* Maintainer Feedback */}
-      <div className="rounded-xl border border-hairline bg-pane p-4 text-xs">
-        <div className="font-semibold text-ink">
-          Send Maintainer Feedback (maintainer_feedback)
+      {/* Maintainer Feedback (only shown when supported by runtime) */}
+      {canSubmitFeedback && (
+        <div className="rounded-xl border border-hairline bg-pane p-4 text-xs">
+          <div className="font-semibold text-ink">
+            Send Maintainer Feedback (maintainer_feedback)
+          </div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={feedbackSummary}
+              onChange={(e) => setFeedbackSummary(e.target.value)}
+              placeholder="Describe a bug, suggestion, or usability note..."
+              data-testid="maintainer-feedback-input"
+              className="h-8 min-w-0 flex-1 rounded-md border border-control-border bg-inset px-2.5 text-xs text-ink"
+            />
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              onClick={() => {
+                if (!feedbackSummary.trim()) return;
+                void onSubmitFeedback({
+                  kind: "suggestion",
+                  summary: feedbackSummary.trim(),
+                })
+                  .then(() => setFeedbackSummary(""))
+                  .catch(() => {});
+              }}
+              data-testid="maintainer-feedback-submit"
+            >
+              Send Feedback
+            </Button>
+          </div>
         </div>
-        <div className="mt-2 flex flex-wrap items-center gap-2">
-          <input
-            type="text"
-            value={feedbackSummary}
-            onChange={(e) => setFeedbackSummary(e.target.value)}
-            placeholder="Describe a bug, suggestion, or usability note..."
-            disabled={!operationAvailable("settings.feedback.submit")}
-            data-testid="maintainer-feedback-input"
-            className="h-8 min-w-0 flex-1 rounded-md border border-control-border bg-inset px-2.5 text-xs text-ink"
-          />
-          <Button
-            type="button"
-            variant="default"
-            size="sm"
-            onClick={() => {
-              if (!feedbackSummary.trim()) return;
-              void onSubmitFeedback({
-                kind: "suggestion",
-                summary: feedbackSummary.trim(),
-              }).then(() => setFeedbackSummary("")).catch(() => {});
-            }}
-            disabled={!operationAvailable("settings.feedback.submit")}
-            title={
-              !operationAvailable("settings.feedback.submit")
-                ? "Feedback submission is unavailable in this runtime"
-                : undefined
-            }
-            data-testid="maintainer-feedback-submit"
-          >
-            Send Feedback
-          </Button>
-        </div>
-      </div>
+      )}
     </section>
   );
 }

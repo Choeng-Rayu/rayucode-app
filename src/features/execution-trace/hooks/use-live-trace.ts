@@ -175,6 +175,10 @@ export function applyTraceEvents(
         next.kvCacheMissReason = event.reason
         break
       }
+      case "model-fallback": {
+        next.modelFallbackNotice = event.message
+        break
+      }
       case "connection-phase": {
         next.connectionPhaseLabel = event.phase
         break
@@ -190,6 +194,8 @@ export function applyTraceEvents(
           creditsExact: event.creditsExact ?? next.creditsExact,
           kvCachePct: event.kvCachePct ?? next.kvCachePct,
           kvCacheMissReason: event.kvCacheMissReason ?? next.kvCacheMissReason,
+          modelFallbackNotice:
+            event.modelFallbackNotice ?? next.modelFallbackNotice,
           timestamp: event.timestamp ?? "Just now",
         }
         break

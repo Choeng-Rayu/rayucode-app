@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "@/App";
 import {
   ALL_45_RUST_TOOLS,
+  acknowledgeSessionTurn,
   ApprovalCard,
   ChatSessionContext,
   ChatStream,
@@ -22,6 +23,7 @@ import {
   startSessionLiveTurn,
   ToolStepCard,
   useChatStream,
+  useLiveTraceStore,
   WorkTrace,
   type ChatTurnView,
   type ExtendedWorkStepGroup,
@@ -575,6 +577,79 @@ describe("RayuCode VS Code Active Chat & Quiet 3-Depth Trace (Wave 3B, Spec 02)"
     ).toBeTruthy();
   });
 
+  it("keeps a pending user steer when the engine injects a background result", async () => {
+    const sessionId = "ses_background_injected";
+    useAppStore.setState({
+      activeSessionId: sessionId,
+      midTurnMessagesBySession: {
+        [sessionId]: [{
+          id: "user_steer", sessionId, mode: "steer", text: "Check lint too", createdAtMs: Date.now(),
+        }],
+      },
+    });
+    renderWithQuery(<ChatWorkspaceView sessionId={sessionId} />);
+    act(() => {
+      __dispatchHostMessageForTest({
+        type: "rayucode.harness.frame",
+        frame: {
+          ev: "soft_interrupt_injected", session_id: sessionId,
+          client_ids: [], point: "D", display_role: "background_task",
+        },
+      });
+    });
+    expect(useAppStore.getState().midTurnMessagesBySession[sessionId]?.[0]?.id).toBe("user_steer");
+  });
+
+  it("keeps the submitted turn through attach-time idle and control errors", async () => {
+    const sessionId = "ses_idle_before_accept";
+    useAppStore.setState({ activeSessionId: sessionId });
+    renderWithQuery(<ChatWorkspaceView sessionId={sessionId} />);
+    let turnId = "";
+    act(() => {
+      turnId = startSessionLiveTurn({ sessionId, userPrompt: "Start work", awaitingAcceptance: true }).id;
+      for (const frame of [
+        { ev: "session_status", status: "idle" },
+        { ev: "error", reply_to: 42, message: "Control request failed" },
+      ]) {
+        __dispatchHostMessageForTest({ type: "rayucode.harness.frame", frame: { ...frame, session_id: sessionId } });
+      }
+    });
+    expect(useLiveTraceStore.getState().liveTurnsBySession[sessionId]?.id).toBe(turnId);
+    act(() => {
+      acknowledgeSessionTurn(sessionId, turnId);
+      __dispatchHostMessageForTest({
+        type: "rayucode.harness.frame", frame: { ev: "session_status", status: "idle", session_id: sessionId },
+      });
+    });
+    expect(useLiveTraceStore.getState().liveTurnsBySession[sessionId]).toBeUndefined();
+  });
+
+  it("advances the queue after an authoritative idle snapshot without a turn_done frame", async () => {
+    const sessionId = "ses_idle_queue";
+    const onDrain = vi.fn();
+    useAppStore.setState({ activeSessionId: sessionId });
+    renderWithQuery(<ChatWorkspaceView sessionId={sessionId} onDrainQueuedMessage={onDrain} />);
+    act(() => {
+      for (const frame of [
+        { ev: "session_status", status: "running" },
+        { ev: "text_delta", text: "First result" },
+      ]) {
+        __dispatchHostMessageForTest({ type: "rayucode.harness.frame", frame: { ...frame, session_id: sessionId } });
+      }
+      useAppStore.getState().addMidTurnMessage({
+        id: "idle_followup", sessionId, mode: "queue", text: "Run the tests next", createdAtMs: Date.now(),
+      });
+      __dispatchHostMessageForTest({
+        type: "rayucode.harness.frame",
+        frame: { ev: "session_status", session_id: sessionId, status: "idle" },
+      });
+    });
+    await waitFor(() => expect(onDrain).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "idle_followup", sessionId }),
+    ), { timeout: 4000 });
+    expect(onDrain).toHaveBeenCalledTimes(1);
+  }, 6000);
+
   it("auto-drains next queued message on natural turn_done, and pauses auto-drain while preserving queued items after Stop/turn_stopped", async () => {
     const onDrain = vi.fn();
 
@@ -842,6 +917,7 @@ describe("RayuCode VS Code Active Chat & Quiet 3-Depth Trace (Wave 3B, Spec 02)"
                 {
                   label: "Canary",
                   description: "Roll out to 5% traffic first",
+                  preview: "## Rollout Plan\n\n- Deploy canary cluster first",
                 },
                 {
                   label: "Production",
@@ -861,6 +937,9 @@ describe("RayuCode VS Code Active Chat & Quiet 3-Depth Trace (Wave 3B, Spec 02)"
       ).toBeTruthy();
       expect(screen.getByText("Canary")).toBeTruthy();
       expect(screen.getByText("Roll out to 5% traffic first")).toBeTruthy();
+      expect(
+        screen.getByTestId("clarifying-question-preview").textContent,
+      ).toContain("Deploy canary cluster first");
     });
 
     // question_closed dismisses pendingQuestion cleanly
@@ -1728,6 +1807,7 @@ describe("RayuCode VS Code Active Chat & Quiet 3-Depth Trace (Wave 3B, Spec 02)"
       "1/2",
     );
     expect(screen.getByText("Wiring checklist card")).toBeTruthy();
+    expect(screen.getByText(/Chat idle.*1 unfinished task/)).toBeTruthy();
 
     // Completing remaining active tasks auto-collapses into 1-line receipt
     act(() => {

@@ -27,7 +27,6 @@ import { ipcClient } from "@/lib/ipc-client"
 import {
   forkTurnFromHere,
   openDiffInVSCode,
-  toggleTurnPin,
 } from "../api/trace-api"
 import type {
   ExecutionTurn,
@@ -63,6 +62,7 @@ export function toMessageTurn(turn: ExecutionTurn): MessageTurn {
     id: turn.id,
     sessionId: turn.sessionId,
     compactedNotice: turn.compactedNotice,
+    modelFallbackNotice: turn.modelFallbackNotice,
     userRefFiles: turn.userRefFiles,
     userImages: turn.userImages,
     userPrompt: turn.userPrompt,
@@ -160,6 +160,7 @@ export function toMessageClarifyingQuestionRequest(
       key: String(idx + 1),
       title: opt.label,
       subtitle: opt.description || undefined,
+      preview: opt.preview || undefined,
     })),
     questions: req.questions.map((q) => ({
       question: q.question,
@@ -171,6 +172,7 @@ export function toMessageClarifyingQuestionRequest(
         key: String(idx + 1),
         title: opt.label,
         subtitle: opt.description || undefined,
+        preview: opt.preview || undefined,
       })),
     })),
   }
@@ -289,7 +291,7 @@ export function createDesktopMessageHostAdapter(
       diffOpenExternalLabel: "VS Code",
       turnForkAction: true,
       fileSummaryExternalVsCodeButton: true,
-      inlineDiffUsesLiveReview: false,
+      inlineDiffUsesLiveReview: true,
       folderInlineCodeClickable: true,
       artifactPrimaryLabel: "Open in RayuCode split view",
       artifactExtraActions: buildDesktopArtifactExtraActions,
@@ -419,7 +421,45 @@ export function createDesktopMessageHostAdapter(
       }
     },
     fileReview: {
-      canReview: () => true,
+      canReview: (sessionId) => {
+        const trimmed = sessionId?.trim()
+        if (!trimmed) return false
+        if (!trimmed.startsWith("ses_")) return true
+        return (
+          import.meta.env.MODE === "test" &&
+          Boolean(
+            useAppStore.getState().sessionFileChangesBySession[trimmed]?.files
+              ?.length
+          )
+        )
+      },
+      getEntryStatus: (sessionId, filePath) => {
+        if (!sessionId) return undefined
+        const snapshot =
+          useAppStore.getState().sessionFileChangesBySession[sessionId]
+        if (!snapshot?.files?.length) return undefined
+        const normalizedTarget = filePath.replace(/\\/g, "/").replace(/^\.\//, "")
+        const match = snapshot.files.find((entry) => {
+          const entryPath = entry.path.replace(/\\/g, "/").replace(/^\.\//, "")
+          const displayPath = entry.display_path
+            .replace(/\\/g, "/")
+            .replace(/^\.\//, "")
+          return (
+            entryPath === normalizedTarget ||
+            displayPath === normalizedTarget ||
+            entryPath.endsWith(`/${normalizedTarget}`) ||
+            normalizedTarget.endsWith(`/${displayPath}`)
+          )
+        })
+        if (!match) return undefined
+        return {
+          path: match.path,
+          displayPath: match.display_path,
+          status: match.status,
+          undoable: match.undoable,
+          canRedo: match.can_redo,
+        }
+      },
       runAction: async (sessionId, action, opts) => {
         const cleanOpts =
           opts && (opts.path !== undefined || opts.force !== undefined)
@@ -488,18 +528,6 @@ export function createDesktopMessageHostAdapter(
       } else {
         toast.error(result.error)
       }
-    },
-    onTogglePinTurn: async (_sessionId, turnId, optimistic) => {
-      const result = await toggleTurnPin(turnId)
-      if (result.ok) {
-        const resolvedPinned = Boolean(result.data.pinned)
-        toast(
-          resolvedPinned ? "Pinned response to session" : "Unpinned response"
-        )
-        return resolvedPinned
-      }
-      toast(optimistic ? "Pinned response to session" : "Unpinned response")
-      return optimistic
     },
   }
 }

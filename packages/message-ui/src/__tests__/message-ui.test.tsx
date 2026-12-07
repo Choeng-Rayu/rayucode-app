@@ -19,7 +19,9 @@ import {
   ToolStepCard,
   TurnActions,
   TurnFileSummaryCard,
+  TurnView,
   WorkTrace,
+  type MessageFileChangesSnapshot,
   type MessageHostAdapter,
   type MessageTurn,
 } from "..";
@@ -64,6 +66,39 @@ describe("@rayu-dev/rayucode-message-ui", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+  });
+
+  it("shows the engine file snapshot during a live turn and enables review on settlement", () => {
+    const host = createMockHost({
+      fileReview: { runAction: vi.fn(), loadFileDiff: vi.fn() },
+    });
+    const turn: MessageTurn = {
+      id: "turn_edit", sessionId: "session_edit", userPrompt: "Update the checklist",
+      workedDuration: "5s", isLive: true, notes: [], groups: [], answerIntro: "",
+      answerBullets: [], timestamp: "Just now",
+    };
+    const snapshot: MessageFileChangesSnapshot = {
+      sessionId: turn.sessionId, latestTurnId: 1,
+      totalPendingFiles: 1, totalAdditions: 3, totalDeletions: 1,
+      files: [{
+        path: "/workspace/checklist.rs", displayPath: "checklist.rs", kind: "modified",
+        status: "pending", additions: 3, deletions: 1, changedInLatestTurn: true,
+        turnId: 1, editCount: 1, isBinary: false, undoable: true, canRedo: false,
+        previewHunks: [], previewTruncated: false, updatedAtMs: 1,
+      }],
+    };
+    const view = (isLive: boolean) => (
+      <MessageHostProvider adapter={host}>
+        <MessageStream sessionId={turn.sessionId} turns={[{ ...turn, isLive }]}
+          isStreaming={isLive} fileChangesSnapshot={snapshot} />
+      </MessageHostProvider>
+    );
+    const { rerender } = render(view(true));
+    expect(screen.getByTestId("file-summary-row-checklist.rs")).toBeInTheDocument();
+    expect(screen.getByTestId("summary-undo-all-btn")).toBeDisabled();
+    rerender(view(false));
+    expect(screen.getAllByTestId("file-summary-row-checklist.rs")).toHaveLength(1);
+    expect(screen.getByTestId("summary-undo-all-btn")).toBeEnabled();
   });
 
   it("streams a live rolling 3-line thinking tail like the CLI TUI and expands only the clicked thinking block", () => {
@@ -466,5 +501,77 @@ describe("@rayu-dev/rayucode-message-ui", () => {
         expect.objectContaining({ path: "src/index.ts", line: 3 }),
       );
     });
+  });
+
+  it("renders Markdown option preview inside ClarifyingQuestionCard for plan approval", () => {
+    const host = createMockHost({
+      capabilities: { liveStatusPlacement: "footer", testIdProfile: "vscode" },
+    });
+    const onSubmitAnswer = vi.fn();
+
+    render(
+      <MessageHostProvider adapter={host}>
+        <ClarifyingQuestionCard
+          question={{
+            requestId: "q_plan_1",
+            sessionId: "ses_1",
+            prompt: "Review the plan and choose how to proceed.",
+            options: [
+              {
+                id: "opt_1",
+                key: "1",
+                title: "Approve & Orchestrate (Swarm)",
+                subtitle: "Switch to Orchestrator mode",
+                preview: "## Implementation Plan\n\n- Step 1: Fix permission gate\n- Step 2: Add tests",
+              },
+              {
+                id: "opt_2",
+                key: "2",
+                title: "Approve & Full Manage",
+                preview: "## Alternate Preview\n\nDirect execution mode.",
+              },
+            ],
+          }}
+          onSubmitAnswer={onSubmitAnswer}
+        />
+      </MessageHostProvider>,
+    );
+
+    const preview = screen.getByTestId("clarifying-question-preview");
+    expect(preview).toHaveTextContent("Implementation Plan");
+    expect(preview).toHaveTextContent("Step 1: Fix permission gate");
+
+    fireEvent.mouseEnter(screen.getByTestId("clarifying-option-2"));
+    expect(screen.getByTestId("clarifying-question-preview")).toHaveTextContent(
+      "Alternate Preview",
+    );
+  });
+
+  it("renders inline model fallback notice banner inside TurnView when present", () => {
+    const host = createMockHost();
+    const notice =
+      'Model "claude-opus-4-6" is temporarily unavailable — Rayu automatically switched to "Claude Sonnet 4.6" (equivalent capability) for this response.';
+    render(
+      <MessageHostProvider adapter={host}>
+        <TurnView
+          turn={{
+            id: "turn_fb_1",
+            sessionId: "ses_1",
+            userPrompt: "Summarize the diff",
+            modelFallbackNotice: notice,
+            workedDuration: "3s",
+            notes: [],
+            groups: [],
+            answerIntro: "Here is the summary.",
+            answerBullets: [],
+            timestamp: "Just now",
+          }}
+        />
+      </MessageHostProvider>,
+    );
+
+    const banner = screen.getByTestId("model-fallback-notice");
+    expect(banner).toHaveAttribute("role", "status");
+    expect(banner).toHaveTextContent(notice);
   });
 });

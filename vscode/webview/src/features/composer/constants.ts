@@ -349,13 +349,6 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandItem[] = [
     category: "Quality",
   },
   {
-    command: "/swarm",
-    insertText: "/swarm ",
-    description: "Spawn parallel multi-agent workers in this repository",
-    kind: "runtime",
-    category: "Orchestration",
-  },
-  {
     command: "/overnight",
     insertText: "/overnight ",
     description: "Launch an autonomous overnight engineering run",
@@ -477,7 +470,7 @@ export const HOME_QUICK_ACTIONS: readonly QuickActionItem[] = [
     id: "launch-swarm",
     label: "Launch Swarm",
     prompt:
-      "/swarm Coordinate parallel workers to implement, verify, and test the next milestone.",
+      "Coordinate parallel workers to implement, verify, and test the next milestone.",
     kind: "swarm",
   },
 ] as const;

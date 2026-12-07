@@ -95,6 +95,7 @@ import {
   HarnessSetEffortSchema,
   HarnessSetModelSchema,
   HarnessSetPermissionModeSchema,
+  HarnessSetSessionSavedSchema,
   HarnessSoftInterruptSchema,
   HarnessCancelSoftInterruptsSchema,
   KeepAwakePayloadSchema,
@@ -410,6 +411,19 @@ function registerIpcHandlers(): void {
     async (_event, rawPayload: unknown) => {
       const parsed = HarnessRenameSessionSchema.parse(rawPayload)
       await daemonClient.renameSession(parsed.sessionId, parsed.title)
+      return { ok: true }
+    }
+  )
+
+  handleTrusted(
+    "rayu:harness:set-session-saved",
+    async (_event, rawPayload: unknown) => {
+      const parsed = HarnessSetSessionSavedSchema.parse(rawPayload)
+      await daemonClient.setSessionSaved(
+        parsed.sessionId,
+        parsed.saved,
+        parsed.label
+      )
       return { ok: true }
     }
   )

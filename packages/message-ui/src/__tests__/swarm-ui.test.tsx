@@ -557,4 +557,67 @@ describe("@rayu-dev/rayucode-message-ui/swarm", () => {
     });
     expect(onLaunchComplete).toHaveBeenCalledTimes(1);
   });
+
+  it("treats failed/paused workers as wakeable, stopped workers as Closed, and dispatches Wake All to onResumeAll", async () => {
+    const fixture = createFixtureSwarm();
+    const failedWorker = {
+      ...fixture.agents[1]!,
+      state: "failed" as const,
+    };
+    const closedWorker = {
+      ...fixture.agents[1]!,
+      id: "worker-2",
+      name: "worker-2",
+      state: "stopped" as const,
+    };
+    const onTogglePauseAll = vi.fn().mockResolvedValue({ ok: true as const });
+    const onResumeAll = vi.fn().mockResolvedValue({ ok: true as const });
+    const onToggleAgentState = vi.fn().mockResolvedValue({ ok: true as const });
+
+    const { rerender } = render(
+      <SharedSwarmView
+        swarm={{ ...fixture, agents: [fixture.agents[0]!, failedWorker, closedWorker] }}
+        selectedAgentId="worker-1"
+        selectedAgent={failedWorker}
+        onSelectAgent={vi.fn()}
+        onSpawnWorker={vi.fn().mockResolvedValue({ ok: true })}
+        onToggleAgentState={onToggleAgentState}
+        onTogglePauseAll={onTogglePauseAll}
+        onResumeAll={onResumeAll}
+      />,
+    );
+
+    // Failed worker shows Wake (not red Stop)
+    expect(screen.getByTestId("inspector-kill-btn")).toHaveTextContent("Wake");
+    fireEvent.click(screen.getByTestId("inspector-kill-btn"));
+    await waitFor(() => {
+      expect(onToggleAgentState).toHaveBeenCalledWith("worker-1");
+    });
+
+    // Wake All dispatches to onResumeAll instead of onTogglePauseAll
+    const wakeAllBtn = screen.getByTestId("swarm-pause-all-btn");
+    expect(wakeAllBtn).toHaveTextContent("Wake All");
+    expect(wakeAllBtn).not.toBeDisabled();
+    fireEvent.click(wakeAllBtn);
+    await waitFor(() => {
+      expect(onResumeAll).toHaveBeenCalledTimes(1);
+    });
+    expect(onTogglePauseAll).not.toHaveBeenCalled();
+
+    // Permanently stopped worker shows Closed badge (no live agent in Rust)
+    rerender(
+      <SharedSwarmView
+        swarm={{ ...fixture, agents: [fixture.agents[0]!, failedWorker, closedWorker] }}
+        selectedAgentId="worker-2"
+        selectedAgent={closedWorker}
+        onSelectAgent={vi.fn()}
+        onSpawnWorker={vi.fn().mockResolvedValue({ ok: true })}
+        onToggleAgentState={onToggleAgentState}
+        onTogglePauseAll={onTogglePauseAll}
+        onResumeAll={onResumeAll}
+      />,
+    );
+    expect(screen.getByTestId("inspector-closed-badge")).toHaveTextContent("Closed");
+    expect(screen.queryByTestId("inspector-kill-btn")).toBeNull();
+  });
 });

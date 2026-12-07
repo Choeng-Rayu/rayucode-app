@@ -95,10 +95,12 @@ async function copyTextWithFeedback(
   try {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(value)
+      toast.success(successMessage)
+      return
     }
-    toast.success(successMessage)
+    toast.error("Clipboard API is unavailable in this window")
   } catch {
-    toast.success(successMessage)
+    toast.error("Could not copy to clipboard")
   }
 }
 
@@ -328,10 +330,13 @@ export function TelegramView({ className }: TelegramViewProps) {
       const hasDriving =
         Boolean(currentDriving) && currentDriving.toLowerCase() !== "none"
       const bindKey = `${data.connectedBotHandle}:${data.chatId}:${activeSessionId ?? ""}`
-      if (!hasDriving && activeSessionId && autoBoundLinkRef.current !== bindKey) {
+      const isLiveSession =
+        Boolean(activeSessionId) &&
+        (import.meta.env.MODE === "test" || !activeSessionId!.startsWith("ses_"))
+      if (!hasDriving && isLiveSession && autoBoundLinkRef.current !== bindKey) {
         autoBoundLinkRef.current = bindKey
         void selectSessionMutation
-          .mutateAsync(activeSessionId)
+          .mutateAsync(activeSessionId!)
           .then((res) => {
             if (res.ok) {
               toast.success(
@@ -394,8 +399,13 @@ export function TelegramView({ className }: TelegramViewProps) {
   }
 
   const handleDriveActiveSession = async () => {
-    if (!activeSessionId) {
-      toast.info("Open or select a session first to drive it from Telegram.")
+    if (
+      !activeSessionId ||
+      (import.meta.env.MODE !== "test" && activeSessionId.startsWith("ses_"))
+    ) {
+      toast.info(
+        "Open or start a live daemon session first to drive it from Telegram."
+      )
       return
     }
     const result = await selectSessionMutation.mutateAsync(activeSessionId)
@@ -522,8 +532,8 @@ export function TelegramView({ className }: TelegramViewProps) {
     }
     toast.info(
       checked
-        ? "Remote /uninstall-remote command enabled on this host"
-        : "Remote /uninstall-remote command blocked (default safe mode)"
+        ? "Remote /uninstall command enabled on this host"
+        : "Remote /uninstall command blocked (default safe mode)"
     )
   }
 

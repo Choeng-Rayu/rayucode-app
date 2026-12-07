@@ -1161,13 +1161,15 @@ test("featureRouters matches Rust v1.14 RuntimeCommand wire contracts 1:1", asyn
   assert.equal(ovnRep.run.reviewPath, "/tmp/review.html");
   assert.equal(ovnRep.run.tasks?.[0]?.validationResult, "passed");
 
-  // 17. settings.doctor.run reads `c.name` fallback and settings.hooks.list reads all 7 hooks
+  // 17. settings.doctor.run reads `c.name` fallback and settings.hooks.list reads all 9 Rust lifecycle hooks
   const doc = await router.call("settings.doctor.run", { scope: "auth" });
   assert.equal(doc.checks[0]?.label, "Auth Provider Readiness");
   const hooks = await router.call("settings.hooks.list", undefined);
-  assert.equal(hooks.hooks.length, 7);
+  assert.equal(hooks.hooks.length, 9);
   assert.equal(hooks.hooks.find((h) => h.event === "pre_tool")?.configured, true);
   assert.equal(hooks.hooks.find((h) => h.event === "turn_start")?.configured, true);
+  assert.ok(hooks.hooks.some((h) => h.event === "session_start_context"));
+  assert.ok(hooks.hooks.some((h) => h.event === "turn_start_context"));
 
   // 18. settings.features.get maps all 13 keys
   const feats = await router.call("settings.features.get", undefined);
@@ -5178,4 +5180,354 @@ test("featureRouters wires Rust engine parity for swarm_mutations_v1, schedules_
   const tg = await router.call("remote.telegram.status", undefined);
   assert.equal(tg.bridgeRunning, false);
   assert.match(tg.bridgeWarning ?? "", /polling bridge is inactive/);
+});
+
+test("featureRouters covers exact turn fork, swarm resume-all + fallback, role spawn, OvernightManifest mapping, idle quality config, MCP layer/reload, memory extract guard, live telemetry, and selfdev status", async () => {
+  const runtimeCalls: Array<{ command: RuntimeCommand; args: string[] }> = [];
+  const forkCalls: Array<{ sessionId: string; options?: Record<string, unknown> }> = [];
+  let activeSessionId: string | undefined = "sess_active";
+  let rejectResumeAll = false;
+
+  const daemonStatus: DaemonStatusView = {
+    state: "connected",
+    version: "rayu-harness-api-bridge/3.0.5",
+    protocolVersion: "1.17",
+    socketPath: "/tmp/rayu-audit.sock",
+    latencyMs: 3,
+    capabilities: [
+      "permissions",
+      "runtime_commands",
+      "config_sync",
+      "swarm_control",
+      "swarm_mutations_v1",
+      "overnight_v1",
+    ],
+    isRayuRepo: true,
+  };
+
+  const mockClient = {
+    forkSession: async (sessionId: string, options?: Record<string, unknown>) => {
+      forkCalls.push({ sessionId, options });
+      return {
+        session_id: "sess_forked",
+        title: "Forked at turn",
+        working_dir: "/workspace/rayucode-v2",
+        status: "idle",
+        updated_at_ms: Date.now(),
+      };
+    },
+    getConfig: async () => ({
+      path: "~/.rayu/config.toml",
+      values: {
+        "autoreview.enabled": true,
+        "autojudge.enabled": false,
+        "autoreview.model": "claude-opus-4-6",
+        "autojudge.model": "gpt-5.2",
+      },
+      schema: [],
+    }),
+    patchConfig: async () => ({
+      applied: [],
+      requires_restart: false,
+      values: {},
+    }),
+  };
+
+  const router = createFeatureRouter({
+    bridgeManager: {
+      getStatus: () => daemonStatus,
+      ping: async () => ({ ok: true, latencyMs: 3 }),
+      reconnect: async () => daemonStatus,
+      restart: async () => daemonStatus,
+      reloadDaemon: async () => ({ ok: true }),
+      openOutputLog: () => {},
+    },
+    sessionHub: {
+      getActiveSessionId: () => activeSessionId,
+      getActiveModel: () => "claude-opus-4-6",
+      getActiveProvider: () => "rayu",
+      getActivePermissionMode: () => "default",
+      getClient: async () => mockClient as never,
+      listSessions: async () => ({ sessions: [], activeSessionId }),
+      createSession: async () => ({
+        sessionId: "sess_active",
+        title: "Main",
+        status: "idle",
+        updatedAtMs: Date.now(),
+      }),
+      attachSession: async (sessionId) => ({
+        sessionId,
+        title: "Main",
+        status: "idle",
+        updatedAtMs: Date.now(),
+      }),
+      getHistory: async (sessionId) => ({
+        sessionId,
+        messages: [
+          { id: "m0", role: "user", content: "hi" },
+          { id: "m1", role: "assistant", content: "hello" },
+          { id: "m2", role: "user", content: "next" },
+          { id: "m3", role: "assistant", content: "done" },
+        ],
+      }),
+      setSessionPinned: async () => {},
+      setSessionArchived: async () => {},
+      setPermissionMode: async (_s, mode) => ({ ok: true, mode }),
+      respondPermission: async () => {},
+      runtimeCommand: async (command, args = [], sessionId) => {
+        runtimeCalls.push({ command, args: [...args] });
+        if (command === "swarm") {
+          const snapshot = {
+            swarm_id: "sw_1",
+            members: [
+              {
+                session_id: "ses_coord",
+                name: "coordinator",
+                role: "coordinator",
+                status: "running",
+                is_coordinator: true,
+              },
+              {
+                session_id: "ses_w1",
+                name: "worker-1",
+                role: "worker",
+                status: "paused",
+              },
+              {
+                session_id: "ses_w2",
+                name: "worker-2",
+                role: "worker",
+                status: "stopped",
+              },
+            ],
+            board: [],
+            swarms: [{ swarm_id: "sw_1", live: true }],
+          };
+          if (args[0] === "resume" && args[1] === "all" && rejectResumeAll) {
+            throw new Error("Unknown swarm member `all`.");
+          }
+          if (args[0] === "spawn") {
+            return {
+              session_id: sessionId ?? "sess_active",
+              command,
+              data: { ...snapshot, spawned_session_id: "ses_w3" },
+              message: "spawned",
+            };
+          }
+          return { session_id: sessionId ?? "sess_active", command, data: snapshot, message: "ok" };
+        }
+        if (command === "overnight") {
+          return {
+            session_id: sessionId ?? "sess_active",
+            command,
+            data: {
+              runs: [
+                {
+                  run_id: "ovn_real",
+                  goal: "Nightly audit",
+                  status: "completed",
+                  started_at: "2026-12-06T00:00:00Z",
+                  target_wake_at: "2026-12-06T02:00:00Z",
+                  handoff_ready_at: "2026-12-06T01:55:00Z",
+                  max_agents_guidance: 3,
+                  task_summary: { total: 4, passed: 3 },
+                  review_path: "/tmp/overnight-report.html",
+                },
+              ],
+            },
+            message: "ok",
+          };
+        }
+        if (command === "mcp") {
+          if (args[0] === "list") {
+            return {
+              session_id: sessionId ?? "sess_active",
+              command,
+              data: {
+                servers: [
+                  {
+                    name: "local-pg",
+                    status: "connected",
+                    enabled: true,
+                    transport: "stdio",
+                    layer: "project",
+                    config_path: "/workspace/rayucode-v2/.mcp.json",
+                    live_tools: ["sql_query"],
+                  },
+                ],
+              },
+              message: "ok",
+            };
+          }
+          if (args[0] === "reload") {
+            return { session_id: sessionId ?? "sess_active", command, data: { reloaded: true }, message: "reloaded" };
+          }
+          return { session_id: sessionId ?? "sess_active", command, data: { toggled: true }, message: "toggled" };
+        }
+        if (command === "memory" && args[0] === "extract") {
+          return {
+            session_id: sessionId ?? "sess_active",
+            command,
+            data: { scheduled: true },
+            message: "Memory extraction queued.",
+          };
+        }
+        if (command === "features") {
+          return {
+            session_id: sessionId ?? "sess_active",
+            command,
+            data: {
+              features: { memory: true, swarm: true, update_channel: "stable" },
+            },
+            message: "ok",
+          };
+        }
+        if (command === "telemetry") {
+          return {
+            session_id: sessionId ?? "sess_active",
+            command,
+            data: {
+              opt_out_source: "RAYU_NO_TELEMETRY",
+              content: false,
+              usage: false,
+              crashes: false,
+              features: false,
+              cost: false,
+              accounts: false,
+            },
+            message: "ok",
+          };
+        }
+        return { session_id: sessionId ?? "sess_active", command, data: {}, message: "ok" };
+      },
+      getBackgroundTasks: () => [],
+      refreshBackgroundProcesses: async () => [],
+      removeCompletedBackgroundTasks: () => 0,
+      getSidePanelState: () => ({ pages: [] }),
+      closeSidePanelPage: () => {},
+      getApplets: () => [],
+      getCachedTodos: () => [],
+      mapSessionInfoToSummary: (info) => ({
+        sessionId: info.session_id,
+        title: info.title ?? "Untitled",
+        status: "idle",
+        updatedAtMs: Date.now(),
+      }),
+    },
+    gitBridge: {
+      getStatus: async () => ({ branch: "main", totalAdditions: 0, totalDeletions: 0, files: [], stagedCount: 0 }),
+      getDiff: async ({ path: p }) => ({ path: p, originalContent: "", modifiedContent: "", unifiedDiff: "", additions: 0, deletions: 0 }),
+      stage: async () => ({ ok: true }),
+      unstage: async () => ({ ok: true }),
+      keep: () => ({ ok: true }),
+      undo: async () => ({ ok: true }),
+      commit: async () => ({ ok: true }),
+      createPr: async () => ({ ok: true }),
+      listBranches: async () => ({ current: "main", branches: ["main"] }),
+      checkoutBranch: async (_w, branch) => ({ ok: true, branch }),
+    },
+    editorBridge: {
+      openFile: async () => {},
+      openWorktreeWindow: async () => {},
+      openExternal: async () => {},
+      pickFiles: async () => [],
+      findWorkspaceFiles: async () => [],
+    },
+    getWorkspaceFolders: async () => [
+      { name: "rayucode-v2", path: "/workspace/rayucode-v2", isPrimary: true },
+    ],
+    setProjectIcon: async () => {},
+    getGlobalState: <T>(_k: string, d: T) => d,
+    updateGlobalState: async () => {},
+    getRuntimeSettings: () => ({ socketPath: "/tmp/rayu-audit.sock", binaryPath: "/bin/rayu", autoStart: true }),
+    updateRuntimeSettings: async () => {},
+    openKeybindings: async () => {},
+  });
+
+  // 1. Exact turn fork forwards upToMessageIndex and upToMessageId directly to forkSession
+  await router.call("sessions.fork", { sessionId: "sess_active", upToMessageIndex: 1 });
+  assert.deepEqual(forkCalls.at(-1), {
+    sessionId: "sess_active",
+    options: { upToMessageIndex: 1 },
+  });
+  await router.call("sessions.fork", { sessionId: "sess_active", upToMessageId: "m3" });
+  assert.deepEqual(forkCalls.at(-1), {
+    sessionId: "sess_active",
+    options: { upToMessageId: "m3" },
+  });
+
+  // 2. swarm.spawn forwards explicit role
+  await router.call("swarm.spawn", {
+    label: "auditor",
+    role: "reviewer",
+    prompt: "Review PR",
+  });
+  const spawnCall = runtimeCalls.find((c) => c.command === "swarm" && c.args[0] === "spawn");
+  assert.equal(JSON.parse(spawnCall!.args[1]!).role, "reviewer");
+
+  // 3. swarm.pauseAll({ pause: false }) sends `resume all`, and falls back to live non-stopped workers on older daemons
+  await router.call("swarm.pauseAll", { pause: false });
+  assert.deepEqual(runtimeCalls.at(-1)?.args, ["resume", "all"]);
+
+  rejectResumeAll = true;
+  runtimeCalls.length = 0;
+  await router.call("swarm.pauseAll", { pause: false });
+  const fallbackResumes = runtimeCalls
+    .filter((c) => c.command === "swarm" && c.args[0] === "resume" && c.args[1] !== "all")
+    .map((c) => c.args[1]);
+  assert.deepEqual(fallbackResumes, ["ses_w1"]);
+
+  // 4. OvernightManifest fields map cleanly (goal, max_agents_guidance, target_wake_at, task_summary, review_path, computed duration)
+  const ovn = await router.call("automations.overnight.list", undefined);
+  assert.equal(ovn.runs[0]?.runId, "ovn_real");
+  assert.equal(ovn.runs[0]?.mission, "Nightly audit");
+  assert.equal(ovn.runs[0]?.agentCount, 3);
+  assert.equal(ovn.runs[0]?.taskCardCount, 4);
+  assert.equal(ovn.runs[0]?.validationsGreen, 3);
+  assert.equal(ovn.runs[0]?.reviewPath, "/tmp/overnight-report.html");
+  assert.equal(ovn.runs[0]?.wakesAt, "2026-12-06T02:00:00Z");
+  assert.equal(ovn.runs[0]?.handoffAt, "2026-12-06T01:55:00Z");
+  assert.equal(ovn.runs[0]?.durationLabel, "2h");
+
+  // 5. MCP list forwards layer/config_path and toggle reloads MCP afterwards
+  const mcp = await router.call("plugins.mcp.list", undefined);
+  assert.equal(mcp.servers[0]?.configLayer, "project");
+  assert.equal(mcp.servers[0]?.configPath, "/workspace/rayucode-v2/.mcp.json");
+  runtimeCalls.length = 0;
+  const toggleRes = await router.call("plugins.mcp.toggle", { id: "local-pg", enabled: false });
+  assert.equal(toggleRes.ok, true);
+  assert.equal(toggleRes.reloaded, true);
+  assert.deepEqual(
+    runtimeCalls.filter((c) => c.command === "mcp").map((c) => c.args[0]),
+    ["toggle", "reload"],
+  );
+
+  // 6. Memory extract returns scheduled: true with active session and rejects without one
+  const memOk = await router.call("plugins.memory.extract", { sessionId: "sess_active" });
+  assert.equal(memOk.ok, true);
+  assert.equal(memOk.scheduled, true);
+
+  activeSessionId = undefined;
+  await assert.rejects(
+    () => router.call("plugins.memory.extract", undefined),
+    /Open an active session before running memory extraction/,
+  );
+
+  // 7. Quality status falls back to global config.get when idle (no active session)
+  const qualityIdle = await router.call("automations.quality.status", undefined);
+  assert.equal(qualityIdle.autoReviewEnabled, true);
+  assert.equal(qualityIdle.autoJudgeEnabled, false);
+  assert.equal(qualityIdle.autoReviewModel, "claude-opus-4-6");
+  assert.equal(qualityIdle.autoJudgeModel, "gpt-5.2");
+
+  // 8. Live Rust telemetry + opt_out_source parsed in settings.features.get
+  const featuresRes = await router.call("settings.features.get", undefined);
+  assert.equal(featuresRes.telemetry.lockedByEnv, true);
+  assert.equal(featuresRes.telemetry.usage, false);
+
+  // 9. daemon.selfdev("status") reports live status from bridgeManager
+  const selfDevStatus = await router.call("daemon.selfdev", { action: "status" });
+  assert.equal(selfDevStatus.ok, true);
+  assert.match(selfDevStatus.output ?? "", /3\.0\.5/);
+  assert.match(selfDevStatus.output ?? "", /\/tmp\/rayu-audit\.sock/);
 });

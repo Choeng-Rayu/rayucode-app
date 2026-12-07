@@ -130,13 +130,30 @@ describe("AutomationsView (Spec 05 — Overnight, Schedules, Ambient, Quality)",
     });
   });
 
-  it("renders Quality & Reports tab, runs independent review & judge gates, and generates productivity report", async () => {
-    renderWithQuery(<AutomationsView initialTab="quality" />);
+  it("renders Quality & Reports tab, runs independent review & judge gates when a session is active, disables them when idle, and generates productivity report", async () => {
+    const { unmount } = renderWithQuery(<AutomationsView initialTab="quality" />);
 
     await waitFor(() => {
       expect(screen.getByTestId("quality-reports-tab")).toBeTruthy();
       expect(screen.getByTestId("auto-review-card")).toBeTruthy();
       expect(screen.getByTestId("auto-judge-card")).toBeTruthy();
+    });
+
+    // Without an active session, /review and /judge run buttons stay disabled
+    expect(
+      (screen.getByTestId("run-independent-review-btn") as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+    unmount();
+
+    useAppStore.setState({ activeSessionId: "ses_vscode_shell" });
+    renderWithQuery(<AutomationsView initialTab="quality" />);
+
+    await waitFor(() => {
+      expect(
+        (screen.getByTestId("run-independent-review-btn") as HTMLButtonElement)
+          .disabled,
+      ).toBe(false);
     });
 
     fireEvent.click(screen.getByTestId("run-independent-review-btn"));
@@ -303,7 +320,7 @@ describe("AutomationsView (Spec 05 — Overnight, Schedules, Ambient, Quality)",
     }
   });
 
-  it("keeps unsupported overnight pause/runNow and schedule toggle/runNow controls disabled in VS Code webview host mode", async () => {
+  it("hides unsupported overnight pause/runNow controls and keeps schedule toggle/runNow disabled in VS Code webview host mode without schedules_cron_v1", async () => {
     const prevAcquire = window.acquireVsCodeApi;
     window.acquireVsCodeApi = () => ({
       postMessage: (msg: unknown) => {
@@ -318,12 +335,8 @@ describe("AutomationsView (Spec 05 — Overnight, Schedules, Ambient, Quality)",
       await waitFor(() => {
         expect(screen.getByTestId("overnight-run-ov_01")).toBeTruthy();
       });
-      expect(
-        (screen.getByTestId("toggle-pause-ov_01") as HTMLButtonElement).disabled,
-      ).toBe(true);
-      expect(
-        (screen.getByTestId("run-now-ov_01") as HTMLButtonElement).disabled,
-      ).toBe(true);
+      expect(screen.queryByTestId("toggle-pause-ov_01")).toBeNull();
+      expect(screen.queryByTestId("run-now-ov_01")).toBeNull();
       unmount();
 
       renderWithQuery(<AutomationsView initialTab="schedules" />);

@@ -37,16 +37,6 @@ export const swarmQueryKeys = {
   models: () => [...swarmQueryKeys.all, "models"] as const,
 };
 
-function areAllWorkersPaused(agents: readonly SwarmAgentView[]): boolean {
-  const nonCoordinatorWorkers = agents.filter((a) => a.role !== "coordinator");
-  return (
-    nonCoordinatorWorkers.length > 0 &&
-    nonCoordinatorWorkers.every(
-      (a) => a.status === "stopped" || a.status === "completed",
-    )
-  );
-}
-
 function normalizeSwarmSnapshot(raw: SwarmStatusView | null): SwarmStatusView | null {
   if (!raw) return null;
   return {
@@ -95,6 +85,7 @@ export interface UseSwarmResult {
   salvageAgent: (agentId: string) => Promise<{ ok: boolean; error?: string }>;
   isMutatingAgent: boolean;
   pauseAll: () => Promise<{ ok: boolean; error?: string }>;
+  resumeAll: () => Promise<{ ok: boolean; error?: string }>;
   stopSwarm: () => Promise<{ ok: boolean; error?: string }>;
   isPausingAll: boolean;
   sendDm: (
@@ -296,6 +287,7 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
       const res = await requireOperation(rpcClient.callRpc("swarm.spawn", {
         swarmId: targetSwarmId,
         label: cleanLabel,
+        ...(input.role?.trim() ? { role: input.role.trim() } : {}),
         model: input.model && input.model !== "inherit" ? input.model : undefined,
         useWorktree: input.useWorktree,
         prompt: cleanPrompt,
@@ -347,7 +339,10 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
       const targetAgent = swarm?.agents.find(
         (a) => a.agentId === agentId || a.sessionId === agentId,
       );
-      const shouldResume = targetAgent?.status === "stopped";
+      const shouldResume =
+        targetAgent?.status === "failed" ||
+        targetAgent?.status === "crashed" ||
+        targetAgent?.status === "ready";
       await requireOperation(rpcClient.callRpc("swarm.kill", {
         swarmId: swarm?.swarmId ?? activeSwarmId,
         agentId: targetAgent?.sessionId || agentId,
@@ -395,26 +390,28 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
   });
 
   const pauseAllMutation = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (pause: boolean) => {
       await requireOperation(rpcClient.callRpc("swarm.pauseAll", {
         swarmId: swarm?.swarmId ?? activeSwarmId,
+        pause,
       }));
+      return pause;
     },
-    onSuccess: () => {
-      updateSwarmCache((current) => {
-        const shouldResume = areAllWorkersPaused(current.agents);
-        return {
+    onSuccess: (pause) => {
+      if (pause) {
+        updateSwarmCache((current) => ({
           ...current,
           agents: current.agents.map((agent) => {
             if (agent.role === "coordinator") return agent;
             return {
               ...agent,
-              status: shouldResume ? "running" : "stopped",
+              status: "stopped",
               updatedAtMs: Date.now(),
             };
           }),
-        };
-      });
+        }));
+      }
+      void queryClient.invalidateQueries({ queryKey: swarmQueryKeys.all });
     },
   });
 
@@ -426,12 +423,16 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
       agentId: string;
       message: string;
     }) => {
+      const targetAgent = swarm?.agents.find(
+        (a) => a.agentId === agentId || a.sessionId === agentId,
+      );
+      const resolvedTarget = targetAgent?.sessionId || agentId;
       const res = await requireOperation(rpcClient.callRpc("swarm.dm", {
         swarmId: swarm?.swarmId ?? activeSwarmId,
-        agentId,
+        agentId: resolvedTarget,
         message,
       }));
-      return { agentId, message, seq: res.seq };
+      return { agentId: targetAgent?.agentId || agentId, message, seq: res.seq };
     },
     onSuccess: ({ agentId, message, seq }) => {
       updateSwarmCache((current) => {
@@ -575,37 +576,29 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
 
   const pauseAll = React.useCallback(async () => {
     try {
-      await pauseAllMutation.mutateAsync();
+      await pauseAllMutation.mutateAsync(true);
       return { ok: true };
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : "Failed to toggle swarm pause",
+        error: err instanceof Error ? err.message : "Failed to stop swarm workers",
       };
     }
   }, [pauseAllMutation]);
 
-  const stopSwarm = React.useCallback(async () => {
+  const resumeAll = React.useCallback(async () => {
     try {
-      await requireOperation(rpcClient.callRpc("swarm.pauseAll", {
-        swarmId: swarm?.swarmId ?? activeSwarmId,
-      }));
-      updateSwarmCache((current) => ({
-        ...current,
-        agents: current.agents.map((a) => ({
-          ...a,
-          status: "stopped",
-          updatedAtMs: Date.now(),
-        })),
-      }));
+      await pauseAllMutation.mutateAsync(false);
       return { ok: true };
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : "Failed to stop swarm",
+        error: err instanceof Error ? err.message : "Failed to wake swarm workers",
       };
     }
-  }, [swarm?.swarmId, activeSwarmId, updateSwarmCache]);
+  }, [pauseAllMutation]);
+
+  const stopSwarm = pauseAll;
 
   const sendDm = React.useCallback(
     async (agentId: string, message: string) => {
@@ -733,6 +726,7 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     salvageAgent,
     isMutatingAgent: killAgentMutation.isPending || salvageMutation.isPending,
     pauseAll,
+    resumeAll,
     stopSwarm,
     isPausingAll: pauseAllMutation.isPending,
     sendDm,

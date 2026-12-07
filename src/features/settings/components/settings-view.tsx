@@ -629,6 +629,19 @@ export function SettingsView({
                           variant="outline"
                           size="sm"
                           className="rounded-full"
+                          onClick={() =>
+                            void ipcClient.native.openExternal(
+                              "https://rayucode.com/dashboard/settings"
+                            )
+                          }
+                        >
+                          Edit profile
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="rounded-full"
                           onClick={() => {
                             void ipcClient.auth.signOut().then((next) => {
                               const store = useAppStore.getState()
@@ -647,31 +660,16 @@ export function SettingsView({
                         </Button>
                       </>
                     ) : (
-                      <>
-                        <Button
-                          type="button"
-                          size="sm"
-                          data-testid="settings-cloud-signin-btn"
-                          className="rounded-full"
-                          onClick={() => setAuthDialogOpen(true)}
-                        >
-                          <LogIn className="size-3.5" aria-hidden="true" />
-                          Sign in to Rayu Cloud
-                        </Button>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          className="rounded-full"
-                          onClick={() =>
-                            void ipcClient.native.openExternal(
-                              "https://rayucode.com/dashboard/settings"
-                            )
-                          }
-                        >
-                          Edit profile
-                        </Button>
-                      </>
+                      <Button
+                        type="button"
+                        size="sm"
+                        data-testid="settings-cloud-signin-btn"
+                        className="rounded-full"
+                        onClick={() => setAuthDialogOpen(true)}
+                      >
+                        <LogIn className="size-3.5" aria-hidden="true" />
+                        Sign in to Rayu Cloud
+                      </Button>
                     )}
                   </div>
                 </div>
@@ -1524,7 +1522,7 @@ export function SettingsView({
                 {(() => {
                   const schema = engineConfig.config?.schema ?? []
                   const values = engineConfig.config?.values ?? {}
-                  const groups: Array<{
+                  const baseGroups: Array<{
                     id: string
                     title: string
                     sections: string[]
@@ -1540,6 +1538,11 @@ export function SettingsView({
                       sections: ["features"],
                     },
                     {
+                      id: "automation",
+                      title: "Ambient & automation",
+                      sections: ["ambient"],
+                    },
+                    {
                       id: "safety",
                       title: "Safety & review",
                       sections: ["safety", "autoreview", "autojudge"],
@@ -1550,6 +1553,35 @@ export function SettingsView({
                       sections: ["display", "notifications"],
                     },
                   ]
+                  const knownSections = new Set(
+                    baseGroups.flatMap((g) => g.sections)
+                  )
+                  const unknownSections = Array.from(
+                    new Set(
+                      schema
+                        .map((f) => f.section)
+                        .filter((sec) => !knownSections.has(sec))
+                    )
+                  )
+                  const groups =
+                    unknownSections.length > 0
+                      ? [
+                          ...baseGroups,
+                          {
+                            id: "other",
+                            title: "Other engine settings",
+                            sections: unknownSections,
+                          },
+                        ]
+                      : baseGroups
+
+                  const NULLABLE_ENUM_KEYS = new Set([
+                    "provider.openai_reasoning_effort",
+                    "provider.anthropic_reasoning_effort",
+                    "provider.openai_service_tier",
+                    "provider.openai_transport",
+                    "agents.swarm_effort",
+                  ])
 
                   const renderFieldControl = (field: ConfigFieldSchema) => {
                     const rawValue =
@@ -1632,15 +1664,25 @@ export function SettingsView({
                     }
 
                     if (field.kind === "enum" && field.options?.length) {
-                      const currentStr = String(
-                        rawValue ?? field.default_value ?? ""
-                      )
+                      const isNullableEnum =
+                        rawValue === null ||
+                        field.default_value === null ||
+                        NULLABLE_ENUM_KEYS.has(field.key)
+                      const currentStr =
+                        rawValue === null || rawValue === undefined
+                          ? isNullableEnum
+                            ? "__engine_default__"
+                            : String(field.default_value ?? "")
+                          : String(rawValue)
                       return (
                         <Select
                           value={currentStr}
                           disabled={isDisabled}
                           onValueChange={(nextVal) => {
-                            void engineConfig.patchField(field.key, nextVal)
+                            void engineConfig.patchField(
+                              field.key,
+                              nextVal === "__engine_default__" ? null : nextVal
+                            )
                           }}
                         >
                           <SelectTrigger
@@ -1654,6 +1696,11 @@ export function SettingsView({
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent align="end">
+                            {isNullableEnum ? (
+                              <SelectItem value="__engine_default__">
+                                Engine default
+                              </SelectItem>
+                            ) : null}
                             {field.options.map((opt) => (
                               <SelectItem key={opt.value} value={opt.value}>
                                 {opt.label}
@@ -1661,6 +1708,60 @@ export function SettingsView({
                             ))}
                           </SelectContent>
                         </Select>
+                      )
+                    }
+
+                    if (field.kind === "string_array") {
+                      const formattedArray = Array.isArray(rawValue)
+                        ? rawValue.map(String).join(", ")
+                        : ""
+                      const displayList =
+                        field.key in draftConfigValues
+                          ? draftConfigValues[field.key]
+                          : formattedArray
+                      const commitArray = () => {
+                        if (!(field.key in draftConfigValues)) return
+                        const rawDraft = draftConfigValues[field.key]
+                        setDraftConfigValues((prev) => {
+                          const next = { ...prev }
+                          delete next[field.key]
+                          return next
+                        })
+                        const items = rawDraft
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean)
+                        void engineConfig.patchField(field.key, items)
+                      }
+                      return (
+                        <input
+                          type="text"
+                          data-testid={`config-field-${field.key}`}
+                          aria-label={field.label}
+                          disabled={isDisabled}
+                          value={displayList}
+                          placeholder="Comma-separated values"
+                          onChange={(e) => {
+                            const nextVal = e.target.value
+                            setDraftConfigValues((prev) => ({
+                              ...prev,
+                              [field.key]: nextVal,
+                            }))
+                            if (fieldError) {
+                              engineConfig.dismissFieldError(field.key)
+                            }
+                          }}
+                          onBlur={commitArray}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.currentTarget.blur()
+                            }
+                          }}
+                          className={cn(
+                            "h-8 w-[220px] rounded-md border border-control-border bg-control px-2.5 font-mono text-xs text-ink outline-none focus:border-brand disabled:cursor-not-allowed disabled:opacity-60",
+                            fieldError && "border-danger/40"
+                          )}
+                        />
                       )
                     }
 
@@ -1694,10 +1795,7 @@ export function SettingsView({
                         void engineConfig.patchField(field.key, parsedNum)
                         return
                       }
-                      void engineConfig.patchField(
-                        field.key,
-                        rawDraft.length === 0 ? null : rawDraft
-                      )
+                      void engineConfig.patchField(field.key, rawDraft)
                     }
 
                     return (
@@ -1974,7 +2072,10 @@ export function SettingsView({
                         Round-trip latency
                       </div>
                       <div className="mt-0.5 font-mono text-xs font-medium text-ink tabular-nums">
-                        {daemonStatus?.latencyMs ?? 2} ms
+                        {daemonStatus?.connected &&
+                        typeof daemonStatus.latencyMs === "number"
+                          ? `${daemonStatus.latencyMs} ms`
+                          : "—"}
                       </div>
                     </div>
                     <div>
@@ -2200,10 +2301,10 @@ export function SettingsView({
                     <div className="flex items-center justify-between gap-6 pt-2.5">
                       <div className="min-w-0 flex-1">
                         <div className="text-[13px] font-medium text-ink">
-                          Update channel
+                          Desktop update channel
                         </div>
                         <div className="mt-0.5 text-xs text-muted-ink">
-                          Stable releases or latest preview builds
+                          Desktop app releases (stable or preview)
                         </div>
                       </div>
                       <Select

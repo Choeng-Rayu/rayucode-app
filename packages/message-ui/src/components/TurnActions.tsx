@@ -132,6 +132,7 @@ export function TurnActions({
   const showFork = Boolean(
     onFork || (host.capabilities?.turnForkAction && host.onForkTurn),
   );
+  const showPin = Boolean(host.onTogglePinTurn || onPinToggled);
   const showExport = Boolean(
     onExport || (host.capabilities?.turnExportAction && host.onExportSession),
   );
@@ -212,25 +213,27 @@ export function TurnActions({
         </UiTooltip>
       )}
 
-      <UiTooltip
-        side="top"
-        align="start"
-        content={pinned ? "Pinned response" : "Pin response"}
-      >
-        <button
-          type="button"
-          data-testid={`turn-pin-${turnId}`}
-          onClick={() => void handleTogglePin()}
-          aria-pressed={pinned}
-          aria-label="Pin response"
-          className={cn(
-            "grid size-7 cursor-pointer place-items-center rounded-lg border border-transparent text-muted-ink transition-colors hover:bg-active hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            pinned && "bg-brand-soft text-brand-text",
-          )}
+      {showPin && (
+        <UiTooltip
+          side="top"
+          align="start"
+          content={pinned ? "Pinned response" : "Pin response"}
         >
-          <Pin className="size-[15px]" aria-hidden="true" />
-        </button>
-      </UiTooltip>
+          <button
+            type="button"
+            data-testid={`turn-pin-${turnId}`}
+            onClick={() => void handleTogglePin()}
+            aria-pressed={pinned}
+            aria-label="Pin response"
+            className={cn(
+              "grid size-7 cursor-pointer place-items-center rounded-lg border border-transparent text-muted-ink transition-colors hover:bg-active hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              pinned && "bg-brand-soft text-brand-text",
+            )}
+          >
+            <Pin className="size-[15px]" aria-hidden="true" />
+          </button>
+        </UiTooltip>
+      )}
 
       {showExport && (
         <UiTooltip side="top" align="start" content="Export session">

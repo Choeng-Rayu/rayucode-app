@@ -175,9 +175,15 @@ export class RayuAgentsManager {
   private async runCommand(
     command: RuntimeCommand,
     args: string[],
-    sessionId?: string | null
+    sessionId?: string | null,
+    options?: { requireSession?: boolean }
   ): Promise<{ command: RuntimeCommand; data: unknown; message: string }> {
     const isGlobalCommand = args[0] === "global"
+    if (options?.requireSession && !isLiveDaemonSessionId(sessionId)) {
+      throw new Error(
+        "Select an active Rust session before editing session-scoped agent settings."
+      )
+    }
     if (!isGlobalCommand && isLiveDaemonSessionId(sessionId)) {
       return this.daemonClient.runtimeCommand(sessionId.trim(), command, args)
     }
@@ -195,27 +201,16 @@ export class RayuAgentsManager {
     )
   }
 
-  private async resolveSessionId(
-    requestedSessionId?: string | null
-  ): Promise<string | null> {
+  private resolveSessionId(requestedSessionId?: string | null): string | null {
     if (isLiveDaemonSessionId(requestedSessionId)) {
       return requestedSessionId.trim()
-    }
-    if (this.daemonClient.listSessions) {
-      try {
-        const list = await this.daemonClient.listSessions(false)
-        const first = list[0]?.session_id
-        if (isLiveDaemonSessionId(first)) return first.trim()
-      } catch {
-        // ignore
-      }
     }
     return null
   }
 
   async getState(sessionId?: string | null): Promise<AgentsState> {
     try {
-      const targetSessionId = await this.resolveSessionId(sessionId)
+      const targetSessionId = this.resolveSessionId(sessionId)
       const [agentsRes, subagentRes, runtimeInfo] = await Promise.all([
         this.runCommand("agents", ["status"], targetSessionId),
         this.runCommand("subagent_model", ["status"], targetSessionId).catch(
@@ -269,8 +264,20 @@ export class RayuAgentsManager {
 
       const routes: AgentsRouteOption[] = []
       const seenSpecs = new Set<string>()
-      if (runtimeInfo?.routes && Array.isArray(runtimeInfo.routes)) {
-        for (const r of runtimeInfo.routes) {
+      const appendRouteItems = (rawList: unknown) => {
+        if (!Array.isArray(rawList)) return
+        for (const entry of rawList) {
+          if (!entry || typeof entry !== "object") continue
+          const r = entry as {
+            id?: string
+            label?: string
+            detail?: string
+            provider?: string
+            model?: string
+            api_method?: string
+            presentation?: Record<string, unknown>
+            available?: boolean
+          }
           const model = (r.model ?? r.id ?? "").trim()
           const provider = (r.provider ?? "rayu").trim()
           if (!model) continue
@@ -278,8 +285,12 @@ export class RayuAgentsManager {
           if (seenSpecs.has(modelSpec)) continue
           seenSpecs.add(modelSpec)
           const display = presentModelRoute({
-            model, provider, apiMethod: r.api_method, label: r.label,
-            detail: r.detail, presentation: r.presentation,
+            model,
+            provider,
+            apiMethod: r.api_method,
+            label: r.label,
+            detail: r.detail,
+            presentation: r.presentation,
           })
           routes.push({
             id: (r.id ?? modelSpec).trim(),
@@ -291,6 +302,9 @@ export class RayuAgentsManager {
           })
         }
       }
+      appendRouteItems(runtimeInfo?.routes)
+      appendRouteItems(data.routes)
+      appendRouteItems(subData.routes)
       for (const modelSpec of models) {
         if (seenSpecs.has(modelSpec)) continue
         seenSpecs.add(modelSpec)
@@ -376,7 +390,9 @@ export class RayuAgentsManager {
       input.scope === "global"
         ? ["global", input.role, input.model.trim()]
         : [input.role, input.model.trim()]
-    await this.runCommand("agents", args, input.sessionId)
+    await this.runCommand("agents", args, input.sessionId, {
+      requireSession: input.scope === "session",
+    })
     return this.getState(input.sessionId)
   }
 
@@ -385,11 +401,14 @@ export class RayuAgentsManager {
     scope?: "global" | "session"
     sessionId?: string | null
   }): Promise<AgentsState> {
+    const effectiveScope = input.scope ?? "session"
     const args =
-      input.scope === "global"
+      effectiveScope === "global"
         ? ["global", input.model.trim()]
         : [input.model.trim()]
-    await this.runCommand("subagent_model", args, input.sessionId)
+    await this.runCommand("subagent_model", args, input.sessionId, {
+      requireSession: effectiveScope === "session",
+    })
     return this.getState(input.sessionId)
   }
 
@@ -412,12 +431,11 @@ export class RayuAgentsManager {
     }
     const description = input.description?.trim()
     if (description) {
-      if (description.startsWith("-")) {
-        args.push("--")
-      }
       args.push(description)
     }
-    await this.runCommand("agents", args, input.sessionId)
+    await this.runCommand("agents", args, input.sessionId, {
+      requireSession: input.scope === "session",
+    })
     return this.getState(input.sessionId)
   }
 
@@ -430,7 +448,9 @@ export class RayuAgentsManager {
       input.scope === "global"
         ? ["global", "profile", "rm", input.name.trim()]
         : ["profile", "rm", input.name.trim()]
-    await this.runCommand("agents", args, input.sessionId)
+    await this.runCommand("agents", args, input.sessionId, {
+      requireSession: input.scope === "session",
+    })
     return this.getState(input.sessionId)
   }
 }

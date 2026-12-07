@@ -1,6 +1,16 @@
-export type OvernightRunStatus = "Running" | "Paused" | "Completed" | "Cancelled"
+export type OvernightRunStatus =
+  | "Running"
+  | "Cancelling"
+  | "Paused"
+  | "Completed"
+  | "Cancelled"
+  | "Failed"
 
-export type AutomationPermissionMode = "Plan" | "Auto-edit" | "Full Manage"
+export type AutomationPermissionMode =
+  | "Default"
+  | "Plan"
+  | "Auto-edit"
+  | "Full Manage"
 
 export type MorningReportTargetRoute = "changes" | "workspace"
 
@@ -27,6 +37,7 @@ export interface AutomationSchedule {
   modeBadge: AutomationPermissionMode
   cronSummary: string
   repo: string
+  workingDir?: string
   description: string
   enabled: boolean
   prompt?: string
@@ -51,7 +62,7 @@ export interface AmbientApprovalItem {
 export interface MorningHandoffReport {
   id: string
   title: string
-  status: "Completed"
+  status: "Completed" | "Cancelled" | "Failed"
   timestamp: string
   testsSummary: string
   credits: string
@@ -76,8 +87,6 @@ export interface LaunchOvernightInput {
   workingDir?: string
   duration: string
   maxAgents: string
-  permissionMode: string
-  handoffTime: string
 }
 
 export interface CreateScheduleInput {

@@ -1,6 +1,6 @@
 import * as React from "react";
-import { GitBranch, Rocket, ShieldCheck, Users } from "lucide-react";
-import type { OvernightRunView, PermissionModeId } from "@shared/vscodeProtocol";
+import { GitBranch, Rocket, Users } from "lucide-react";
+import type { OvernightRunView } from "@shared/vscodeProtocol";
 
 import {
   Badge,
@@ -25,28 +25,12 @@ export interface OvernightLauncherProps {
 const DURATION_PRESETS = ["2h", "4h", "8h", "Custom"] as const;
 type DurationPreset = (typeof DURATION_PRESETS)[number];
 
-const BRANCH_MODES = [
-  { value: "worktree", label: "Isolated Worktree" },
-  { value: "branch", label: "Dedicated Branch" },
-  { value: "draft-pr", label: "Worktree + Draft PR" },
-] as const;
-
 const AGENT_CAPS = [
   { value: "1", label: "1 agent" },
   { value: "2", label: "2 agents" },
   { value: "4", label: "4 agents" },
   { value: "8", label: "8 agents" },
 ] as const;
-
-const SAFETY_MODES: ReadonlyArray<{
-  value: PermissionModeId;
-  label: string;
-}> = [
-  { value: "acceptEdits", label: "Auto-edit" },
-  { value: "fullManage", label: "Full Manage" },
-  { value: "default", label: "Ask" },
-  { value: "plan", label: "Plan Only" },
-];
 
 export function OvernightLauncher({
   open = true,
@@ -56,17 +40,14 @@ export function OvernightLauncher({
 }: OvernightLauncherProps) {
   const workspaces = useAppStore((s) => s.workspaces);
   const primaryWorkspace = workspaces[0];
-  const repoName = primaryWorkspace?.name ?? "rayucode-v2";
+  const repoName = primaryWorkspace?.name ?? "workspace";
   const branchName = primaryWorkspace?.branch ?? "main";
 
   const [mission, setMission] = React.useState("");
   const [durationPreset, setDurationPreset] =
     React.useState<DurationPreset>("4h");
   const [customDuration, setCustomDuration] = React.useState("6h");
-  const [branchMode, setBranchMode] = React.useState("worktree");
   const [maxAgents, setMaxAgents] = React.useState("4");
-  const [permissionMode, setPermissionMode] =
-    React.useState<PermissionModeId>("acceptEdits");
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
 
   const inputRef = React.useRef<HTMLInputElement>(null);
@@ -94,11 +75,8 @@ export function OvernightLauncher({
         mission: cleanMission,
         duration: resolvedDuration,
         maxAgents: Number(maxAgents) || 4,
-        permissionMode,
         workingDir: primaryWorkspace?.path,
-        mode: branchMode,
         repo: repoName,
-        branch: `overnight/${branchName}`,
       });
       setMission("");
       onLaunched?.(created);
@@ -216,24 +194,6 @@ export function OvernightLauncher({
             />
           )}
 
-          {/* Branch / PR Mode Selector */}
-          <Select value={branchMode} onValueChange={setBranchMode}>
-            <SelectTrigger
-              size="sm"
-              aria-label="Branch and PR mode"
-              data-testid="overnight-mode-select"
-            >
-              <SelectValue placeholder="Branch mode" />
-            </SelectTrigger>
-            <SelectContent position="popper" align="start">
-              {BRANCH_MODES.map((m) => (
-                <SelectItem key={m.value} value={m.value}>
-                  {m.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
           {/* Max Parallel Agents Selector */}
           <Select value={maxAgents} onValueChange={setMaxAgents}>
             <SelectTrigger
@@ -248,31 +208,6 @@ export function OvernightLauncher({
               {AGENT_CAPS.map((cap) => (
                 <SelectItem key={cap.value} value={cap.value}>
                   {cap.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          {/* Safety / Permission Mode Selector */}
-          <Select
-            value={permissionMode}
-            onValueChange={(v) => setPermissionMode(v as PermissionModeId)}
-          >
-            <SelectTrigger
-              size="sm"
-              aria-label="Permission safety mode"
-              data-testid="overnight-permission-select"
-            >
-              <ShieldCheck
-                className="size-3 text-muted-ink"
-                aria-hidden="true"
-              />
-              <SelectValue placeholder="Permissions" />
-            </SelectTrigger>
-            <SelectContent position="popper" align="start">
-              {SAFETY_MODES.map((mode) => (
-                <SelectItem key={mode.value} value={mode.value}>
-                  {mode.label}
                 </SelectItem>
               ))}
             </SelectContent>

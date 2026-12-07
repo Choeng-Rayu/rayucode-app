@@ -147,7 +147,7 @@ export const QUICK_START_SUGGESTIONS: readonly QuickStartSuggestion[] = [
     id: "qs_swarm_retry",
     label: "Parallel Swarm: gateway retry tests",
     prompt:
-      "/swarm Audit gateway retry budget tests and verify deduplication across worker worktrees.",
+      "Audit gateway retry budget tests and verify deduplication across worker worktrees.",
     kind: "swarm",
   },
   {

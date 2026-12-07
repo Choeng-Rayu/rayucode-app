@@ -218,4 +218,65 @@ describe("vscode harness-adapter", () => {
     expect(turn.credits).toBe("0.35 cr");
     expect(turn.kvCachePct).toBe(90);
   });
+
+  it("maps model_fallback frames once per turn, preserves notice on turn_done, and clears on next turn", () => {
+    const tracker = createHarnessStreamTracker();
+    mapHarnessFrameToLiveEvents({ ev: "turn_start", session_id: "s1" }, tracker);
+
+    const first = mapHarnessFrameToLiveEvents(
+      {
+        ev: "model_fallback",
+        session_id: "s1",
+        requested_model: "claude-opus-4-6",
+        served_model: "claude-sonnet-4-6",
+        served_model_label: "Claude Sonnet 4.6",
+        reason: "provider_error",
+      },
+      tracker,
+    );
+    expect(first).toEqual([
+      {
+        type: "model-fallback",
+        requestedModel: "claude-opus-4-6",
+        servedModel: "claude-sonnet-4-6",
+        servedModelLabel: "Claude Sonnet 4.6",
+        reason: "provider_error",
+        message:
+          'Model "claude-opus-4-6" is temporarily unavailable — Rayu automatically switched to "Claude Sonnet 4.6" (equivalent capability) for this response.',
+      },
+    ]);
+
+    expect(
+      mapHarnessFrameToLiveEvents(
+        {
+          ev: "model_fallback",
+          session_id: "s1",
+          requested_model: "claude-opus-4-6",
+          served_model: "claude-sonnet-4-6",
+        },
+        tracker,
+      ),
+    ).toEqual([]);
+
+    const done = mapHarnessFrameToLiveEvents(
+      { ev: "turn_done", session_id: "s1" },
+      tracker,
+    );
+    expect(done).toContainEqual(
+      expect.objectContaining({
+        type: "complete",
+        modelFallbackNotice:
+          'Model "claude-opus-4-6" is temporarily unavailable — Rayu automatically switched to "Claude Sonnet 4.6" (equivalent capability) for this response.',
+      }),
+    );
+
+    mapHarnessFrameToLiveEvents({ ev: "turn_start", session_id: "s1" }, tracker);
+    const nextDone = mapHarnessFrameToLiveEvents(
+      { ev: "turn_done", session_id: "s1" },
+      tracker,
+    );
+    const nextComplete = nextDone.find((ev) => ev.type === "complete");
+    expect(nextComplete).toBeDefined();
+    expect("modelFallbackNotice" in (nextComplete ?? {})).toBe(false);
+  });
 });

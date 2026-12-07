@@ -39,6 +39,8 @@ export interface SharedSwarmAgent {
   worktreePath?: string;
   outputTail?: string;
   canSalvage?: boolean;
+  /** Whether the engine can wake/resume this member (live idle/waiting/paused/failed vs closed/removed). */
+  canResume?: boolean;
 }
 
 export type SharedSwarmBoardKind = "dm" | "broadcast" | "channel" | "lifecycle";
@@ -125,6 +127,7 @@ export interface SharedSwarmSpawnInput {
   model: string;
   worktree: string;
   task: string;
+  effort?: string;
   swarmId?: string;
 }
 
@@ -151,6 +154,7 @@ export interface SharedSwarmTelemetry {
   failedCount: number;
   worktreeCount: number;
   conflictCount: number;
+  wakeableCount: number;
   allWorkersPaused: boolean;
   planLabel: string;
   planVersionShort: string;

@@ -291,7 +291,7 @@ export const KEYBOARD_SHORTCUT_GROUPS: readonly KeyboardShortcutGroup[] = [
       },
       {
         id: "toggle-side-chat",
-        label: "Toggle Side chat drawer",
+        label: "Toggle Quick prompt drawer",
         description: "Open the quick side question drawer without leaving chat",
         keys: ["⌘", ";"],
       },

@@ -43,6 +43,7 @@ export {
   isCoordinatorAgent,
   parseReadFileEntry,
   resolveSwarmControlTarget,
+  SWARM_EFFORT_OPTIONS,
   SWARM_STARTER_TEMPLATES,
   SWARM_TEAM_PRESETS,
   SWARM_WORKER_ROLES,

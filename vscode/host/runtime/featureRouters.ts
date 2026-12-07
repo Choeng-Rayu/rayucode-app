@@ -1067,7 +1067,7 @@ export function mapRawSwarmAgent(raw: unknown, idx: number): SwarmAgentView {
       ? rawStatus
       : rawStatus === "working" || rawStatus === "active"
         ? "running"
-        : rawStatus === "waiting" || rawStatus === "idle"
+        : rawStatus === "waiting" || rawStatus === "idle" || rawStatus === "paused"
           ? "ready"
           : rawStatus === "done"
             ? "completed"
@@ -2296,28 +2296,79 @@ function normalizeUiProviderId(providerId: string): string {
   }
 }
 
+const UNSUPPORTED_LOGOUT_PROVIDERS = new Set([
+  "copilot",
+  "gemini",
+  "antigravity",
+  "google_workspace",
+]);
+
+export function providerSupportsLogout(providerId: string): boolean {
+  return !UNSUPPORTED_LOGOUT_PROVIDERS.has(normalizeLogoutProviderId(providerId));
+}
+
+function formatDurationRange(startedAtRaw: unknown, targetWakeAtRaw: unknown): string | undefined {
+  const startMs = parseTimestampMs(startedAtRaw, Number.NaN);
+  const endMs = parseTimestampMs(targetWakeAtRaw, Number.NaN);
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    return undefined;
+  }
+  const totalMinutes = Math.max(1, Math.round((endMs - startMs) / 60_000));
+  const hours = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  if (hours > 0 && mins > 0) return `${hours}h ${mins}m`;
+  if (hours > 0) return `${hours}h`;
+  return `${mins}m`;
+}
+
+function parseTelemetryFromRust(
+  data: Record<string, unknown>,
+  fallback: TelemetryConfigView,
+): TelemetryConfigView {
+  const cats = asRecord(data.categories);
+  const optOutSource =
+    typeof data.opt_out_source === "string" && data.opt_out_source.trim()
+      ? data.opt_out_source.trim()
+      : undefined;
+  const pick = (key: keyof Pick<TelemetryConfigView, "content" | "usage" | "crashes" | "features" | "cost" | "accounts">): boolean => {
+    if (typeof cats[key] === "boolean") return cats[key] as boolean;
+    if (typeof data[key] === "boolean") return data[key] as boolean;
+    return fallback[key];
+  };
+  return {
+    lockedByEnv: Boolean(optOutSource),
+    ...(optOutSource ? { envVarName: optOutSource } : {}),
+    content: pick("content"),
+    usage: pick("usage"),
+    crashes: pick("crashes"),
+    features: pick("features"),
+    cost: pick("cost"),
+    accounts: pick("accounts"),
+  };
+}
+
 const DEFAULT_PROVIDERS: ProviderEntryView[] = [
-  { id: "rayu", name: "Rayu Cloud Gateway", category: "native", status: "needs_key", authMethod: "oauth", supportsOAuth: true },
-  { id: "anthropic", name: "Anthropic (Claude)", category: "native", status: "needs_key", authMethod: "api_key", supportsOAuth: true },
-  { id: "openai", name: "OpenAI", category: "native", status: "needs_key", authMethod: "api_key", supportsOAuth: true },
-  { id: "gemini", name: "Google Gemini", category: "native", status: "needs_key", authMethod: "api_key", supportsOAuth: true },
-  { id: "openrouter", name: "OpenRouter", category: "native", status: "needs_key", authMethod: "api_key" },
-  { id: "copilot", name: "GitHub Copilot", category: "native", status: "needs_key", authMethod: "oauth", supportsOAuth: true },
-  { id: "bedrock", name: "AWS Bedrock", category: "native", status: "needs_key", authMethod: "env" },
-  { id: "antigravity", name: "Google Antigravity", category: "native", status: "needs_key", authMethod: "oauth", supportsOAuth: true },
-  { id: "cursor", name: "Cursor", category: "native", status: "needs_key", authMethod: "oauth", supportsOAuth: true },
-  { id: "grok", name: "xAI Grok", category: "native", status: "needs_key", authMethod: "api_key" },
-  { id: "deepseek", name: "DeepSeek", category: "openai_compatible", status: "needs_key", authMethod: "api_key" },
-  { id: "groq", name: "Groq", category: "openai_compatible", status: "needs_key", authMethod: "api_key" },
-  { id: "mistral", name: "Mistral AI", category: "openai_compatible", status: "needs_key", authMethod: "api_key" },
-  { id: "together", name: "Together AI", category: "openai_compatible", status: "needs_key", authMethod: "api_key" },
-  { id: "fireworks", name: "Fireworks AI", category: "openai_compatible", status: "needs_key", authMethod: "api_key" },
-  { id: "cerebras", name: "Cerebras", category: "openai_compatible", status: "needs_key", authMethod: "api_key" },
-  { id: "perplexity", name: "Perplexity", category: "openai_compatible", status: "needs_key", authMethod: "api_key" },
-  { id: "ollama", name: "Ollama (Local)", category: "openai_compatible", status: "ready", authMethod: "none" },
-  { id: "lmstudio", name: "LM Studio (Local)", category: "openai_compatible", status: "ready", authMethod: "none" },
-  { id: "azure", name: "Azure OpenAI", category: "enterprise", status: "needs_key", authMethod: "api_key" },
-  { id: "google_workspace", name: "Google Workspace", category: "enterprise", status: "needs_key", authMethod: "oauth", supportsOAuth: true },
+  { id: "rayu", name: "Rayu Cloud Gateway", category: "native", status: "needs_key", authMethod: "oauth", supportsOAuth: true, supportsLogout: true },
+  { id: "anthropic", name: "Anthropic (Claude)", category: "native", status: "needs_key", authMethod: "api_key", supportsOAuth: true, supportsLogout: true },
+  { id: "openai", name: "OpenAI", category: "native", status: "needs_key", authMethod: "api_key", supportsOAuth: true, supportsLogout: true },
+  { id: "gemini", name: "Google Gemini", category: "native", status: "needs_key", authMethod: "api_key", supportsOAuth: true, supportsLogout: false },
+  { id: "openrouter", name: "OpenRouter", category: "native", status: "needs_key", authMethod: "api_key", supportsLogout: true },
+  { id: "copilot", name: "GitHub Copilot", category: "native", status: "needs_key", authMethod: "oauth", supportsOAuth: true, supportsLogout: false },
+  { id: "bedrock", name: "AWS Bedrock", category: "native", status: "needs_key", authMethod: "env", supportsLogout: true },
+  { id: "antigravity", name: "Google Antigravity", category: "native", status: "needs_key", authMethod: "oauth", supportsOAuth: true, supportsLogout: false },
+  { id: "cursor", name: "Cursor", category: "native", status: "needs_key", authMethod: "oauth", supportsOAuth: true, supportsLogout: true },
+  { id: "grok", name: "xAI Grok", category: "native", status: "needs_key", authMethod: "api_key", supportsLogout: true },
+  { id: "deepseek", name: "DeepSeek", category: "openai_compatible", status: "needs_key", authMethod: "api_key", supportsLogout: true },
+  { id: "groq", name: "Groq", category: "openai_compatible", status: "needs_key", authMethod: "api_key", supportsLogout: true },
+  { id: "mistral", name: "Mistral AI", category: "openai_compatible", status: "needs_key", authMethod: "api_key", supportsLogout: true },
+  { id: "together", name: "Together AI", category: "openai_compatible", status: "needs_key", authMethod: "api_key", supportsLogout: true },
+  { id: "fireworks", name: "Fireworks AI", category: "openai_compatible", status: "needs_key", authMethod: "api_key", supportsLogout: true },
+  { id: "cerebras", name: "Cerebras", category: "openai_compatible", status: "needs_key", authMethod: "api_key", supportsLogout: true },
+  { id: "perplexity", name: "Perplexity", category: "openai_compatible", status: "needs_key", authMethod: "api_key", supportsLogout: true },
+  { id: "ollama", name: "Ollama (Local)", category: "openai_compatible", status: "needs_key", authMethod: "none", supportsLogout: true },
+  { id: "lmstudio", name: "LM Studio (Local)", category: "openai_compatible", status: "needs_key", authMethod: "none", supportsLogout: true },
+  { id: "azure", name: "Azure OpenAI", category: "enterprise", status: "needs_key", authMethod: "api_key", supportsLogout: true },
+  { id: "google_workspace", name: "Google Workspace", category: "enterprise", status: "needs_key", authMethod: "oauth", supportsOAuth: true, supportsLogout: false },
 ];
 
 const HOOK_EVENTS: Array<{ event: HookEventId; label: string; mode: "sync" | "async" }> = [
@@ -2325,8 +2376,10 @@ const HOOK_EVENTS: Array<{ event: HookEventId; label: string; mode: "sync" | "as
   { event: "post_tool", label: "Post-Tool Notification", mode: "async" },
   { event: "post_tool_feedback", label: "Post-Tool Agent Feedback", mode: "sync" },
   { event: "turn_start", label: "Turn Start Hook", mode: "async" },
+  { event: "turn_start_context", label: "Turn Start Context Injection", mode: "sync" },
   { event: "turn_end", label: "Turn End Hook", mode: "async" },
   { event: "session_start", label: "Session Start Hook", mode: "async" },
+  { event: "session_start_context", label: "Session Start Context Injection", mode: "sync" },
   { event: "session_end", label: "Session End Hook", mode: "async" },
 ];
 
@@ -2805,12 +2858,66 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
   const mcpConfigPath = async (
     scope: "global" | "workspace" | undefined,
     workspacePath?: string,
+    explicitConfigPath?: string,
   ): Promise<string> => {
+    const rayuHome = process.env.RAYU_HOME?.trim() || path.join(os.homedir(), ".rayu");
+    if (explicitConfigPath?.trim()) {
+      const candidate = path.resolve(explicitConfigPath.trim());
+      const baseName = path.basename(candidate).toLowerCase();
+      if (baseName === "mcp.json" || baseName === ".mcp.json") {
+        const folders = await deps.getWorkspaceFolders();
+        const allowedRoots = [
+          path.resolve(rayuHome),
+          path.resolve(path.join(os.homedir(), ".claude")),
+          ...folders.map((f) => path.resolve(f.path)),
+          ...(workspacePath?.trim() ? [path.resolve(workspacePath.trim())] : []),
+        ];
+        if (
+          allowedRoots.some(
+            (root) =>
+              candidate === root ||
+              candidate.startsWith(`${root}${path.sep}`),
+          )
+        ) {
+          return candidate;
+        }
+      }
+    }
     if (scope === "workspace") return path.join(await workspaceRootFor(workspacePath), ".mcp.json");
     if (scope === "global") {
-      return path.join(process.env.RAYU_HOME?.trim() || path.join(os.homedir(), ".rayu"), "mcp.json");
+      return path.join(rayuHome, "mcp.json");
     }
     throw new HarnessError("invalid_request", "Select the scope of the existing MCP connector.");
+  };
+
+  const inferLegacyMcpSources = async (
+    workingDir?: string,
+  ): Promise<Map<string, { layer: string; configPath: string }>> => {
+    const found = new Map<string, { layer: string; configPath: string }>();
+    const rayuHome = process.env.RAYU_HOME?.trim() || path.join(os.homedir(), ".rayu");
+    const candidates: Array<{ layer: string; file: string }> = [
+      { layer: "user", file: path.join(rayuHome, "mcp.json") },
+      { layer: "claude", file: path.join(os.homedir(), ".claude", "mcp.json") },
+    ];
+    if (workingDir) {
+      candidates.push(
+        { layer: "workspace", file: path.join(workingDir, ".mcp.json") },
+        { layer: "workspace", file: path.join(workingDir, ".rayu", "mcp.json") },
+      );
+    }
+    for (const c of candidates) {
+      try {
+        if (!fs.existsSync(c.file) || !fs.lstatSync(c.file).isFile()) continue;
+        const parsed = asRecord(JSON.parse(fs.readFileSync(c.file, "utf8")));
+        const map = asRecord(parsed.mcpServers);
+        for (const id of Object.keys(map)) {
+          found.set(id, { layer: c.layer, configPath: c.file });
+        }
+      } catch {
+        // Best-effort source inference for older daemons
+      }
+    }
+    return found;
   };
 
   const saveMcpServer = async (
@@ -2821,7 +2928,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     if (!/^[a-zA-Z0-9._-]+$/.test(id) || Object.hasOwn(Object.prototype, id)) {
       return { ok: false, saved: false, message: "Enter a valid MCP server ID." };
     }
-    const configPath = await mcpConfigPath(params.scope, params.workspacePath);
+    const configPath = await mcpConfigPath(
+      params.scope,
+      params.workspacePath,
+      params.configPath,
+    );
     const config = readMcpConfig(configPath);
     const servers = asRecord(config.mcpServers);
     const exists = Object.hasOwn(servers, id);
@@ -2878,13 +2989,18 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     writeMcpConfig(configPath, { ...config, mcpServers: { ...servers, [id]: entry } });
 
     const reload = await execRuntimeCmd("mcp", ["reload"]);
+    const liveReloaded = reload.ok && reload.data.reloaded !== false;
     const reloadError = reload.ok ? undefined : (reload.message || "Engine MCP reload failed.");
     return {
       ok: true,
       saved: true,
-      reloaded: reload.ok,
+      reloaded: liveReloaded,
       ...(reloadError ? { reloadError } : {}),
-      message: reload.ok ? "Connector saved and engine reloaded." : `Connector saved to disk. Engine reload failed: ${reloadError}`,
+      message: liveReloaded
+        ? "Connector saved and engine reloaded."
+        : reload.ok
+          ? "Connector saved to disk. Changes take effect on the next session."
+          : `Connector saved to disk. Engine reload failed: ${reloadError}`,
       server: {
         id,
         name: id,
@@ -2933,17 +3049,23 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     "daemon.selfdev": async (params) => {
       const action = params?.action ?? "status";
       if (action === "status") {
-        const res = await execRuntimeCmd("info", ["status"]);
+        const status = deps.bridgeManager.getStatus();
+        const connected = status.state === "connected";
+        const parts: string[] = [];
+        if (status.version) parts.push(`version=${status.version}`);
+        if (status.binarySource) parts.push(`source=${status.binarySource}`);
+        if (status.managedVersion) parts.push(`managed=${status.managedVersion}`);
+        if (status.socketPath) parts.push(`socket=${status.socketPath}`);
         return {
-          ok: res.ok,
-          status: res.ok ? "ready" : "offline",
-          output: res.message || undefined,
+          ok: connected,
+          status: connected ? "ready" : status.state,
+          output: parts.length > 0 ? parts.join(" · ") : status.statusMessage,
         };
       }
       return {
         ok: false,
         status: "unsupported",
-        output: `Self-dev '${action}' is not exposed via runtime_command; run \`rayu self-dev --${action}\` in the integrated terminal.`,
+        output: `Self-dev '${action}' runs via the CLI; run \`rayu self-dev --${action}\` in the integrated terminal.`,
       };
     },
     "daemon.openOutputLog": async () => {
@@ -3157,13 +3279,27 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         { id: "messages", label: "Conversation Transcript", tokens: messages, colorToken: "num" },
       ];
 
+      let liveCacheTtl = deps.getGlobalState<CacheTtl>("rayucode.settings.cacheTtl", "5m");
+      try {
+        const client = await deps.sessionHub.getClient();
+        if (typeof client.getConfig === "function") {
+          const cfg = await client.getConfig(["provider"]);
+          const ttl1h = cfg?.values?.["provider.anthropic_cache_ttl_1h"];
+          if (typeof ttl1h === "boolean") {
+            liveCacheTtl = ttl1h ? "1h" : "5m";
+          }
+        }
+      } catch {
+        // Fall back to cached setting on older daemons
+      }
+
       return {
         sessionId: params.sessionId,
         usedTokens,
         maxTokens,
         usedPercent,
         freeTokens,
-        cacheTtl: deps.getGlobalState<CacheTtl>("rayucode.settings.cacheTtl", "5m"),
+        cacheTtl: liveCacheTtl,
         kvCacheHitPercent:
           typeof data.kv_cache_hit_percent === "number"
             ? data.kv_cache_hit_percent
@@ -3293,11 +3429,29 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       return { ok: true, title: params.title };
     },
     "sessions.fork": async (params) => {
-      if (params.atTurnId) {
-        throw new HarnessError("unsupported", "The engine can fork a whole session. Forking at a particular turn is unavailable.");
-      }
       const client = await getSessionClient(params.sessionId);
-      const info = await client.forkSession(params.sessionId);
+      let upToMessageIndex = params.upToMessageIndex;
+      let upToMessageId = params.upToMessageId;
+      if (
+        upToMessageIndex === undefined &&
+        upToMessageId === undefined &&
+        params.atTurnId
+      ) {
+        if (/^\d+$/.test(params.atTurnId.trim())) {
+          const parsed = Number.parseInt(params.atTurnId.trim(), 10);
+          if (parsed > 0) upToMessageIndex = parsed;
+        } else {
+          upToMessageId = params.atTurnId.trim();
+        }
+      }
+      const hasBoundary =
+        upToMessageIndex !== undefined || upToMessageId !== undefined;
+      const info = hasBoundary
+        ? await client.forkSession(params.sessionId, {
+            ...(upToMessageIndex !== undefined ? { upToMessageIndex } : {}),
+            ...(upToMessageId !== undefined ? { upToMessageId } : {}),
+          })
+        : await client.forkSession(params.sessionId);
       return { session: deps.sessionHub.mapSessionInfoToSummary(info) };
     },
     "sessions.transfer": async (params) => {
@@ -3461,12 +3615,16 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       return { tasks: tasks.filter((t) => t.sessionId === targetSessionId) };
     },
     "background.status": async (params) => {
-      const { data } = await requireRuntimeCmd("background", ["status", params.taskId]);
+      const { data } = await requireRuntimeCmd(
+        "background",
+        ["status", params.taskId],
+        params.sessionId,
+      );
       if (data.task && typeof data.task === "object") {
         return {
           task: mapRawBackgroundTask(
             data.task as Record<string, unknown>,
-            deps.sessionHub.getActiveSessionId(),
+            params.sessionId ?? deps.sessionHub.getActiveSessionId(),
           ),
         };
       }
@@ -3478,11 +3636,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     },
     "background.output": async (params): Promise<BackgroundProcessOutputView> => {
       const maxBytes = params.maxBytes ?? 131_072;
-      const { data } = await requireRuntimeCmd("background", [
-        "output",
-        params.taskId,
-        String(maxBytes),
-      ]);
+      const { data } = await requireRuntimeCmd(
+        "background",
+        ["output", params.taskId, String(maxBytes)],
+        params.sessionId,
+      );
       let content = "";
       let truncated = Boolean(data.truncated);
       let byteLength: number | undefined =
@@ -3628,8 +3786,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       const payload: Record<string, unknown> = {
         name: params.label.trim(),
         label: params.label.trim(),
-        task: params.prompt.trim(),
+        task: params.role?.trim()
+          ? `[Role: ${params.role.trim()}]\n${params.prompt.trim()}`
+          : params.prompt.trim(),
         spawn_mode: "headless",
+        ...(params.role?.trim() ? { role: params.role.trim() } : {}),
         ...(model ? { model } : {}),
         ...(params.effort?.trim() ? { effort: params.effort.trim() } : {}),
         ...(workingDir ? { working_dir: workingDir } : {}),
@@ -3694,7 +3855,60 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         return {
           ok: false,
           message:
-            "Stopping all swarm workers requires a newer Rayu engine (swarm_mutations_v1).",
+            "Stopping or resuming all swarm workers requires a newer Rayu engine (swarm_mutations_v1).",
+        };
+      }
+      if (params?.pause === false) {
+        const resumeAllRes = await execRuntimeCmd("swarm", ["resume", "all"]);
+        if (resumeAllRes.ok) {
+          const swarm = mapRawSwarmStatus(resumeAllRes.data, params.swarmId);
+          deps.sessionHub.setActiveSwarm?.(swarm, resumeAllRes.data);
+          return {
+            ok: true,
+            message: resumeAllRes.message || "Resumed wakeable swarm workers.",
+          };
+        }
+        // Fallback for older daemons without `swarm resume all`: wake each wakeable worker individually.
+        const statusRes = await requireRuntimeCmd("swarm", ["status"]);
+        const currentSwarm = mapRawSwarmStatus(statusRes.data, params.swarmId);
+        const wakeable = (currentSwarm?.agents ?? []).filter(
+          (a) =>
+            a.role !== "coordinator" &&
+            (a.status === "ready" || a.status === "failed" || a.status === "crashed"),
+        );
+        if (wakeable.length === 0) {
+          return {
+            ok: false,
+            message:
+              resumeAllRes.message ||
+              "No wakeable swarm workers found (stopped workers must be respawned).",
+          };
+        }
+        let wokeCount = 0;
+        let lastError: string | undefined;
+        for (const worker of wakeable) {
+          const target = worker.sessionId || worker.agentId;
+          const r = await execRuntimeCmd("swarm", ["resume", target]);
+          if (r.ok) {
+            wokeCount += 1;
+          } else if (r.message) {
+            lastError = r.message;
+          }
+        }
+        const refreshed = await execRuntimeCmd("swarm", ["status"]);
+        if (refreshed.ok) {
+          const swarm = mapRawSwarmStatus(refreshed.data, params.swarmId);
+          deps.sessionHub.setActiveSwarm?.(swarm, refreshed.data);
+        }
+        if (wokeCount === 0) {
+          return {
+            ok: false,
+            message: lastError || "Could not wake any swarm workers.",
+          };
+        }
+        return {
+          ok: true,
+          message: `Woke ${wokeCount} swarm worker${wokeCount === 1 ? "" : "s"}.`,
         };
       }
       const { data, message } = await requireRuntimeCmd("swarm", ["stop", "all"]);
@@ -3814,7 +4028,20 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
                 : rawStatus === "failed" || rawStatus === "error"
                   ? "failed"
                   : "running";
-        const rawUpdated = r.updated_at_ms ?? r.updated_at ?? r.completed_at;
+        const rawUpdated =
+          r.updated_at_ms ?? r.updated_at ?? r.last_activity_at ?? r.completed_at;
+        const computedDuration = formatDurationRange(
+          r.started_at_ms ?? r.started_at,
+          r.target_wake_at ?? r.wakes_at,
+        );
+        const durationLabel =
+          typeof r.duration_label === "string" && r.duration_label.trim()
+            ? r.duration_label.trim()
+            : typeof r.duration === "string" && r.duration.trim()
+              ? r.duration.trim()
+              : typeof r.duration_secs === "number" && r.duration_secs > 0
+                ? `${Math.round(r.duration_secs / 60)}m`
+                : computedDuration ?? "4h";
         return {
           runId: String(r.run_id ?? r.runId ?? `ovn_${idx}`),
           mission: String(r.mission ?? r.goal ?? "Overnight run"),
@@ -3827,17 +4054,27 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
                 ? r.working_dir
                 : undefined,
           branch: typeof r.branch === "string" ? r.branch : undefined,
-          agentCount: typeof r.agent_count === "number" ? r.agent_count : 1,
-          durationLabel: String(
-            r.duration_label ?? r.duration ?? r.duration_secs ?? "4h",
-          ),
-          wakesAt: typeof r.wakes_at === "string" ? r.wakes_at : undefined,
+          agentCount:
+            typeof r.agent_count === "number"
+              ? r.agent_count
+              : typeof r.max_agents_guidance === "number"
+                ? r.max_agents_guidance
+                : 1,
+          durationLabel,
+          wakesAt:
+            typeof r.wakes_at === "string"
+              ? r.wakes_at
+              : typeof r.target_wake_at === "string"
+                ? r.target_wake_at
+                : undefined,
           handoffAt:
             typeof r.handoff_at === "string"
               ? r.handoff_at
-              : typeof r.ends_at === "string"
-                ? r.ends_at
-                : undefined,
+              : typeof r.handoff_ready_at === "string"
+                ? r.handoff_ready_at
+                : typeof r.ends_at === "string"
+                  ? r.ends_at
+                  : undefined,
           taskCardCount:
             typeof r.task_card_count === "number"
               ? r.task_card_count
@@ -4249,25 +4486,113 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       return { ok: true, message: message || undefined };
     },
     "automations.quality.status": async (): Promise<QualityStatusView> => {
-      const [arRes, ajRes] = await Promise.all([
-        requireRuntimeCmd("autoreview", ["status"]),
-        requireRuntimeCmd("autojudge", ["status"]),
-      ]);
-      const ar = arRes.data;
-      const aj = ajRes.data;
+      let autoReviewEnabled = false;
+      let autoReviewModel: string | undefined;
+      let autoJudgeEnabled = false;
+      let autoJudgeModel: string | undefined;
+      let loadedFromConfig = false;
+
+      try {
+        const client = await deps.sessionHub.getClient();
+        if (typeof client.getConfig === "function") {
+          const cfg = await client.getConfig(["autoreview", "autojudge"]);
+          const vals = cfg?.values;
+          if (vals) {
+            loadedFromConfig = true;
+            if (typeof vals["autoreview.enabled"] === "boolean") {
+              autoReviewEnabled = vals["autoreview.enabled"] as boolean;
+            }
+            if (typeof vals["autoreview.model"] === "string" && vals["autoreview.model"].trim()) {
+              autoReviewModel = vals["autoreview.model"].trim();
+            }
+            if (typeof vals["autojudge.enabled"] === "boolean") {
+              autoJudgeEnabled = vals["autojudge.enabled"] as boolean;
+            }
+            if (typeof vals["autojudge.model"] === "string" && vals["autojudge.model"].trim()) {
+              autoJudgeModel = vals["autojudge.model"].trim();
+            }
+          }
+        }
+      } catch {
+        // Legacy daemon without config_v1; fall through to runtime commands
+      }
+
+      const activeSid = deps.sessionHub.getActiveSessionId();
+      if (activeSid || !loadedFromConfig) {
+        const [arRes, ajRes] = await Promise.all([
+          execRuntimeCmd("autoreview", ["status"], activeSid),
+          execRuntimeCmd("autojudge", ["status"], activeSid),
+        ]);
+        if (arRes.ok) {
+          if (typeof arRes.data.enabled === "boolean") {
+            autoReviewEnabled = arRes.data.enabled;
+          }
+          if (typeof arRes.data.model === "string" && arRes.data.model.trim()) {
+            autoReviewModel = arRes.data.model.trim();
+          }
+        } else if (!loadedFromConfig && !ajRes.ok) {
+          throw new HarnessError(
+            "invalid_request",
+            arRes.message || "Could not load quality gate status.",
+          );
+        }
+        if (ajRes.ok) {
+          if (typeof ajRes.data.enabled === "boolean") {
+            autoJudgeEnabled = ajRes.data.enabled;
+          }
+          if (typeof ajRes.data.model === "string" && ajRes.data.model.trim()) {
+            autoJudgeModel = ajRes.data.model.trim();
+          }
+        }
+      }
+
       return {
-        autoReviewEnabled: Boolean(ar.enabled ?? false),
-        autoReviewModel: typeof ar.model === "string" ? ar.model : undefined,
-        autoJudgeEnabled: Boolean(aj.enabled ?? false),
-        autoJudgeModel: typeof aj.model === "string" ? aj.model : undefined,
+        autoReviewEnabled,
+        autoReviewModel,
+        autoJudgeEnabled,
+        autoJudgeModel,
       };
     },
     "automations.quality.setAutoReview": async (params) => {
-      await requireRuntimeCmd("autoreview", [params.enabled ? "on" : "off"]);
+      const targetSid = params.sessionId ?? deps.sessionHub.getActiveSessionId();
+      let patchedGlobal = false;
+      try {
+        const client = await deps.sessionHub.getClient();
+        if (typeof client.patchConfig === "function") {
+          await client.patchConfig({ "autoreview.enabled": params.enabled });
+          patchedGlobal = true;
+        }
+      } catch {
+        // Older daemon without config_v1
+      }
+      if (targetSid || !patchedGlobal) {
+        await requireRuntimeCmd(
+          "autoreview",
+          [params.enabled ? "on" : "off"],
+          targetSid,
+        );
+      }
       return { ok: true, enabled: params.enabled };
     },
     "automations.quality.setAutoJudge": async (params) => {
-      await requireRuntimeCmd("autojudge", [params.enabled ? "on" : "off"]);
+      const targetSid = params.sessionId ?? deps.sessionHub.getActiveSessionId();
+      let patchedGlobal = false;
+      try {
+        const client = await deps.sessionHub.getClient();
+        if (typeof client.patchConfig === "function") {
+          await client.patchConfig({ "autojudge.enabled": params.enabled });
+          patchedGlobal = true;
+        }
+      } catch {
+        // Older daemon without config_v1
+      }
+      if (targetSid || !patchedGlobal) {
+        await requireRuntimeCmd(
+          "autojudge",
+          [params.enabled ? "on" : "off"],
+          targetSid,
+        );
+      }
       return { ok: true, enabled: params.enabled };
     },
     "automations.quality.runReview": async (params) => {
@@ -4279,7 +4604,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       return {
         ok: true,
         sessionId:
-          typeof data.session_id === "string" ? data.session_id : params?.sessionId,
+          typeof data.spawned_session_id === "string"
+            ? data.spawned_session_id
+            : typeof data.session_id === "string"
+              ? data.session_id
+              : params?.sessionId,
         summary:
           typeof data.summary === "string"
             ? data.summary
@@ -4295,7 +4624,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       return {
         ok: true,
         sessionId:
-          typeof data.session_id === "string" ? data.session_id : params?.sessionId,
+          typeof data.spawned_session_id === "string"
+            ? data.spawned_session_id
+            : typeof data.session_id === "string"
+              ? data.session_id
+              : params?.sessionId,
         summary:
           typeof data.summary === "string"
             ? data.summary
@@ -4337,13 +4670,19 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     // -------------------------------------------------------------------------
     "plugins.mcp.list": async () => {
       const mcpArgs = ["list"];
-      if (!deps.sessionHub.getActiveSessionId()) {
-        const wd = await getPrimaryWorkspaceDir();
-        if (wd) mcpArgs.push("--working-dir", wd);
-      }
+      const wd = !deps.sessionHub.getActiveSessionId()
+        ? await getPrimaryWorkspaceDir()
+        : undefined;
+      if (wd) mcpArgs.push("--working-dir", wd);
       const { data } = await requireRuntimeCmd("mcp", mcpArgs);
-      const servers: McpServerView[] = asArray(data.servers).map((raw, idx) => {
-        const s = asRecord(raw);
+      const rawServers = asArray(data.servers).map(asRecord);
+      const needsLegacySourceLookup = rawServers.some(
+        (s) => typeof s.layer !== "string" && typeof s.config_path !== "string",
+      );
+      const legacySources = needsLegacySourceLookup
+        ? await inferLegacyMcpSources(wd ?? (await getPrimaryWorkspaceDir()))
+        : new Map<string, { layer: string; configPath: string }>();
+      const servers: McpServerView[] = rawServers.map((s, idx) => {
         const id = String(s.id ?? `mcp_${idx}`);
         const enabled =
           typeof s.enabled === "boolean"
@@ -4420,6 +4759,18 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
               ? s.error.trim()
               : undefined;
 
+        const inferred = legacySources.get(id);
+        const configLayer =
+          typeof s.layer === "string" && s.layer.trim()
+            ? s.layer.trim()
+            : typeof s.configLayer === "string" && s.configLayer.trim()
+              ? s.configLayer.trim()
+              : inferred?.layer ?? "user";
+        const configPath =
+          typeof s.config_path === "string" && s.config_path.trim()
+            ? s.config_path.trim()
+            : inferred?.configPath;
+
         return {
           id,
           name: String(s.name ?? id),
@@ -4427,12 +4778,16 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           status,
           enabled,
           transport,
-          configLayer: String(s.layer ?? s.configLayer ?? "user"),
-          configPath: typeof s.config_path === "string" ? s.config_path : undefined,
+          configLayer,
+          configPath,
           shared: Boolean(s.shared ?? true),
           cachedToolCount: cachedToolCount ?? (tools.length > 0 ? tools.length : undefined),
           oauthRequired:
-            typeof s.auth_required === "boolean" ? s.auth_required : undefined,
+            typeof s.auth_required === "boolean"
+              ? s.auth_required
+              : typeof s.oauth_logged_in === "boolean"
+                ? true
+                : undefined,
           oauthAuthenticated:
             typeof s.oauth_logged_in === "boolean"
               ? s.oauth_logged_in
@@ -4450,17 +4805,22 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       });
       return {
         servers,
-        totalTokenBudget:
-          typeof data.total_token_budget === "number"
-            ? data.total_token_budget
-            : 25_000,
-        usedTokenBudget:
-          typeof data.used_token_budget === "number" ? data.used_token_budget : 0,
+        ...(typeof data.total_token_budget === "number"
+          ? { totalTokenBudget: data.total_token_budget }
+          : {}),
+        ...(typeof data.used_token_budget === "number"
+          ? { usedTokenBudget: data.used_token_budget }
+          : {}),
       };
     },
     "plugins.mcp.test": async (params) => {
       const startedAt = Date.now();
-      const res = await execRuntimeCmd("mcp", ["test", params.id]);
+      const testArgs = ["test", params.id];
+      if (!deps.sessionHub.getActiveSessionId()) {
+        const wd = await getPrimaryWorkspaceDir();
+        if (wd) testArgs.push("--working-dir", wd);
+      }
+      const res = await execRuntimeCmd("mcp", testArgs);
       if (!res.ok) {
         return {
           ok: false,
@@ -4481,12 +4841,23 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       };
     },
     "plugins.mcp.toggle": async (params) => {
-      const { message } = await requireRuntimeCmd("mcp", [
-        "toggle",
-        params.id,
-        params.enabled ? "on" : "off",
-      ]);
-      return { ok: true, message: message || undefined };
+      const toggleArgs = ["toggle", params.id, params.enabled ? "on" : "off"];
+      if (!deps.sessionHub.getActiveSessionId()) {
+        const wd = await getPrimaryWorkspaceDir();
+        if (wd) toggleArgs.push("--working-dir", wd);
+      }
+      const { message } = await requireRuntimeCmd("mcp", toggleArgs);
+      const reload = await execRuntimeCmd("mcp", ["reload"]);
+      const liveReloaded = reload.ok && reload.data.reloaded !== false;
+      const reloadError = reload.ok
+        ? undefined
+        : reload.message || "Engine MCP reload failed.";
+      return {
+        ok: true,
+        reloaded: liveReloaded,
+        ...(reloadError ? { reloadError } : {}),
+        message: message || undefined,
+      };
     },
     "plugins.mcp.reload": async () => {
       await requireRuntimeCmd("mcp", ["reload"]);
@@ -4496,7 +4867,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     "plugins.mcp.add": async (params) => saveMcpServer(params, false),
     "plugins.mcp.edit": async (params) => saveMcpServer(params, true),
     "plugins.mcp.remove": async (params) => {
-      const target = await mcpConfigPath(params.scope, params.workspacePath);
+      const target = await mcpConfigPath(
+        params.scope,
+        params.workspacePath,
+        params.configPath,
+      );
       const config = readMcpConfig(target);
       const servers = { ...asRecord(config.mcpServers) };
       if (!Object.hasOwn(servers, params.id)) {
@@ -4505,13 +4880,18 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       delete servers[params.id];
       writeMcpConfig(target, { ...config, mcpServers: servers });
       const reload = await execRuntimeCmd("mcp", ["reload"]);
+      const liveReloaded = reload.ok && reload.data.reloaded !== false;
       const reloadError = reload.ok ? undefined : (reload.message || "Engine MCP reload failed.");
       return {
         ok: true,
         saved: true,
-        reloaded: reload.ok,
+        reloaded: liveReloaded,
         ...(reloadError ? { reloadError } : {}),
-        message: reload.ok ? "Connector removed and engine reloaded." : `Connector removed from config. Engine reload failed: ${reloadError}`,
+        message: liveReloaded
+          ? "Connector removed and engine reloaded."
+          : reload.ok
+            ? "Connector removed from config. Changes take effect on the next session."
+            : `Connector removed from config. Engine reload failed: ${reloadError}`,
       };
     },
     "plugins.mcp.login": async () => ({
@@ -4614,7 +4994,12 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         }
         throw error;
       }
-      const reload = await execRuntimeCmd("skills", []);
+      const refreshArgs: string[] = [];
+      if (!deps.sessionHub.getActiveSessionId()) {
+        const wd = params.workspacePath?.trim() || (await getPrimaryWorkspaceDir());
+        if (wd) refreshArgs.push("list", "--working-dir", wd);
+      }
+      const reload = await execRuntimeCmd("skills", refreshArgs);
       const reloadError = reload.ok ? undefined : (reload.message || "Could not refresh engine skills list.");
       return {
         ok: true,
@@ -4720,15 +5105,26 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       return { ok: true, enabled: params.enabled };
     },
     "plugins.memory.extract": async (params) => {
-      const { data } = await requireRuntimeCmd(
+      const targetSessionId =
+        params?.sessionId?.trim() || deps.sessionHub.getActiveSessionId();
+      if (!targetSessionId) {
+        throw new HarnessError(
+          "invalid_request",
+          "Open an active session before running memory extraction.",
+        );
+      }
+      const { data, message } = await requireRuntimeCmd(
         "memory",
         ["extract"],
-        params?.sessionId,
+        targetSessionId,
       );
       return {
         ok: true,
-        extractedCount:
-          typeof data.extracted_count === "number" ? data.extracted_count : 0,
+        scheduled: Boolean(data.scheduled ?? true),
+        ...(typeof data.extracted_count === "number"
+          ? { extractedCount: data.extracted_count }
+          : {}),
+        message: message || "Memory extraction scheduled in background.",
       };
     },
     "plugins.memory.remember": async () => {
@@ -5783,7 +6179,12 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         }
 
         const remote = remoteById.get(uiId);
-        if (!remote) return p;
+        if (!remote) {
+          return {
+            ...p,
+            supportsLogout: providerSupportsLogout(uiId),
+          };
+        }
         return {
           ...p,
           name:
@@ -5792,6 +6193,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
               : p.name,
           status: mapRemoteStatus(remote, p.status),
           authMethod: mapAuthMethod(remote, p.authMethod),
+          supportsLogout: providerSupportsLogout(uiId),
           accountLabel:
             typeof remote.account_label === "string"
               ? remote.account_label
@@ -5813,6 +6215,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           category: "openai_compatible",
           status: mapRemoteStatus(remote, "needs_key"),
           authMethod: mapAuthMethod(remote, "api_key"),
+          supportsLogout: providerSupportsLogout(id),
           accountLabel:
             typeof remote.credential_source === "string"
               ? remote.credential_source
@@ -6254,21 +6657,84 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       };
     },
     "settings.models.setFast": async (params) => {
+      // On Anthropic Opus, `"auto"` enables the latency-optimized tier whereas `"off"` disables it;
+      // on OpenAI `"off"` and `"auto"` both clear the override. Normalize `"auto"` -> `"off"` on the wire.
       const wireArg = params.tier === "auto" ? "off" : params.tier;
-      await requireRuntimeCmd("fast", [wireArg], params.sessionId);
       if (params.sessionId) {
+        await requireRuntimeCmd("fast", [wireArg], params.sessionId);
         await deps.sessionHub.saveSessionPrefs?.(params.sessionId, { serviceTier: params.tier });
+      } else {
+        let patchedGlobal = false;
+        try {
+          const client = await deps.sessionHub.getClient();
+          if (typeof client.patchConfig === "function") {
+            await client.patchConfig({
+              "provider.openai_service_tier": params.tier === "auto" ? null : params.tier,
+            });
+            patchedGlobal = true;
+          }
+        } catch {
+          // Older daemon without config_v1
+        }
+        const activeSid = deps.sessionHub.getActiveSessionId();
+        if (activeSid) {
+          await execRuntimeCmd("fast", [wireArg], activeSid);
+        } else if (!patchedGlobal) {
+          await requireRuntimeCmd("fast", [wireArg]);
+        }
       }
       await deps.updateGlobalState("rayucode.settings.serviceTier", params.tier);
       return { ok: true, tier: params.tier };
     },
     "settings.models.setCacheTtl": async (params) => {
-      await requireRuntimeCmd("cache", [params.ttl], params.sessionId);
+      if (params.sessionId) {
+        await requireRuntimeCmd("cache", [params.ttl], params.sessionId);
+      } else {
+        let patchedGlobal = false;
+        try {
+          const client = await deps.sessionHub.getClient();
+          if (typeof client.patchConfig === "function") {
+            await client.patchConfig({
+              "provider.anthropic_cache_ttl_1h": params.ttl === "1h",
+            });
+            patchedGlobal = true;
+          }
+        } catch {
+          // Older daemon without config_v1
+        }
+        const activeSid = deps.sessionHub.getActiveSessionId();
+        if (activeSid) {
+          await execRuntimeCmd("cache", [params.ttl], activeSid);
+        } else if (!patchedGlobal) {
+          await requireRuntimeCmd("cache", [params.ttl]);
+        }
+      }
       await deps.updateGlobalState("rayucode.settings.cacheTtl", params.ttl);
       return { ok: true, ttl: params.ttl };
     },
     "settings.models.setTransport": async (params) => {
-      await requireRuntimeCmd("transport", [params.transport]);
+      if (params.sessionId) {
+        await requireRuntimeCmd("transport", [params.transport], params.sessionId);
+      } else {
+        let patchedGlobal = false;
+        try {
+          const client = await deps.sessionHub.getClient();
+          if (typeof client.patchConfig === "function") {
+            await client.patchConfig({
+              "provider.openai_transport": params.transport,
+            });
+            patchedGlobal = true;
+          }
+        } catch {
+          // Older daemon without config_v1
+        }
+        const activeSid = deps.sessionHub.getActiveSessionId();
+        if (activeSid) {
+          await execRuntimeCmd("transport", [params.transport], activeSid);
+        } else if (!patchedGlobal) {
+          await requireRuntimeCmd("transport", [params.transport]);
+        }
+      }
       await deps.updateGlobalState("rayucode.settings.transport", params.transport);
       return { ok: true, transport: params.transport };
     },
@@ -6381,16 +6847,25 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       return { ok: true, profiles, message: message || undefined };
     },
     "settings.features.get": async () => {
-      const { data } = await requireRuntimeCmd("features", ["status"]);
+      const [{ data }, telemetryRes] = await Promise.all([
+        requireRuntimeCmd("features", ["status"]),
+        execRuntimeCmd("telemetry", ["status"]),
+      ]);
       const features = extractFeatureFlags(data);
       const voice = deps.getGlobalState<VoiceStatusView>(
         "rayucode.settings.voice",
         DEFAULT_VOICE_STATUS,
       );
-      const telemetry = deps.getGlobalState<TelemetryConfigView>(
+      const fallbackTelemetry = deps.getGlobalState<TelemetryConfigView>(
         "rayucode.settings.telemetry",
         DEFAULT_TELEMETRY_CONFIG,
       );
+      const telemetry = telemetryRes.ok
+        ? parseTelemetryFromRust(telemetryRes.data, fallbackTelemetry)
+        : fallbackTelemetry;
+      if (telemetryRes.ok) {
+        await deps.updateGlobalState("rayucode.settings.telemetry", telemetry);
+      }
       return { features, voice, telemetry };
     },
     "settings.features.set": async (params) => {
@@ -6463,9 +6938,10 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         };
         args = [params.category, nextEnabled ? "on" : "off"];
       }
-      await requireRuntimeCmd("telemetry", args);
-      await deps.updateGlobalState("rayucode.settings.telemetry", next);
-      return next;
+      const { data } = await requireRuntimeCmd("telemetry", args);
+      const resolved = parseTelemetryFromRust(data, next);
+      await deps.updateGlobalState("rayucode.settings.telemetry", resolved);
+      return resolved;
     },
     "settings.hooks.list": async () => {
       const configPath = path.join(os.homedir(), ".rayu", "config.toml");
@@ -6495,7 +6971,26 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           ? Boolean(configuredMap.get(h.event))
           : rawToml.includes(h.event),
       }));
-      return { hooks, configPath };
+      const detectedPluginHooks = asArray(doctorData.detected_plugin_hooks)
+        .map((raw) => {
+          if (typeof raw === "string") return raw.trim();
+          const rec = asRecord(raw);
+          const root = typeof rec.root === "string" ? rec.root.trim() : "";
+          const event = typeof rec.event === "string" ? rec.event.trim() : "";
+          const cmd = typeof rec.command === "string" ? rec.command.trim() : "";
+          const rayuKey = typeof rec.rayu_key === "string" ? rec.rayu_key.trim() : "";
+          if (!event && !cmd) return "";
+          const prefix = [root, event].filter(Boolean).join(" ");
+          return rayuKey
+            ? `${prefix} -> [hooks] ${rayuKey}: ${cmd}`
+            : `${prefix}${cmd ? `: ${cmd}` : ""}`;
+        })
+        .filter(Boolean);
+      return {
+        hooks,
+        configPath,
+        ...(detectedPluginHooks.length > 0 ? { detectedPluginHooks } : {}),
+      };
     },
     "settings.hooks.openConfig": async () => {
       const configPath = path.join(os.homedir(), ".rayu", "config.toml");
@@ -6733,7 +7228,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         const out = await deps.sessionHub.runtimeCommand(
           params.command as RuntimeCommand,
           params.args ?? [],
-          params.sessionId ?? deps.sessionHub.getActiveSessionId(),
+          params.sessionId,
         );
         return {
           ok: true,

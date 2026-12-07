@@ -55,7 +55,7 @@ export function SideChatDrawer() {
       const replyMsg: SideMessage = {
         id: `side_a_${Date.now() + 1}`,
         role: "assistant",
-        text: `Side note kept off the main transcript (${activeSessionTitle ?? "current session"}): "${trimmed}". Press Esc or ⌘; anytime to dismiss.`,
+        text: `Sent quick prompt to "${activeSessionTitle ?? "current session"}": "${trimmed}". Press Esc or ⌘; anytime to dismiss.`,
       }
       setMessages((prev) => [...prev, userMsg, replyMsg])
       return
@@ -68,7 +68,7 @@ export function SideChatDrawer() {
         {
           id: `side_a_${Date.now() + 1}`,
           role: "assistant",
-          text: "Open or start a live workspace session first so side questions can run against the Rayu engine.",
+          text: "Open or start a live workspace session first so quick prompts can run against the Rayu engine.",
         },
       ])
       return
@@ -81,7 +81,7 @@ export function SideChatDrawer() {
         useAppStore.getState().sessionModelInfoBySession[activeSessionId]
       await ipcClient.trace.sendPrompt({
         sessionId: activeSessionId,
-        prompt: `[Side question]\n${trimmed}`,
+        prompt: trimmed,
         modelLabel: modelInfo?.model || "Default",
       })
       setMessages((prev) => [
@@ -100,8 +100,8 @@ export function SideChatDrawer() {
           role: "assistant",
           text:
             err instanceof Error
-              ? `Failed to send side question: ${err.message}`
-              : "Failed to send side question to the daemon.",
+              ? `Failed to send prompt: ${err.message}`
+              : "Failed to send prompt to the daemon.",
         },
       ])
     } finally {
@@ -111,7 +111,7 @@ export function SideChatDrawer() {
 
   return (
     <section
-      aria-label="Side chat"
+      aria-label="Quick prompt"
       data-testid="side-chat-drawer"
       className="absolute top-[54px] right-4 z-30 flex max-h-[max(96px,calc(100%-190px))] w-[348px] max-w-[calc(100%-32px)] flex-col overflow-hidden rounded-xl border border-premium bg-popover-solid shadow-rayu-2"
     >
@@ -121,13 +121,13 @@ export function SideChatDrawer() {
           strokeWidth={1.65}
           aria-hidden="true"
         />
-        <span className="text-xs font-medium text-ink">Side chat</span>
+        <span className="text-xs font-medium text-ink">Quick prompt</span>
         <span className="rounded bg-active px-1.5 py-0.5 font-mono text-[10px] text-muted-ink">
           ⌘;
         </span>
         <button
           type="button"
-          aria-label="Close side chat"
+          aria-label="Close quick prompt"
           onClick={() => setSideChatOpen(false)}
           className="ml-auto grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink"
         >
@@ -138,7 +138,7 @@ export function SideChatDrawer() {
       <div className="flex max-h-[240px] min-h-0 flex-col gap-2.5 overflow-y-auto px-3 py-3 text-xs">
         {messages.length === 0 ? (
           <p className="my-auto text-center text-muted-ink">
-            Ask a quick side question without adding noise to the main thread.
+            Send a quick prompt into the active session transcript from anywhere.
           </p>
         ) : (
           messages.map((msg) => (
@@ -173,13 +173,13 @@ export function SideChatDrawer() {
               setSideChatOpen(false)
             }
           }}
-          placeholder="Ask a quick side question..."
-          aria-label="Side chat input"
+          placeholder="Send a prompt to the active session..."
+          aria-label="Quick prompt input"
           className="min-w-0 flex-1 bg-transparent px-1 text-xs text-ink outline-none placeholder:text-faint"
         />
         <button
           type="submit"
-          aria-label="Send side chat message"
+          aria-label="Send quick prompt"
           disabled={!input.trim()}
           className={cn(
             "grid size-6 shrink-0 place-items-center rounded-full transition-colors",

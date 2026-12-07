@@ -152,7 +152,7 @@ describe("storage-bridge persistence & local workspace scanning", () => {
     expect(snapshot.memories.some((m) => m.path === "AGENTS.md")).toBe(true)
   })
 
-  it("discovers .rayu/mcp.json and filters out disabled MCP entries", () => {
+  it("discovers .rayu/mcp.json and preserves disabled MCP entries with enabled: false", () => {
     const ws = path.join(tmpRoot, "disabled-mcp-project")
     fs.mkdirSync(path.join(ws, ".rayu"), { recursive: true })
     fs.writeFileSync(
@@ -166,9 +166,9 @@ describe("storage-bridge persistence & local workspace scanning", () => {
       })
     )
     const snapshot = listLocalExtensions(ws)
-    expect(snapshot.mcpServers.some((m) => m.id === "activeSrv")).toBe(true)
-    expect(snapshot.mcpServers.some((m) => m.id === "disabledFlag")).toBe(false)
-    expect(snapshot.mcpServers.some((m) => m.id === "enabledFalse")).toBe(false)
+    expect(snapshot.mcpServers.find((m) => m.id === "activeSrv")?.enabled).toBe(true)
+    expect(snapshot.mcpServers.find((m) => m.id === "disabledFlag")?.enabled).toBe(false)
+    expect(snapshot.mcpServers.find((m) => m.id === "enabledFalse")?.enabled).toBe(false)
   })
 
   it("writes, updates, and removes real MCP servers in mcp.json and creates/toggles skills on disk", () => {

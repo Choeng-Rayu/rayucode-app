@@ -13,22 +13,28 @@ import type { SpawnWorkerInput, SwarmAgent, SwarmState } from "../types"
 
 export const swarmKeys = {
   all: ["swarm"] as const,
-  state: () => [...swarmKeys.all, "state"] as const,
+  state: (swarmId?: string) =>
+    swarmId
+      ? ([...swarmKeys.all, "state", swarmId] as const)
+      : ([...swarmKeys.all, "state"] as const),
 }
 
-export function swarmStateQueryOptions() {
+export function swarmStateQueryOptions(swarmId?: string) {
   return queryOptions({
-    queryKey: swarmKeys.state(),
+    queryKey: swarmKeys.state(swarmId),
     queryFn: async (): Promise<SwarmState> => {
-      const raw = await ipcClient.swarm.getState()
+      const raw = await ipcClient.swarm.getState(swarmId)
       return swarmStateSchema.parse(raw)
     },
     staleTime: 15_000,
   })
 }
 
-export function prefetchSwarmState(client: QueryClient): Promise<void> {
-  return client.prefetchQuery(swarmStateQueryOptions())
+export function prefetchSwarmState(
+  client: QueryClient,
+  swarmId?: string
+): Promise<void> {
+  return client.prefetchQuery(swarmStateQueryOptions(swarmId))
 }
 
 function extractFieldErrors(
@@ -60,18 +66,11 @@ export async function spawnSwarmWorker(
       model: parsed.data.model,
       worktree: parsed.data.worktree,
       task: parsed.data.task,
+      ...(parsed.data.effort ? { effort: parsed.data.effort } : {}),
       ...(parsed.data.swarmId ? { swarmId: parsed.data.swarmId } : {}),
     })
     const validated = swarmStateSchema.parse(raw)
-    const enriched: SwarmState = {
-      ...validated,
-      agents: validated.agents.map((agent) =>
-        agent.id === parsed.data.name || agent.name === parsed.data.name
-          ? { ...agent, role: parsed.data.role }
-          : agent
-      ),
-    }
-    return ok(enriched)
+    return ok(validated)
   } catch (error) {
     return err(
       error instanceof Error ? error.message : "Failed to spawn swarm worker"
@@ -81,7 +80,8 @@ export async function spawnSwarmWorker(
 
 export async function toggleSwarmAgentState(
   agentId: string,
-  currentState?: SwarmAgent["state"]
+  currentState?: SwarmAgent["state"],
+  options?: { swarmId?: string; canResume?: boolean }
 ): Promise<ActionResult<SwarmState>> {
   const parsed = toggleAgentStateInputSchema.safeParse({ agentId })
   if (!parsed.success) {
@@ -89,10 +89,28 @@ export async function toggleSwarmAgentState(
   }
 
   try {
-    const raw = await ipcClient.swarm.toggleAgentState(
-      parsed.data.agentId,
-      currentState
-    )
+    const cleanOptions =
+      options &&
+      (options.swarmId !== undefined || options.canResume !== undefined)
+        ? {
+            ...(options.swarmId !== undefined
+              ? { swarmId: options.swarmId }
+              : {}),
+            ...(options.canResume !== undefined
+              ? { canResume: options.canResume }
+              : {}),
+          }
+        : undefined
+    const raw = cleanOptions
+      ? await ipcClient.swarm.toggleAgentState(
+          parsed.data.agentId,
+          currentState,
+          cleanOptions
+        )
+      : await ipcClient.swarm.toggleAgentState(
+          parsed.data.agentId,
+          currentState
+        )
     return ok(swarmStateSchema.parse(raw))
   } catch (error) {
     return err(
@@ -103,7 +121,8 @@ export async function toggleSwarmAgentState(
 
 export async function sendSwarmAgentDm(
   agentId: string,
-  message: string
+  message: string,
+  swarmId?: string
 ): Promise<ActionResult<SwarmState>> {
   const parsed = sendDmInputSchema.safeParse({ agentId, message })
   if (!parsed.success) {
@@ -117,6 +136,7 @@ export async function sendSwarmAgentDm(
     const raw = await ipcClient.swarm.sendDm({
       agentId: parsed.data.agentId,
       message: parsed.data.message,
+      ...(swarmId ? { swarmId } : {}),
     })
     return ok(swarmStateSchema.parse(raw))
   } catch (error) {
@@ -127,14 +147,17 @@ export async function sendSwarmAgentDm(
 }
 
 export async function broadcastSwarmMessage(
-  message: string
+  message: string,
+  swarmId?: string
 ): Promise<ActionResult<SwarmState>> {
   const trimmed = message.trim()
   if (!trimmed) {
     return err("Broadcast message cannot be empty")
   }
   try {
-    const raw = await ipcClient.swarm.broadcast(trimmed)
+    const raw = swarmId
+      ? await ipcClient.swarm.broadcast(trimmed, swarmId)
+      : await ipcClient.swarm.broadcast(trimmed)
     return ok(swarmStateSchema.parse(raw))
   } catch (error) {
     return err(
@@ -145,20 +168,27 @@ export async function broadcastSwarmMessage(
 
 export async function toggleAllSwarmWorkers(
   agents: SwarmAgent[],
-  shouldStop: boolean
+  shouldStop: boolean,
+  options?: { swarmId?: string; isMultiSwarm?: boolean }
 ): Promise<ActionResult<SwarmState>> {
+  const swarmId = options?.swarmId
   const targets = agents.filter((agent) => {
     if (agent.id === "coordinator" || agent.state === "coordinating") {
       return false
     }
-    return shouldStop
-      ? agent.state === "running"
-      : agent.state === "stopped" || agent.state === "paused"
+    if (shouldStop) {
+      return agent.state === "running"
+    }
+    const isWakeable =
+      agent.canResume !== undefined
+        ? agent.canResume
+        : agent.state === "paused"
+    return isWakeable
   })
 
   if (targets.length === 0) {
     try {
-      const current = await ipcClient.swarm.getState()
+      const current = await ipcClient.swarm.getState(swarmId)
       return ok(swarmStateSchema.parse(current))
     } catch (error) {
       return err(
@@ -168,16 +198,29 @@ export async function toggleAllSwarmWorkers(
   }
 
   try {
-    if (shouldStop && typeof ipcClient.swarm.stopAll === "function") {
-      const stopped = await ipcClient.swarm.stopAll()
+    if (
+      shouldStop &&
+      !options?.isMultiSwarm &&
+      typeof ipcClient.swarm.stopAll === "function"
+    ) {
+      const stopped = swarmId
+        ? await ipcClient.swarm.stopAll(swarmId)
+        : await ipcClient.swarm.stopAll()
       return ok(swarmStateSchema.parse(stopped))
     }
     let latest: SwarmState | null = null
     for (const target of targets) {
-      latest = await ipcClient.swarm.toggleAgentState(target.id, target.state)
+      latest = await ipcClient.swarm.toggleAgentState(
+        target.id,
+        target.state,
+        {
+          swarmId,
+          canResume: shouldStop ? false : true,
+        }
+      )
     }
     if (!latest) {
-      latest = await ipcClient.swarm.getState()
+      latest = await ipcClient.swarm.getState(swarmId)
     }
     return ok(swarmStateSchema.parse(latest))
   } catch (error) {

@@ -60,9 +60,12 @@ export function PluginDetailView({
     server?.tools && server.tools.length > 0
       ? server.tools
       : (resolvedTemplate?.defaultTools ?? []);
+  const measuredToolTokens = tools.reduce(
+    (sum, t) => sum + (t.tokenEstimate ?? 0),
+    0,
+  );
   const tokenBudgetUsed =
-    server?.tokenBudgetUsed ??
-    tools.reduce((sum, t) => sum + (t.tokenEstimate ?? 140), 0);
+    server?.tokenBudgetUsed ?? (measuredToolTokens > 0 ? measuredToolTokens : undefined);
 
   const samplePrompts = resolvedTemplate?.samplePrompts ?? [
     `Inspect available tools from the ${displayName} MCP server.`,
@@ -207,9 +210,11 @@ export function PluginDetailView({
                 · {tools.length} tool definitions cached on disk
               </span>
             </div>
-            <span className="font-mono text-[11px] text-body tabular-nums">
-              Schema footprint: ~{tokenBudgetUsed} / 8,000 adaptive token budget
-            </span>
+            {tokenBudgetUsed !== undefined && (
+              <span className="font-mono text-[11px] text-body tabular-nums">
+                Schema footprint: ~{tokenBudgetUsed} tok
+              </span>
+            )}
           </div>
 
           {/* Discovered MCP Tools List */}

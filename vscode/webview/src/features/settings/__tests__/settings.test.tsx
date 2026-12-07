@@ -89,7 +89,7 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
     });
   });
 
-  it("includes 10 canonical native provider runtimes (zero fabricated ready/email defaults), 45 OpenAI-compatible profiles (+2 Enterprise), and 7 lifecycle hooks", () => {
+  it("includes 10 canonical native provider runtimes (zero fabricated ready/email defaults), 45 OpenAI-compatible profiles (+2 Enterprise), and 9 lifecycle hooks", () => {
     expect(NATIVE_10_PROVIDERS.length).toBe(10);
     expect(NATIVE_10_PROVIDERS.map((p) => p.id)).toEqual([
       "rayu",
@@ -110,7 +110,13 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
     ).toBe(true);
     expect(OPENAI_COMPAT_45_PROVIDERS.length).toBe(45);
     expect(ALL_57_DEFAULT_PROVIDERS.length).toBe(57);
-    expect(ALL_7_DEFAULT_HOOKS.length).toBe(7);
+    expect(ALL_7_DEFAULT_HOOKS.length).toBe(9);
+    expect(ALL_7_DEFAULT_HOOKS.map((h) => h.event)).toContain(
+      "session_start_context",
+    );
+    expect(ALL_7_DEFAULT_HOOKS.map((h) => h.event)).toContain(
+      "turn_start_context",
+    );
   });
 
   it("renders truthful signed-in vs signed-out AccountProvidersSection without fabricated fallbacks and broadcasts rayucode.account.changed on sign out", async () => {
@@ -256,7 +262,7 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
       expect(screen.getByTestId("settings-section-safety")).toBeTruthy();
     });
     expect(screen.getByTestId("permission-modes-list").children.length).toBe(5);
-    expect(screen.getByTestId("lifecycle-hooks-list").children.length).toBe(7);
+    expect(screen.getByTestId("lifecycle-hooks-list").children.length).toBe(9);
 
     // Navigate to Runtime, Bridge & Doctor
     fireEvent.click(screen.getByTestId("settings-nav-runtime"));
@@ -791,12 +797,29 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
     expect(screen.getByText("permissions")).toBeTruthy();
     expect(screen.getByText("runtime_commands")).toBeTruthy();
     expect(screen.getByText("session_tools")).toBeTruthy();
+    // Self-dev build/reload are wired via terminal-bridged CLI actions (enabled)
+    const postSpy = vi.spyOn(rpcClient, "postToHost");
     expect(
       (screen.getByTestId("selfdev-build-btn") as HTMLButtonElement).disabled,
-    ).toBe(true);
+    ).toBe(false);
     expect(
       (screen.getByTestId("selfdev-reload-btn") as HTMLButtonElement).disabled,
-    ).toBe(true);
+    ).toBe(false);
+    fireEvent.click(screen.getByTestId("selfdev-build-btn"));
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "rayucode.editor.openTerminal",
+        cliAction: { kind: "selfdev.build" },
+      }),
+    );
+    fireEvent.click(screen.getByTestId("selfdev-reload-btn"));
+    expect(postSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "rayucode.editor.openTerminal",
+        cliAction: { kind: "selfdev.reload" },
+      }),
+    );
+    postSpy.mockRestore();
     unmountV1();
 
     // 2. Connected with server-supplied minor ("1.16") -> renders "v1.16"

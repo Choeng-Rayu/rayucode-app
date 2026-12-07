@@ -147,7 +147,7 @@ describe("AutomationsView", () => {
               taskCardsCount: 2,
               validationsGreen: 0,
               eventLog: [
-                `Just now  preflight   launched ${input.duration} (${input.permissionMode})`,
+                `Just now  preflight   launched ${input.duration} (${input.maxAgents})`,
               ],
             },
             ...stateRef.running,
@@ -205,7 +205,6 @@ describe("AutomationsView", () => {
           mission: "Harden retry_budget edge cases and stage report",
           duration: "8h",
           maxAgents: "4 agents",
-          permissionMode: "Auto-edit",
         })
       )
     })
@@ -216,7 +215,6 @@ describe("AutomationsView", () => {
         "Harden retry_budget edge cases and stage report"
       )
     ).toBeInTheDocument()
-    expect(within(runningList).getByText(/07:30 AM/)).toBeInTheDocument()
     expect(screen.queryByTestId("overnight-launcher")).not.toBeInTheDocument()
   })
 

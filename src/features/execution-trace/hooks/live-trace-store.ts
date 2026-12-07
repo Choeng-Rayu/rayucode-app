@@ -1,5 +1,6 @@
 import * as React from "react"
 import {
+  extractTodosFromHarnessFrame,
   normalizeLiveSwarmPushMessage,
   normalizeRawSwarmSnapshot,
   reconcileChatTurns,
@@ -11,6 +12,7 @@ import { create } from "zustand"
 import { changesQueryKeys } from "@/features/changes"
 import {
   useAppStore,
+  type MidTurnMessageItem,
   type MidTurnSendMode,
   type PendingQuestionItem,
   type PendingStreamPrompt,
@@ -77,7 +79,8 @@ function hasRenderableTurnContent(turn: ExecutionTurn): boolean {
     (turn.timeline?.length ?? 0) > 0 ||
     turn.diffCard.lines.length > 0 ||
     Boolean(turn.outputArtifact) ||
-    Boolean(turn.swarmActivity)
+    Boolean(turn.swarmActivity) ||
+    Boolean(turn.modelFallbackNotice)
   )
 }
 
@@ -90,7 +93,8 @@ function hasAssistantOrWorkContent(turn: ExecutionTurn): boolean {
     (turn.timeline?.length ?? 0) > 0 ||
     turn.diffCard.lines.length > 0 ||
     Boolean(turn.outputArtifact) ||
-    Boolean(turn.swarmActivity)
+    Boolean(turn.swarmActivity) ||
+    Boolean(turn.modelFallbackNotice)
   )
 }
 
@@ -144,6 +148,7 @@ const batchersBySession = new Map<string, StreamBatcher<LiveTraceEvent>>()
 const startedAtBySession = new Map<string, number>()
 const abnormalStopBySession = new Map<string, boolean>()
 const pendingSoftInterruptsAtDoneBySession = new Map<string, number>()
+const awaitingAcceptance = new Map<string, string>()
 const baseHistoryCountByTurnId = new Map<string, number>()
 const sentSteersById = new Map<
   string,
@@ -235,6 +240,8 @@ function prepareTrackerForPrompt(
   tracker.lastCreditsExact = undefined
   tracker.lastKvCachePct = undefined
   tracker.lastKvCacheMissReason = undefined
+  tracker.lastModelFallbackKey = undefined
+  tracker.lastModelFallbackNotice = undefined
   tracker.toolInputs.clear()
   tracker.swarmToolCalls = []
   return tracker
@@ -343,6 +350,7 @@ export function startSessionLiveTurn(input: StartLiveTurnInput): ExecutionTurn {
 
 export function clearSessionLiveTurn(sessionId: string): void {
   if (!sessionId) return
+  awaitingAcceptance.delete(sessionId)
   const batcher = batchersBySession.get(sessionId)
   if (batcher) {
     batcher.dispose()
@@ -385,6 +393,7 @@ export function resetAllLiveTraces(): void {
   startedAtBySession.clear()
   abnormalStopBySession.clear()
   pendingSoftInterruptsAtDoneBySession.clear()
+  awaitingAcceptance.clear()
   baseHistoryCountByTurnId.clear()
   sentSteersById.clear()
   completedTurnIds.clear()
@@ -411,13 +420,12 @@ export function settleSessionTurnQueue(
   const store = useAppStore.getState()
   if (wasAbnormalStop || store.pausedQueueSessions[sessionId]) {
     store.demotePendingSteersToQueue(sessionId)
-  clearSessionSentSteers(sessionId)
+    clearSessionSentSteers(sessionId)
     const remaining = useAppStore.getState().midTurnMessagesBySession[sessionId]
     if (remaining && remaining.some((item) => item.mode === "queue")) {
       store.setQueuePausedForSession(sessionId, true)
     }
     if (pendingSoftInterrupts > 0) {
-      clearSessionSentSteers(sessionId)
       void ipcClient.trace.cancelSoftInterrupts(sessionId).catch(() => {})
     }
     return
@@ -427,13 +435,15 @@ export function settleSessionTurnQueue(
     clearSessionSentSteers(sessionId)
     void ipcClient.trace.cancelSoftInterrupts(sessionId).catch(() => {})
     store.demotePendingSteersToQueue(sessionId)
-  clearSessionSentSteers(sessionId)
   } else {
     store.markSteersDelivered(sessionId)
   }
   const next = store.shiftNextQueuedMessage(sessionId)
-  if (!next) return
+  if (next) dispatchQueuedMessage(next, queryClient)
+}
 
+function dispatchQueuedMessage(next: MidTurnMessageItem, queryClient?: QueryClient | null): void {
+  const { sessionId } = next
   const qc = queryClient ?? activeControllerQueryClient
   const nextPrompt: PendingStreamPrompt = {
     sessionId,
@@ -446,9 +456,9 @@ export function settleSessionTurnQueue(
   }
   const dispatchNext = () => {
     if (qc) {
-      dispatchPendingStreamPrompt(nextPrompt, qc)
+      dispatchPendingStreamPrompt(nextPrompt, qc, next)
     } else {
-      store.setPendingStreamPrompt(nextPrompt)
+      useAppStore.getState().setPendingStreamPrompt(nextPrompt)
     }
   }
   const queuedMode = next.permissionMode
@@ -466,10 +476,7 @@ export function settleSessionTurnQueue(
           toast.error(
             res.error ?? "RayuCode core rejected the queued permission mode"
           )
-          const current = useAppStore.getState()
-          if (!current.composerDraftBySession[sessionId]?.trim()) {
-            current.setComposerDraft(sessionId, next.text)
-          }
+          restoreQueuedMessage(next)
           return
         }
         dispatchNext()
@@ -480,14 +487,17 @@ export function settleSessionTurnQueue(
             ? error.message
             : "Failed to sync queued permission mode"
         )
-        const current = useAppStore.getState()
-        if (!current.composerDraftBySession[sessionId]?.trim()) {
-          current.setComposerDraft(sessionId, next.text)
-        }
+        restoreQueuedMessage(next)
       })
     return
   }
   dispatchNext()
+}
+
+function restoreQueuedMessage(item: MidTurnMessageItem): void {
+  const store = useAppStore.getState()
+  store.setQueuePausedForSession(item.sessionId, true)
+  store.addMidTurnMessage(item.sessionId, item, true)
 }
 
 export async function sendMidTurnMessage(
@@ -618,21 +628,10 @@ export function sendQueuedMessageNow(
   const item = (store.midTurnMessagesBySession[sessionId] ?? []).find(
     (entry) => entry.id === itemId
   )
-  if (!item) return
+  if (!item || item.mode !== "queue" || useLiveTraceStore.getState().liveTurnsBySession[sessionId]?.isLive) return
   store.removeMidTurnMessage(sessionId, itemId)
   store.setQueuePausedForSession(sessionId, false)
-  dispatchPendingStreamPrompt(
-    {
-      sessionId,
-      prompt: item.text,
-      ...(item.images && item.images.length > 0 ? { images: item.images } : {}),
-      ...(item.modelId ? { modelId: item.modelId } : {}),
-      modelLabel: item.modelLabel ?? "Default",
-      ...(item.effort ? { effort: item.effort } : {}),
-      startedAtMs: Date.now(),
-    },
-    queryClient
-  )
+  dispatchQueuedMessage(item, queryClient)
 }
 
 export async function cancelMidTurnMessage(
@@ -911,6 +910,12 @@ export function processHarnessFrame(
   const targetSessionId = frameSession || fallbackSessionId || ""
   if (!targetSessionId) return
 
+  const todoUpdate = extractTodosFromHarnessFrame(frame, targetSessionId)
+  if (todoUpdate) {
+    useAppStore.getState().setSessionTodos(todoUpdate.sessionId, todoUpdate.todos)
+    return
+  }
+
   const nowMs = Date.now()
   if (evName === "swarm_status") {
     const normalized = normalizeRawSwarmSnapshot(frame, targetSessionId)
@@ -1149,6 +1154,7 @@ export function processHarnessFrame(
       }))
       patchCachedSessionStatus(queryClient, targetSessionId, "running")
       if (!existing) {
+        prepareTrackerForPrompt(targetSessionId, nowMs)
         const base = resolveDaemonLiveTurnBase(queryClient, targetSessionId)
         startSessionLiveTurn({
           sessionId: targetSessionId,
@@ -1168,6 +1174,9 @@ export function processHarnessFrame(
         }))
       }
     } else if (status === "idle" || status === "cancelled") {
+      const existing = useLiveTraceStore.getState().liveTurnsBySession[targetSessionId]
+      // Attach/history can report the previous idle state while a send is awaiting acceptance.
+      if (existing && awaitingAcceptance.get(targetSessionId) === existing.id) return
       useLiveTraceStore.setState((state) => ({
         daemonSessionStatusBySession: {
           ...state.daemonSessionStatusBySession,
@@ -1175,21 +1184,12 @@ export function processHarnessFrame(
         },
       }))
       patchCachedSessionStatus(queryClient, targetSessionId, "idle")
-      const existing =
-        useLiveTraceStore.getState().liveTurnsBySession[targetSessionId]
-      if (
-        existing &&
-        !existing.userPrompt.trim() &&
-        !existing.answerIntro.trim() &&
-        existing.answerBullets.length === 0 &&
-        existing.groups.length === 0 &&
-        existing.notes.length === 0 &&
-        (existing.timeline?.length ?? 0) === 0
-      ) {
-        clearSessionLiveTurn(targetSessionId)
-        void queryClient.invalidateQueries({
-          queryKey: traceKeys.turns(targetSessionId),
-        })
+      if (existing?.isLive) {
+        // On reconnect a fresh Rust snapshot may be the only completion signal.
+        processHarnessFrame(
+          { ...frame, ev: status === "cancelled" ? "turn_stopped" : "turn_done", session_id: targetSessionId },
+          queryClient
+        )
       }
     }
     return
@@ -1198,6 +1198,7 @@ export function processHarnessFrame(
   if (
     evName === "error" &&
     (frame.non_turn === true ||
+      frame.reply_to !== undefined ||
       frame.req === "set_model" ||
       frame.req === "set_reasoning_effort" ||
       frame.req === "set_permission_mode")
@@ -1241,6 +1242,13 @@ export function processHarnessFrame(
       : {}),
   }))
 
+  if (
+    evName === "turn_start" || evName === "message_accepted" ||
+    evName === "connection_phase" || evName === "text_delta" ||
+    evName === "reasoning_delta" || evName === "tool_exec"
+  ) {
+    awaitingAcceptance.delete(targetSessionId)
+  }
   const tracker = getOrCreateTracker(targetSessionId)
   if (isTerminalFrame && !useLiveTraceStore.getState().liveTurnsBySession[targetSessionId]) {
     tracker.turnActive = false
@@ -1332,6 +1340,9 @@ export function processHarnessFrame(
           queryKey: ["inspector", "changes"],
         })
       }
+    } else if (ev.type === "model-fallback") {
+      toast.info(ev.message)
+      traceEvents.push(ev)
     } else if (
       ev.type === "text-done" ||
       ev.type === "model-info" ||
@@ -1369,14 +1380,18 @@ export function processHarnessFrame(
   for (const ev of traceEvents) {
     batcher.push(ev)
   }
-  if (isTerminalFrame) {
+  if (
+    isTerminalFrame ||
+    traceEvents.some((e) => e.type === "model-fallback")
+  ) {
     batcher.flushNow()
   }
 }
 
 export function dispatchPendingStreamPrompt(
   promptToSend: PendingStreamPrompt,
-  queryClient: QueryClient
+  queryClient: QueryClient,
+  queuedItem?: MidTurnMessageItem
 ): void {
   const sessionId = promptToSend.sessionId
   const store = useAppStore.getState()
@@ -1410,7 +1425,7 @@ export function dispatchPendingStreamPrompt(
 
     const startedAtMs = promptToSend.startedAtMs ?? Date.now()
     prepareTrackerForPrompt(sessionId, startedAtMs)
-    startSessionLiveTurn({
+    const submittedTurn = startSessionLiveTurn({
       sessionId,
       userPrompt: promptToSend.prompt,
       userImages: promptToSend.images,
@@ -1418,6 +1433,7 @@ export function dispatchPendingStreamPrompt(
       baseHistoryTurnCount,
     })
 
+    awaitingAcceptance.set(sessionId, submittedTurn.id)
     void ipcClient.trace
       .sendPrompt({
         sessionId,
@@ -1429,6 +1445,7 @@ export function dispatchPendingStreamPrompt(
         history,
       })
       .catch((error: unknown) => {
+        if (useLiveTraceStore.getState().liveTurnsBySession[sessionId]?.id !== submittedTurn.id) return
         clearSessionLiveTurn(sessionId)
         useLiveTraceStore.setState((state) => ({
           daemonSessionStatusBySession: {
@@ -1438,7 +1455,9 @@ export function dispatchPendingStreamPrompt(
         }))
         patchCachedSessionStatus(queryClient, sessionId, "idle")
         const storeState = useAppStore.getState()
-        if (!storeState.composerDraftBySession[sessionId]?.trim()) {
+        if (queuedItem) {
+          restoreQueuedMessage(queuedItem)
+        } else if (!storeState.composerDraftBySession[sessionId]?.trim()) {
           storeState.setComposerDraft(sessionId, promptToSend.prompt)
         }
         const rawCode =
@@ -1457,6 +1476,9 @@ export function dispatchPendingStreamPrompt(
             ? "Sign in required before running a turn. Your draft has been kept."
             : rawMsg
         )
+      })
+      .finally(() => {
+        if (awaitingAcceptance.get(sessionId) === submittedTurn.id) awaitingAcceptance.delete(sessionId)
       })
     return
   }
@@ -1481,7 +1503,9 @@ export function dispatchPendingStreamPrompt(
     })
     .catch((error: unknown) => {
       const storeState = useAppStore.getState()
-      if (!storeState.composerDraftBySession[sessionId]?.trim()) {
+      if (queuedItem) {
+        restoreQueuedMessage(queuedItem)
+      } else if (!storeState.composerDraftBySession[sessionId]?.trim()) {
         storeState.setComposerDraft(sessionId, promptToSend.prompt)
       }
       toast.error(

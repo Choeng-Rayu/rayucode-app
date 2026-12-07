@@ -16,6 +16,11 @@ import {
   type DesktopArtifactEvent,
 } from "./desktop-tools.js"
 import {
+  extractModelFallbackFromHeaders,
+  extractModelFallbackFromRayuPayload,
+  type GatewayModelFallback,
+} from "./shared/model-fallback.js"
+import {
   RAYU_ENV_FILE,
   RAYU_KEY_PREFIX,
   RAYU_LOGIN_TIMEOUT_MS,
@@ -193,6 +198,9 @@ export interface CloudStreamEvent {
   turn_credits?: number
   billable_tokens?: number
   tokens_per_credit?: number
+  requested_model?: string
+  served_model?: string
+  served_model_label?: string
   message?: string
   reason?: string
 }
@@ -1432,6 +1440,23 @@ export class RayuAuthManager extends EventEmitter {
       const maxRounds = hasTools ? 6 : 1
       let terminated = false
       const turnCredits = new RayuCreditsAccumulator()
+      let announcedFallbackKey: string | null = null
+      const emitModelFallbackIfNew = (fb: GatewayModelFallback | null) => {
+        if (!fb) return
+        const key = `${fb.requestedModel}::${fb.servedModel}`
+        if (announcedFallbackKey === key) return
+        announcedFallbackKey = key
+        input.onEvent({
+          ev: "model_fallback",
+          session_id: input.sessionId,
+          requested_model: fb.requestedModel,
+          served_model: fb.servedModel,
+          ...(fb.servedModelLabel
+            ? { served_model_label: fb.servedModelLabel }
+            : {}),
+          ...(fb.reason ? { reason: fb.reason } : {}),
+        })
+      }
 
       for (let round = 0; round < maxRounds && !terminated; round += 1) {
         armWatchdog(
@@ -1461,6 +1486,8 @@ export class RayuAuthManager extends EventEmitter {
         if (!res.body) {
           throw new Error("Rayu Cloud returned an empty response stream.")
         }
+
+        emitModelFallbackIfNew(extractModelFallbackFromHeaders(res.headers))
 
         const reader = res.body.getReader()
         const decoder = new TextDecoder("utf-8")
@@ -1579,6 +1606,9 @@ export class RayuAuthManager extends EventEmitter {
                   cache_creation_input: usage.cache_creation_input_tokens ?? 0,
                 })
               }
+              emitModelFallbackIfNew(
+                extractModelFallbackFromRayuPayload(evt.rayu)
+              )
               const charge = parseRayuRequestCharge(evt.rayu)
               if (charge) {
                 turnCredits.recordCredits(charge.credits)

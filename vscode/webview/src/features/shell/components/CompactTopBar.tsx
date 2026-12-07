@@ -1,4 +1,5 @@
 import * as React from "react";
+import { toast } from "sonner";
 import {
   ChevronDown,
   ExternalLink,
@@ -341,7 +342,7 @@ export function CompactTopBar({
               </DropdownMenuItem>
             )}
             <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => setActiveRoute("settings")}>
+            <DropdownMenuItem onClick={() => openSettingsSection("account")}>
               <UsageRingSvg className="size-3.5" />
               <span>Plan &amp; Usage</span>
             </DropdownMenuItem>
@@ -362,7 +363,15 @@ export function CompactTopBar({
             </DropdownMenuItem>
             <DropdownMenuItem
               onClick={() =>
-                void callRpc("daemon.restart").then(setDaemonStatus)
+                void callRpc("daemon.restart")
+                  .then(setDaemonStatus)
+                  .catch((err) => {
+                    toast.error(
+                      err instanceof Error
+                        ? err.message
+                        : "Failed to restart Rayu bridge.",
+                    );
+                  })
               }
             >
               <RefreshCw className="size-3.5" />

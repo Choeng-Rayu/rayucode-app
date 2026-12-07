@@ -7,6 +7,7 @@ import {
 } from "@rayu-dev/rayucode-session-core/client";
 import { fromHarnessPermissionMode } from "@shared/vscodeProtocol";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import { create } from "zustand";
 
 import {
@@ -54,6 +55,7 @@ export interface StartSessionLiveTurnInput {
   activeToolStatus?: string | null;
   startedAtMs?: number;
   baseHistoryTurnCount?: number;
+  awaitingAcceptance?: boolean;
 }
 
 interface LiveTraceStoreState {
@@ -76,6 +78,7 @@ const trackersBySession = new Map<string, HarnessStreamTracker>();
 const batchersBySession = new Map<string, StreamBatcher<MappedLiveTraceEvent>>();
 const startedAtBySession = new Map<string, number>();
 const abnormalStopBySession = new Map<string, boolean>();
+const awaitingAcceptance = new Map<string, string>();
 const drainHandlersBySession = new Map<
   string,
   (item: MidTurnMessageItem) => void | Promise<void>
@@ -250,6 +253,9 @@ export function applyTraceEvents(
       case "kv-cache-miss":
         next.kvCacheMissReason = ev.reason;
         break;
+      case "model-fallback":
+        next.modelFallbackNotice = ev.message;
+        break;
       case "turn-stopped":
         next.activeToolStatus = null;
         next.connectionPhaseLabel = null;
@@ -313,6 +319,8 @@ export function applyTraceEvents(
           workedDuration: ev.workedDuration || next.workedDuration,
           credits: ev.credits ?? next.credits,
           kvCachePct: ev.kvCachePct ?? next.kvCachePct,
+          modelFallbackNotice:
+            ev.modelFallbackNotice ?? next.modelFallbackNotice,
           timestamp: ev.timestamp ?? "Just now",
         };
         break;
@@ -348,6 +356,8 @@ export function startSessionLiveTurn(
   tracker.phaseCommandCount = 0;
   tracker.lastCredits = "";
   tracker.lastKvCachePct = 0;
+  tracker.lastModelFallbackKey = undefined;
+  tracker.lastModelFallbackNotice = undefined;
   tracker.toolInputs.clear();
 
   const turn: ChatTurnView = {
@@ -377,6 +387,7 @@ export function startSessionLiveTurn(
     pinned: false,
   };
 
+  if (input.awaitingAcceptance) awaitingAcceptance.set(input.sessionId, turn.id);
   useLiveTraceStore.setState((state) => {
     const nextBaseCounts = { ...state.baseHistoryTurnCountBySession };
     if (
@@ -399,6 +410,10 @@ export function startSessionLiveTurn(
   });
   ensureElapsedTimer();
   return turn;
+}
+
+export function acknowledgeSessionTurn(sessionId: string, turnId: string): void {
+  if (awaitingAcceptance.get(sessionId) === turnId) awaitingAcceptance.delete(sessionId);
 }
 
 export function startLiveTurnFromOptimistic(
@@ -449,6 +464,7 @@ export function toggleCompletedTurnPin(
 
 export function clearSessionLiveTurn(sessionId: string): void {
   if (!sessionId) return;
+  awaitingAcceptance.delete(sessionId);
   const batcher = batchersBySession.get(sessionId);
   if (batcher) {
     batcher.dispose();
@@ -495,6 +511,7 @@ export function reconcileStaleLiveTurnForSession(
     state.lastEventAtMsBySession[sessionId] ??
     startedAtBySession.get(sessionId) ??
     0;
+  if (awaitingAcceptance.get(sessionId) === liveTurn.id) return false;
   const stale = shouldClearStaleLiveTurn({
     liveTurn: {
       id: liveTurn.id,
@@ -509,7 +526,11 @@ export function reconcileStaleLiveTurnForSession(
     gracePeriodMs: options?.gracePeriodMs,
   });
   if (stale) {
-    clearSessionLiveTurn(sessionId);
+    if (activeBridgeQueryClient) {
+      processHarnessFrame({ ev: "session_status", status: "idle", session_id: sessionId }, activeBridgeQueryClient);
+    } else {
+      clearSessionLiveTurn(sessionId);
+    }
     return true;
   }
   return false;
@@ -542,6 +563,7 @@ export function resetAllLiveTraces(): void {
   trackersBySession.clear();
   startedAtBySession.clear();
   abnormalStopBySession.clear();
+  awaitingAcceptance.clear();
   completedTurnIds.clear();
   if (elapsedTimer) {
     clearInterval(elapsedTimer);
@@ -615,6 +637,7 @@ function getOrCreateBatcher(
         });
       }
       useAppStore.getState().clearPendingPermission(sessionId);
+      setSessionPendingQuestion(sessionId, null);
       settleSessionTurnQueue(sessionId, wasAbnormalStop);
       clearSessionLiveTurn(sessionId);
       return;
@@ -718,6 +741,8 @@ export function processHarnessFrame(
   }
 
   if (frame.ev === "soft_interrupt_injected") {
+    if (frame.display_role === "system" || frame.display_role === "background_task") return;
+
     const clientIds = Array.isArray(frame.client_ids)
       ? frame.client_ids.filter(
           (id): id is string => typeof id === "string" && id.length > 0,
@@ -793,6 +818,7 @@ export function processHarnessFrame(
                   : typeof obj.description === "string"
                     ? obj.description
                     : undefined,
+              preview: typeof obj.preview === "string" ? obj.preview : undefined,
               recommended: Boolean(obj.recommended),
             };
           })
@@ -886,36 +912,22 @@ export function processHarnessFrame(
           },
         }));
       }
-    } else if (status === "idle") {
-      const existing =
-        useLiveTraceStore.getState().liveTurnsBySession[targetSessionId];
-      if (
-        existing &&
-        !existing.userPrompt.trim() &&
-        !existing.answerIntro.trim() &&
-        existing.groups.length === 0 &&
-        existing.notes.length === 0 &&
-        (existing.timeline?.length ?? 0) === 0
-      ) {
-        clearSessionLiveTurn(targetSessionId);
+    } else if (status === "idle" || status === "cancelled") {
+      const existing = useLiveTraceStore.getState().liveTurnsBySession[targetSessionId];
+      if (existing?.isLive && awaitingAcceptance.get(targetSessionId) !== existing.id) {
+        // An attach/history snapshot can be the first evidence that an unseen turn finished.
+        processHarnessFrame({
+          ...frame, ev: status === "cancelled" ? "turn_stopped" : "turn_done", session_id: targetSessionId,
+        }, queryClient);
       }
     }
     return;
   }
 
   if (frame.ev === "error") {
-    const existingLive =
-      useLiveTraceStore.getState().liveTurnsBySession[targetSessionId];
-    const isUnstartedPreSendReply =
-      typeof frame.reply_to === "number" &&
-      (!existingLive ||
-        (!existingLive.answerIntro.trim() &&
-          existingLive.groups.length === 0 &&
-          existingLive.notes.length === 0 &&
-          (existingLive.timeline?.length ?? 0) === 0));
     if (
       frame.non_turn === true ||
-      isUnstartedPreSendReply ||
+      frame.reply_to !== undefined ||
       frame.req === "set_model" ||
       frame.req === "set_reasoning_effort" ||
       frame.req === "set_permission_mode"
@@ -944,6 +956,13 @@ export function processHarnessFrame(
     },
   }));
 
+  if (
+    frame.ev === "turn_start" || frame.ev === "message_accepted" ||
+    frame.ev === "connection_phase" || frame.ev === "text_delta" ||
+    frame.ev === "reasoning_delta" || frame.ev === "tool_exec"
+  ) {
+    awaitingAcceptance.delete(targetSessionId);
+  }
   const tracker = getOrCreateTracker(targetSessionId);
   const mapped = mapHarnessFrameToLiveEvents(frame, tracker);
   if (mapped.length === 0) {
@@ -984,6 +1003,9 @@ export function processHarnessFrame(
         description: ev.description,
         riskTier: ev.riskTier,
       });
+    } else if (ev.type === "model-fallback") {
+      toast.info(ev.message);
+      traceEvents.push(ev);
     } else {
       traceEvents.push(ev);
     }
@@ -1007,7 +1029,8 @@ export function processHarnessFrame(
       (e) =>
         e.type === "complete" ||
         e.type === "turn-stopped" ||
-        e.type === "note",
+        e.type === "note" ||
+        e.type === "model-fallback",
     )
   ) {
     batcher.flushNow();

@@ -100,7 +100,8 @@ export function useRemote() {
   const queryClient = useQueryClient();
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const setActiveSession = useAppStore((s) => s.setActiveSession);
-  const setActiveRoute = useAppStore((s) => s.setActiveRoute);
+  const openSettingsSection = useAppStore((s) => s.openSettingsSection);
+  const setDaemonStatus = useAppStore((s) => s.setDaemonStatus);
 
   const [activeTab, setActiveTab] = React.useState<RemoteTopTabId>("telegram");
   const [setupMode, setSetupMode] = React.useState<TelegramSetupMode | null>(
@@ -500,6 +501,38 @@ export function useRemote() {
       failBanner(err, "Failed to sync the Rayu Cloud environment.", true),
   });
 
+  const reloadDaemonMutation = useMutation({
+    mutationFn: async () => {
+      try {
+        const res = await callRpc("daemon.reload");
+        if (res && res.ok) return res;
+      } catch {
+        // Fall through to full restart when reload fails or daemon is offline
+      }
+      const next = await callRpc("daemon.restart");
+      setDaemonStatus(next);
+      return { ok: next.state === "connected", message: "Rayu daemon restarted." };
+    },
+    onSuccess: async (res) => {
+      updateInfraCache((prev) => ({
+        ...prev,
+        gateway: {
+          ...prev.gateway,
+          restartRequired: false,
+        },
+      }));
+      await queryClient.invalidateQueries({
+        queryKey: remoteInfraQueryOptions().queryKey,
+      });
+      setFeedbackBanner({
+        kind: "info",
+        text: res.message || "Rayu daemon reloaded.",
+      });
+    },
+    onError: (err) =>
+      failBanner(err, "Failed to reload Rayu daemon.", false),
+  });
+
   const copyToClipboard = React.useCallback((text: string, label: string) => {
     postToHost({ type: "rayucode.host.copyToClipboard", text });
     setFeedbackBanner({
@@ -532,7 +565,9 @@ export function useRemote() {
       void sessionsQuery.refetch();
     },
     activeSessionId: activeSessionId ?? "",
-    navigateToSettings: () => setActiveRoute("settings"),
+    navigateToSettings: () => openSettingsSection("account"),
+    reloadDaemon: () => swallow(reloadDaemonMutation.mutateAsync()),
+    isReloadingDaemon: reloadDaemonMutation.isPending,
     copyToClipboard,
     openExternalUrl,
     linkHosted: (replaceExisting?: boolean) =>

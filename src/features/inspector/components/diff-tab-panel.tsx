@@ -340,7 +340,6 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
   const [scope, setScope] = React.useState<"branch" | "uncommitted" | "staged">(
     "branch"
   )
-  const [baseBranch, setBaseBranch] = React.useState("origin/main")
   const [showTree, setShowTree] = React.useState(true)
   const [changedFilesOpen, setChangedFilesOpen] = React.useState(true)
   const [collapsedDirs, setCollapsedDirs] = React.useState<
@@ -1252,7 +1251,7 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
               <span className="inline-flex items-center gap-1">
                 <span>
                   {scope === "branch"
-                    ? "Branch"
+                    ? "All working changes"
                     : scope === "uncommitted"
                       ? "Uncommitted"
                       : "Staged"}
@@ -1274,7 +1273,7 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="start" className="w-52">
             <DropdownMenuItem onClick={() => setScope("branch")}>
-              <span>Branch ({changes.files.length})</span>
+              <span>All working changes ({changes.files.length})</span>
               {scope === "branch" && (
                 <Check className="ml-auto size-3.5 text-brand-text" />
               )}
@@ -1296,32 +1295,6 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
               <GitCommitHorizontal className="size-3.5 text-brand-text" />
               <span>Commit changes...</span>
             </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-
-        {/* Base Branch Pill */}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-hairline bg-raised px-3 text-[12.5px] font-medium text-body transition-colors hover:border-hairline-strong hover:bg-active hover:text-ink"
-            >
-              <span className="font-mono text-xs">{baseBranch}</span>
-              <ChevronDown
-                className="size-3 text-muted-ink"
-                strokeWidth={1.75}
-              />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" className="w-44">
-            {["origin/main", "main", "HEAD"].map((ref) => (
-              <DropdownMenuItem key={ref} onClick={() => setBaseBranch(ref)}>
-                <span className="font-mono text-xs">{ref}</span>
-                {baseBranch === ref && (
-                  <Check className="ml-auto size-3.5 text-brand-text" />
-                )}
-              </DropdownMenuItem>
-            ))}
           </DropdownMenuContent>
         </DropdownMenu>
 

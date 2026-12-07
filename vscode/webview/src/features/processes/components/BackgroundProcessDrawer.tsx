@@ -27,7 +27,7 @@ import {
   TabsTrigger,
 } from "@/components/ui";
 import { useShellFormFactor } from "@/features/shell";
-import { cn, formatDurationSeconds, operationAvailable } from "@/lib";
+import { cn, formatDurationSeconds, useOperationAvailable } from "@/lib";
 
 import {
   STALL_THRESHOLD_SECS,
@@ -78,10 +78,11 @@ function SwarmAgentRow({
 }) {
   const active = isSwarmAgentActive(agent.status);
   const percent = computeSwarmAgentPercent(agent);
-  const canControl = operationAvailable("swarm.kill") && agent.role !== "coordinator";
+  const canControlSwarm = useOperationAvailable("swarm.kill");
+  const canControl = canControlSwarm && agent.role !== "coordinator";
   const canResume =
-    agent.status === "stopped" ||
-    agent.status === "blocked" ||
+    agent.status === "failed" ||
+    agent.status === "crashed" ||
     agent.status === "ready";
 
   const renderIcon = () => {

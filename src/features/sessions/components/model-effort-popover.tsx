@@ -48,8 +48,12 @@ export interface ModelEffortPopoverProps {
   modelLabel: string
   effort: ReasoningEffort
   models?: readonly ModelOption[]
-  onSelectModel: (model: ModelOption) => void
-  onSelectEffort: (effort: ReasoningEffort) => void
+  onSelectModel: (
+    model: ModelOption
+  ) => void | Promise<{ ok?: boolean } | void>
+  onSelectEffort: (
+    effort: ReasoningEffort
+  ) => void | Promise<{ ok?: boolean } | void>
   onRefreshModels?: () => void | Promise<unknown>
   isRefreshing?: boolean
   stale?: boolean
@@ -321,50 +325,110 @@ export function ModelEffortPopover({
     }
   }
 
-  const handleFastToggle = () => {
+  const handleFastToggle = async () => {
     if (!fastStop) return
     const targetStop = isFastMode
       ? (ladder.defaultStop ?? stops[stops.length - 1] ?? fastStop)
       : fastStop
-    onSelectEffort(targetStop)
+    const res = await Promise.resolve(onSelectEffort(targetStop))
+    if (res && typeof res === "object" && res.ok === false) return
     const label = formatEffortLabel(targetStop, "header")
     toast(
       !isFastMode
-        ? `Fast mode enabled (${label} effort)`
+        ? `Quick effort enabled (${label})`
         : `Reasoning effort: ${label}`
     )
   }
 
-  const handleReset = () => {
+  const handleReset = async () => {
+    let configDefaultModel: string | null = null
+    let configAnthropicEffort: string | null = null
+    let configOpenaiEffort: string | null = null
+    try {
+      const cfg = await ipcClient.harness.getConfig(["provider"])
+      const rawModel = cfg?.values?.["provider.default_model"]
+      if (typeof rawModel === "string" && rawModel.trim()) {
+        configDefaultModel = rawModel.trim()
+      }
+      const rawAnthropic = cfg?.values?.["provider.anthropic_reasoning_effort"]
+      const rawOpenai = cfg?.values?.["provider.openai_reasoning_effort"]
+      if (typeof rawAnthropic === "string" && rawAnthropic.trim()) {
+        configAnthropicEffort = rawAnthropic.trim()
+      }
+      if (typeof rawOpenai === "string" && rawOpenai.trim()) {
+        configOpenaiEffort = rawOpenai.trim()
+      }
+    } catch {
+      // Fall back to catalog default when engine config is unavailable
+    }
+
+    const matchConfigModel = configDefaultModel
+      ? catalog.find(
+          (m) =>
+            !isModelAccessLocked(m) &&
+            (m.id.toLowerCase() === configDefaultModel!.toLowerCase() ||
+              `${m.provider}:${m.id}`.toLowerCase() ===
+                configDefaultModel!.toLowerCase())
+        )
+      : undefined
+
     const defaultModel =
+      matchConfigModel ??
       catalog.find((m) => m.recommended && !isModelAccessLocked(m)) ??
       catalog.find((m) => !isModelAccessLocked(m)) ??
       catalog[0] ??
       activeModel
     if (!defaultModel) return
     const defaultModelLadder = resolveEffortLadder(defaultModel)
-    onSelectModel(defaultModel)
-    if (defaultModelLadder.supported && defaultModelLadder.defaultStop) {
-      onSelectEffort(defaultModelLadder.defaultStop)
-      toast(
-        `Reset to ${defaultModel.label} · ${formatEffortLabel(defaultModelLadder.defaultStop, "header")}`
-      )
-    } else {
-      toast(`Reset to ${defaultModel.label}`)
+    const modelRes = await Promise.resolve(onSelectModel(defaultModel))
+    if (modelRes && typeof modelRes === "object" && modelRes.ok === false) {
+      return
     }
+    if (defaultModelLadder.supported) {
+      const providerKey = `${defaultModel.provider} ${defaultModel.id}`.toLowerCase()
+      const configEffort =
+        providerKey.includes("openai") ||
+        providerKey.includes("gpt") ||
+        providerKey.includes("codex")
+          ? (configOpenaiEffort ?? configAnthropicEffort)
+          : providerKey.includes("anthropic") || providerKey.includes("claude")
+            ? (configAnthropicEffort ?? configOpenaiEffort)
+            : (configAnthropicEffort ?? configOpenaiEffort)
+      const matchedConfigEffort = configEffort
+        ? defaultModelLadder.stops.find(
+            (s) => s.toLowerCase() === configEffort.toLowerCase()
+          )
+        : undefined
+      const targetEffort =
+        matchedConfigEffort ?? defaultModelLadder.defaultStop
+      if (targetEffort) {
+        const effRes = await Promise.resolve(onSelectEffort(targetEffort))
+        if (effRes && typeof effRes === "object" && effRes.ok === false) {
+          return
+        }
+        toast(
+          `Reset to ${defaultModel.label} · ${formatEffortLabel(targetEffort, "header")}`
+        )
+        return
+      }
+    }
+    toast(`Reset to ${defaultModel.label}`)
   }
 
-  const handleSelectModel = (model: ModelOption) => {
+  const handleSelectModel = async (model: ModelOption) => {
     if (isModelAccessLocked(model)) {
       setLockedModel(model)
       setStage("access")
       return
     }
     const nextLadder = resolveEffortLadder(model)
-    onSelectModel(model)
     setLockedModel(null)
     setStage(nextLadder.supported ? "effort" : "list")
     setOpen(false)
+    const res = await Promise.resolve(onSelectModel(model))
+    if (res && typeof res === "object" && res.ok === false) {
+      return
+    }
     if (nextLadder.supported && nextLadder.defaultStop) {
       const nextEffortLabel = formatEffortLabel(
         nextLadder.stops.find(
@@ -446,8 +510,10 @@ export function ModelEffortPopover({
                     <TooltipTrigger asChild>
                       <button
                         type="button"
-                        onClick={handleFastToggle}
-                        aria-label={`Fast mode (${formatEffortLabel(fastStop, "header")} effort)`}
+                        onClick={() => {
+                          void handleFastToggle()
+                        }}
+                        aria-label={`Quick (${formatEffortLabel(fastStop, "header")} effort)`}
                         aria-pressed={isFastMode}
                         data-testid="effort-fast-btn"
                         className={cn(
@@ -460,7 +526,7 @@ export function ModelEffortPopover({
                       </button>
                     </TooltipTrigger>
                     <TooltipContent side="top">
-                      Fast mode ({formatEffortLabel(fastStop, "header")} effort)
+                      Quick ({formatEffortLabel(fastStop, "header")} effort)
                     </TooltipContent>
                   </Tooltip>
                 ) : (
@@ -495,7 +561,9 @@ export function ModelEffortPopover({
                     <TooltipTrigger asChild>
                       <button
                         type="button"
-                        onClick={handleReset}
+                        onClick={() => {
+                          void handleReset()
+                        }}
                         aria-label="Reset to default model and effort"
                         data-testid="effort-reset-btn"
                         className="grid size-[30px] cursor-pointer place-items-center rounded-[9px] border border-transparent text-muted-ink transition-colors hover:border-hairline hover:bg-hover hover:text-ink"
@@ -855,7 +923,9 @@ export function ModelEffortPopover({
                           aria-selected={isSelected}
                           data-model-id={model.id}
                           data-access-status={model.accessStatus}
-                          onClick={() => handleSelectModel(model)}
+                          onClick={() => {
+                            void handleSelectModel(model)
+                          }}
                           className={cn(
                             "flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[10px] border border-transparent px-3 py-2 text-left transition-colors hover:bg-hover",
                             isSelected && "border-hairline bg-active"

@@ -486,7 +486,7 @@ export function IconRail({
                 type="button"
                 onClick={() => {
                   setUsageOpen(false);
-                  setActiveRoute("settings");
+                  openSettingsSection("account");
                 }}
                 className="flex w-full cursor-pointer items-center rounded-[9px] border border-transparent px-2.5 py-2 text-sm font-medium text-ink transition-colors hover:border-hairline hover:bg-hover"
               >
@@ -631,7 +631,15 @@ export function IconRail({
 
           <DropdownMenuItem
             onClick={() =>
-              void callRpc("daemon.restart").then(setDaemonStatus)
+              void callRpc("daemon.restart")
+                .then(setDaemonStatus)
+                .catch((err) => {
+                  toast.error(
+                    err instanceof Error
+                      ? err.message
+                      : "Failed to restart Rayu bridge.",
+                  );
+                })
             }
           >
             <RefreshCw className="size-3.5" />

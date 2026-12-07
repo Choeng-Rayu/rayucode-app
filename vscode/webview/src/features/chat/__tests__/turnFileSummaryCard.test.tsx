@@ -507,7 +507,7 @@ describe("TurnFileSummaryCard & Live File Changes Sync", () => {
     ).toMatch(/10 MiB snapshot limit/i);
   });
 
-  it("hides TurnFileSummaryCard in ChatStream while AI is streaming and shows it after response finishes", () => {
+  it("shows TurnFileSummaryCard during live edits and enables review after completion", () => {
     const sampleTurn: ChatTurnView = {
       id: "turn_stream_guard",
       sessionId: "ses_review_1",
@@ -535,13 +535,14 @@ describe("TurnFileSummaryCard & Live File Changes Sync", () => {
     const { rerender } = renderWithQuery(
       <ChatStream
         sessionId="ses_review_1"
-        turns={[sampleTurn]}
+        turns={[{ ...sampleTurn, isLive: true }]}
         isStreaming={true}
         fileChangesSnapshot={snap}
       />,
     );
 
-    expect(screen.queryByTestId("turn-file-summary-card")).toBeNull();
+    expect(screen.getByText("Live session changes")).toBeTruthy();
+    expect((screen.getByTestId("file-summary-undo-all-btn") as HTMLButtonElement).disabled).toBe(true);
 
     rerender(
       <QueryClientProvider client={createQueryClient()}>
@@ -554,7 +555,8 @@ describe("TurnFileSummaryCard & Live File Changes Sync", () => {
       </QueryClientProvider>,
     );
 
-    expect(screen.getByTestId("turn-file-summary-card")).toBeTruthy();
+    expect(screen.getAllByTestId("turn-file-summary-card")).toHaveLength(1);
+    expect((screen.getByTestId("file-summary-undo-all-btn") as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("shows only the 3 most recently changed files by default and toggles expand/collapse for all files", () => {

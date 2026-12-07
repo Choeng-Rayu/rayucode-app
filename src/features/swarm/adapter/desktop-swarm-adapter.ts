@@ -14,11 +14,21 @@ import { useAppStore } from "@/lib/app-store"
 
 import type { SwarmAgent, SwarmState } from "../types"
 
-export function toSharedSwarmAgent(agent: SwarmAgent): SharedSwarmAgent {
+function normalizeDir(pathLike?: string | null): string {
+  return (pathLike ?? "").trim().replace(/[\\/]+$/, "")
+}
+
+export function toSharedSwarmAgent(
+  agent: SwarmAgent,
+  coordinatorWorkingDir?: string
+): SharedSwarmAgent {
+  const normalizedWorktree = normalizeDir(agent.worktree)
+  const normalizedCoord = normalizeDir(coordinatorWorkingDir)
   const hasIsolatedWorktree =
-    Boolean(agent.worktree) &&
-    agent.worktree !== "local checkout" &&
-    agent.worktree !== "root"
+    Boolean(normalizedWorktree) &&
+    normalizedWorktree !== "local checkout" &&
+    normalizedWorktree !== "root" &&
+    (!normalizedCoord || normalizedWorktree !== normalizedCoord)
   return {
     id: agent.id,
     name: agent.name,
@@ -35,22 +45,34 @@ export function toSharedSwarmAgent(agent: SwarmAgent): SharedSwarmAgent {
     commands: agent.commands,
     readFiles: agent.readFiles,
     note: agent.note,
+    sessionId: agent.sessionId,
+    canResume:
+      agent.canResume !== undefined
+        ? agent.canResume
+        : agent.state === "paused",
     isCoordinator: agent.id === "coordinator" || agent.state === "coordinating",
   }
 }
 
 export function toSharedSwarmState(swarm: SwarmState): SharedSwarmState {
+  const coordinatorDir =
+    swarm.agents.find((a) => a.id === "coordinator" || a.state === "coordinating")
+      ?.worktree ??
+    useAppStore.getState().activeWorkspacePath ??
+    undefined
   return {
     swarmId: swarm.swarmId,
     title: swarm.title,
     planVersion: swarm.planVersion,
-    credits: swarm.credits,
-    kvCachePct: swarm.kvCachePct,
-    agents: swarm.agents.map(toSharedSwarmAgent),
+    ...(swarm.credits !== undefined ? { credits: swarm.credits } : {}),
+    ...(swarm.kvCachePct !== undefined ? { kvCachePct: swarm.kvCachePct } : {}),
+    ...(swarm.conflictCount !== undefined
+      ? { conflictCount: swarm.conflictCount }
+      : {}),
+    agents: swarm.agents.map((a) => toSharedSwarmAgent(a, coordinatorDir)),
     messages: swarm.messages,
     planScopes: swarm.planScopes,
     worktrees: swarm.worktrees,
-    conflictCount: 0,
     available: swarm.available,
     unavailableReason: swarm.unavailableReason,
   }

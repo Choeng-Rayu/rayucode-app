@@ -534,6 +534,75 @@ describe("auth-bridge Wave 1 guarantees", () => {
 
     fs.rmSync(tmpHome, { recursive: true, force: true })
   })
+
+  it("emits model_fallback once per turn from gateway headers and SSE message_delta.rayu", async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-auth-fb-"))
+    process.env.RAYU_HOME = tmpHome
+    const appDir = getRayuAppConfigDir()
+    fs.mkdirSync(appDir, { recursive: true })
+    fs.writeFileSync(
+      path.join(appDir, "rayu.env"),
+      "RAYU_API_KEY=rayu_sk_live_fallback_test_key\n",
+      { mode: 0o600 }
+    )
+
+    const sseBody = [
+      'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}\n\n',
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Recovered answer"}}\n\n',
+      'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"input_tokens":10,"output_tokens":5},"rayu":{"credits":0.12,"requestedModel":"claude-opus-4-6","servedModel":"claude-sonnet-4-6","servedModelLabel":"Claude Sonnet 4.6","fallbackReason":"provider_error"}}\n\n',
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ].join("")
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL) => {
+        if (String(url).includes("/anthropic/v1/messages")) {
+          const encoder = new TextEncoder()
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers({
+              "x-rayu-model-fallback": "true",
+              "x-rayu-requested-model": "claude-opus-4-6",
+              "x-rayu-served-model": "claude-sonnet-4-6",
+              "x-rayu-served-model-label": "Claude Sonnet 4.6",
+              "x-rayu-fallback-reason": "provider_error",
+            }),
+            body: new ReadableStream({
+              start(controller) {
+                controller.enqueue(encoder.encode(sseBody))
+                controller.close()
+              },
+            }),
+          }
+        }
+        return { ok: true, status: 200, json: async () => ({}) }
+      })
+    )
+
+    const manager = new RayuAuthManager()
+    const events: Array<Record<string, unknown>> = []
+    await manager.streamCloudChat({
+      sessionId: "ses_fb_cloud",
+      model: "claude-opus-4-6",
+      messages: [{ role: "user", content: "Hello" }],
+      onEvent: (ev) => events.push(ev as unknown as Record<string, unknown>),
+    })
+
+    const fallbackEvents = events.filter((e) => e.ev === "model_fallback")
+    expect(fallbackEvents).toEqual([
+      {
+        ev: "model_fallback",
+        session_id: "ses_fb_cloud",
+        requested_model: "claude-opus-4-6",
+        served_model: "claude-sonnet-4-6",
+        served_model_label: "Claude Sonnet 4.6",
+        reason: "provider_error",
+      },
+    ])
+
+    fs.rmSync(tmpHome, { recursive: true, force: true })
+  })
 })
 
 describe("Desktop per-product Rayu sign-in isolation", () => {

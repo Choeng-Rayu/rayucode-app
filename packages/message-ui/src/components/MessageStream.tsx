@@ -272,6 +272,7 @@ export function MessageStream({
     }
   }, [
     turns,
+    fileChangesSnapshot,
     isStreaming,
     pendingPermission,
     pendingQuestion,
@@ -282,22 +283,19 @@ export function MessageStream({
     Array.isArray(fileChangesSnapshot?.files) &&
       fileChangesSnapshot.files.length > 0,
   );
-  const lastFinishedTurnIndex = React.useMemo(() => {
+  const fileSummaryTurnIndex = React.useMemo(() => {
     for (let i = turns.length - 1; i >= 0; i -= 1) {
-      if (!turns[i]?.isLive) return i;
+      if (Boolean(turns[i]?.isLive) === Boolean(isStreaming)) return i;
     }
     return -1;
-  }, [turns]);
+  }, [isStreaming, turns]);
   const latestSwarmTurnIndex = React.useMemo(() => {
     for (let i = turns.length - 1; i >= 0; i -= 1) {
       if (turns[i]?.swarmActivity) return i;
     }
     return -1;
   }, [turns]);
-  const anchorSummaryInTurnIndex =
-    hasFileChanges && !isStreaming && lastFinishedTurnIndex >= 0
-      ? lastFinishedTurnIndex
-      : -1;
+  const anchorSummaryInTurnIndex = hasFileChanges ? fileSummaryTurnIndex : -1;
 
   return (
     <div

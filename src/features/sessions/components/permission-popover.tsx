@@ -32,7 +32,9 @@ import type { PermissionModeId, PermissionModeOption } from "../types"
 
 export interface PermissionPopoverProps {
   value: PermissionModeId
-  onChange: (mode: PermissionModeId) => void
+  onChange: (
+    mode: PermissionModeId
+  ) => void | Promise<{ ok: boolean } | boolean | void>
   modes?: readonly PermissionModeOption[]
   enableShortcut?: boolean
   defaultOpen?: boolean
@@ -91,6 +93,24 @@ export function PermissionPopover({
   const resolvedModes = modes.length > 0 ? modes : FALLBACK_PERMISSION_MODES
   const activeMode = getPermissionMode(value, resolvedModes)
 
+  const applySelection = React.useCallback(
+    async (option: PermissionModeOption) => {
+      try {
+        const result = await Promise.resolve(onChange(option.id))
+        if (
+          result === false ||
+          (result && typeof result === "object" && result.ok === false)
+        ) {
+          return
+        }
+        toast(`Local Permissions: ${option.label}`)
+      } catch {
+        // Error feedback is handled by the caller
+      }
+    },
+    [onChange]
+  )
+
   React.useEffect(() => {
     if (!enableShortcut || disabled) return
 
@@ -99,19 +119,17 @@ export function PermissionPopover({
         event.preventDefault()
         const nextId = nextPermissionModeId(value, resolvedModes)
         const nextOption = getPermissionMode(nextId, resolvedModes)
-        onChange(nextId)
-        toast(`Local Permissions: ${nextOption.label}`)
+        void applySelection(nextOption)
       }
     }
 
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [disabled, enableShortcut, onChange, resolvedModes, value])
+  }, [applySelection, disabled, enableShortcut, resolvedModes, value])
 
   const handleSelect = (option: PermissionModeOption) => {
-    onChange(option.id)
     setOpen(false)
-    toast(`Local Permissions: ${option.label}`)
+    void applySelection(option)
   }
 
   return (

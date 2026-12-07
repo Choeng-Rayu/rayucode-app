@@ -6,11 +6,13 @@ import {
   cancelOvernightMission,
   createAutomationSchedule,
   deleteAutomationSchedule,
+  fetchOvernightRunLog,
   inspectOvernightReview,
   launchOvernightMission,
   resolveAmbientApproval,
   runAutomationScheduleNow,
   toggleAutomationSchedule,
+  updateAutomationSchedule,
 } from "../api/automations-api"
 import type {
   AutomationsState,
@@ -49,6 +51,27 @@ export function useCreateSchedule() {
 
   return useMutation({
     mutationFn: (input: CreateScheduleInput) => createAutomationSchedule(input),
+    onSuccess: (result) => {
+      if (!result.ok) return
+      queryClient.setQueryData<AutomationsState>(
+        automationsQueryKeys.state(),
+        result.data
+      )
+    },
+  })
+}
+
+export function useUpdateSchedule() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({
+      scheduleId,
+      input,
+    }: {
+      scheduleId: string
+      input: CreateScheduleInput
+    }) => updateAutomationSchedule(scheduleId, input),
     onSuccess: (result) => {
       if (!result.ok) return
       queryClient.setQueryData<AutomationsState>(
@@ -138,10 +161,15 @@ export function useOvernightRunActions() {
     mutationFn: (runId: string) => inspectOvernightReview(runId),
   })
 
+  const loadLogMutation = useMutation({
+    mutationFn: (runId: string) => fetchOvernightRunLog(runId),
+  })
+
   return {
     cancelRun: (runId: string) => cancelMutation.mutateAsync(runId),
     isCancelling: cancelMutation.isPending,
     reviewRun: (runId: string) => reviewMutation.mutateAsync(runId),
     isReviewing: reviewMutation.isPending,
+    loadLog: (runId: string) => loadLogMutation.mutateAsync(runId),
   }
 }

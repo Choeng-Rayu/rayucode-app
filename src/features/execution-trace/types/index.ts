@@ -91,6 +91,14 @@ export type LiveTraceEvent =
   | { type: "duration"; workedDuration: string }
   | { type: "credits"; credits: string; creditsExact?: string }
   | { type: "kv-cache-miss"; reason: string }
+  | {
+      type: "model-fallback"
+      requestedModel: string
+      servedModel: string
+      servedModelLabel?: string
+      reason?: string
+      message: string
+    }
   | { type: "connection-phase"; phase: string | null }
   | {
       type: "complete"
@@ -99,5 +107,6 @@ export type LiveTraceEvent =
       creditsExact?: string
       kvCachePct?: number
       kvCacheMissReason?: string
+      modelFallbackNotice?: string
       timestamp?: string
     }

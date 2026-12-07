@@ -1,4 +1,4 @@
-import { operationAvailable } from "@/lib/operation-result";
+import { useOperationAvailable } from "@/lib/operation-result";
 import * as React from "react";
 import {
   ChevronDown,
@@ -95,6 +95,8 @@ export function OvernightRunRow({
     expanded,
   );
 
+  const canPause = useOperationAvailable("automations.overnight.pause");
+  const canRunNow = useOperationAvailable("automations.overnight.runNow");
   const isPaused = run.status === "paused";
   const isTerminal =
     run.status === "cancelled" ||
@@ -197,44 +199,47 @@ export function OvernightRunRow({
             />
           </Button>
 
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={isTerminal || !operationAvailable("automations.overnight.pause")}
-            title="Pause and resume require runtime support"
-            data-testid={`toggle-pause-${run.runId}`}
-            onClick={onTogglePause}
-          >
-            {isPaused ? (
-              <>
-                <Play className="size-3" aria-hidden="true" />
-                <span>Resume</span>
-              </>
-            ) : (
-              <>
-                <Pause className="size-3" aria-hidden="true" />
-                <span>Pause</span>
-              </>
-            )}
-          </Button>
+          {canPause && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isTerminal}
+              data-testid={`toggle-pause-${run.runId}`}
+              onClick={onTogglePause}
+            >
+              {isPaused ? (
+                <>
+                  <Play className="size-3" aria-hidden="true" />
+                  <span>Resume</span>
+                </>
+              ) : (
+                <>
+                  <Pause className="size-3" aria-hidden="true" />
+                  <span>Pause</span>
+                </>
+              )}
+            </Button>
+          )}
 
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={isTerminal || !operationAvailable("automations.overnight.runNow")}
-                data-testid={`run-now-${run.runId}`}
-                onClick={onRunNow}
-              >
-                <RotateCw className="size-3" aria-hidden="true" />
-                <span>Run now</span>
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>Trigger immediate validation pass</TooltipContent>
-          </Tooltip>
+          {canRunNow && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={isTerminal}
+                  data-testid={`run-now-${run.runId}`}
+                  onClick={onRunNow}
+                >
+                  <RotateCw className="size-3" aria-hidden="true" />
+                  <span>Run now</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>Trigger immediate validation pass</TooltipContent>
+            </Tooltip>
+          )}
 
           <Button
             type="button"

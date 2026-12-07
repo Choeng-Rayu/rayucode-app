@@ -46,7 +46,7 @@ export function MidTurnQueueStrip({
     >
       {isQueuePaused && !isStreaming && hasQueued && (
         <div className="truncate px-1 text-[11px] text-muted-ink">
-          Queue paused after stop — send or edit queued items below
+          Queue paused after stop or send failure. Send or edit a queued message.
         </div>
       )}
 
@@ -70,7 +70,7 @@ export function MidTurnQueueStrip({
                   Steer
                 </span>
                 <span className="hidden shrink-0 text-[11px] text-muted-ink @min-[420px]/chat:inline">
-                  Auto-sending
+                  Waiting for the agent to receive this
                 </span>
               </>
             ) : (

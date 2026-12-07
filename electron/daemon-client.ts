@@ -1626,6 +1626,18 @@ export class RayuDaemonClient extends EventEmitter {
     })
   }
 
+  async setSessionSaved(
+    sessionId: string,
+    saved: boolean,
+    label?: string
+  ): Promise<void> {
+    return this.runSerialized(async () => {
+      let client = await this.connect()
+      client = await this.ensureAttached(client, sessionId)
+      await client.setSessionSaved(sessionId, saved, label)
+    })
+  }
+
   async renameSession(sessionId: string, title: string): Promise<void> {
     return this.runSerialized(async () => {
       let client = await this.connect()
@@ -2500,8 +2512,6 @@ export class RayuDaemonClient extends EventEmitter {
         )) as T
       case "todos.get":
         return (await this.getTodos(String(p.sessionId))) as T
-      case "previews.setBrowserBounds":
-        return { ok: true } as T
       default:
         return { ok: false, error: `Unsupported daemon invoke method: ${method}` } as T
     }

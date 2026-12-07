@@ -52,26 +52,17 @@ export async function launchOvernightMission(
       mission: parsed.data.mission,
       duration: parsed.data.duration,
       maxAgents: parsed.data.maxAgents,
-      permissionMode: parsed.data.permissionMode,
       ...(parsed.data.repo ? { repo: parsed.data.repo } : {}),
       ...(parsed.data.workingDir ? { workingDir: parsed.data.workingDir } : {}),
-      ...(parsed.data.handoffTime
-        ? { handoffTime: parsed.data.handoffTime }
-        : {}),
     })
     const validated = automationsStateSchema.parse(raw)
 
-    // Preserve launcher repository & morning handoff time on the newly launched head run
+    // Preserve selected repository label on the newly launched head run when backend omits it
     const [headRun, ...restRuns] = validated.running
-    if (headRun && headRun.title === parsed.data.mission) {
-      const enrichedHead = {
-        ...headRun,
-        repo: headRun.repo ?? parsed.data.repo,
-        handoffTime: parsed.data.handoffTime,
-      }
+    if (headRun && headRun.title === parsed.data.mission && !headRun.repo) {
       return ok({
         ...validated,
-        running: [enrichedHead, ...restRuns],
+        running: [{ ...headRun, repo: parsed.data.repo }, ...restRuns],
       })
     }
 
@@ -92,6 +83,19 @@ export async function cancelOvernightMission(
   } catch (error) {
     return err(
       error instanceof Error ? error.message : "Failed to cancel overnight run"
+    )
+  }
+}
+
+export async function fetchOvernightRunLog(
+  runId: string
+): Promise<ActionResult<string[]>> {
+  try {
+    const lines = await ipcClient.automations.getOvernightLog(runId)
+    return ok(lines)
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to load overnight log"
     )
   }
 }
@@ -129,6 +133,31 @@ export async function createAutomationSchedule(
   } catch (error) {
     return err(
       error instanceof Error ? error.message : "Failed to create schedule"
+    )
+  }
+}
+
+export async function updateAutomationSchedule(
+  scheduleId: string,
+  input: CreateScheduleInput
+): Promise<ActionResult<AutomationsState>> {
+  const parsed = createScheduleInputSchema.safeParse(input)
+  if (!parsed.success) {
+    const firstIssue = parsed.error.issues[0]
+    const fieldErrors: Record<string, string[]> = {}
+    for (const issue of parsed.error.issues) {
+      const key = String(issue.path[0] ?? "form")
+      fieldErrors[key] = [...(fieldErrors[key] ?? []), issue.message]
+    }
+    return err(firstIssue?.message ?? "Invalid schedule configuration", fieldErrors)
+  }
+
+  try {
+    const raw = await ipcClient.automations.updateSchedule(scheduleId, parsed.data)
+    return ok(automationsStateSchema.parse(raw))
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to update schedule"
     )
   }
 }

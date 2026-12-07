@@ -846,16 +846,16 @@ export function SessionComposer({
 
   const handleModelSelect = React.useCallback(
     (model: ModelOption) => {
-      persisted.setModel(model)
       onModelChange?.(model)
+      return persisted.setModel(model)
     },
     [onModelChange, persisted]
   )
 
   const handleEffortSelect = React.useCallback(
     (nextEffort: ReasoningEffort) => {
-      persisted.setEffort(nextEffort)
       onEffortChange?.(nextEffort)
+      return persisted.setEffort(nextEffort)
     },
     [onEffortChange, persisted]
   )
@@ -874,13 +874,13 @@ export function SessionComposer({
       }
       // Keep inline mode chips synchronized with the selected permission mode
       syncModeChips(nextMode)
+      onPermissionModeChange?.(nextMode)
       // Persists locally, then syncs to the Rust core engine for the active session
       // (reverts + toast.error when the daemon rejects the mode)
-      void persisted.setPermissionMode(nextMode, (previousMode) => {
+      return persisted.setPermissionMode(nextMode, (previousMode) => {
         syncModeChips(previousMode)
         onPermissionModeChange?.(previousMode)
       })
-      onPermissionModeChange?.(nextMode)
     },
     [onPermissionModeChange, persisted]
   )
@@ -1265,6 +1265,7 @@ export function SessionComposer({
             command: "/spreadsheets",
             icon: "spreadsheets",
             tone: "spreadsheet",
+            omitFromPrompt: true,
           }
         : {
             id: "presentations",
@@ -1272,6 +1273,7 @@ export function SessionComposer({
             command: "/presentations",
             icon: "presentations",
             tone: "presentation",
+            omitFromPrompt: true,
           }
     // Keep one document-builder mode active at a time for clarity
     setSkillTokens((prev) => [
@@ -2883,6 +2885,7 @@ export function SessionComposer({
                             label: "goal",
                             command: "/goal",
                             icon: "goal",
+                            omitFromPrompt: true,
                           })
                           localTextareaRef.current?.focus()
                         }}
@@ -2983,6 +2986,7 @@ export function SessionComposer({
                                 label: "plan",
                                 command: "/plan",
                                 icon: "plan",
+                                omitFromPrompt: true,
                               },
                             ])
                           } else {
@@ -3032,7 +3036,7 @@ export function SessionComposer({
                           strokeWidth={1.7}
                           aria-hidden="true"
                         />
-                        <span className="font-medium">Record a skill</span>
+                        <span className="font-medium">Create skill</span>
                       </button>
 
                       <button
@@ -3115,6 +3119,7 @@ export function SessionComposer({
                             command: "/browser",
                             icon: "browser",
                             tone: "info",
+                            omitFromPrompt: true,
                           })
                           if (mode === "workspace") {
                             openRightTab("browser", "localhost:3000")
