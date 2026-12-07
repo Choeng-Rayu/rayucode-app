@@ -328,6 +328,7 @@ export interface ShellCommandStep {
 }
 
 export interface FileReadStep {
+  durationMs?: number
   id: string
   kind: "read"
   label: string
@@ -335,6 +336,7 @@ export interface FileReadStep {
 }
 
 export interface ListStep {
+  durationMs?: number
   id: string
   kind: "list" | "search" | "previews"
   text: string

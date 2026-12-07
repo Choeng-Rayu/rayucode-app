@@ -38,6 +38,7 @@ import { EditorialMarkdown } from "./EditorialMarkdown";
 import { InlineDiffCard } from "./InlineDiffCard";
 import { LiveElapsedClock } from "./LiveElapsedClock";
 import { ShellCard } from "./ShellCard";
+import { ToolDuration } from "./ToolDuration";
 import { ToolStepCard } from "./ToolStepCard";
 
 export interface WorkTraceSummaryMetrics {
@@ -58,7 +59,10 @@ export function coalesceTraceSteps(
 
   for (const step of steps) {
     const prev = out[out.length - 1];
-    if (step.kind === "read" && prev && prev.kind === "read") {
+    if (
+      step.kind === "read" && step.durationMs === undefined &&
+      prev?.kind === "read" && prev.durationMs === undefined
+    ) {
       const existingKeys = new Set(
         prev.files.map((f) => `${f.path}:${f.line}`),
       );
@@ -387,6 +391,7 @@ function TraceGroupSection({
             );
           })}
         </span>
+        <ToolDuration durationMs={step.durationMs} />
       </div>
     );
   };
@@ -399,13 +404,14 @@ function TraceGroupSection({
           data-slot="work-step-previews"
           className="flex flex-col gap-1.5"
         >
-          {step.text ? (
+          {step.text || step.durationMs !== undefined ? (
             <div className="-ml-2 flex w-full items-center gap-2 rounded-[9px] px-2 py-1 text-[13px] leading-[1.4] text-muted-ink">
               <ImageIcon
                 className="size-3.5 shrink-0 text-muted-ink"
                 aria-hidden="true"
               />
-              <span>{step.text}</span>
+              {step.text && <span>{step.text}</span>}
+              <ToolDuration durationMs={step.durationMs} />
             </div>
           ) : null}
           {step.previews && step.previews.length > 0 && (
@@ -551,6 +557,7 @@ function TraceGroupSection({
             </>
           ) : null}
         </span>
+        <ToolDuration durationMs={step.durationMs} />
       </div>
     );
   };

@@ -53,6 +53,7 @@ export interface MessageFileReadTarget {
 }
 
 export interface MessageFileReadStep {
+  durationMs?: number;
   id: string;
   kind: "read";
   label: string;
@@ -79,6 +80,7 @@ export interface MessagePreviewThumb {
 }
 
 export interface MessageListStep {
+  durationMs?: number;
   id: string;
   kind: "list" | "search" | "previews";
   text: string;
