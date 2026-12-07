@@ -7,14 +7,16 @@ import {
   type MessageClarifyingQuestionSubmitMeta,
 } from "@rayu-dev/rayucode-message-ui"
 import {
+  reconcileChatTurns,
+  shouldClearStaleLiveTurn,
+} from "@rayu-dev/rayucode-message-ui/helpers"
+import {
   deriveChatSwarmState,
   resolveSwarmControlTarget,
   SharedChatSwarmDock,
 } from "@rayu-dev/rayucode-message-ui/swarm"
 import {
   normalizeRawSwarmSnapshot,
-  reconcileChatTurns,
-  shouldClearStaleLiveTurn,
   type SessionTodoItem,
   type SwarmAgentNode,
   type SwarmDialogueMessage,
@@ -485,10 +487,16 @@ export function ChatStream({
       controlledTurns === undefined ? (completedLiveTurns ?? []) : []
 
     let effectiveLiveTurn = activeLiveTurn
+    const completedNextSlot = sessionCompletedTurns.reduce((count, turn) => {
+      const slot = turn.baseHistoryTurnCount
+      return Math.max(count, typeof slot === "number" ? slot + 1 : 0)
+    }, sessionCompletedTurns.length)
     let effectiveBaseCount =
-      liveTurn && liveTurn.sessionId === effectiveSessionId
+      liveTurn &&
+      liveTurn.sessionId === effectiveSessionId &&
+      typeof baseHistoryTurnCount === "number"
         ? baseHistoryTurnCount
-        : baseTurns.length
+        : Math.max(baseTurns.length, completedNextSlot)
 
     if (
       effectiveLiveTurn &&

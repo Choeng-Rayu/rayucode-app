@@ -52,3 +52,12 @@ export {
   extractFirstMermaidSource,
   splitStableMarkdownBlocks,
 } from "./markdown-blocks";
+export {
+  extractActiveEditorSelectionFromPrompt,
+  normalizePromptForDedup,
+  reconcileChatTurns,
+  shouldClearStaleLiveTurn,
+  type ReconcilableTurnLike,
+  type ReconcileChatTurnsInput,
+  type StaleLiveTurnCheckInput,
+} from "./reconcile-turns";

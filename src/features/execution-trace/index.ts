@@ -32,10 +32,12 @@ export {
   dispatchPendingStreamPrompt,
   editMidTurnMessage,
   LiveTraceController,
+  processHarnessFrame,
   promoteQueuedMessageToSteer,
   resetAllLiveTraces,
   sendMidTurnMessage,
   sendQueuedMessageNow,
+  startSessionLiveTurn,
   stopActiveSessionTurn,
   useLiveTraceStore,
 } from "./hooks/live-trace-store"

@@ -2968,7 +2968,11 @@ export class RayuDaemonClient extends EventEmitter {
 
   async getHistory(
     rawSessionId: string
-  ): Promise<{ messages: HistoryMessage[]; images: RenderedImage[] }> {
+  ): Promise<{
+    messages: HistoryMessage[]
+    images: RenderedImage[]
+    superseded?: boolean
+  }> {
     const sessionId = await this.resolveAttachableSessionId(rawSessionId)
     const seq = ++this.historyRequestSeq
     this.latestHistorySessionId = sessionId
@@ -2984,7 +2988,7 @@ export class RayuDaemonClient extends EventEmitter {
         seq !== this.historyRequestSeq &&
         this.latestHistorySessionId !== sessionId
       ) {
-        return { messages: [], images: [] }
+        return { messages: [], images: [], superseded: true }
       }
       let client = await this.connect()
       client = await this.ensureAttached(client, sessionId, {
@@ -2994,7 +2998,7 @@ export class RayuDaemonClient extends EventEmitter {
         seq !== this.historyRequestSeq &&
         this.latestHistorySessionId !== sessionId
       ) {
-        return { messages: [], images: [] }
+        return { messages: [], images: [], superseded: true }
       }
       return client.getHistoryWithImages(sessionId)
     })

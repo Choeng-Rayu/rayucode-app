@@ -466,6 +466,7 @@ export interface ExecutionTurn {
   userImages?: PromptImageAttachment[]
   userPrompt: string
   userMeta?: string
+  baseHistoryTurnCount?: number
   workedDuration: string
   startedAtMs?: number
   isLive?: boolean
@@ -1178,6 +1179,16 @@ export interface TelegramApprovalItem {
   status: "pending" | "approved" | "denied"
 }
 
+export interface TelegramEligibleSession {
+  id: string
+  title: string
+  cwd: string
+  attached: boolean
+  status: string
+  product?: "cli" | "desktop" | "vscode" | null
+  updatedAt?: number
+}
+
 export interface TelegramState {
   mode: "connected" | "hosted" | "byo"
   connectedBotHandle: string
@@ -1201,6 +1212,7 @@ export interface TelegramState {
   qrPath?: string | null
   pendingUntil?: number | null
   daemonError?: string | null
+  eligibleSessions?: TelegramEligibleSession[]
 }
 
 export type AgentRoleId = "swarm" | "review" | "judge" | "memory" | "ambient"
@@ -3642,6 +3654,7 @@ export interface RayuBridgeApi {
     getHistory?: (sessionId: string) => Promise<{
       messages: HarnessHistoryMessageLike[]
       images?: unknown[]
+      superseded?: boolean
     }>
     sendMessage?: (
       sessionId: string,
@@ -5317,6 +5330,19 @@ let runtimeTurns: ExecutionTurn[] = []
 let runtimeSessionsHydrated = false
 let runtimeHydrationPromise: Promise<void> | null = null
 const newlyCreatedEmptySessions = new Set<string>()
+
+export class HistorySupersededError extends Error {
+  constructor() {
+    super("History request superseded by a newer session switch")
+    this.name = "HistorySupersededError"
+  }
+}
+
+export function clearNewlyCreatedEmptySession(sessionId: string): void {
+  if (sessionId) {
+    newlyCreatedEmptySessions.delete(sessionId)
+  }
+}
 const runtimeSwarm: SwarmState = {
   swarmId: "idle",
   title: "No active swarm",
@@ -6246,6 +6272,15 @@ export const ipcClient = {
         try {
           lastActiveHarnessSessionId = sessionId
           const history = await bridge.harness.getHistory(sessionId)
+          if (history.superseded) {
+            const cachedOnSupersede = runtimeTurns.filter(
+              (t) => t.sessionId === sessionId && !isPhantomLiveDaemonTurn(t)
+            )
+            if (cachedOnSupersede.length > 0) {
+              return cachedOnSupersede
+            }
+            throw new HistorySupersededError()
+          }
           lastKnownDaemonLive = true
           const turns = mapHistoryMessagesToTurns(
             sessionId,
@@ -6269,7 +6304,10 @@ export const ipcClient = {
             return fallbackCached
           }
           return turns
-        } catch {
+        } catch (err) {
+          if (err instanceof HistorySupersededError) {
+            throw err
+          }
           // Fall back to cached local turns
         }
       }
@@ -6496,10 +6534,11 @@ export const ipcClient = {
       if (turn.sessionId) {
         newlyCreatedEmptySessions.delete(turn.sessionId)
       }
-      runtimeTurns = [
-        ...runtimeTurns.filter((t) => t.id !== turn.id),
-        turn,
-      ]
+      const existingTurnIdx = runtimeTurns.findIndex((t) => t.id === turn.id)
+      runtimeTurns =
+        existingTurnIdx >= 0
+          ? runtimeTurns.map((t, idx) => (idx === existingTurnIdx ? turn : t))
+          : [...runtimeTurns, turn]
       const nowMs = Date.now()
       const existingIdx = runtimeSessions.findIndex((s) => s.id === turn.sessionId)
       if (existingIdx >= 0) {

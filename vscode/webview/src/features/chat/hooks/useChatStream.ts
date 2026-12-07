@@ -1,6 +1,6 @@
 import * as React from "react";
 import { toast } from "sonner";
-import { reconcileChatTurns } from "@rayu-dev/rayucode-session-core/client";
+import { reconcileChatTurns } from "@rayu-dev/rayucode-message-ui/helpers";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -599,23 +599,30 @@ export function useChatStream(
         const wasAbnormalStop = traceEvents.some(
           (ev) => ev.type === "turn-stopped",
         );
-        if (updated.workedDuration) {
-          const baseCount =
-            useLiveTraceStore.getState().baseHistoryTurnCountBySession[
-              sessionId
-            ];
+        const baseCount =
+          typeof updated.baseHistoryTurnCount === "number" &&
+          updated.baseHistoryTurnCount >= 0
+            ? updated.baseHistoryTurnCount
+            : useLiveTraceStore.getState().baseHistoryTurnCountBySession[
+                sessionId
+              ];
+        const finalTurn =
+          typeof baseCount === "number" && baseCount >= 0
+            ? { ...updated, baseHistoryTurnCount: baseCount }
+            : updated;
+        if (finalTurn.workedDuration) {
           const appStore = useAppStore.getState();
           if (typeof baseCount === "number") {
             appStore.recordTurnDuration(
               sessionId,
-              makeTurnDurationKey(baseCount, updated.userPrompt),
-              updated.workedDuration,
+              makeTurnDurationKey(baseCount, finalTurn.userPrompt),
+              finalTurn.workedDuration,
             );
-          } else if (updated.userPrompt.trim()) {
+          } else if (finalTurn.userPrompt.trim()) {
             appStore.recordTurnDuration(
               sessionId,
-              makeTurnDurationKey(-1, updated.userPrompt),
-              updated.workedDuration,
+              makeTurnDurationKey(-1, finalTurn.userPrompt),
+              finalTurn.workedDuration,
             );
           }
         }
@@ -624,9 +631,9 @@ export function useChatStream(
           return {
             completedTurnsBySession: {
               ...state.completedTurnsBySession,
-              [sessionId]: prev.some((t) => t.id === updated.id)
-                ? prev
-                : [...prev, updated],
+              [sessionId]: prev.some((t) => t.id === finalTurn.id)
+                ? prev.map((t) => (t.id === finalTurn.id ? finalTurn : t))
+                : [...prev, finalTurn].slice(-12),
             },
           };
         });
@@ -684,6 +691,20 @@ export function useChatStream(
       const prefs = { ...ackPrefs, ...pendingPrefs };
       const permissionMode =
         prefs.permissionMode ?? state.defaultPermissionMode;
+      const settled =
+        useLiveTraceStore.getState().completedTurnsBySession[targetSessionId] ??
+        [];
+      const nextCompletedSlot = settled.reduce(
+        (count, turn) =>
+          Math.max(
+            count,
+            typeof turn.baseHistoryTurnCount === "number" &&
+              turn.baseHistoryTurnCount >= 0
+              ? turn.baseHistoryTurnCount + 1
+              : 0,
+          ),
+        settled.length,
+      );
       const submittedTurn = startSessionLiveTurn({
         sessionId: targetSessionId,
         userPrompt: trimmed,
@@ -693,6 +714,7 @@ export function useChatStream(
         baseHistoryTurnCount: Math.max(
           visibleHistoryTurns.length,
           turnsRef.current.length,
+          nextCompletedSlot,
         ),
       });
       if (useAppStore.getState().activeSessionId === targetSessionId) {

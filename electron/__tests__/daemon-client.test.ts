@@ -913,8 +913,11 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     ])
 
     expect(resFirst.messages).toEqual([])
+    expect(resFirst.superseded).toBe(true)
     expect(resMiddle.messages).toEqual([])
+    expect(resMiddle.superseded).toBe(true)
     expect(resFinal.messages).toEqual([{ role: "user", content: "final prompt" }])
+    expect(resFinal.superseded).toBeUndefined()
     expect(middleClient.attachSession).not.toHaveBeenCalled()
     expect(connectSpy).toHaveBeenCalledTimes(2)
   })

@@ -1,7 +1,7 @@
 import { queryOptions, type QueryClient } from "@tanstack/react-query"
 
 import { err, ok, type ActionResult } from "@/lib/action-result"
-import { ipcClient } from "@/lib/ipc-client"
+import { HistorySupersededError, ipcClient } from "@/lib/ipc-client"
 
 import {
   executionTurnListSchema,
@@ -26,6 +26,8 @@ export function traceTurnsQueryOptions(sessionId?: string | null) {
       return executionTurnListSchema.parse(raw)
     },
     staleTime: 30_000,
+    retry: (failureCount, error) =>
+      !(error instanceof HistorySupersededError) && failureCount < 2,
   })
 }
 

@@ -1,4 +1,5 @@
 import {
+  extractActiveEditorSelectionFromPrompt,
   extractModelFallbackFromFrame,
   readToolDurationMs,
   splitBatchOutputSections,
@@ -724,6 +725,7 @@ const ENGINE_INTERNAL_RECOVERY_PREFIXES = [
   "Perform one final, independent policy check. Prefer a safe and useful constrained response when possible.",
   "[System reminder: your previous response ended ",
   "[Attached image associated with the preceding tool result:",
+  "[Older tool screenshot omitted from history to bound transcript size:",
 ] as const
 
 function isEngineInternalRecoveryPrompt(content: string): boolean {
@@ -970,6 +972,7 @@ export function mapHistoryMessagesToTurns(
   const turns: ExecutionTurn[] = []
   let userPromptOrdinal = 0
   let currentUserPrompt: string | null = null
+  let currentUserRefFiles: string | undefined
   let currentUserImages:
     | Array<{ name: string; mediaType: string; dataUrl: string }>
     | undefined
@@ -1105,6 +1108,7 @@ export function mapHistoryMessagesToTurns(
       id: `hist_${sessionId}_${turns.length + 1}`,
       sessionId,
       userPrompt: currentUserPrompt,
+      ...(currentUserRefFiles ? { userRefFiles: currentUserRefFiles } : {}),
       ...(currentUserImages && currentUserImages.length > 0
         ? { userImages: currentUserImages }
         : {}),
@@ -1147,6 +1151,7 @@ export function mapHistoryMessagesToTurns(
         : {}),
     })
     currentUserPrompt = null
+    currentUserRefFiles = undefined
     currentUserImages = undefined
     assistantChunks = []
     workNotes = []
@@ -1264,7 +1269,9 @@ export function mapHistoryMessagesToTurns(
         continue
       }
       flushTurn()
-      currentUserPrompt = msg.content
+      const extracted = extractActiveEditorSelectionFromPrompt(msg.content)
+      currentUserPrompt = extracted.prompt
+      currentUserRefFiles = extracted.refFiles
       currentUserImages = userImagesByOrdinal.get(userPromptOrdinal)
       userPromptOrdinal += 1
       recordTurnMessageBoundary(msgIdx, msg)
