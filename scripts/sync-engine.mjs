@@ -21,6 +21,7 @@ import os from "node:os"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import {
+  isLatestEngineSelector,
   readEngineConfig,
   resolveLatestEngineVersion,
 } from "./lib/engine-release.mjs"
@@ -178,6 +179,14 @@ function main() {
       path.join(destRoot, "sync-meta.json"),
       JSON.stringify({ mode: "local", source: siblingV2, version }, null, 2)
     )
+    return
+  }
+
+  if (isLatestEngineSelector(version)) {
+    runLatestSync(repo, packages).catch((err) => {
+      console.error(err)
+      process.exit(1)
+    })
     return
   }
 

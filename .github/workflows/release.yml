@@ -17,7 +17,7 @@ on:
           - "true"
           - "false"
       engine_version:
-        description: "Override pinned Choeng-Rayu/rayucode-v2 release tag (defaults to engine.json)"
+        description: "Override Choeng-Rayu/rayucode-v2 release tag (defaults to engine.json; 'latest' resolves the newest complete release)"
         required: false
         type: string
       publish_release:
@@ -76,7 +76,7 @@ jobs:
           git fetch --tags --force origin
           node scripts/resolve-release-version.mjs --github-output "$GITHUB_OUTPUT"
 
-      - name: Verify pinned engine binaries & SHA256SUMS are reachable
+      - name: Verify resolved engine binaries & SHA256SUMS are reachable
         if: steps.meta.outputs.should_release == 'true'
         shell: bash
         run: |
@@ -281,7 +281,10 @@ jobs:
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n")
             const eng = JSON.parse(fs.readFileSync("engine.json", "utf8"))
             if (process.env.ENGINE_VERSION) {
-              eng.version = process.env.ENGINE_VERSION
+              eng.bundledVersion = process.env.ENGINE_VERSION
+              if (String(eng.version || "").trim().toLowerCase() !== "latest") {
+                eng.version = process.env.ENGINE_VERSION
+              }
               fs.writeFileSync("engine.json", JSON.stringify(eng, null, 2) + "\n")
             }
           '

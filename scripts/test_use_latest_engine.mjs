@@ -9,6 +9,7 @@ import {
   ENGINE_ASSET_NAMES,
   assertReleaseIsComplete,
   fetchLatestReleaseVersion,
+  isLatestEngineSelector,
   isValidEngineVersionTag,
   isValidGitHubRepoSlug,
   readEngineConfig,
@@ -226,6 +227,21 @@ test("engine.json helpers read defaults and pin a version without disturbing oth
   const cfg = readEngineConfig(file);
   assert.equal(cfg.repo, REPO, "missing repo falls back to the default engine repo");
   assert.equal(cfg.version, "v3.0.38");
+  assert.equal(cfg.isLatest, false);
+
+  writeFileSync(
+    file,
+    JSON.stringify({ version: "latest", bundledVersion: "v3.0.52", packages: ["sdk/typescript"] }, null, 2) + "\n"
+  );
+  const latestCfg = readEngineConfig(file);
+  assert.equal(latestCfg.version, "latest");
+  assert.equal(latestCfg.bundledVersion, "v3.0.52");
+  assert.equal(latestCfg.isLatest, true);
+  assert.equal(isLatestEngineSelector("latest"), true);
+  assert.equal(isLatestEngineSelector("  LATEST "), true);
+  assert.equal(isLatestEngineSelector("v3.0.52"), false);
+
+  writeFileSync(file, JSON.stringify({ version: "v3.0.38", packages: ["sdk/typescript"] }, null, 2) + "\n");
 
   writeEngineVersion(file, "v3.0.43");
   const raw = readFileSync(file, "utf8");

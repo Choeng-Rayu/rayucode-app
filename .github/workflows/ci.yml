@@ -27,7 +27,7 @@ jobs:
       - name: Checkout rayucode-app
         uses: actions/checkout@v4
 
-      - name: Sync shared engine packages from pinned rayucode-v2 tag
+      - name: Sync shared engine packages from rayucode-v2 (engine.json)
         run: node scripts/sync-engine.mjs --remote
 
       - name: Setup pnpm
@@ -66,7 +66,7 @@ jobs:
       - name: Checkout rayucode-app
         uses: actions/checkout@v4
 
-      - name: Sync shared engine packages from pinned rayucode-v2 tag
+      - name: Sync shared engine packages from rayucode-v2 (engine.json)
         run: node scripts/sync-engine.mjs --remote
 
       - name: Setup pnpm

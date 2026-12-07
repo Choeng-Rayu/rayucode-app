@@ -20,6 +20,10 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import {
+  isLatestEngineSelector,
+  resolveLatestEngineVersion,
+} from "./lib/engine-release.mjs"
 
 const STABLE_TAG_RE = /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/
 const ANY_SEMVER_RE = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z.-]+))?$/
@@ -378,6 +382,46 @@ export function resolveFromRepo(repo, opts) {
   )
 }
 
+/**
+ * Resolve `engineVersion` to a concrete published tag when it is `"latest"`.
+ * Fail-closed across all 6 desktop targets so every matrix job builds against
+ * the exact same complete `rayucode-v2` release.
+ */
+export async function resolveReleaseEngineVersion(
+  engineRepo,
+  configuredVersion,
+  options = {}
+) {
+  const trimmed = String(configuredVersion || "").trim()
+  if (!trimmed) {
+    throw new Error("Missing engine version in engine.json")
+  }
+  if (!isLatestEngineSelector(trimmed)) {
+    return trimmed
+  }
+  const resolver = options.resolveLatestImpl ?? resolveLatestEngineVersion
+  return resolver({
+    repo: engineRepo,
+    fetchImpl: options.fetchImpl,
+    timeoutMs: options.timeoutMs,
+  })
+}
+
+export async function resolveFromRepoAsync(repo, opts, resolverOptions = {}) {
+  const result = resolveFromRepo(repo, opts)
+  if (
+    result.should_release === "true" &&
+    isLatestEngineSelector(result.engine_version)
+  ) {
+    result.engine_version = await resolveReleaseEngineVersion(
+      result.engine_repo,
+      result.engine_version,
+      resolverOptions
+    )
+  }
+  return result
+}
+
 function getArg(argv, flag) {
   const idx = argv.indexOf(flag)
   return idx !== -1 && argv[idx + 1] ? argv[idx + 1] : undefined
@@ -391,7 +435,7 @@ if (isDirectRun) {
   const repo = path.resolve(getArg(process.argv, "--repo") || ".")
   const githubOutput = getArg(process.argv, "--github-output")
 
-  const result = resolveFromRepo(repo, {
+  resolveFromRepoAsync(repo, {
     eventName: getArg(process.argv, "--event") ?? process.env.GITHUB_EVENT_NAME ?? "",
     ref: getArg(process.argv, "--ref") ?? process.env.GITHUB_REF ?? "",
     refName: getArg(process.argv, "--ref-name") ?? process.env.GITHUB_REF_NAME ?? "",
@@ -407,14 +451,19 @@ if (isDirectRun) {
       getArg(process.argv, "--input-publish") ?? process.env.INPUT_PUBLISH ?? "true",
     runNumber: getArg(process.argv, "--run-number") ?? process.env.GITHUB_RUN_NUMBER ?? "1",
   })
-
-  for (const [k, v] of Object.entries(result)) {
-    console.log(`${k}=${v}`)
-  }
-  if (githubOutput) {
-    const lines = Object.entries(result)
-      .map(([k, v]) => `${k}=${v}\n`)
-      .join("")
-    fs.appendFileSync(githubOutput, lines, "utf8")
-  }
+    .then((result) => {
+      for (const [k, v] of Object.entries(result)) {
+        console.log(`${k}=${v}`)
+      }
+      if (githubOutput) {
+        const lines = Object.entries(result)
+          .map(([k, v]) => `${k}=${v}\n`)
+          .join("")
+        fs.appendFileSync(githubOutput, lines, "utf8")
+      }
+    })
+    .catch((err) => {
+      console.error(err instanceof Error ? err.message : err)
+      process.exit(1)
+    })
 }

@@ -81,6 +81,10 @@ export function isValidGitHubRepoSlug(slug) {
   return trimmed.length <= 140 && GITHUB_REPO_RE.test(trimmed) && !trimmed.includes("..")
 }
 
+export function isLatestEngineSelector(tag) {
+  return String(tag ?? "").trim().toLowerCase() === "latest"
+}
+
 export function isValidEngineVersionTag(tag) {
   const t = String(tag ?? "").trim()
   return isValidReleaseTag(t) && t.startsWith("v")
@@ -217,9 +221,14 @@ export function builderTargetKey(platform = process.platform, arch = process.arc
 
 export function readEngineConfig(engineConfigPath) {
   const cfg = JSON.parse(fs.readFileSync(engineConfigPath, "utf8"))
+  const version = typeof cfg.version === "string" ? cfg.version.trim() : ""
+  const bundledVersion =
+    typeof cfg.bundledVersion === "string" ? cfg.bundledVersion.trim() : ""
   return {
     repo: cfg.repo || DEFAULT_ENGINE_REPO,
-    version: typeof cfg.version === "string" ? cfg.version.trim() : "",
+    version,
+    bundledVersion,
+    isLatest: isLatestEngineSelector(version),
     cfg,
   }
 }
