@@ -9,6 +9,7 @@ import { useShellFormFactor } from "../hooks/useShellNavigation";
 import { AuthWelcomeScreen } from "./AuthWelcomeScreen";
 import { CompactTopBar } from "./CompactTopBar";
 import { IconRail, LeftSidebar } from "./LeftSidebar";
+import { PopMessagesModal } from "./PopMessagesModal";
 import { SidebarProjectsPane } from "./SidebarProjectsPane";
 import { DaemonBanner } from "./StatusBarPill";
 import { TopBar } from "./TopBar";
@@ -32,6 +33,9 @@ export function AppShell({
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const mobileSidebarOpen = useAppStore((s) => s.mobileSidebarOpen);
   const authDialogOpen = useAppStore((s) => s.authDialogOpen);
+  const modelAccessPromptOpen = useAppStore(
+    (s) => s.modelAccessPrompt !== null,
+  );
   const backgroundDrawerOpen = useAppStore((s) => s.backgroundDrawerOpen);
 
   const toggleSidebar = useAppStore((s) => s.toggleSidebar);
@@ -183,6 +187,9 @@ export function AppShell({
 
       {/* Restricted Model Terms & Access Governance Modal */}
       <ModelAccessModal />
+
+      {/* System Admin Pop Messages Modal */}
+      <PopMessagesModal blocked={authDialogOpen || modelAccessPromptOpen} />
     </div>
   );
 }

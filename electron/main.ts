@@ -31,6 +31,8 @@ import {
   syncDesktopAuthFromDaemonStatus,
   type RayuAuthState,
 } from "./auth-bridge.js"
+import { RayuNotificationsBridge } from "./notifications-bridge.js"
+import type { PopMessagesSnapshot } from "./shared/rayu-pop-messages.js"
 import { BrowserCdpController } from "./browser-cdp.js"
 import {
   getDesktopManagedEngineDir,
@@ -129,6 +131,7 @@ import {
   UpdaterDismissPayloadSchema,
   UpdaterInstallPayloadSchema,
   UpdaterPreferencesPayloadSchema,
+  NotificationsMarkSeenPayloadSchema,
   TelegramConnectBotTokenSchema,
   TelegramDisconnectSchema,
   TelegramResolveApprovalSchema,
@@ -265,7 +268,8 @@ const engineConfigMeta = (() => {
       : undefined,
     path.resolve(
       __dirname,
-      "..","resources",
+      "..",
+      "resources",
       "bin",
       `${builderOs}-${builderArch}`,
       "engine-manifest.json"
@@ -305,6 +309,7 @@ const daemonClient = new RayuDaemonClient({
     readDesktopPreferences().autoUpdateEngine !== false,
 })
 const authManager = new RayuAuthManager()
+const notificationsBridge = new RayuNotificationsBridge(authManager)
 const terminalPty = new TerminalPtyManager()
 const browserCdp = new BrowserCdpController({
   getBlockedLoopbackPorts: () => authManager.getActiveLoopbackPorts(),
@@ -1741,6 +1746,29 @@ function registerIpcHandlers(): void {
     }
   })
 
+  // Admin Pop Messages / Cross-product Notifications
+  handleTrusted("rayu:notifications:state", async () => {
+    return notificationsBridge.getState()
+  })
+
+  handleTrusted("rayu:notifications:refresh", async () => {
+    return notificationsBridge.refresh()
+  })
+
+  handleTrusted(
+    "rayu:notifications:mark-seen",
+    async (_event, rawPayload: unknown) => {
+      const parsed = NotificationsMarkSeenPayloadSchema.parse(rawPayload)
+      return notificationsBridge.markSeen(parsed.ids)
+    }
+  )
+
+  notificationsBridge.on("changed", (snapshot: PopMessagesSnapshot) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("rayu:notifications:changed", snapshot)
+    }
+  })
+
   // Push events -> Renderer
   let syncingIsolation = false
   daemonClient.on("status", (status) => {
@@ -2126,6 +2154,7 @@ app.whenReady().then(async () => {
   daemonClient.startEngineAutoUpdater()
   void authManager.refreshAccountDetails()
   desktopUpdater.start()
+  notificationsBridge.start()
 
   app.on("activate", async () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -2142,6 +2171,7 @@ app.on("before-quit", (event) => {
   }
   event.preventDefault()
   terminalPty.killAll()
+  notificationsBridge.stop()
   authManager.dispose()
   browserCdp.detachAll()
   void Promise.race([

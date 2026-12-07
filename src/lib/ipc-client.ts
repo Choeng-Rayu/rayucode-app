@@ -4171,6 +4171,35 @@ export interface RayuBridgeApi {
     }) => Promise<DesktopUpdateState>
     onStateChange?: (cb: (state: DesktopUpdateState) => void) => () => void
   }
+  notifications?: {
+    getState?: () => Promise<DesktopPopMessagesSnapshot>
+    refresh?: () => Promise<DesktopPopMessagesSnapshot>
+    markSeen?: (ids: number[]) => Promise<DesktopPopMessagesSnapshot>
+    onChange?: (
+      cb: (snapshot: DesktopPopMessagesSnapshot) => void
+    ) => () => void
+  }
+}
+
+export type DesktopPopMessageTone = "info" | "success" | "warning" | "danger"
+
+export interface DesktopPopMessage {
+  id: number
+  title: string | null
+  body: string
+  tone: DesktopPopMessageTone
+  ctaLabel: string | null
+  ctaUrl: string | null
+  imageUrl: string | null
+  updatedAt: string | null
+}
+
+export interface DesktopPopMessagesSnapshot {
+  active: DesktopPopMessage[]
+  unseen: DesktopPopMessage[]
+  seenIds: number[]
+  fetchedAt: number
+  webBase?: string
 }
 
 declare global {
@@ -10979,6 +11008,54 @@ export const ipcClient = {
       if (IS_TEST_ENV) mockAgents = updated
       else runtimeAgents = updated
       return structuredClone(updated)
+    },
+  },
+
+  notifications: {
+    async getState(): Promise<DesktopPopMessagesSnapshot> {
+      const bridge = getBridge()
+      if (bridge?.notifications?.getState && !IS_TEST_ENV) {
+        return bridge.notifications.getState()
+      }
+      return {
+        active: [],
+        unseen: [],
+        seenIds: [],
+        fetchedAt: 0,
+      }
+    },
+    async refresh(): Promise<DesktopPopMessagesSnapshot> {
+      const bridge = getBridge()
+      if (bridge?.notifications?.refresh && !IS_TEST_ENV) {
+        return bridge.notifications.refresh()
+      }
+      return {
+        active: [],
+        unseen: [],
+        seenIds: [],
+        fetchedAt: Date.now(),
+      }
+    },
+    async markSeen(ids: number[]): Promise<DesktopPopMessagesSnapshot> {
+      const bridge = getBridge()
+      if (bridge?.notifications?.markSeen && !IS_TEST_ENV) {
+        return bridge.notifications.markSeen(ids)
+      }
+      return {
+        active: [],
+        unseen: [],
+        seenIds: ids,
+        fetchedAt: Date.now(),
+      }
+    },
+    onChange(
+      callback: (snapshot: DesktopPopMessagesSnapshot) => void
+    ): () => void {
+      const bridge = getBridge()
+      if (bridge?.notifications?.onChange && !IS_TEST_ENV) {
+        return bridge.notifications.onChange(callback)
+      }
+      return () => {}
     },
   },
 }

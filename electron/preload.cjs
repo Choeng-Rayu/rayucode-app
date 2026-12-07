@@ -437,6 +437,21 @@ const rayuApi = {
       }
     },
   },
+  notifications: {
+    getState: () => ipcRenderer.invoke("rayu:notifications:state"),
+    refresh: () => ipcRenderer.invoke("rayu:notifications:refresh"),
+    markSeen: (ids) =>
+      ipcRenderer.invoke("rayu:notifications:mark-seen", { ids }),
+    onChange: (callback) => {
+      const listener = (_event, snapshot) => {
+        callback(snapshot)
+      }
+      ipcRenderer.on("rayu:notifications:changed", listener)
+      return () => {
+        ipcRenderer.removeListener("rayu:notifications:changed", listener)
+      }
+    },
+  },
 }
 
 contextBridge.exposeInMainWorld("rayu", rayuApi)

@@ -73,6 +73,7 @@ import {
   type ModelRouteOptionView,
   type OvernightRunView,
   type PermissionModeId,
+  type PopMessagesSnapshotView,
   type ProductivityReportView,
   type ProjectIconView,
   type ProviderEntryView,
@@ -1994,12 +1995,19 @@ export interface FeatureRouterEditor {
   findWorkspaceFiles(query: string, limit?: number, root?: string): Promise<string[]>;
 }
 
+export interface FeatureRouterNotifications {
+  getState(): PopMessagesSnapshotView;
+  refresh(): Promise<PopMessagesSnapshotView>;
+  markSeen(ids: readonly number[]): PopMessagesSnapshotView;
+}
+
 export interface FeatureRouterDeps {
   bridgeManager: FeatureRouterBridge;
   sessionHub: FeatureRouterHub;
   gitBridge: FeatureRouterGit;
   editorBridge: FeatureRouterEditor;
   authManager?: FeatureRouterAuthManager;
+  notificationsManager?: FeatureRouterNotifications;
   composerDropDir?: string;
   getWorkspaceFolders: () => Promise<WorkspaceFolderView[]>;
   setProjectIcon: (
@@ -6115,6 +6123,29 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       }
       await deps.updateGlobalState("rayucode.account.bypassPacing", params.enabled);
       return { ok: true, enabled: params.enabled };
+    },
+    "notifications.list": async (): Promise<PopMessagesSnapshotView> => {
+      if (deps.notificationsManager) {
+        return deps.notificationsManager.getState();
+      }
+      return { active: [], unseen: [], seenIds: [], fetchedAt: 0 };
+    },
+    "notifications.refresh": async (): Promise<PopMessagesSnapshotView> => {
+      if (deps.notificationsManager) {
+        return deps.notificationsManager.refresh();
+      }
+      return { active: [], unseen: [], seenIds: [], fetchedAt: Date.now() };
+    },
+    "notifications.markSeen": async (params): Promise<PopMessagesSnapshotView> => {
+      if (deps.notificationsManager) {
+        return deps.notificationsManager.markSeen(params.ids);
+      }
+      return {
+        active: [],
+        unseen: [],
+        seenIds: params.ids,
+        fetchedAt: Date.now(),
+      };
     },
     "settings.analytics.get": async (params): Promise<AnalyticsSummaryView> => ({
       available: false,

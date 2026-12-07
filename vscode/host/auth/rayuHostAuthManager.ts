@@ -835,6 +835,11 @@ export class RayuHostAuthManager extends EventEmitter {
     return null;
   }
 
+  async getPopMessageCredential(): Promise<string | null> {
+    const cred = await this.getGatewayCredential();
+    return cred?.token ?? null;
+  }
+
   // -------------------------------------------------------------------------
   // Live Account Status, Credits & Entitled Models
   // -------------------------------------------------------------------------

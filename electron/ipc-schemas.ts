@@ -794,6 +794,10 @@ export const UpdaterPreferencesPayloadSchema = z.object({
   updateChannel: z.enum(["stable", "preview"]).optional(),
 })
 
+export const NotificationsMarkSeenPayloadSchema = z.object({
+  ids: z.array(z.number().int().positive()).max(200),
+})
+
 export type DaemonInvokePayload = z.infer<typeof DaemonInvokePayloadSchema>
 export type OpenInExcelPayload = z.infer<typeof OpenInExcelPayloadSchema>
 export type OpenInVSCodePayload = z.infer<typeof OpenInVSCodePayloadSchema>

@@ -1534,6 +1534,41 @@ export const TodoItemViewSchema = z.object({
 export type TodoItemView = z.infer<typeof TodoItemViewSchema>;
 
 // ---------------------------------------------------------------------------
+// 11.5 Admin Pop Messages / Announcements
+// ---------------------------------------------------------------------------
+
+export const PopMessageToneSchema = z.enum([
+  "info",
+  "success",
+  "warning",
+  "danger",
+]);
+export type PopMessageToneView = z.infer<typeof PopMessageToneSchema>;
+
+export const PopMessageItemViewSchema = z.object({
+  id: z.number().int().positive(),
+  title: z.string().nullable(),
+  body: z.string(),
+  tone: PopMessageToneSchema,
+  ctaLabel: z.string().nullable(),
+  ctaUrl: z.string().nullable(),
+  imageUrl: z.string().nullable(),
+  updatedAt: z.string().nullable(),
+});
+export type PopMessageItemView = z.infer<typeof PopMessageItemViewSchema>;
+
+export const PopMessagesSnapshotViewSchema = z.object({
+  active: z.array(PopMessageItemViewSchema),
+  unseen: z.array(PopMessageItemViewSchema),
+  seenIds: z.array(z.number().int().positive()),
+  fetchedAt: z.number(),
+  webBase: z.string().optional(),
+});
+export type PopMessagesSnapshotView = z.infer<
+  typeof PopMessagesSnapshotViewSchema
+>;
+
+// ---------------------------------------------------------------------------
 // 12. RPC Contracts (Method Names, Request & Response Schemas)
 // ---------------------------------------------------------------------------
 
@@ -2607,6 +2642,21 @@ export const RpcContractSchemas = {
     params: z.object({ enabled: z.boolean() }),
     result: z.object({ ok: z.boolean(), enabled: z.boolean() }),
   },
+  // --- Notifications (Admin Pop Messages) ---
+  "notifications.list": {
+    params: EmptyParamsSchema,
+    result: PopMessagesSnapshotViewSchema,
+  },
+  "notifications.refresh": {
+    params: EmptyParamsSchema,
+    result: PopMessagesSnapshotViewSchema,
+  },
+  "notifications.markSeen": {
+    params: z.object({
+      ids: z.array(z.number().int().positive()).max(200),
+    }),
+    result: PopMessagesSnapshotViewSchema,
+  },
   "settings.analytics.get": {
     params: z.object({
       range: z.enum(["7d", "30d"]),
@@ -3213,6 +3263,10 @@ export const HostToWebviewMessageSchema = z.union([
     type: z.literal("rayucode.host.command"),
     command: z.string(),
     payload: z.unknown().optional(),
+  }),
+  z.object({
+    type: z.literal("rayucode.notifications.updated"),
+    snapshot: PopMessagesSnapshotViewSchema,
   }),
 ]);
 export type HostToWebviewMessage = z.infer<typeof HostToWebviewMessageSchema>;

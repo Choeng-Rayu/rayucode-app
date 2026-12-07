@@ -33,6 +33,7 @@ import { callRpc, postToHost } from "@/lib/rpc-client";
 import { cn } from "@/lib/utils";
 
 import { SHELL_ROUTES } from "../hooks/useShellNavigation";
+import { NotificationsBell } from "./NotificationsBell";
 import { StatusBarPill } from "./StatusBarPill";
 
 export interface CompactTopBarProps {
@@ -257,6 +258,8 @@ export function CompactTopBar({
           </TooltipTrigger>
           <TooltipContent side="bottom">Open Beside Editor</TooltipContent>
         </Tooltip>
+
+        <NotificationsBell />
 
         {/* [⋯] Overflow DropdownMenu */}
         <DropdownMenu>

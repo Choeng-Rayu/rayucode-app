@@ -1,6 +1,7 @@
 import { Folder, ListTodo, MessagesSquare, Moon, Sun } from "lucide-react"
 import { toast } from "sonner"
 
+import { NotificationsBell } from "@/components/shell/NotificationsBell"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -592,6 +593,7 @@ export function TopBar() {
       <div className="min-w-0 flex-1" />
 
       <div className="flex shrink-0 items-center gap-0.5">
+        <NotificationsBell />
         {isCleanHomeHeader && (
           <>
             <Tooltip>

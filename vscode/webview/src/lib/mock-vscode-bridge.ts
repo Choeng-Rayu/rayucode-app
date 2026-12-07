@@ -2453,6 +2453,21 @@ export async function handleMockRpcCall<M extends RpcMethod>(
     case "settings.account.get":
     case "settings.account.refresh":
       return cloneAccount(mockState.account) as RpcResult<M>;
+    case "notifications.list":
+    case "notifications.refresh":
+      return {
+        active: [],
+        unseen: [],
+        seenIds: [],
+        fetchedAt: Date.now(),
+      } as RpcResult<M>;
+    case "notifications.markSeen":
+      return {
+        active: [],
+        unseen: [],
+        seenIds: [],
+        fetchedAt: Date.now(),
+      } as RpcResult<M>;
     case "settings.account.getModelAccessDetail":
       return {
         model: {
