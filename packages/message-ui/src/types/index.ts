@@ -180,6 +180,8 @@ export interface MessageTurn {
   userPrompt: string;
   userMeta?: string;
   workedDuration: string;
+  /** Immutable epoch ms when a live turn began, enabling leaf-only clock ticks. */
+  startedAtMs?: number;
   isLive?: boolean;
   connectionPhaseLabel?: string | null;
   activeToolStatus?: string | null;

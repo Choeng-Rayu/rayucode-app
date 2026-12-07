@@ -880,16 +880,23 @@ export function useProcesses(options: UseProcessesOptions = {}) {
     void refreshSwarm();
   }, [isDrawerOpen, refreshSwarm]);
 
-  // Poll swarm status while drawer is open and swarm agents are actively running
+  // Extension Host already polls active swarm status every 3s and pushes snapshots;
+  // only fall back to webview polling if no host-pushed snapshot is present.
   React.useEffect(() => {
-    if (!isDrawerOpen || !isVsCodeWebview() || swarmSummary.active === 0) {
+    if (
+      !isDrawerOpen ||
+      !isVsCodeWebview() ||
+      swarmSummary.active === 0 ||
+      Boolean(activeSwarm)
+    ) {
       return undefined;
     }
     const timer = setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return;
       void refreshSwarm();
     }, 3_000);
     return () => clearInterval(timer);
-  }, [isDrawerOpen, refreshSwarm, swarmSummary.active]);
+  }, [activeSwarm, isDrawerOpen, refreshSwarm, swarmSummary.active]);
 
   const resolveSwarmTarget = React.useCallback((agentId: string): string => {
     const found = (useAppStore.getState().activeSwarm?.agents ?? []).find(

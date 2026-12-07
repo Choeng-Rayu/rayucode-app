@@ -34,6 +34,10 @@ export {
   type InlineDiffCardProps,
 } from "./components/InlineDiffCard";
 export {
+  LiveElapsedClock,
+  type LiveElapsedClockProps,
+} from "./components/LiveElapsedClock";
+export {
   MessageStream,
   type MessageStreamProps,
 } from "./components/MessageStream";

@@ -461,6 +461,7 @@ export interface ExecutionTurn {
   userPrompt: string
   userMeta?: string
   workedDuration: string
+  startedAtMs?: number
   isLive?: boolean
   notes: string[]
   groups: TraceGroup[]

@@ -29,7 +29,7 @@ export interface ShellCardProps {
   className?: string;
 }
 
-export function ShellCard({
+export const ShellCard = React.memo(function ShellCard({
   step,
   sessionId,
   defaultExpanded = false,
@@ -287,4 +287,4 @@ export function ShellCard({
       {isExpanded && cardBody}
     </div>
   );
-}
+});

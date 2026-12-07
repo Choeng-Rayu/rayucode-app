@@ -60,6 +60,7 @@ import { inspectEngineCapabilities } from "./shared/engine-compat.js"
 import { GLOBAL_RUNTIME_COMMANDS } from "./shared/runtime-commands.js"
 import { ReconnectLoop, reconnectMessage, type ReconnectProgress } from "./shared/reconnect.js"
 import { evictPooledSession } from "./shared/session-pool-compat.js"
+import { SessionOperationQueue } from "./shared/session-lock.js"
 
 /**
  * Desktop's product id. Passed to `RayucodeClient.launch({ product })` and
@@ -460,6 +461,7 @@ export class RayuDaemonClient extends EventEmitter {
   private configuredToolSessions = new Set<string>()
   private readonly MAX_SESSION_CLIENTS = 6
   private readonly pool: SessionSocketPool<RayucodeClient>
+  private readonly sessionQueue = new SessionOperationQueue()
   private knownSessionIds = new Set<string>()
   private boundPrimaryCloseClients = new WeakSet<RayucodeClient>()
   private historyRequestSeq = 0
@@ -728,6 +730,13 @@ export class RayuDaemonClient extends EventEmitter {
     }
     if (this.reconnectLoop.progress) return this.getStatus()
     return this.launchAndConnect(workingDir)
+  }
+
+  private runForSession<T>(
+    sessionId: string,
+    fn: () => Promise<T>
+  ): Promise<T> {
+    return this.sessionQueue.runForSession(sessionId, fn)
   }
 
   private registerSessionClient(sessionId: string, client: RayucodeClient): void {
@@ -1495,18 +1504,21 @@ export class RayuDaemonClient extends EventEmitter {
           : Promise.resolve(),
       ])
       if (normalizedTitle && renamed) {
-        return {
+        const renamedInfo: SessionInfo = {
           ...info,
           title: normalizedTitle,
         }
+        this.sessionInfoCache.set(info.session_id, renamedInfo)
+        return renamedInfo
       }
+      this.sessionInfoCache.set(info.session_id, info)
       return info
     })
   }
 
   async attachSession(rawSessionId: string): Promise<SessionInfo> {
     const sessionId = await this.resolveAttachableSessionId(rawSessionId)
-    return this.runSerialized(async () => {
+    return this.runForSession(sessionId, async () => {
       const pooled = this.pool.get(sessionId)
       if (pooled) {
         this.client = pooled
@@ -1516,11 +1528,29 @@ export class RayuDaemonClient extends EventEmitter {
           await this.syncSessionTools(pooled, sessionId)
         }
         await this.syncDesiredPermissionMode(pooled, sessionId)
+        const cached = this.sessionInfoCache.get(sessionId)
+        if (cached) {
+          const isActive = this.pool.getActiveTurnSessionIds().includes(sessionId)
+          const resolved: SessionInfo = isActive
+            ? { ...cached, status: "running" }
+            : cached
+          if (resolved.status === "running" || resolved.status === "processing") {
+            this.pool.markTurnActive(resolved.session_id)
+            this.emit("harness-event", {
+              v: 1,
+              ev: "session_status",
+              session_id: resolved.session_id,
+              status: "running",
+            } as unknown as ServerFrame)
+          }
+          return resolved
+        }
         const list = await pooled
           .listSessions({ includeArchived: true, limit: 100 })
           .catch(() => [])
         const matched = list.find((s) => s.session_id === sessionId)
         if (matched) {
+          this.sessionInfoCache.set(matched.session_id, matched)
           if (matched.status === "running" || matched.status === "processing") {
             this.pool.markTurnActive(matched.session_id)
             this.emit("harness-event", {
@@ -1533,6 +1563,7 @@ export class RayuDaemonClient extends EventEmitter {
           return matched
         }
         const attached = await pooled.attachSession(sessionId)
+        this.sessionInfoCache.set(attached.session_id, attached)
         this.registerSessionClient(attached.session_id, pooled)
         if (attached.status === "running" || attached.status === "processing") {
           this.pool.markTurnActive(attached.session_id)
@@ -1553,11 +1584,29 @@ export class RayuDaemonClient extends EventEmitter {
           await this.syncSessionTools(client, sessionId)
         }
         await this.syncDesiredPermissionMode(client, sessionId)
+        const cached = this.sessionInfoCache.get(sessionId)
+        if (cached) {
+          const isActive = this.pool.getActiveTurnSessionIds().includes(sessionId)
+          const resolved: SessionInfo = isActive
+            ? { ...cached, status: "running" }
+            : cached
+          if (resolved.status === "running" || resolved.status === "processing") {
+            this.pool.markTurnActive(resolved.session_id)
+            this.emit("harness-event", {
+              v: 1,
+              ev: "session_status",
+              session_id: resolved.session_id,
+              status: "running",
+            } as unknown as ServerFrame)
+          }
+          return resolved
+        }
         const list = await client
           .listSessions({ includeArchived: true, limit: 100 })
           .catch(() => [])
         const matched = list.find((s) => s.session_id === sessionId)
         if (matched) {
+          this.sessionInfoCache.set(matched.session_id, matched)
           if (matched.status === "running" || matched.status === "processing") {
             this.pool.markTurnActive(matched.session_id)
             this.emit("harness-event", {
@@ -1593,6 +1642,7 @@ export class RayuDaemonClient extends EventEmitter {
       }
       this.client = client
       this.attachedSessionId = info.session_id
+      this.sessionInfoCache.set(info.session_id, info)
       this.registerSessionClient(info.session_id, client)
       if (info.status === "running" || info.status === "processing") {
         this.pool.markTurnActive(info.session_id)
@@ -1623,18 +1673,6 @@ export class RayuDaemonClient extends EventEmitter {
         this.sessionWorkingDirs.set(forked.session_id, forked.working_dir)
       }
       return forked
-    })
-  }
-
-  async setSessionSaved(
-    sessionId: string,
-    saved: boolean,
-    label?: string
-  ): Promise<void> {
-    return this.runSerialized(async () => {
-      let client = await this.connect()
-      client = await this.ensureAttached(client, sessionId)
-      await client.setSessionSaved(sessionId, saved, label)
     })
   }
 
@@ -1669,7 +1707,7 @@ export class RayuDaemonClient extends EventEmitter {
     if (pooled) {
       return pooled.getHistoryWithImages(sessionId)
     }
-    return this.runSerialized(async () => {
+    return this.runForSession(sessionId, async () => {
       if (
         seq !== this.historyRequestSeq &&
         this.latestHistorySessionId !== sessionId
@@ -1690,12 +1728,97 @@ export class RayuDaemonClient extends EventEmitter {
     })
   }
 
+  /**
+   * Fetch a bounded tail-first or older history page when the connected bridge
+   * advertises `history_pagination` (protocol v1.20+), falling back seamlessly
+   * to full history on older engines.
+   */
+  async getHistoryPage(
+    rawSessionId: string,
+    options: { limit?: number; beforeIndex?: number } = {}
+  ): Promise<{
+    messages: HistoryMessage[]
+    images: RenderedImage[]
+    hasMore: boolean
+    nextBeforeIndex?: number
+    totalMessages?: number
+  }> {
+    const sessionId = await this.resolveAttachableSessionId(rawSessionId)
+    const runOnClient = async (client: RayucodeClient) => {
+      const supportsPaging =
+        typeof client.supports === "function" &&
+        client.supports("history_pagination")
+      if (
+        supportsPaging &&
+        (options.limit !== undefined || options.beforeIndex !== undefined)
+      ) {
+        const pageClient = client as RayucodeClient & {
+          getHistoryPage?: (
+            sid: string,
+            opts?: { limit?: number; beforeIndex?: number }
+          ) => Promise<{
+            messages: HistoryMessage[]
+            images: RenderedImage[]
+            hasMore: boolean
+            nextBeforeIndex?: number
+            totalMessages?: number
+          }>
+        }
+        if (typeof pageClient.getHistoryPage === "function") {
+          return pageClient.getHistoryPage(sessionId, options)
+        }
+        const frame = (await client.request({
+          req: "get_history",
+          session_id: sessionId,
+          ...(options.limit !== undefined ? { limit: options.limit } : {}),
+          ...(options.beforeIndex !== undefined
+            ? { before_index: options.beforeIndex }
+            : {}),
+        } as unknown as Parameters<RayucodeClient["request"]>[0])) as unknown as {
+          ev?: string
+          messages?: HistoryMessage[]
+          images?: RenderedImage[]
+          has_more?: boolean
+          next_before_index?: number
+          total_messages?: number
+        }
+        if (frame.ev === "history") {
+          return {
+            messages: frame.messages ?? [],
+            images: frame.images ?? [],
+            hasMore: Boolean(frame.has_more),
+            nextBeforeIndex: frame.next_before_index,
+            totalMessages: frame.total_messages,
+          }
+        }
+      }
+      const full = await client.getHistoryWithImages(sessionId)
+      return {
+        messages: full.messages,
+        images: full.images,
+        hasMore: false,
+      }
+    }
+
+    const pooled = this.pool.get(sessionId)
+    if (pooled) {
+      return runOnClient(pooled)
+    }
+    return this.runForSession(sessionId, async () => {
+      let client = await this.connect()
+      client = await this.ensureAttached(client, sessionId, {
+        deferPostAttachSync: true,
+      })
+      return runOnClient(client)
+    })
+  }
+
   async sendMessage(
     sessionId: string,
     content: string,
     images?: ImageAttachment[]
   ): Promise<void> {
-    return this.runSerialized(async () => {
+    return this.runForSession(sessionId, async () => {
       let client = await this.connect()
       client = await this.ensureAttached(client, sessionId)
       const desiredMode =
@@ -1903,7 +2026,7 @@ export class RayuDaemonClient extends EventEmitter {
     if (this.attachedSessionId === sessionId) {
       return this.sendPermissionModeToClient(this.client, sessionId, mode)
     }
-    return this.runSerialized(async () => {
+    return this.runForSession(sessionId, async () => {
       let client = await this.connect()
       client = await this.ensureAttached(client, sessionId)
       return this.sendPermissionModeToClient(client, sessionId, mode)
@@ -1911,7 +2034,7 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   async getRuntimeInfo(sessionId: string): Promise<RuntimeInfo> {
-    return this.runSerialized(async () => {
+    return this.runForSession(sessionId, async () => {
       let client = await this.connect()
       client = await this.ensureAttached(client, sessionId)
       return client.getRuntimeInfo(sessionId)
@@ -1921,7 +2044,7 @@ export class RayuDaemonClient extends EventEmitter {
   async listModels(
     sessionId: string
   ): Promise<{ models: string[]; current?: string }> {
-    return this.runSerialized(async () => {
+    return this.runForSession(sessionId, async () => {
       let client = await this.connect()
       client = await this.ensureAttached(client, sessionId)
       return client.listModels(sessionId)

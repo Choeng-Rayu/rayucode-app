@@ -150,6 +150,11 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     staleTime: 5_000,
     refetchInterval: (query) => {
       if (!rpcClient.isVsCodeWebview()) return false;
+      if (typeof document !== "undefined" && document.hidden) return false;
+      // Extension Host (`SessionHubCore`) already polls the default active swarm
+      // every 3s and pushes `rayucode.swarm.snapshot`; only poll from the webview
+      // when inspecting a specific non-default swarm id.
+      if (!activeSwarmId && pushedActiveSwarm) return false;
       const current = query.state.data;
       const hasActive = Boolean(
         current?.agents.some(
@@ -159,7 +164,7 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
             a.status === "blocked",
         ),
       );
-      return hasActive ? 2_500 : false;
+      return hasActive ? 3_000 : false;
     },
   });
 

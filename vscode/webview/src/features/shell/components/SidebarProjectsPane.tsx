@@ -148,7 +148,7 @@ export function SidebarProjectsPane({
   const setActiveProjectPath = useAppStore((s) => s.setActiveProjectPath);
   const requestComposerFocus = useAppStore((s) => s.requestComposerFocus);
 
-  const liveTurnsBySession = useLiveTraceStore((s) => s.liveTurnsBySession);
+  const liveSessionIds = useLiveTraceStore((s) => s.liveSessionIds);
 
   const [searchOpen, setSearchOpen] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
@@ -380,7 +380,7 @@ export function SidebarProjectsPane({
         updatedAtMs: session.updatedAtMs,
         status: session.status,
         archived: session.archived,
-        isLive: Boolean(liveTurnsBySession[session.sessionId]?.isLive),
+        isLive: Boolean(liveSessionIds[session.sessionId]),
         source: session.source ?? session.sourceTool ?? "rayu",
         externalSessionId: session.externalSessionId,
         externalPath: session.externalPath,
@@ -389,7 +389,7 @@ export function SidebarProjectsPane({
         syncStale: session.syncStale,
         raw: session,
       })),
-    [allSessions, liveTurnsBySession],
+    [allSessions, liveSessionIds],
   );
 
   const pinnedSessionIds = React.useMemo(() => {

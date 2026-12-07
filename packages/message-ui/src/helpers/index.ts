@@ -47,3 +47,7 @@ export {
   formatModelFallbackNotice,
   type ModelFallbackNoticePayload,
 } from "./model-fallback";
+export {
+  extractFirstMermaidSource,
+  splitStableMarkdownBlocks,
+} from "./markdown-blocks";

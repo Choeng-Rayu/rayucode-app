@@ -29,6 +29,10 @@ import {
 } from "../adapter/MessageHostContext";
 import { cn } from "../helpers/cn";
 import {
+  extractFirstMermaidSource,
+  splitStableMarkdownBlocks,
+} from "../helpers/markdown-blocks";
+import {
   classifyInlineCode,
   tokenizeCodeLine,
   type InlineCodeCategory,
@@ -114,12 +118,16 @@ function categoryToCitationKind(cat: FilePreviewCategory): MessageCitationKind {
   return cat;
 }
 
-function CodeBlockView({
+const STREAMING_SHIKI_DEBOUNCE_MS = 250;
+
+const CodeBlockView = React.memo(function CodeBlockView({
   value,
   lang,
+  isStreaming = false,
 }: {
   value: string;
   lang?: string | null;
+  isStreaming?: boolean;
 }) {
   const host = useMessageHost();
   const [copied, setCopied] = React.useState(false);
@@ -135,19 +143,33 @@ function CodeBlockView({
     const highlighter = host.highlightCodeLines;
     if (!highlighter) return;
     let cancelled = false;
-    void highlighter(lines, langLabel)
-      .then((tokens) => {
-        if (!cancelled && tokens.length === lines.length) {
-          setHighlightedState({ key: highlightKey, tokens });
-        }
-      })
-      .catch(() => {
-        // Fallback to instant synchronous tokenizeCodeLine
-      });
+    const runHighlight = () => {
+      void highlighter(lines, langLabel)
+        .then((tokens) => {
+          if (!cancelled && tokens.length === lines.length) {
+            setHighlightedState({ key: highlightKey, tokens });
+          }
+        })
+        .catch(() => {
+          // Fallback to instant synchronous tokenizeCodeLine
+        });
+    };
+
+    if (isStreaming) {
+      // While tokens are actively streaming into a code fence, render instant
+      // synchronous highlighting and debounce Shiki to avoid 60 Hz re-tokenization.
+      const timer = setTimeout(runHighlight, STREAMING_SHIKI_DEBOUNCE_MS);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
+    }
+
+    runHighlight();
     return () => {
       cancelled = true;
     };
-  }, [host.highlightCodeLines, highlightKey, lines, langLabel]);
+  }, [host.highlightCodeLines, highlightKey, isStreaming, lines, langLabel]);
 
   const highlighted =
     host.highlightCodeLines && highlightedState?.key === highlightKey
@@ -257,7 +279,7 @@ function CodeBlockView({
       </pre>
     </div>
   );
-}
+});
 
 function isMermaidCodeBlock(value: string, lang?: string | null): boolean {
   const lower = (lang ?? "").trim().toLowerCase();
@@ -565,6 +587,7 @@ interface RenderCtx {
   host: MessageHostAdapter;
   sessionId?: string;
   contextDiagramSource: string | null;
+  isStreaming: boolean;
 }
 
 function renderMdastChildren(
@@ -773,7 +796,14 @@ function renderMdastNode(
       if (isMermaidCodeBlock(rawValue, node.lang)) {
         return <MermaidCodeBlockCard key={key} value={rawValue} />;
       }
-      return <CodeBlockView key={key} value={rawValue} lang={node.lang} />;
+      return (
+        <CodeBlockView
+          key={key}
+          value={rawValue}
+          lang={node.lang}
+          isStreaming={ctx.isStreaming}
+        />
+      );
     }
     case "table": {
       const rows = node.children ?? [];
@@ -1043,43 +1073,95 @@ function renderMdastNode(
 export interface EditorialMarkdownProps {
   content: string;
   inline?: boolean;
+  isStreaming?: boolean;
   className?: string;
 }
 
-export function EditorialMarkdown({
+const MarkdownBlock = React.memo(function MarkdownBlock({
   content,
-  inline = false,
-  className,
-}: EditorialMarkdownProps) {
-  const host = useMessageHost();
-  const sessionId = useMessageSessionId();
+  blockKey,
+  host,
+  sessionId,
+  contextDiagramSource,
+  isStreaming,
+}: {
+  content: string;
+  blockKey: string;
+  host: MessageHostAdapter;
+  sessionId?: string;
+  contextDiagramSource: string | null;
+  isStreaming: boolean;
+}) {
   const tree = React.useMemo(
     () => markdownProcessor.parse(content) as unknown as MdastNode,
     [content],
   );
-  const contextDiagramSource = React.useMemo(
-    () => findFirstMermaidInTree(tree),
-    [tree],
-  );
-
   const ctx = React.useMemo<RenderCtx>(
-    () => ({ host, sessionId, contextDiagramSource }),
-    [host, sessionId, contextDiagramSource],
+    () => ({ host, sessionId, contextDiagramSource, isStreaming }),
+    [host, sessionId, contextDiagramSource, isStreaming],
+  );
+  return <>{renderMdastNode(tree, blockKey, ctx)}</>;
+});
+
+export const EditorialMarkdown = React.memo(function EditorialMarkdown({
+  content,
+  inline = false,
+  isStreaming = false,
+  className,
+}: EditorialMarkdownProps) {
+  const host = useMessageHost();
+  const sessionId = useMessageSessionId();
+
+  const inlineTree = React.useMemo(
+    () =>
+      inline
+        ? (markdownProcessor.parse(content) as unknown as MdastNode)
+        : null,
+    [content, inline],
   );
 
-  if (inline) {
-    const firstChild = tree.children?.[0];
+  const blocks = React.useMemo(
+    () => (inline ? [] : splitStableMarkdownBlocks(content)),
+    [content, inline],
+  );
+
+  const contextDiagramSource = React.useMemo(() => {
+    if (inline && inlineTree) {
+      return findFirstMermaidInTree(inlineTree);
+    }
+    return extractFirstMermaidSource(content);
+  }, [content, inline, inlineTree]);
+
+  if (inline && inlineTree) {
+    const inlineCtx: RenderCtx = {
+      host,
+      sessionId,
+      contextDiagramSource,
+      isStreaming,
+    };
+    const firstChild = inlineTree.children?.[0];
     if (
-      tree.children?.length === 1 &&
+      inlineTree.children?.length === 1 &&
       firstChild?.type === "paragraph" &&
       firstChild.children
     ) {
       return (
         <span className={cn("rayu-prose", className)}>
-          {renderMdastChildren(firstChild.children, "md-inline", ctx)}
+          {renderMdastChildren(firstChild.children, "md-inline", inlineCtx)}
         </span>
       );
     }
+    return (
+      <div
+        data-slot="editorial-markdown"
+        className={cn(
+          "rayu-prose flex min-w-0 flex-col gap-3 text-[14px] leading-[1.6] break-words",
+          className,
+        )}
+      >
+        {renderMdastNode(inlineTree, "md-root", inlineCtx)}
+      </div>
+    );
   }
 
   return (
@@ -1090,7 +1172,17 @@ export function EditorialMarkdown({
         className,
       )}
     >
-      {renderMdastNode(tree, "md-root", ctx)}
+      {blocks.map((block, idx) => (
+        <MarkdownBlock
+          key={`b-${idx}`}
+          blockKey={`md-b${idx}`}
+          content={block}
+          host={host}
+          sessionId={sessionId}
+          contextDiagramSource={contextDiagramSource}
+          isStreaming={Boolean(isStreaming && idx === blocks.length - 1)}
+        />
+      ))}
     </div>
   );
-}
+});

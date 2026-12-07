@@ -1,5 +1,4 @@
-import { createHighlighterCore, type HighlighterCore } from "shiki/core"
-import { createJavaScriptRegexEngine } from "shiki/engine/javascript"
+import type { HighlighterCore } from "shiki/core"
 
 import type { ThemeMode } from "./app-store"
 
@@ -113,14 +112,21 @@ const loadedLangs = new Set<SupportedLang>()
 
 function getHighlighter(): Promise<HighlighterCore> {
   if (!highlighterPromise) {
-    highlighterPromise = createHighlighterCore({
-      themes: [
-        import("shiki/themes/vitesse-dark.mjs"),
-        import("shiki/themes/vitesse-light.mjs"),
-      ],
-      langs: [],
-      engine: createJavaScriptRegexEngine(),
-    })
+    highlighterPromise = (async () => {
+      const [{ createHighlighterCore }, { createJavaScriptRegexEngine }] =
+        await Promise.all([
+          import("shiki/core"),
+          import("shiki/engine/javascript"),
+        ])
+      return createHighlighterCore({
+        themes: [
+          import("shiki/themes/vitesse-dark.mjs"),
+          import("shiki/themes/vitesse-light.mjs"),
+        ],
+        langs: [],
+        engine: createJavaScriptRegexEngine(),
+      })
+    })()
   }
   return highlighterPromise
 }

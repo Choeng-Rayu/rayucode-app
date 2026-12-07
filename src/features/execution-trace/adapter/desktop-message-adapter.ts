@@ -57,8 +57,12 @@ export function toMessageInlineDiffCard(
   }
 }
 
+const messageTurnCache = new WeakMap<ExecutionTurn, MessageTurn>()
+
 export function toMessageTurn(turn: ExecutionTurn): MessageTurn {
-  return {
+  const cached = messageTurnCache.get(turn)
+  if (cached) return cached
+  const adapted: MessageTurn = {
     id: turn.id,
     sessionId: turn.sessionId,
     compactedNotice: turn.compactedNotice,
@@ -68,6 +72,7 @@ export function toMessageTurn(turn: ExecutionTurn): MessageTurn {
     userPrompt: turn.userPrompt,
     userMeta: turn.userMeta,
     workedDuration: turn.workedDuration,
+    startedAtMs: turn.startedAtMs,
     isLive: turn.isLive,
     connectionPhaseLabel: turn.connectionPhaseLabel,
     activeToolStatus: turn.activeToolStatus,
@@ -92,6 +97,8 @@ export function toMessageTurn(turn: ExecutionTurn): MessageTurn {
     sourceEndMessageIndex: turn.sourceEndMessageIndex,
     sourceEndMessageId: turn.sourceEndMessageId,
   }
+  messageTurnCache.set(turn, adapted)
+  return adapted
 }
 
 function toMessageHunk(hunk: FileChangeHunk): MessageFileChangeHunk {

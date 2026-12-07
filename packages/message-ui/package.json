@@ -4,6 +4,7 @@
   "description": "Shared AI message rendering components, canonical view models, host adapter contract, and visual helpers for RayuCode Desktop and RayuCode for VS Code",
   "private": true,
   "type": "module",
+  "sideEffects": false,
   "exports": {
     ".": {
       "types": "./src/index.ts",

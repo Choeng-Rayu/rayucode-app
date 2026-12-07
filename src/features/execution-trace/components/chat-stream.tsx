@@ -595,6 +595,7 @@ export function ChatStream({
   React.useEffect(() => {
     if (!effectiveSessionId || !hasActiveSwarmWork) return
     const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.hidden) return
       void refreshSwarmSnapshot()
     }, 3_000)
     return () => window.clearInterval(timer)

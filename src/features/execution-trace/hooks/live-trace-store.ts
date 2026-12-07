@@ -129,19 +129,54 @@ function patchCachedSessionStatus(
 
 interface LiveTraceStoreState {
   liveTurnsBySession: Record<string, ExecutionTurn>
+  /** Reference-stable set of currently streaming session IDs (changes only on turn start/end). */
+  liveSessionIds: Record<string, true>
   completedLiveTurnsBySession: Record<string, ExecutionTurn[]>
   baseHistoryTurnCountBySession: Record<string, number>
   lastEventAtMsBySession: Record<string, number>
   daemonSessionStatusBySession: Record<string, DaemonSessionRuntimeStatus>
 }
 
+function deriveLiveSessionIds(
+  prev: Record<string, true>,
+  turns: Record<string, ExecutionTurn>
+): Record<string, true> {
+  let count = 0
+  let same = true
+  for (const [sid, turn] of Object.entries(turns)) {
+    if (turn?.isLive) {
+      count += 1
+      if (!prev[sid]) same = false
+    }
+  }
+  if (same && count === Object.keys(prev).length) {
+    return prev
+  }
+  const next: Record<string, true> = {}
+  for (const [sid, turn] of Object.entries(turns)) {
+    if (turn?.isLive) next[sid] = true
+  }
+  return next
+}
+
 export const useLiveTraceStore = create<LiveTraceStoreState>(() => ({
   liveTurnsBySession: {},
+  liveSessionIds: {},
   completedLiveTurnsBySession: {},
   baseHistoryTurnCountBySession: {},
   lastEventAtMsBySession: {},
   daemonSessionStatusBySession: {},
 }))
+
+useLiveTraceStore.subscribe((state) => {
+  const next = deriveLiveSessionIds(
+    state.liveSessionIds,
+    state.liveTurnsBySession
+  )
+  if (next !== state.liveSessionIds) {
+    useLiveTraceStore.setState({ liveSessionIds: next })
+  }
+})
 
 const trackersBySession = new Map<string, HarnessStreamTracker>()
 const batchersBySession = new Map<string, StreamBatcher<LiveTraceEvent>>()
@@ -174,43 +209,13 @@ export function isLiveTraceControllerMounted(): boolean {
 
 function stopElapsedTimerIfIdle(): void {
   if (!elapsedTimer) return
-  const hasLive = Object.values(
-    useLiveTraceStore.getState().liveTurnsBySession
-  ).some((turn) => turn.isLive)
-  if (!hasLive) {
-    clearInterval(elapsedTimer)
-    elapsedTimer = null
-  }
+  clearInterval(elapsedTimer)
+  elapsedTimer = null
 }
 
 function ensureElapsedTimer(): void {
-  if (elapsedTimer) return
-  elapsedTimer = setInterval(() => {
-    const state = useLiveTraceStore.getState()
-    const entries = Object.entries(state.liveTurnsBySession)
-    if (entries.length === 0) {
-      stopElapsedTimerIfIdle()
-      return
-    }
-    let changed = false
-    const nextMap: Record<string, ExecutionTurn> = {
-      ...state.liveTurnsBySession,
-    }
-    for (const [sid, turn] of entries) {
-      if (!turn.isLive) continue
-      const startedAt = startedAtBySession.get(sid) ?? Date.now()
-      const nextSec = Math.max(1, Math.floor((Date.now() - startedAt) / 1000))
-      const formatted = formatDurationSeconds(nextSec)
-      if (turn.workedDuration !== formatted) {
-        nextMap[sid] = { ...turn, workedDuration: formatted }
-        changed = true
-      }
-    }
-    if (changed) {
-      useLiveTraceStore.setState({ liveTurnsBySession: nextMap })
-    }
-    stopElapsedTimerIfIdle()
-  }, 1000)
+  // Live elapsed seconds are rendered by the leaf-isolated <LiveElapsedClock />
+  // component using immutable `turn.startedAtMs`, avoiding 1s full-turn store clones.
 }
 
 function getOrCreateTracker(sessionId: string): HarnessStreamTracker {
@@ -296,6 +301,7 @@ export function startSessionLiveTurn(input: StartLiveTurnInput): ExecutionTurn {
     userPrompt: input.userPrompt,
     userImages: input.userImages,
     workedDuration: formatDurationSeconds(elapsedSec),
+    startedAtMs: startedAt,
     isLive: true,
     notes: input.initialNote ? [input.initialNote] : [],
     groups: [],

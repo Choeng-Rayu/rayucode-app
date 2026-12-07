@@ -36,6 +36,7 @@ import type {
 } from "../types";
 import { EditorialMarkdown } from "./EditorialMarkdown";
 import { InlineDiffCard } from "./InlineDiffCard";
+import { LiveElapsedClock } from "./LiveElapsedClock";
 import { ShellCard } from "./ShellCard";
 import { ToolStepCard } from "./ToolStepCard";
 
@@ -207,6 +208,7 @@ export function summarizeWorkTraceMetrics(
 
 export interface WorkTraceProps {
   workedDuration: string;
+  startedAtMs?: number;
   isLive?: boolean;
   /** True once answer prose has begun streaming so live Thinking settles cleanly */
   hasAnswer?: boolean;
@@ -803,8 +805,9 @@ function ThinkingDisclosure({
   );
 }
 
-export function WorkTrace({
+export const WorkTrace = React.memo(function WorkTrace({
   workedDuration,
+  startedAtMs,
   isLive = false,
   hasAnswer = false,
   liveStatusPlacement,
@@ -896,12 +899,20 @@ export function WorkTrace({
     [coalescedGroups, workedDuration],
   );
 
-  const liveHeaderLabel = React.useMemo(() => {
-    const dur = workedDuration || "1s";
-    return connectionPhaseLabel
-      ? `Working · ${dur} · ${connectionPhaseLabel}`
-      : `Working · ${dur}`;
-  }, [connectionPhaseLabel, workedDuration]);
+  const liveHeaderContent = React.useMemo(
+    () => (
+      <>
+        Working ·{" "}
+        <LiveElapsedClock
+          startedAtMs={startedAtMs}
+          isLive={isLive}
+          fallback={workedDuration || "1s"}
+        />
+        {connectionPhaseLabel ? ` · ${connectionPhaseLabel}` : null}
+      </>
+    ),
+    [connectionPhaseLabel, isLive, startedAtMs, workedDuration],
+  );
 
   const completedHeaderLabel = React.useMemo(() => {
     if (effectivePlacement === "footer") {
@@ -966,7 +977,7 @@ export function WorkTrace({
               <RayuProcessingMark animated className="size-4 shrink-0" />
             )}
             <span data-testid="work-trace-summary" className="tabular-nums">
-              {isLive ? liveHeaderLabel : completedHeaderLabel}
+              {isLive ? liveHeaderContent : completedHeaderLabel}
             </span>
             <ChevronRight
               className={cn(
@@ -1104,4 +1115,4 @@ export function WorkTrace({
       )}
     </div>
   );
-}
+});

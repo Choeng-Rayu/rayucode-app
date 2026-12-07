@@ -23,28 +23,58 @@ export function applyTraceEvents(
 ): ExecutionTurn | null {
   if (!current || events.length === 0) return current
 
-  let next: ExecutionTurn = {
-    ...current,
-    notes: [...current.notes],
-    groups: current.groups.map((g) => ({ ...g, steps: [...g.steps] })),
-    timeline: current.timeline
-      ? current.timeline.map((entry) =>
-          entry.type === "group"
-            ? {
-                type: "group",
-                group: { ...entry.group, steps: [...entry.group.steps] },
-              }
-            : { ...entry }
-        )
-      : [],
-    answerBullets: [...current.answerBullets],
+  // Copy-on-write per slice so pure text-delta batches preserve referential
+  // equality for `notes`, `groups`, `timeline`, and `answerBullets` (allowing
+  // React.memo(WorkTrace) to skip 100% of re-renders while streaming prose).
+  let next: ExecutionTurn = { ...current }
+  let notesCloned = false
+  let groupsCloned = false
+  let timelineCloned = false
+  let bulletsCloned = false
+
+  const ensureNotes = () => {
+    if (!notesCloned) {
+      next.notes = [...next.notes]
+      notesCloned = true
+    }
+    return next.notes
+  }
+  const ensureGroups = () => {
+    if (!groupsCloned) {
+      next.groups = next.groups.map((g) => ({ ...g, steps: [...g.steps] }))
+      groupsCloned = true
+    }
+    return next.groups
+  }
+  const ensureTimeline = () => {
+    if (!timelineCloned) {
+      next.timeline = next.timeline
+        ? next.timeline.map((entry) =>
+            entry.type === "group"
+              ? {
+                  type: "group" as const,
+                  group: { ...entry.group, steps: [...entry.group.steps] },
+                }
+              : { ...entry }
+          )
+        : []
+      timelineCloned = true
+    }
+    return next.timeline!
+  }
+  const ensureBullets = () => {
+    if (!bulletsCloned) {
+      next.answerBullets = [...next.answerBullets]
+      bulletsCloned = true
+    }
+    return next.answerBullets
   }
 
   for (const event of events) {
     switch (event.type) {
       case "reasoning-delta": {
         if (!event.delta) break
-        const timeline = next.timeline ?? []
+        const timeline = ensureTimeline()
         const last = timeline[timeline.length - 1]
         if (last && last.type === "reasoning") {
           timeline[timeline.length - 1] = {
@@ -58,14 +88,14 @@ export function applyTraceEvents(
             text: event.delta,
           })
         }
-        next.timeline = timeline
         break
       }
       case "note": {
-        next.notes.push(event.text)
-        next.timeline?.push({
+        ensureNotes().push(event.text)
+        const timeline = ensureTimeline()
+        timeline.push({
           type: "note",
-          id: `note_${next.timeline.length + 1}`,
+          id: `note_${timeline.length + 1}`,
           text: event.text,
         })
         break
@@ -73,10 +103,11 @@ export function applyTraceEvents(
       case "promote-note": {
         const pendingText = next.answerIntro.trim()
         if (pendingText) {
-          next.notes.push(pendingText)
-          next.timeline?.push({
+          ensureNotes().push(pendingText)
+          const timeline = ensureTimeline()
+          timeline.push({
             type: "note",
-            id: `note_${next.timeline.length + 1}`,
+            id: `note_${timeline.length + 1}`,
             text: pendingText,
           })
           next.answerIntro = ""
@@ -88,41 +119,39 @@ export function applyTraceEvents(
         break
       }
       case "step": {
+        const groups = ensureGroups()
+        const timeline = ensureTimeline()
         const targetGroupId =
-          event.groupId ?? next.groups[next.groups.length - 1]?.id ?? "live_wg_1"
+          event.groupId ?? groups[groups.length - 1]?.id ?? "live_wg_1"
         const targetTitle = event.groupTitle ?? "Read files, ran commands"
-        const existingIndex = next.groups.findIndex(
-          (g) => g.id === targetGroupId
-        )
+        const existingIndex = groups.findIndex((g) => g.id === targetGroupId)
         if (existingIndex === -1) {
           const createdGroup = {
             id: targetGroupId,
             title: targetTitle,
             steps: [event.step],
           }
-          next.groups.push(createdGroup)
-          next.timeline?.push({
+          groups.push(createdGroup)
+          timeline.push({
             type: "group",
             group: { ...createdGroup, steps: [...createdGroup.steps] },
           })
         } else {
-          const group = next.groups[existingIndex]
+          const group = groups[existingIndex]
           const updatedGroup = {
             ...group,
             title: event.groupTitle ?? group.title,
             steps: [...group.steps, event.step],
           }
-          next.groups[existingIndex] = updatedGroup
-          if (next.timeline) {
-            const tlIdx = next.timeline.findIndex(
-              (entry) =>
-                entry.type === "group" && entry.group.id === targetGroupId
-            )
-            if (tlIdx !== -1) {
-              next.timeline[tlIdx] = {
-                type: "group",
-                group: { ...updatedGroup, steps: [...updatedGroup.steps] },
-              }
+          groups[existingIndex] = updatedGroup
+          const tlIdx = timeline.findIndex(
+            (entry) =>
+              entry.type === "group" && entry.group.id === targetGroupId
+          )
+          if (tlIdx !== -1) {
+            timeline[tlIdx] = {
+              type: "group",
+              group: { ...updatedGroup, steps: [...updatedGroup.steps] },
             }
           }
         }
@@ -153,7 +182,7 @@ export function applyTraceEvents(
         break
       }
       case "bullet": {
-        next.answerBullets.push(event.bullet)
+        ensureBullets().push(event.bullet)
         break
       }
       case "diff": {
@@ -349,6 +378,7 @@ export function useLiveTrace(
         userPrompt: input.userPrompt,
         userImages: input.userImages,
         workedDuration: formatDurationSeconds(initialElapsedSec),
+        startedAtMs: startedAt,
         isLive: true,
         notes: input.initialNote ? [input.initialNote] : [],
         groups: [],

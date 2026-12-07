@@ -1,3 +1,4 @@
+import { HostDeltaCoalescer } from "./shared/host-delta-coalescer.js"
 import { resolveDroppedReferences } from "./shared/composer-drop-fs.js"
 import {
   findDirectWorkspaceFiles,
@@ -1664,10 +1665,22 @@ function registerIpcHandlers(): void {
     }
   })
 
+  const harnessEventCoalescer = new HostDeltaCoalescer<ServerFrame>(
+    (frame) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("rayu:harness:event", frame)
+      }
+    },
+    { windowMs: 16 }
+  )
+
   daemonClient.on("harness-event", (frame: ServerFrame) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("rayu:harness:event", frame)
-    }
+    harnessEventCoalescer.push(frame)
+  })
+
+  app.once("before-quit", () => {
+    harnessEventCoalescer.flushAll()
+    harnessEventCoalescer.dispose()
   })
 
   subscribeExternalWorkspaceChanges((state) => {

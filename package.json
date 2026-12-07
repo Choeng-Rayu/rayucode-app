@@ -13,6 +13,7 @@
   },
   "private": true,
   "type": "module",
+  "sideEffects": ["*.css"],
   "main": "dist-electron/main.js",
   "scripts": {
     "dev": "vite --port 5173",

@@ -33,6 +33,28 @@ export default defineConfig({
         format: "es",
         entryFileNames: "media/webview.js",
         chunkFileNames: "media/chunks/[name]-[hash].js",
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (/node_modules[\\/](?:react|react-dom|scheduler)[\\/]/.test(id)) {
+            return "vendor-react";
+          }
+          if (
+            /node_modules[\\/](?:unified|remark-|rehype-|micromark|mdast-|unist-|vfile|hast-|bail|trough|zwitch|decode-named-character-reference|character-entities)/.test(
+              id,
+            )
+          ) {
+            return "vendor-markdown";
+          }
+          if (
+            /node_modules[\\/](?:@radix-ui|radix-ui|@floating-ui)[\\/]/.test(id)
+          ) {
+            return "vendor-radix";
+          }
+          if (/node_modules[\\/](?:@tanstack|zustand|zod)[\\/]/.test(id)) {
+            return "vendor-state";
+          }
+          return undefined;
+        },
         assetFileNames: (assetInfo) => {
           const name = assetInfo.names?.[0] ?? assetInfo.name ?? "";
           if (name.endsWith(".css")) {

@@ -31,6 +31,7 @@ import {
   shouldUseGlobalRuntimeCommand,
 } from "../../../electron/shared/runtime-commands.js";
 import { evictPooledSession } from "../../../electron/shared/session-pool-compat.js";
+import { HostDeltaCoalescer } from "../../../electron/shared/host-delta-coalescer.js";
 import {
   fromHarnessPermissionMode,
   toHarnessPermissionMode,
@@ -208,6 +209,9 @@ export class SessionHubCore extends EventEmitter {
   private activeSwarmRaw: Record<string, unknown> | null = null;
   private activeSwarmDigest = "";
   private swarmPollTimer: ReturnType<typeof setInterval> | null = null;
+  private swarmRefreshInFlight: Promise<SwarmStatusView | null> | null = null;
+  private lastEventSwarmRefreshMs = 0;
+  private readonly frameCoalescer: HostDeltaCoalescer<Record<string, unknown>>;
   private readonly pendingModelBySession = new Map<
     string,
     { modelSpec: string; provider?: string }
@@ -237,6 +241,15 @@ export class SessionHubCore extends EventEmitter {
     super();
     this.activeSessionId = this.host.workspaceState.get<string>(ACTIVE_SESSION_KEY);
     this.activePermissionMode = this.getDefaultPermissionMode();
+    this.frameCoalescer = new HostDeltaCoalescer<Record<string, unknown>>(
+      (coalescedFrame) => {
+        this.broadcast({
+          type: "rayucode.harness.frame",
+          frame: coalescedFrame,
+        });
+      },
+      { windowMs: 16 },
+    );
 
     this.socketPool = new SessionSocketPool<RayucodeClient>({
       maxIdleClients: options.maxIdleClients ?? 6,
@@ -1359,7 +1372,7 @@ export class SessionHubCore extends EventEmitter {
     const existing = this.socketPool.get(resolvedId);
     if (existing) return existing;
 
-    return this.socketPool.runSerialized(async () => {
+    return this.runSessionOperation(resolvedId, async () => {
       const already = this.socketPool.get(resolvedId);
       if (already) return already;
       const { client, reused } = await this.socketPool.acquireForSession(resolvedId);
@@ -1490,7 +1503,7 @@ export class SessionHubCore extends EventEmitter {
               toolName,
             ))
         ) {
-          void this.refreshSwarmStatus().catch(() => {});
+          this.triggerSwarmRefreshFromEvent();
         }
         break;
       }
@@ -1861,16 +1874,13 @@ export class SessionHubCore extends EventEmitter {
               ? frame.name
               : "";
         if (doneToolName && isSwarmOrSubagentToolName(doneToolName)) {
-          void this.refreshSwarmStatus().catch(() => {});
+          this.triggerSwarmRefreshFromEvent();
         }
         break;
       }
     }
 
-    this.broadcast({
-      type: "rayucode.harness.frame",
-      frame: frame as Record<string, unknown>,
-    });
+    this.frameCoalescer.push(frame as Record<string, unknown>);
   }
 
   mapTodoSnapshot(snapshot: TodoSnapshot | unknown): TodoItemView[] {
@@ -2256,18 +2266,33 @@ export class SessionHubCore extends EventEmitter {
       this.backgroundTasksBySession.set(info.session_id, new Map());
       this.broadcastProcessesSnapshot();
       this.syncBackgroundPollTimer();
-      await this.host.workspaceState.update(ACTIVE_SESSION_KEY, info.session_id);
+      void Promise.resolve(
+        this.host.workspaceState.update(ACTIVE_SESSION_KEY, info.session_id),
+      ).catch(() => {});
 
-      if (!options.deferSettings) {
-        await this.applyNextTurnSettings(info.session_id, client, {
-          permissionMode: options.permissionMode ?? this.getDefaultPermissionMode(),
-          model: options.model ? formatHarnessModelSpec(options.model, options.provider, options.apiMethod) : undefined,
-          provider: options.provider,
-          effort: normalizeStoredEffort(options.effort),
-          serviceTier: options.serviceTier,
-        });
-      }
-      const runtimeInfo = await client.getRuntimeInfo(info.session_id).catch(() => null);
+      const settingsTask = !options.deferSettings
+        ? this.applyNextTurnSettings(info.session_id, client, {
+            permissionMode:
+              options.permissionMode ?? this.getDefaultPermissionMode(),
+            model: options.model
+              ? formatHarnessModelSpec(
+                  options.model,
+                  options.provider,
+                  options.apiMethod,
+                )
+              : undefined,
+            provider: options.provider,
+            effort: normalizeStoredEffort(options.effort),
+            serviceTier: options.serviceTier,
+          })
+        : Promise.resolve();
+      const runtimeInfoTask = client
+        .getRuntimeInfo(info.session_id)
+        .catch(() => null);
+      const [, runtimeInfo] = await Promise.all([
+        settingsTask,
+        runtimeInfoTask,
+      ]);
       if (runtimeInfo?.model) {
         const actualSpec = formatHarnessModelSpec(
           runtimeInfo.model,
@@ -2292,7 +2317,7 @@ export class SessionHubCore extends EventEmitter {
 
   async attachSession(sessionId: string): Promise<SessionSummaryView> {
     const resolvedSessionId = await this.resolveAttachableSessionId(sessionId);
-    return this.socketPool.runSerialized(async () => {
+    return this.runSessionOperation(resolvedSessionId, async () => {
       const { client, reused } =
         await this.socketPool.acquireForSession(resolvedSessionId);
       let info: SessionInfo;
@@ -2343,32 +2368,14 @@ export class SessionHubCore extends EventEmitter {
       this.broadcastProcessesSnapshot();
       this.syncBackgroundPollTimer();
       void this.refreshBackgroundProcesses(info.session_id).catch(() => {});
-      await this.host.workspaceState.update(ACTIVE_SESSION_KEY, info.session_id);
+      void Promise.resolve(
+        this.host.workspaceState.update(ACTIVE_SESSION_KEY, info.session_id),
+      ).catch(() => {});
 
       const savedPrefs = this.getSessionPrefs(info.session_id);
       const savedMode = savedPrefs?.permissionMode;
       const desiredMode = savedMode ?? this.getDefaultPermissionMode();
       this.activePermissionMode = desiredMode;
-      if (
-        !reused &&
-        (savedMode !== undefined || desiredMode !== "default") &&
-        this.clientSupportsPermissionModes(client)
-      ) {
-        await client
-          .setPermissionMode(info.session_id, toHarnessPermissionMode(desiredMode))
-          .then(() => {
-            this.appliedPermissionBySession.set(info.session_id, desiredMode);
-          })
-          .catch(() => {});
-      }
-      if (savedPrefs?.effort && !reused && !this.isSessionTurnActive(info.session_id)) {
-        await client
-          .setReasoningEffort(info.session_id, savedPrefs.effort)
-          .then(() => {
-            this.appliedEffortBySession.set(info.session_id, savedPrefs.effort!);
-          })
-          .catch(() => {});
-      }
       if (savedPrefs?.model) {
         this.activeModel = savedPrefs.model;
         if (savedPrefs.provider) {
@@ -2377,9 +2384,43 @@ export class SessionHubCore extends EventEmitter {
       }
 
       if (!reused) {
-        const runtimeInfo = await client
+        const permTask =
+          (savedMode !== undefined || desiredMode !== "default") &&
+          this.clientSupportsPermissionModes(client)
+            ? client
+                .setPermissionMode(
+                  info.session_id,
+                  toHarnessPermissionMode(desiredMode),
+                )
+                .then(() => {
+                  this.appliedPermissionBySession.set(
+                    info.session_id,
+                    desiredMode,
+                  );
+                })
+                .catch(() => {})
+            : Promise.resolve();
+        const effortTask =
+          savedPrefs?.effort && !this.isSessionTurnActive(info.session_id)
+            ? client
+                .setReasoningEffort(info.session_id, savedPrefs.effort)
+                .then(() => {
+                  this.appliedEffortBySession.set(
+                    info.session_id,
+                    savedPrefs.effort!,
+                  );
+                })
+                .catch(() => {})
+            : Promise.resolve();
+        const runtimeInfoTask = client
           .getRuntimeInfo(info.session_id)
           .catch(() => null);
+
+        const [, , runtimeInfo] = await Promise.all([
+          permTask,
+          effortTask,
+          runtimeInfoTask,
+        ]);
         if (runtimeInfo) {
           if (runtimeInfo.model) {
             const actualSpec = formatHarnessModelSpec(
@@ -2396,7 +2437,8 @@ export class SessionHubCore extends EventEmitter {
               }
             }
           }
-          this.activeModel = savedPrefs?.model ?? runtimeInfo.model ?? this.activeModel;
+          this.activeModel =
+            savedPrefs?.model ?? runtimeInfo.model ?? this.activeModel;
           this.activeProvider =
             savedPrefs?.provider ?? runtimeInfo.provider ?? this.activeProvider;
         }
@@ -3249,6 +3291,43 @@ export class SessionHubCore extends EventEmitter {
     return this.activeSwarmRaw;
   }
 
+  private computeSwarmDigest(
+    swarm: SwarmStatusView | null,
+    rawSnapshot: Record<string, unknown> | null,
+  ): string {
+    if (!swarm && !rawSnapshot) return "";
+    const parts: string[] = [];
+    if (swarm) {
+      parts.push(
+        `s:${swarm.swarmId}:${swarm.label}:${swarm.planVersion}:${swarm.planLabel ?? ""}:${swarm.board.length}:${swarm.board.at(-1)?.seq ?? ""}:${swarm.planItems.length}:${swarm.pendingProposals.length}:${swarm.worktrees.length}:${swarm.conflicts.length}`,
+      );
+      for (const a of swarm.agents) {
+        parts.push(
+          `${a.agentId}|${a.status}|${a.model ?? ""}|${a.taskLabel ?? ""}|${a.liveStatus ?? ""}|${a.currentIntent ?? ""}|${a.outputTail?.length ?? 0}|${a.todoItems?.length ?? 0}|${a.todoCompleted ?? 0}/${a.todoTotal ?? 0}|${a.updatedAtMs ?? 0}`,
+        );
+      }
+    }
+    if (rawSnapshot) {
+      const subagents = Array.isArray(rawSnapshot.subagents)
+        ? (rawSnapshot.subagents as Array<Record<string, unknown>>)
+        : [];
+      parts.push(`raw_sub:${subagents.length}`);
+      for (const s of subagents) {
+        parts.push(
+          `${String(s.id ?? s.session_id ?? "")}|${String(s.status ?? "")}|${String(s.output_tail ?? "").length}`,
+        );
+      }
+    }
+    return parts.join(";");
+  }
+
+  private triggerSwarmRefreshFromEvent(): void {
+    const now = Date.now();
+    if (now - this.lastEventSwarmRefreshMs < 1_500) return;
+    this.lastEventSwarmRefreshMs = now;
+    void this.refreshSwarmStatus().catch(() => {});
+  }
+
   setActiveSwarm(
     swarm: SwarmStatusView | null,
     rawSnapshot?: Record<string, unknown> | null,
@@ -3260,7 +3339,7 @@ export class SessionHubCore extends EventEmitter {
         : next
           ? this.activeSwarmRaw
           : null;
-    const digest = next || nextRaw ? JSON.stringify({ next, nextRaw }) : "";
+    const digest = this.computeSwarmDigest(next, nextRaw);
     const changed = digest !== this.activeSwarmDigest;
     this.activeSwarm = next;
     this.activeSwarmRaw = nextRaw;
@@ -3281,23 +3360,37 @@ export class SessionHubCore extends EventEmitter {
     if (this.bridgeManager.getStatus().state !== "connected") {
       return this.activeSwarm;
     }
-    try {
-      const out = await this.runtimeCommand("swarm", ["status"]);
-      const data =
-        typeof out.data === "object" && out.data !== null
-          ? (out.data as Record<string, unknown>)
-          : {};
-      const mapped = mapRawSwarmStatus(data, swarmId);
-      const hasRawSubagents =
-        Array.isArray(data.subagents) && data.subagents.length > 0;
-      this.setActiveSwarm(
-        mapped,
-        mapped || hasRawSubagents ? data : null,
-      );
-      return this.activeSwarm;
-    } catch {
-      return this.activeSwarm;
+    if (!swarmId && this.swarmRefreshInFlight) {
+      return this.swarmRefreshInFlight;
     }
+    const task = (async (): Promise<SwarmStatusView | null> => {
+      try {
+        const out = await this.runtimeCommand("swarm", ["status"]);
+        const data =
+          typeof out.data === "object" && out.data !== null
+            ? (out.data as Record<string, unknown>)
+            : {};
+        const mapped = mapRawSwarmStatus(data, swarmId);
+        const hasRawSubagents =
+          Array.isArray(data.subagents) && data.subagents.length > 0;
+        this.setActiveSwarm(
+          mapped,
+          mapped || hasRawSubagents ? data : null,
+        );
+        return this.activeSwarm;
+      } catch {
+        return this.activeSwarm;
+      }
+    })();
+    if (!swarmId) {
+      this.swarmRefreshInFlight = task.finally(() => {
+        if (this.swarmRefreshInFlight === task) {
+          this.swarmRefreshInFlight = null;
+        }
+      });
+      return this.swarmRefreshInFlight;
+    }
+    return task;
   }
 
   private syncSwarmPollTimer(): void {
@@ -3355,6 +3448,8 @@ export class SessionHubCore extends EventEmitter {
   }
 
   dispose(): void {
+    this.frameCoalescer.flushAll();
+    this.frameCoalescer.dispose();
     if (this.catalogTimer) {
       clearTimeout(this.catalogTimer);
       this.catalogTimer = undefined;

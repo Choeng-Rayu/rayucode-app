@@ -74,7 +74,7 @@ export function App() {
   );
   const pausedQueueSessions = useAppStore((s) => s.pausedQueueSessions);
   const pendingUserTurn = useAppStore((s) => s.pendingUserTurn);
-  const liveTurnsBySession = useLiveTraceStore((s) => s.liveTurnsBySession);
+  const liveSessionIds = useLiveTraceStore((s) => s.liveSessionIds);
 
   const setActiveSession = useAppStore((s) => s.setActiveSession);
   const openNewChatDraft = useAppStore((s) => s.openNewChatDraft);
@@ -427,7 +427,7 @@ export function App() {
     for (const [sid, messages] of Object.entries(midTurnMessagesBySession)) {
       if (!sid || !messages || messages.length === 0) continue;
       if (pausedQueueSessions[sid]) continue;
-      if (liveTurnsBySession[sid]?.isLive) continue;
+      if (liveSessionIds[sid]) continue;
       if (pendingUserTurn?.sessionId === sid) continue;
       if (drainingSessionsRef.current.has(sid)) continue;
       if (!messages.some((m) => m.mode === "queue")) continue;
@@ -438,7 +438,7 @@ export function App() {
     }
   }, [
     handleDrainQueuedMessage,
-    liveTurnsBySession,
+    liveSessionIds,
     midTurnMessagesBySession,
     pausedQueueSessions,
     pendingUserTurn,

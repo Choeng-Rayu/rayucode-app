@@ -198,7 +198,7 @@ export function SidebarProjectsPane({
   const setActiveSessionTitle = useAppStore((s) => s.setActiveSessionTitle)
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
   const openNewChatDraft = useAppStore((s) => s.openNewChatDraft)
-  const liveTurnsBySession = useLiveTraceStore((s) => s.liveTurnsBySession)
+  const liveSessionIds = useLiveTraceStore((s) => s.liveSessionIds)
   const midTurnMessagesBySession = useAppStore(
     (s) => s.midTurnMessagesBySession
   )
@@ -347,8 +347,8 @@ export function SidebarProjectsPane({
   }, [sessionsQuery.data, sourceFilter, sourceSessionsQuery.data])
   const runningSessionIds = React.useMemo(() => {
     const running = new Set<string>()
-    for (const [sid, turn] of Object.entries(liveTurnsBySession)) {
-      if (turn?.isLive) {
+    for (const sid of Object.keys(liveSessionIds)) {
+      if (liveSessionIds[sid]) {
         running.add(sid)
       }
     }
@@ -359,7 +359,7 @@ export function SidebarProjectsPane({
       }
     }
     return running
-  }, [liveSessions, liveTurnsBySession])
+  }, [liveSessions, liveSessionIds])
 
   const archivedSet = React.useMemo(
     () => new Set(sidebarState.archivedChatIds),
@@ -1332,7 +1332,7 @@ export function SidebarProjectsPane({
           if (
             !isUnimportedExternal &&
             !useAppStore.getState().isStreamActive &&
-            !liveTurnsBySession[chat.id]?.isLive &&
+            !liveSessionIds[chat.id] &&
             chat.id !== activeSessionId &&
             !chat.id.startsWith("ses_") &&
             !queryClient.getQueryData(traceKeys.turns(chat.id))

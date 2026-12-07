@@ -37,6 +37,7 @@ import type {
 import { CiteLink } from "./CiteLink";
 import { EditorialMarkdown } from "./EditorialMarkdown";
 import { InlineDiffCard } from "./InlineDiffCard";
+import { LiveElapsedClock } from "./LiveElapsedClock";
 import { TurnActions } from "./TurnActions";
 import { TurnFileSummaryCard } from "./TurnFileSummaryCard";
 import { WorkTrace } from "./WorkTrace";
@@ -81,7 +82,12 @@ export interface TurnViewProps {
   onExport?: (sessionId: string) => void | Promise<void>;
 }
 
-export function TurnView({
+const COMPLETED_TURN_PERF_STYLE: React.CSSProperties = {
+  contentVisibility: "auto",
+  containIntrinsicSize: "auto 280px",
+};
+
+export const TurnView = React.memo(function TurnView({
   turn,
   fileChangesSnapshot,
   swarmActivity,
@@ -129,10 +135,6 @@ export function TurnView({
       turn.userPrompt.trim().length > 0 ||
       turn.userMeta,
   );
-
-  const liveSummaryLabel = turn.connectionPhaseLabel
-    ? `Working · ${turn.workedDuration} · ${turn.connectionPhaseLabel}`
-    : `Working · ${turn.workedDuration}`;
 
   const lastTimelineEntry =
     turn.timeline && turn.timeline.length > 0
@@ -209,6 +211,7 @@ export function TurnView({
         data-slot="execution-turn"
         data-testid={`execution-turn-${turn.id}`}
         data-turn-id={turn.id}
+        style={!turn.isLive ? COMPLETED_TURN_PERF_STYLE : undefined}
         className="group/turn flex min-w-0 flex-col gap-4"
       >
         {turn.compactedNotice && (
@@ -385,6 +388,7 @@ export function TurnView({
           {shouldMountWorkTrace && (
             <WorkTrace
               workedDuration={turn.workedDuration}
+              startedAtMs={turn.startedAtMs}
               isLive={turn.isLive}
               hasAnswer={hasAnswer}
               liveStatusPlacement={effectivePlacement}
@@ -422,7 +426,10 @@ export function TurnView({
               className="flex min-w-0 flex-col gap-3 text-[14px] leading-[1.6] break-words text-body"
             >
               {turn.answerIntro.trim().length > 0 && (
-                <EditorialMarkdown content={turn.answerIntro} />
+                <EditorialMarkdown
+                  content={turn.answerIntro}
+                  isStreaming={Boolean(turn.isLive)}
+                />
               )}
 
               {turn.answerSummaryTitle && (
@@ -627,7 +634,15 @@ export function TurnView({
               >
                 <RayuProcessingMark animated className="size-4 shrink-0" />
                 <span data-testid="work-trace-summary" className="tabular-nums">
-                  {liveSummaryLabel}
+                  Working ·{" "}
+                  <LiveElapsedClock
+                    startedAtMs={turn.startedAtMs}
+                    isLive={turn.isLive}
+                    fallback={turn.workedDuration || "1s"}
+                  />
+                  {turn.connectionPhaseLabel
+                    ? ` · ${turn.connectionPhaseLabel}`
+                    : null}
                 </span>
               </span>
 
@@ -687,4 +702,4 @@ export function TurnView({
       </article>
     </MessageSessionContext.Provider>
   );
-}
+});

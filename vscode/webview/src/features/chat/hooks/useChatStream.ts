@@ -34,6 +34,7 @@ import {
   acknowledgeSessionTurn,
   applyTraceEvents,
   chatHistoryQueryKey,
+  discardCompletedTurns,
   clearSessionLiveTurn,
   registerSessionQueueDrainHandler,
   setSessionPendingQuestion,
@@ -53,6 +54,7 @@ export interface TurnBulletItem {
 
 export interface ChatTurnView
   extends Omit<ExecutionTurn, "groups" | "answerBullets"> {
+  startedAtMs?: number;
   isLive?: boolean;
   baseHistoryTurnCount?: number;
   compactedNotice?: string;
@@ -865,12 +867,7 @@ export function useChatStream(
           return;
         }
         // Prune local completed turns after rewind and refresh canonical history
-        useLiveTraceStore.setState((state) => {
-          if (!(sessionId in state.completedTurnsBySession)) return state;
-          const next = { ...state.completedTurnsBySession };
-          delete next[sessionId];
-          return { completedTurnsBySession: next };
-        });
+        discardCompletedTurns(sessionId);
         if (!options.initialTurns && !isMockDemoSession && sessionId) {
           await queryClient.invalidateQueries({
             queryKey: chatHistoryQueryKey(sessionId),
