@@ -47,6 +47,14 @@ function toPositiveSafeInt(value: unknown): number | null {
   return value
 }
 
+function hasControlOrSpaceChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x20 || code === 0x7f) return true
+  }
+  return false
+}
+
 /**
  * Mirrors `rayu-backend/src/pop-messages/pop-message-url.ts`:
  * allows only `https://...` with non-empty host OR a site-relative path
@@ -58,7 +66,7 @@ export function isSafePopMessageUrl(url: string | null | undefined): boolean {
   const candidate = url.trim()
   if (candidate.length === 0) return false
   if (candidate.includes("\\")) return false
-  if (/[\u0000-\u0020\u007f]/.test(candidate)) return false
+  if (hasControlOrSpaceChar(candidate)) return false
   if (candidate.startsWith("//")) return false
   if (candidate.startsWith("/")) return true
   if (!/^https:\/\/[^/?#]+(?:[/?#].*)?$/i.test(candidate)) return false

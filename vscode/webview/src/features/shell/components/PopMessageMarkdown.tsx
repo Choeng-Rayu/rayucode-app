@@ -8,6 +8,14 @@ export interface PopMessageMarkdownProps {
 
 const DEFAULT_WEB_BASE = "https://rayucode.com";
 
+function hasControlOrSpaceChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
 function resolveSafeMarkdownLink(
   raw: string,
   webBase?: string,
@@ -16,7 +24,7 @@ function resolveSafeMarkdownLink(
   if (
     !trimmed ||
     trimmed.includes("\\") ||
-    /[\u0000-\u0020\u007f]/.test(trimmed) ||
+    hasControlOrSpaceChar(trimmed) ||
     trimmed.startsWith("//")
   ) {
     return null;
