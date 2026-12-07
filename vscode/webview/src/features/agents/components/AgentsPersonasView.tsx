@@ -251,6 +251,12 @@ export function AgentsPersonasView({ className }: AgentsPersonasViewProps) {
   const daemonStatus = useAppStore((s) => s.daemonStatus);
 
   const [scope, setScope] = React.useState<AgentScope>("global");
+
+  React.useEffect(() => {
+    if (!activeSessionId && scope === "session") {
+      setScope("global");
+    }
+  }, [activeSessionId, scope]);
   const [statusMessage, setStatusMessage] = React.useState<string | null>(null);
   const [statusIsError, setStatusIsError] = React.useState(false);
   const [dialogOpen, setDialogOpen] = React.useState(false);
@@ -692,23 +698,33 @@ export function AgentsPersonasView({ className }: AgentsPersonasViewProps) {
                     { id: "global", label: "Global" },
                     { id: "session", label: "This Session" },
                   ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    data-testid={`agents-scope-${opt.id}`}
-                    aria-pressed={scope === opt.id}
-                    onClick={() => setScope(opt.id)}
-                    className={cn(
-                      "cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium",
-                      scope === opt.id
-                        ? "border border-premium bg-active text-ink"
-                        : "text-muted-ink hover:text-ink",
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
+                ).map((opt) => {
+                  const disabledSessionScope =
+                    opt.id === "session" && !activeSessionId;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={disabledSessionScope}
+                      title={
+                        disabledSessionScope
+                          ? "Open a session first to set session-scoped overrides"
+                          : undefined
+                      }
+                      data-testid={`agents-scope-${opt.id}`}
+                      aria-pressed={scope === opt.id}
+                      onClick={() => setScope(opt.id)}
+                      className={cn(
+                        "cursor-pointer rounded-md px-2.5 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45",
+                        scope === opt.id
+                          ? "border border-premium bg-active text-ink"
+                          : "text-muted-ink hover:text-ink",
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
 
               <Button

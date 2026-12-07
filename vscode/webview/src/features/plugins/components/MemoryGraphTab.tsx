@@ -1,4 +1,4 @@
-import { operationAvailable } from "@/lib/operation-result";
+import { useOperationAvailable } from "@/lib/operation-result";
 import * as React from "react";
 import {
   Brain,
@@ -18,7 +18,7 @@ import {
   RayuProcessingMark,
   Switch,
 } from "@/components/ui";
-import { cn, formatRelativeTime, postToHost } from "@/lib";
+import { cn, formatRelativeTime, postToHost, useAppStore } from "@/lib";
 
 import { useMemoryActions, useMemoryStatus } from "../hooks/usePlugins";
 
@@ -33,6 +33,12 @@ export function MemoryGraphTab() {
     tagFactMutation,
     linkFactsMutation,
   } = useMemoryActions();
+
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const canRemember = useOperationAvailable("plugins.memory.remember");
+  const canTag = useOperationAvailable("plugins.memory.tag");
+  const canLink = useOperationAvailable("plugins.memory.link");
+  const canForget = useOperationAvailable("plugins.memory.forget");
 
   const [scopeFilter, setScopeFilter] = React.useState<
     "all" | "project" | "global"
@@ -112,8 +118,7 @@ export function MemoryGraphTab() {
                 Memory Graph Enabled
               </div>
               <div className="text-[11px] text-muted-ink">
-                Jev + Semantic Graph (
-                <code className="font-mono">memory.rs</code>)
+                Jev + Semantic Memory Graph
               </div>
             </div>
           </div>
@@ -153,25 +158,35 @@ export function MemoryGraphTab() {
             type="button"
             variant="default"
             size="sm"
-            disabled={extractMemoryMutation.isPending}
+            disabled={!activeSessionId || extractMemoryMutation.isPending}
+            title={
+              !activeSessionId
+                ? "Open a session first to extract memory"
+                : undefined
+            }
             data-testid="extract-memory-now-btn"
-            onClick={() => extractMemoryMutation.mutate(undefined)}
+            onClick={() => {
+              if (activeSessionId) {
+                extractMemoryMutation.mutate(activeSessionId);
+              }
+            }}
           >
             <Sparkles className="size-3.5" aria-hidden="true" />
             <span>Extract Memory Now</span>
           </Button>
 
-          <Button
-            type="button"
-            variant="primary"
-            size="sm"
-            data-testid="toggle-remember-fact-btn"
-            disabled={!operationAvailable("plugins.memory.remember")}
-            onClick={() => setRememberOpen((prev) => !prev)}
-          >
-            <Plus className="size-3.5" aria-hidden="true" />
-            <span>Remember Fact</span>
-          </Button>
+          {canRemember && (
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              data-testid="toggle-remember-fact-btn"
+              onClick={() => setRememberOpen((prev) => !prev)}
+            >
+              <Plus className="size-3.5" aria-hidden="true" />
+              <span>Remember Fact</span>
+            </Button>
+          )}
         </div>
       </section>
 
@@ -234,8 +249,7 @@ export function MemoryGraphTab() {
                 type="button"
                 variant="ghost"
                 size="xs"
-                disabled={!operationAvailable("plugins.memory.remember")}
-            onClick={() => setRememberOpen(false)}
+                onClick={() => setRememberOpen(false)}
               >
                 Cancel
               </Button>
@@ -470,32 +484,32 @@ export function MemoryGraphTab() {
                       <span>Relations ({relatedIds.length})</span>
                     </Button>
 
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      data-testid={`memory-add-tag-${fact.id}`}
-                      disabled={!operationAvailable("plugins.memory.tag")}
-                      onClick={() =>
-                        tagFactMutation.mutate({
-                          id: fact.id,
-                          tags: Array.from(
-                            new Set([...fact.tags, "verified"]),
-                          ),
-                        })
-                      }
-                    >
-                      <Tag className="size-3" aria-hidden="true" />
-                      <span>Tag</span>
-                    </Button>
+                    {canTag && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        data-testid={`memory-add-tag-${fact.id}`}
+                        onClick={() =>
+                          tagFactMutation.mutate({
+                            id: fact.id,
+                            tags: Array.from(
+                              new Set([...fact.tags, "verified"]),
+                            ),
+                          })
+                        }
+                      >
+                        <Tag className="size-3" aria-hidden="true" />
+                        <span>Tag</span>
+                      </Button>
+                    )}
 
-                    {otherFact && (
+                    {canLink && otherFact && (
                       <Button
                         type="button"
                         variant="ghost"
                         size="xs"
                         data-testid={`memory-link-btn-${fact.id}`}
-                        disabled={!operationAvailable("plugins.memory.link")}
                         onClick={() =>
                           linkFactsMutation.mutate({
                             sourceId: fact.id,
@@ -509,18 +523,19 @@ export function MemoryGraphTab() {
                       </Button>
                     )}
 
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="xs"
-                      data-testid={`memory-forget-btn-${fact.id}`}
-                      disabled={!operationAvailable("plugins.memory.forget")}
-                      onClick={() => forgetFactMutation.mutate(fact.id)}
-                      className="text-muted-ink hover:text-danger"
-                    >
-                      <Trash2 className="size-3" aria-hidden="true" />
-                      <span>Forget</span>
-                    </Button>
+                    {canForget && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        data-testid={`memory-forget-btn-${fact.id}`}
+                        onClick={() => forgetFactMutation.mutate(fact.id)}
+                        className="text-muted-ink hover:text-danger"
+                      >
+                        <Trash2 className="size-3" aria-hidden="true" />
+                        <span>Forget</span>
+                      </Button>
+                    )}
                   </div>
                 </div>
 
@@ -534,8 +549,9 @@ export function MemoryGraphTab() {
                     </div>
                     {relatedIds.length === 0 ? (
                       <div className="mt-1 text-xs text-muted-ink">
-                        No linked graph neighbors yet. Click &ldquo;Link&rdquo;
-                        to connect related memory nodes.
+                        {canLink
+                          ? 'No linked graph neighbors yet. Click "Link" to connect related memory nodes.'
+                          : "No linked graph neighbors yet."}
                       </div>
                     ) : (
                       <div className="mt-1.5 flex flex-wrap items-center gap-2">

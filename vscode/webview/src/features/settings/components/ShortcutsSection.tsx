@@ -96,18 +96,27 @@ export function ShortcutsSection({
               className="flex flex-wrap items-center justify-between gap-4 px-4 py-3 text-xs"
             >
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2 font-medium text-ink">
+                <div className="flex flex-wrap items-center gap-2 font-medium text-ink">
                   <Keyboard
                     className="size-3.5 shrink-0 text-muted-ink"
                     aria-hidden="true"
                   />
                   <span>{item.label}</span>
+                  {!item.commandId && (
+                    <span className="rounded-full border border-hairline bg-inset px-1.5 py-0.5 text-[10px] font-normal text-muted-ink">
+                      In-panel
+                    </span>
+                  )}
                 </div>
                 {(item.commandId || item.when) && (
                   <div className="mt-0.5 pl-5.5 font-mono text-[11px] text-muted-ink">
                     {item.commandId ?? ""}
                     {item.commandId && item.when ? " · " : ""}
-                    {item.when ? `when: ${item.when}` : ""}
+                    {item.when
+                      ? item.commandId
+                        ? `when: ${item.when}`
+                        : item.when
+                      : ""}
                   </div>
                 )}
               </div>

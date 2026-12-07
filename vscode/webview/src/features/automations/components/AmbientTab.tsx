@@ -1,37 +1,14 @@
 import { Check, Clock, Radar, ShieldAlert, X } from "lucide-react";
 import type { AmbientApprovalView } from "@shared/vscodeProtocol";
 
-import { Badge, Button, RunStatusPulse } from "@/components/ui";
+import { Badge, Button, RunStatusPulse, Switch } from "@/components/ui";
 import { formatRelativeTime } from "@/lib";
 
 import {
   useAmbientStatus,
   useDecideAmbientApproval,
+  useToggleAmbient,
 } from "../hooks/useAutomations";
-
-const AMBIENT_TRIGGER_RULES = [
-  {
-    id: "rule-drift",
-    label: "Workspace Drift & Test Sweep",
-    detail:
-      "Triggers after 20m of editor inactivity when dirty files lack test coverage verification.",
-    mode: "Bounded Auto",
-  },
-  {
-    id: "rule-memory",
-    label: "Jev Memory Consolidation",
-    detail:
-      "Extracts durable session facts into the project semantic graph during idle windows.",
-    mode: "Safe Read",
-  },
-  {
-    id: "rule-permission",
-    label: "Command-Risk Permission Queue",
-    detail:
-      "Queues any non-trivial shell or git command into Pending Ambient Approvals instead of stalling.",
-    mode: "Confirm Gate",
-  },
-] as const;
 
 function UrgencyBadge({
   urgency,
@@ -50,6 +27,7 @@ function UrgencyBadge({
 export function AmbientTab() {
   const { data: ambient } = useAmbientStatus();
   const decideMutation = useDecideAmbientApproval();
+  const toggleAmbientMutation = useToggleAmbient();
 
   const approvals = ambient?.approvals ?? [];
   const pendingApprovals = approvals.filter((a) => a.status === "pending");
@@ -85,11 +63,7 @@ export function AmbientTab() {
               </Badge>
             </div>
             <p className="mt-1 text-xs text-muted-ink">
-              Background daemon watcher (
-              <code className="rounded bg-inset px-1 py-0.5 font-mono text-[11px] text-body">
-                crates/rayucode-app-core/src/ambient.rs
-              </code>
-              ) · Next wakeup:{" "}
+              Background daemon watcher · Next wakeup:{" "}
               <span className="font-mono text-body tabular-nums">
                 {ambient?.nextWakeupAt ?? "On idle window"}
               </span>
@@ -97,12 +71,25 @@ export function AmbientTab() {
           </div>
         </div>
 
-        <div className="flex items-center gap-3 font-mono text-xs text-muted-ink tabular-nums">
-          <span>Cycle: {ambient?.currentCycleStatus ?? "idle"}</span>
-          <span>·</span>
-          <span className="text-ink">
-            {pendingApprovals.length} pending approval(s)
-          </span>
+        <div className="flex flex-wrap items-center gap-3 text-xs text-muted-ink">
+          <div className="flex items-center gap-2 font-mono tabular-nums">
+            <span>Cycle: {ambient?.currentCycleStatus ?? "idle"}</span>
+            <span>·</span>
+            <span className="text-ink">
+              {pendingApprovals.length} pending approval(s)
+            </span>
+          </div>
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-hairline bg-inset px-2.5 py-1 text-xs text-ink">
+            <span>Enable Ambient</span>
+            <Switch
+              size="sm"
+              checked={Boolean(ambient?.enabled)}
+              disabled={toggleAmbientMutation.isPending}
+              aria-label="Enable Ambient Mode"
+              data-testid="toggle-ambient-enabled"
+              onCheckedChange={(checked) => toggleAmbientMutation.mutate(checked)}
+            />
+          </label>
         </div>
       </section>
 
@@ -205,60 +192,35 @@ export function AmbientTab() {
         </div>
       </section>
 
-      {/* Trigger Rules & Recent Cycles */}
-      <div className="grid grid-cols-1 gap-4 @min-[620px]/automations:grid-cols-2">
-        <section className="rayu-card-bevel rounded-[14px] border border-premium bg-pane p-4">
-          <h3 className="m-0 text-xs font-semibold tracking-tight text-ink uppercase">
-            Trigger Rules
-          </h3>
-          <div className="mt-3 divide-y divide-hairline">
-            {AMBIENT_TRIGGER_RULES.map((rule) => (
-              <div key={rule.id} className="py-2.5 first:pt-0 last:pb-0">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-ink">
-                    {rule.label}
+      {/* Recent Autonomous Cycles */}
+      <section className="rayu-card-bevel rounded-[14px] border border-premium bg-pane p-4">
+        <h3 className="m-0 text-xs font-semibold tracking-tight text-ink uppercase">
+          Recent Autonomous Cycles
+        </h3>
+        <div className="mt-3 divide-y divide-hairline">
+          {recentCycles.length === 0 ? (
+            <div className="py-4 text-xs text-muted-ink">
+              No recent ambient cycles recorded in this workspace.
+            </div>
+          ) : (
+            recentCycles.map((cycle) => (
+              <div key={cycle.id} className="py-2.5 first:pt-0 last:pb-0">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink">
+                    <Clock
+                      className="size-3 text-brand-text"
+                      aria-hidden="true"
+                    />
+                    {cycle.id}
                   </span>
-                  <Badge variant="outline" className="font-mono text-[10px]">
-                    {rule.mode}
-                  </Badge>
+                  <Badge variant="brand">{cycle.status}</Badge>
                 </div>
-                <p className="mt-1 text-[11.5px] leading-relaxed text-muted-ink">
-                  {rule.detail}
-                </p>
+                <p className="mt-1 text-xs text-muted-ink">{cycle.summary}</p>
               </div>
-            ))}
-          </div>
-        </section>
-
-        <section className="rayu-card-bevel rounded-[14px] border border-premium bg-pane p-4">
-          <h3 className="m-0 text-xs font-semibold tracking-tight text-ink uppercase">
-            Recent Autonomous Cycles
-          </h3>
-          <div className="mt-3 divide-y divide-hairline">
-            {recentCycles.length === 0 ? (
-              <div className="py-4 text-xs text-muted-ink">
-                No recent ambient cycles recorded in this workspace.
-              </div>
-            ) : (
-              recentCycles.map((cycle) => (
-                <div key={cycle.id} className="py-2.5 first:pt-0 last:pb-0">
-                  <div className="flex items-center justify-between gap-2 text-xs">
-                    <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-ink">
-                      <Clock
-                        className="size-3 text-brand-text"
-                        aria-hidden="true"
-                      />
-                      {cycle.id}
-                    </span>
-                    <Badge variant="brand">{cycle.status}</Badge>
-                  </div>
-                  <p className="mt-1 text-xs text-muted-ink">{cycle.summary}</p>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
-      </div>
+            ))
+          )}
+        </div>
+      </section>
     </div>
   );
 }

@@ -603,6 +603,8 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
           <TurnActions
             sessionId="ses_1"
             turnId="turn_1"
+            upToMessageIndex={3}
+            upToMessageId="msg_3"
             responseMarkdown="Completed verification"
             timestamp="just now"
           />
@@ -619,7 +621,8 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
       );
       expect(archivedToggle).toBeTruthy();
 
-      // Open active session row menu and verify whole-session Fork + Archive in Sidebar are present while bounded Fork-from-turn is absent
+      // Open active session row menu and verify whole-session Fork + Archive in Sidebar are present,
+      // and bounded TurnActions Fork-from-here dispatches sessions.fork with upToMessageIndex/upToMessageId
       const menuButtons = screen.getAllByLabelText(/Session options for/i);
       expect(menuButtons.length).toBeGreaterThan(0);
       fireEvent.keyDown(menuButtons[0]!, { key: "Enter" });
@@ -628,8 +631,16 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
         expect(screen.getByText(/^Fork session$/i)).toBeTruthy();
         expect(screen.getByText(/^Archive in Sidebar$/i)).toBeTruthy();
       });
-      expect(screen.queryByText(/Fork from this turn/i)).toBeNull();
-      expect(screen.queryByTestId("turn-fork-turn_1")).toBeNull();
+      const turnForkBtn = screen.getByTestId("turn-fork-turn_1");
+      expect(turnForkBtn).toBeTruthy();
+      fireEvent.click(turnForkBtn);
+      await waitFor(() => {
+        expect(rpcSpy).toHaveBeenCalledWith("sessions.fork", {
+          sessionId: "ses_1",
+          upToMessageIndex: 3,
+          upToMessageId: "msg_3",
+        });
+      });
 
       // Close active menu, expand Archived (Local Sidebar), and verify Restore to Sidebar label
       fireEvent.keyDown(menuButtons[0]!, { key: "Escape" });

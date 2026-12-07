@@ -118,6 +118,12 @@ export function ModelsAgentsSection({
     "session" | "global"
   >("global");
   const activeSessionId = useAppStore((s) => s.activeSessionId);
+
+  React.useEffect(() => {
+    if (!activeSessionId && overrideScope === "session") {
+      setOverrideScope("global");
+    }
+  }, [activeSessionId, overrideScope]);
   const cachedModelsQuery = useQuery({
     queryKey: ["settings", "models", activeSessionId ?? "global"] as const,
     queryFn: () =>
@@ -345,7 +351,11 @@ export function ModelsAgentsSection({
             <div className="flex flex-wrap items-center gap-2 font-medium text-ink">
               <span>Default reasoning effort</span>
               <FieldApplyModeBadge
-                applyMode={schemaByKey.get("provider.default_effort")?.apply_mode}
+                applyMode={
+                  schemaByKey.get("provider.anthropic_reasoning_effort")?.apply_mode ??
+                  schemaByKey.get("provider.openai_reasoning_effort")?.apply_mode ??
+                  schemaByKey.get("provider.default_effort")?.apply_mode
+                }
               />
             </div>
             <div className="mt-0.5 text-muted-ink">
@@ -392,7 +402,10 @@ export function ModelsAgentsSection({
             <div className="flex flex-wrap items-center gap-2 font-medium text-ink">
               <span>Fast / Service Tier (RuntimeCommand::Fast)</span>
               <FieldApplyModeBadge
-                applyMode={schemaByKey.get("provider.service_tier")?.apply_mode}
+                applyMode={
+                  schemaByKey.get("provider.openai_service_tier")?.apply_mode ??
+                  schemaByKey.get("provider.service_tier")?.apply_mode
+                }
               />
             </div>
             <div className="mt-0.5 text-muted-ink">
@@ -427,7 +440,10 @@ export function ModelsAgentsSection({
             <div className="flex flex-wrap items-center gap-2 font-medium text-ink">
               <span>Anthropic Prompt Cache TTL (Global)</span>
               <FieldApplyModeBadge
-                applyMode={schemaByKey.get("provider.cache_ttl")?.apply_mode}
+                applyMode={
+                  schemaByKey.get("provider.anthropic_cache_ttl_1h")?.apply_mode ??
+                  schemaByKey.get("provider.cache_ttl")?.apply_mode
+                }
               />
             </div>
             <div className="mt-0.5 text-muted-ink">
@@ -524,23 +540,32 @@ export function ModelsAgentsSection({
                 { id: "session", label: "This Session" },
                 { id: "global", label: "Global Default" },
               ] as const
-            ).map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                data-testid={`role-scope-${s.id}`}
-                aria-pressed={overrideScope === s.id}
-                onClick={() => setOverrideScope(s.id)}
-                className={cn(
-                  "cursor-pointer rounded-xs px-2.5 py-1 text-xs font-medium",
-                  overrideScope === s.id
-                    ? "border border-premium bg-active text-ink"
-                    : "text-muted-ink hover:text-ink",
-                )}
-              >
-                {s.label}
-              </button>
-            ))}
+            ).map((s) => {
+              const disabledSessionScope = s.id === "session" && !activeSessionId;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  disabled={disabledSessionScope}
+                  title={
+                    disabledSessionScope
+                      ? "Open a session first to set session-scoped overrides"
+                      : undefined
+                  }
+                  data-testid={`role-scope-${s.id}`}
+                  aria-pressed={overrideScope === s.id}
+                  onClick={() => setOverrideScope(s.id)}
+                  className={cn(
+                    "cursor-pointer rounded-xs px-2.5 py-1 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-45",
+                    overrideScope === s.id
+                      ? "border border-premium bg-active text-ink"
+                      : "text-muted-ink hover:text-ink",
+                  )}
+                >
+                  {s.label}
+                </button>
+              );
+            })}
           </div>
         </div>
 

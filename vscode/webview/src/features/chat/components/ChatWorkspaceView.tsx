@@ -19,6 +19,7 @@ import {
   cn,
   postToHost,
   useAppStore,
+  useOperationAvailable,
   type MidTurnMessageItem,
 } from "@/lib";
 
@@ -54,6 +55,7 @@ export function ChatWorkspaceView({
 }: ChatWorkspaceViewProps) {
   const queryClient = useQueryClient();
   const setActiveSession = useAppStore((s) => s.setActiveSession);
+  const canControlSwarmLifecycle = useOperationAvailable("swarm.kill");
   const stream = useChatStream({
     sessionId,
     initialTurns,
@@ -195,7 +197,7 @@ export function ChatWorkspaceView({
             isStreaming={stream.isStreaming}
             fileChangesSnapshot={stream.fileChangesSnapshot}
             latestSwarmActivityOverride={mergedLatestSwarmActivity}
-            canControlSwarmLifecycle
+            canControlSwarmLifecycle={canControlSwarmLifecycle}
             isSwarmMutating={isSwarmMutating}
             onStopSwarmAgent={handleStopSwarmAgent}
             onResumeSwarmAgent={handleResumeSwarmAgent}
@@ -270,7 +272,7 @@ export function ChatWorkspaceView({
           <SharedChatSwarmDock
             sessionId={stream.sessionId}
             model={liveDockSwarmModel}
-            canControlLifecycle
+            canControlLifecycle={canControlSwarmLifecycle}
             isMutating={isSwarmMutating}
             onStopAgent={handleStopSwarmAgent}
             onResumeAgent={handleResumeSwarmAgent}

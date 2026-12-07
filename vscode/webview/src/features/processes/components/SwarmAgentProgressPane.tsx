@@ -20,7 +20,7 @@ import {
 import type { SwarmAgentView } from "@shared/vscodeProtocol";
 
 import { Badge, Button, Input, RayuProcessingMark } from "@/components/ui";
-import { cn, formatDurationSeconds, operationAvailable } from "@/lib";
+import { cn, formatDurationSeconds, useOperationAvailable } from "@/lib";
 
 export interface SwarmAgentProgressPaneProps {
   agent: SwarmAgentView;
@@ -80,11 +80,11 @@ export function SwarmAgentProgressPane({
 
   const active = isSwarmAgentActive(agent.status);
   const percent = computeSwarmAgentPercent(agent);
-  const canControl = operationAvailable("swarm.kill");
-  const canDm = operationAvailable("swarm.dm");
+  const canControl = useOperationAvailable("swarm.kill");
+  const canDm = useOperationAvailable("swarm.dm");
   const canResume =
-    agent.status === "stopped" ||
-    agent.status === "blocked" ||
+    agent.status === "failed" ||
+    agent.status === "crashed" ||
     agent.status === "ready";
   const outputText = agent.outputTail || agent.latestCompletionReport || "";
 

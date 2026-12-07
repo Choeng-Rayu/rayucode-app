@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Box, Brain, Layers, Plug } from "lucide-react";
+import { Box, Brain, Plug } from "lucide-react";
 
 import {
   Badge,
@@ -23,7 +23,6 @@ import {
 import { McpConnectorsTab } from "./McpConnectorsTab";
 import { MemoryGraphTab } from "./MemoryGraphTab";
 import { SkillsTab } from "./SkillsTab";
-import { WorkspaceToolsTab } from "./WorkspaceToolsTab";
 
 export interface PluginsViewProps {
   initialTab?: PluginsTabId;
@@ -31,17 +30,16 @@ export interface PluginsViewProps {
 }
 
 const CUSTOMIZE_NAV_ITEMS: ReadonlyArray<{
-  id: PluginsTabId;
+  id: Exclude<PluginsTabId, "workspace">;
   label: string;
   compactLabel: string;
 }> = [
   { id: "mcp", label: "Plugins & MCP", compactLabel: "MCP" },
   { id: "skills", label: "Skills", compactLabel: "Skills" },
   { id: "memory", label: "Memory", compactLabel: "Memory" },
-  { id: "workspace", label: "Workspace", compactLabel: "Tools" },
 ];
 
-function NavIcon({ id }: { id: PluginsTabId }) {
+function NavIcon({ id }: { id: Exclude<PluginsTabId, "workspace"> }) {
   switch (id) {
     case "mcp":
       return <Plug className="size-3.5" aria-hidden="true" />;
@@ -49,8 +47,6 @@ function NavIcon({ id }: { id: PluginsTabId }) {
       return <Box className="size-3.5" aria-hidden="true" />;
     case "memory":
       return <Brain className="size-3.5" aria-hidden="true" />;
-    case "workspace":
-      return <Layers className="size-3.5" aria-hidden="true" />;
   }
 }
 
@@ -58,7 +54,9 @@ function PluginsViewContent({
   initialTab = "mcp",
   className,
 }: PluginsViewProps) {
-  const [activeTab, setActiveTab] = React.useState<PluginsTabId>(initialTab);
+  const [activeTab, setActiveTab] = React.useState<Exclude<PluginsTabId, "workspace">>(
+    initialTab === "workspace" ? "mcp" : initialTab,
+  );
 
   const { data: mcpData, isLoading: mcpLoading } = useMcpConnectors();
   const { data: skillsData } = useSkills();
@@ -76,7 +74,7 @@ function PluginsViewContent({
     <div className={cn("h-full min-h-0 w-full @container/plugins", className)}>
       <Tabs
         value={activeTab}
-        onValueChange={(v) => setActiveTab(v as PluginsTabId)}
+        onValueChange={(v) => setActiveTab(v as Exclude<PluginsTabId, "workspace">)}
         data-testid="plugins-view"
         className="flex h-full min-h-0 w-full flex-col gap-0 bg-canvas data-[orientation=horizontal]:@min-[820px]/plugins:flex-row"
       >
@@ -160,9 +158,9 @@ function PluginsViewContent({
           </div>
         </aside>
 
-        {/* Compact / Medium (<820px inside Plugins container): Top 4-Segment Radix Tabs Bar */}
+        {/* Compact / Medium (<820px inside Plugins container): Top 3-Segment Radix Tabs Bar */}
         <div className="shrink-0 overflow-x-auto scrollbar-none border-b border-hairline bg-chrome/40 px-2.5 py-2 @min-[480px]/plugins:px-4 @min-[480px]/plugins:py-2.5 @min-[820px]/plugins:hidden">
-          <TabsList className="grid h-auto w-full min-w-0 grid-cols-4 @min-[480px]/plugins:w-fit">
+          <TabsList className="grid h-auto w-full min-w-0 grid-cols-3 @min-[480px]/plugins:w-fit">
             {CUSTOMIZE_NAV_ITEMS.map((item) => (
               <TabsTrigger
                 key={item.id}
@@ -197,10 +195,6 @@ function PluginsViewContent({
 
             <TabsContent value="memory" className="m-0 min-h-0 min-w-0">
               <MemoryGraphTab />
-            </TabsContent>
-
-            <TabsContent value="workspace" className="m-0 min-h-0 min-w-0">
-              <WorkspaceToolsTab />
             </TabsContent>
           </div>
         </ScrollArea>

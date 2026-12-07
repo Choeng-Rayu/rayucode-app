@@ -94,7 +94,7 @@ describe("PluginsView (Spec 06 — 7-Layer MCP, Skills, Memory Graph, Workspace 
     });
   });
 
-  it("renders Skills tab, runs an installed skill, installs an endorsed skill, and creates a new SKILL.md via CreateSkillDialog", async () => {
+  it("renders Skills tab, prefills composer with /skill when Use in Chat is clicked, and creates a new SKILL.md via CreateSkillDialog", async () => {
     renderWithQuery(<PluginsView initialTab="skills" />);
 
     await waitFor(() => {
@@ -102,18 +102,12 @@ describe("PluginsView (Spec 06 — 7-Layer MCP, Skills, Memory Graph, Workspace 
       expect(screen.getByTestId("skill-row-rust-verify")).toBeTruthy();
     });
 
-    // Run installed skill
+    // Clicking "Use in Chat" prefills the chat composer with /<skill> and routes to workspace
     fireEvent.click(screen.getByTestId("run-skill-btn-rust-verify"));
     await waitFor(() => {
-      expect(screen.getByTestId("skill-triggered-banner")).toBeTruthy();
-    });
-
-    // Install endorsed skill
-    fireEvent.click(
-      screen.getByTestId("install-endorsed-skill-mcp-schema-audit"),
-    );
-    await waitFor(() => {
-      expect(screen.getByTestId("skill-row-mcp-schema-audit")).toBeTruthy();
+      const injection = useAppStore.getState().pendingComposerInjection;
+      expect(injection?.prompt).toContain("/rust-verify");
+      expect(useAppStore.getState().route).toBe("workspace");
     });
 
     // Open CreateSkillDialog and create a new skill
@@ -173,26 +167,17 @@ describe("PluginsView (Spec 06 — 7-Layer MCP, Skills, Memory Graph, Workspace 
     });
   });
 
-  it("renders Workspace Integrations tab with Gmail, Google Calendar, Browser Automation, and Desktop Companion cards", async () => {
-    renderWithQuery(<PluginsView initialTab="workspace" />);
+  it("renders only the 3 Rust-backed tabs (MCP Connectors, Skills, Memory Graph) without fabricated Workspace Integrations stubs", async () => {
+    renderWithQuery(<PluginsView />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("workspace-tools-tab")).toBeTruthy();
-      expect(screen.getByTestId("workspace-card-gmail")).toBeTruthy();
-      expect(screen.getByTestId("workspace-card-calendar")).toBeTruthy();
-      expect(screen.getByTestId("workspace-card-browser")).toBeTruthy();
-      expect(screen.getByTestId("workspace-card-companion")).toBeTruthy();
+      expect(screen.getByTestId("plugins-rail-tab-mcp")).toBeTruthy();
+      expect(screen.getByTestId("plugins-rail-tab-skills")).toBeTruthy();
+      expect(screen.getByTestId("plugins-rail-tab-memory")).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByTestId("gmail-connect-btn"));
-    await waitFor(() => {
-      expect(screen.getByTestId("workspace-action-banner")).toBeTruthy();
-    });
-
-    fireEvent.click(screen.getByTestId("browser-handoff-btn"));
-    await waitFor(() => {
-      expect(screen.getByText("Handoff Active")).toBeTruthy();
-    });
+    expect(screen.queryByTestId("plugins-rail-tab-workspace")).toBeNull();
+    expect(screen.queryByTestId("workspace-tools-tab")).toBeNull();
   });
 
   it("omits unchanged fields and preserves existing env keys when editing an MCP server with a blank env textarea", async () => {
@@ -230,6 +215,7 @@ describe("PluginsView (Spec 06 — 7-Layer MCP, Skills, Memory Graph, Workspace 
       expect(editCall?.[1]).toEqual({
         id: "github",
         scope: "global",
+        configPath: "~/.rayu/mcp.json",
         shared: false,
       });
     });

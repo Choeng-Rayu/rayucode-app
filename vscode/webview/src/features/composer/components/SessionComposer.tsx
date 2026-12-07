@@ -2108,10 +2108,18 @@ export function SessionComposer({
                             }
                             if (res && res.ok === false) {
                               handlePermissionSelect(prevMode);
+                              toast.error(
+                                "RayuCode rejected the Orchestrator mode change.",
+                              );
                             }
                           })
-                          .catch(() => {
+                          .catch((err: unknown) => {
                             handlePermissionSelect(prevMode);
+                            toast.error(
+                              err instanceof Error
+                                ? err.message
+                                : "Failed to switch Orchestrator mode.",
+                            );
                           });
                       }
                       setPlusMenuOpen(false);
@@ -2153,12 +2161,27 @@ export function SessionComposer({
                           mode: nextMode,
                         })
                           .then((res) => {
+                            if (res && res.deferred) {
+                              setPendingSessionPrefs(effectiveSessionId, {
+                                permissionMode: nextMode,
+                              });
+                              setDeferredNotice("Applies on next turn");
+                              return;
+                            }
                             if (res && res.ok === false) {
                               handlePermissionSelect(prevMode);
+                              toast.error(
+                                "RayuCode rejected the Plan mode change.",
+                              );
                             }
                           })
-                          .catch(() => {
+                          .catch((err: unknown) => {
                             handlePermissionSelect(prevMode);
+                            toast.error(
+                              err instanceof Error
+                                ? err.message
+                                : "Failed to switch Plan mode.",
+                            );
                           });
                       }
                       setPlusMenuOpen(false);

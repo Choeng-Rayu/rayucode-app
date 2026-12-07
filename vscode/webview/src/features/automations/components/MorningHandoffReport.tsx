@@ -134,14 +134,10 @@ export function MorningHandoffReport({
 }: MorningHandoffReportProps) {
   const [expanded, setExpanded] = React.useState(defaultExpanded);
   const setActiveRoute = useAppStore((s) => s.setActiveRoute);
-  const activeProjectPath = useAppStore((s) => s.activeProjectPath);
   const { data: reportData } = useOvernightReport(run.runId, expanded);
 
-  const reviewPath =
-    run.reviewPath ??
-    (activeProjectPath
-      ? `${activeProjectPath}/OVERNIGHT_REVIEW.md`
-      : "OVERNIGHT_REVIEW.md");
+  const reviewPath = run.reviewPath ?? reportData?.run.reviewPath;
+  const isMarkdownReview = Boolean(reviewPath && /\.md$/i.test(reviewPath));
   const tasks =
     run.tasks && run.tasks.length > 0
       ? run.tasks
@@ -152,15 +148,25 @@ export function MorningHandoffReport({
     0,
   );
 
-  const handleOpenMarkdownPreview = () => {
+  const handleOpenReviewReport = () => {
+    if (!reviewPath) return;
     const sessionId =
       useAppStore.getState().activeSessionId ??
       run.coordinatorSessionId ??
       undefined;
+    if (isMarkdownReview) {
+      postToHost({
+        type: "rayucode.editor.openMarkdownPreview",
+        sessionId,
+        path: reviewPath,
+      });
+      return;
+    }
     postToHost({
-      type: "rayucode.editor.openMarkdownPreview",
+      type: "rayucode.editor.openFile",
       sessionId,
       path: reviewPath,
+      preview: false,
     });
   };
 
@@ -200,16 +206,22 @@ export function MorningHandoffReport({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            variant="default"
-            size="sm"
-            data-testid={`open-markdown-preview-${run.runId}`}
-            onClick={handleOpenMarkdownPreview}
-          >
-            <FileText className="size-3.5" aria-hidden="true" />
-            <span>Open Review in Markdown Preview</span>
-          </Button>
+          {reviewPath && (
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              data-testid={`open-markdown-preview-${run.runId}`}
+              onClick={handleOpenReviewReport}
+            >
+              <FileText className="size-3.5" aria-hidden="true" />
+              <span>
+                {isMarkdownReview
+                  ? "Open Review in Markdown Preview"
+                  : "Open Review Report"}
+              </span>
+            </Button>
+          )}
 
           <Button
             type="button"
@@ -255,10 +267,15 @@ export function MorningHandoffReport({
 
           {tasks.length === 0 ? (
             <div className="text-xs text-muted-ink">
-              All {run.validationsGreen} validation suites completed with zero
-              regressions. Click &ldquo;Open Review in Markdown Preview&rdquo; to
-              inspect full report at{" "}
-              <code className="font-mono text-body">{reviewPath}</code>.
+              {run.status === "completed" && run.validationsGreen > 0
+                ? `${run.validationsGreen} validation suite${run.validationsGreen === 1 ? "" : "s"} passed.`
+                : `No individual task cards recorded yet (status: ${run.status}).`}
+              {reviewPath ? (
+                <>
+                  {" "}Inspect full report at{" "}
+                  <code className="font-mono text-body">{reviewPath}</code>.
+                </>
+              ) : null}
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-2.5">

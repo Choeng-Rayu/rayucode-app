@@ -1,4 +1,5 @@
 import * as React from "react";
+import { toast } from "sonner";
 import type {
   BackgroundProcessGroup,
   BackgroundProcessOutputView,
@@ -890,28 +891,72 @@ export function useProcesses(options: UseProcessesOptions = {}) {
     return () => clearInterval(timer);
   }, [isDrawerOpen, refreshSwarm, swarmSummary.active]);
 
+  const resolveSwarmTarget = React.useCallback((agentId: string): string => {
+    const found = (useAppStore.getState().activeSwarm?.agents ?? []).find(
+      (a) => a.agentId === agentId || a.sessionId === agentId,
+    );
+    return found?.sessionId || agentId;
+  }, []);
+
   const stopSwarmAgent = React.useCallback(
     async (agentId: string) => {
-      await callRpc("swarm.kill", { agentId });
-      await refreshSwarm();
+      try {
+        const res = await callRpc("swarm.kill", {
+          agentId: resolveSwarmTarget(agentId),
+        });
+        if (res && res.ok === false) {
+          toast.error(res.message || "Could not stop swarm worker.");
+        }
+        await refreshSwarm();
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : "Failed to stop swarm worker.",
+        );
+      }
     },
-    [refreshSwarm],
+    [refreshSwarm, resolveSwarmTarget],
   );
 
   const resumeSwarmAgent = React.useCallback(
     async (agentId: string) => {
-      await callRpc("swarm.kill", { agentId, resume: true });
-      await refreshSwarm();
+      try {
+        const res = await callRpc("swarm.kill", {
+          agentId: resolveSwarmTarget(agentId),
+          resume: true,
+        });
+        if (res && res.ok === false) {
+          toast.error(res.message || "Could not resume swarm worker.");
+        }
+        await refreshSwarm();
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : "Failed to resume swarm worker.",
+        );
+      }
     },
-    [refreshSwarm],
+    [refreshSwarm, resolveSwarmTarget],
   );
 
   const sendSwarmAgentDm = React.useCallback(
     async (agentId: string, message: string) => {
-      await callRpc("swarm.dm", { agentId, message });
-      await refreshSwarm();
+      try {
+        const res = await callRpc("swarm.dm", {
+          agentId: resolveSwarmTarget(agentId),
+          message,
+        });
+        if (res && res.ok === false) {
+          toast.error(res.message || "Could not send message to worker.");
+        }
+        await refreshSwarm();
+      } catch (err) {
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : "Failed to send message to worker.",
+        );
+      }
     },
-    [refreshSwarm],
+    [refreshSwarm, resolveSwarmTarget],
   );
 
   const openSwarmView = React.useCallback(() => {
@@ -928,28 +973,57 @@ export function useProcesses(options: UseProcessesOptions = {}) {
     [setActiveSession, setBackgroundDrawerOpen],
   );
 
-  const fetchProcessStatus = React.useCallback(async (taskId: string) => {
-    const res = await callRpc("background.status", { taskId });
-    if (res.task) {
-      const state = useAppStore.getState();
-      if (state.activeSessionId && res.task.sessionId !== state.activeSessionId) {
-        return res.task;
+  const resolveTaskSessionId = React.useCallback(
+    (taskId: string): string | undefined => {
+      const fromVisible = tasks.find((t) => t.taskId === taskId)?.sessionId;
+      if (fromVisible) return fromVisible;
+      const fromStore = useAppStore
+        .getState()
+        .backgroundTasks.find((t) => t.taskId === taskId)?.sessionId;
+      return fromStore ?? useAppStore.getState().activeSessionId ?? undefined;
+    },
+    [tasks],
+  );
+
+  const fetchProcessStatus = React.useCallback(
+    async (taskId: string) => {
+      const sessionId = resolveTaskSessionId(taskId);
+      const res = await callRpc("background.status", {
+        taskId,
+        ...(sessionId ? { sessionId } : {}),
+      });
+      if (res.task) {
+        setAllScopeTasks((prev) =>
+          prev.some((t) => t.taskId === taskId)
+            ? prev.map((t) => (t.taskId === taskId && res.task ? res.task : t))
+            : prev,
+        );
+        const state = useAppStore.getState();
+        if (state.activeSessionId && res.task.sessionId !== state.activeSessionId) {
+          return res.task;
+        }
+        const current = state.backgroundTasks;
+        const exists = current.some((t) => t.taskId === taskId);
+        const next = exists
+          ? current.map((t) => (t.taskId === taskId && res.task ? res.task : t))
+          : [res.task, ...current];
+        state.setBackgroundTasks(next);
       }
-      const current = state.backgroundTasks;
-      const exists = current.some((t) => t.taskId === taskId);
-      const next = exists
-        ? current.map((t) => (t.taskId === taskId && res.task ? res.task : t))
-        : [res.task, ...current];
-      state.setBackgroundTasks(next);
-    }
-    return res.task;
-  }, []);
+      return res.task;
+    },
+    [resolveTaskSessionId],
+  );
 
   const fetchProcessOutput = React.useCallback(
     async (taskId: string, maxBytes: number = DEFAULT_OUTPUT_MAX_BYTES) => {
       setIsLoadingOutput(true);
       try {
-        const res = await callRpc("background.output", { taskId, maxBytes });
+        const sessionId = resolveTaskSessionId(taskId);
+        const res = await callRpc("background.output", {
+          taskId,
+          maxBytes,
+          ...(sessionId ? { sessionId } : {}),
+        });
         setOutputsByTaskId((prev) => ({
           ...prev,
           [taskId]: res,
@@ -959,32 +1033,42 @@ export function useProcesses(options: UseProcessesOptions = {}) {
         setIsLoadingOutput(false);
       }
     },
-    [],
+    [resolveTaskSessionId],
   );
 
-  const cancelProcess = React.useCallback(async (taskId: string) => {
-    const res = await callRpc("background.cancel", { taskId });
-    if (res.ok) {
-      const current = useAppStore.getState().backgroundTasks;
-      useAppStore.getState().setBackgroundTasks(
-        current.map((task) =>
-          task.taskId === taskId
-            ? {
-                ...task,
-                status: "completed",
-                exitCode: task.exitCode ?? 130,
-                summary:
-                  task.summary && !task.summary.toLowerCase().includes("stop")
-                    ? `${task.summary} · Stopped`
-                    : "Stopped by user",
-                updatedAtMs: Date.now(),
-              }
-            : task,
-        ),
-      );
-    }
-    return res;
-  }, []);
+  const cancelProcess = React.useCallback(
+    async (taskId: string) => {
+      const sessionId = resolveTaskSessionId(taskId);
+      const res = await callRpc("background.cancel", {
+        taskId,
+        ...(sessionId ? { sessionId } : {}),
+      });
+      if (res.ok) {
+        const applyCancel = (list: BackgroundProcessView[]) =>
+          list.map((task) =>
+            task.taskId === taskId
+              ? {
+                  ...task,
+                  status: "completed" as const,
+                  exitCode: task.exitCode ?? 130,
+                  summary:
+                    task.summary && !task.summary.toLowerCase().includes("stop")
+                      ? `${task.summary} · Stopped`
+                      : "Stopped by user",
+                  updatedAtMs: Date.now(),
+                }
+              : task,
+          );
+        const current = useAppStore.getState().backgroundTasks;
+        useAppStore.getState().setBackgroundTasks(applyCancel(current));
+        setAllScopeTasks((prev) => applyCancel(prev));
+      } else if (res.message) {
+        toast.error(res.message);
+      }
+      return res;
+    },
+    [resolveTaskSessionId],
+  );
 
   const cleanupProcesses = React.useCallback(
     async (sessionId?: string) => {
@@ -995,17 +1079,16 @@ export function useProcesses(options: UseProcessesOptions = {}) {
         targetSessionId ? { sessionId: targetSessionId } : undefined,
       );
       if (res.ok) {
-        const current = useAppStore.getState().backgroundTasks;
-        useAppStore
-          .getState()
-          .setBackgroundTasks(
-            current.filter(
-              (t) =>
-                (targetSessionId !== undefined &&
-                  t.sessionId !== targetSessionId) ||
-                isProcessActive(t.status),
-            ),
+        const filterKept = (list: BackgroundProcessView[]) =>
+          list.filter(
+            (t) =>
+              (targetSessionId !== undefined &&
+                t.sessionId !== targetSessionId) ||
+              isProcessActive(t.status),
           );
+        const current = useAppStore.getState().backgroundTasks;
+        useAppStore.getState().setBackgroundTasks(filterKept(current));
+        setAllScopeTasks((prev) => filterKept(prev));
       }
       return res;
     },
@@ -1015,9 +1098,10 @@ export function useProcesses(options: UseProcessesOptions = {}) {
   const handoffForegroundToBackground = React.useCallback(
     async (sessionId?: string) => {
       const resolvedSessionId =
-        sessionId ??
-        useAppStore.getState().activeSessionId ??
-        "ses_vscode_shell";
+        sessionId ?? useAppStore.getState().activeSessionId ?? undefined;
+      if (!resolvedSessionId) {
+        return { ok: false };
+      }
       const res = await callRpc("background.backgroundTool", {
         sessionId: resolvedSessionId,
       });

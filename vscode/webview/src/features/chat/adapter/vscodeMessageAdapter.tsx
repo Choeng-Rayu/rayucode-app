@@ -1,4 +1,5 @@
 import * as React from "react";
+import { toast } from "sonner";
 import {
   ALL_45_RUST_TOOLS,
   ApprovalCard as SharedApprovalCard,
@@ -161,6 +162,8 @@ export function toSharedTurn(turn: ChatTurnView): MessageTurn {
     id: turn.id,
     sessionId: turn.sessionId,
     userMessageIndex: turn.userMessageIndex,
+    sourceEndMessageIndex: turn.sourceEndMessageIndex,
+    sourceEndMessageId: turn.sourceEndMessageId,
     compactedNotice: turn.compactedNotice,
     modelFallbackNotice: turn.modelFallbackNotice,
     userRefFiles: turn.userRefFiles,
@@ -273,17 +276,21 @@ export function fromSharedFileChangesSnapshot(
 
 export interface VsCodeMessageAdapterOptions {
   onSnapshotUpdated?: (snapshot: FileChangesSnapshotView) => void;
+  onForked?: (session: SessionSummaryView) => void;
 }
 
 export function useVsCodeMessageHostAdapter(
   options: VsCodeMessageAdapterOptions = {},
 ): MessageHostAdapter {
-  const { onSnapshotUpdated } = options;
+  const { onSnapshotUpdated, onForked } = options;
   const resolvedTheme = useAppStore((s) => s.resolvedTheme);
   const daemonStatus = useAppStore((s) => s.daemonStatus);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const activeProjectPath = useAppStore((s) => s.activeProjectPath);
   const fileChangesBySession = useAppStore((s) => s.fileChangesBySession);
+  const canExactFork =
+    !isVsCodeWebview() ||
+    daemonStatus.capabilities.includes("exact_session_fork");
 
   return React.useMemo<MessageHostAdapter>(
     () => ({
@@ -294,6 +301,7 @@ export function useVsCodeMessageHostAdapter(
         shellOpenTerminal: true,
         shellMoveToBackground: true,
         diffOpenExternalLabel: "Open in VS Code Diff",
+        turnForkAction: canExactFork,
         turnExportAction: true,
         fileSummaryRowDiffButton: true,
         inlineDiffUsesLiveReview: true,
@@ -368,19 +376,41 @@ export function useVsCodeMessageHostAdapter(
         });
       },
       onMoveShellToBackground: async (_step, sessionId) => {
-        const sid = sessionId ?? activeSessionId ?? "ses_vscode_shell";
+        const sid = sessionId ?? activeSessionId;
+        if (!sid) {
+          toast.error("No active session to move tool to background.");
+          return;
+        }
         try {
-          await callRpc("background.backgroundTool", { sessionId: sid });
-        } catch {
-          // ignore mock/disconnected errors
+          const res = await callRpc("background.backgroundTool", { sessionId: sid });
+          if (res && res.ok === false) {
+            toast.error("No running foreground tool to move to background.");
+          }
+        } catch (err) {
+          toast.error(
+            err instanceof Error
+              ? err.message
+              : "Failed to move tool to background.",
+          );
         }
       },
       onBackgroundActiveTool: async (sessionId) => {
-        const sid = sessionId ?? activeSessionId ?? "ses_vscode_shell";
+        const sid = sessionId ?? activeSessionId;
+        if (!sid) {
+          toast.error("No active session to move tool to background.");
+          return;
+        }
         try {
-          await callRpc("background.backgroundTool", { sessionId: sid });
-        } catch {
-          // ignore offline error
+          const res = await callRpc("background.backgroundTool", { sessionId: sid });
+          if (res && res.ok === false) {
+            toast.error("No running foreground tool to move to background.");
+          }
+        } catch (err) {
+          toast.error(
+            err instanceof Error
+              ? err.message
+              : "Failed to move tool to background.",
+          );
         }
       },
       onToolDomainAction: (toolName) => {
@@ -406,7 +436,7 @@ export function useVsCodeMessageHostAdapter(
         ) {
           store.setActiveRoute("plugins");
         } else if (lower === "selfdev" || lower === "desktop_selfdev") {
-          store.setActiveRoute("settings");
+          store.openSettingsSection("runtime");
         }
       },
       fileReview: {
@@ -488,6 +518,34 @@ export function useVsCodeMessageHostAdapter(
           return null;
         },
       },
+      onForkTurn: async ({
+        sessionId,
+        upToMessageIndex,
+        upToMessageId,
+      }) => {
+        try {
+          const res = await callRpc("sessions.fork", {
+            sessionId,
+            ...(upToMessageIndex !== undefined ? { upToMessageIndex } : {}),
+            ...(upToMessageId ? { upToMessageId } : {}),
+          });
+          if (onForked) {
+            onForked(res.session);
+          } else {
+            await callRpc("sessions.attach", {
+              sessionId: res.session.sessionId,
+            }).catch(() => {});
+            useAppStore
+              .getState()
+              .setActiveSession(res.session.sessionId, res.session.title);
+          }
+          toast.success("Forked session from this turn.");
+        } catch (err) {
+          toast.error(
+            err instanceof Error ? err.message : "Failed to fork session.",
+          );
+        }
+      },
       onExportSession: async (sessionId) => {
         try {
           const exported = await callRpc("sessions.export", {
@@ -499,18 +557,25 @@ export function useVsCodeMessageHostAdapter(
               type: "rayucode.editor.copy",
               text: exported.content,
             });
+            toast.success("Session markdown copied to clipboard.");
+          } else {
+            toast.error("Session has no messages to export.");
           }
-        } catch {
-          // ignore offline error
+        } catch (err) {
+          toast.error(
+            err instanceof Error ? err.message : "Failed to export session.",
+          );
         }
       },
     }),
     [
       activeProjectPath,
       activeSessionId,
+      canExactFork,
       daemonStatus.capabilities,
       daemonStatus.state,
       fileChangesBySession,
+      onForked,
       onSnapshotUpdated,
       resolvedTheme,
     ],
@@ -629,11 +694,11 @@ export interface TurnActionsProps extends Omit<SharedTurnActionsProps, "onFork">
 }
 
 export function TurnActions({
-  onForked: _onForked,
+  onForked,
   onExport,
   ...rest
 }: TurnActionsProps) {
-  const adapter = useVsCodeMessageHostAdapter();
+  const adapter = useVsCodeMessageHostAdapter({ onForked });
   const handleExport = React.useCallback(
     async (sid: string) => {
       onExport?.(sid);
@@ -782,7 +847,7 @@ export function ChatStream({
   onRewindTurn,
   onUndoRewind,
   onBackgroundTool,
-  onForked: _onForked,
+  onForked,
   onPinToggled,
   onRetryTurn,
   className,
@@ -790,6 +855,7 @@ export function ChatStream({
 }: ChatStreamProps) {
   const adapter = useVsCodeMessageHostAdapter({
     onSnapshotUpdated: onFileChangesUpdated,
+    onForked,
   });
 
   const sharedTurns = React.useMemo(() => turns.map(toSharedTurn), [turns]);

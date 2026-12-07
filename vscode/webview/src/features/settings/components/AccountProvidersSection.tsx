@@ -111,7 +111,6 @@ export function AccountProvidersSection({
     string | null
   >(null);
   const [apiKeyDraft, setApiKeyDraft] = React.useState("");
-  const [baseUrlDraft, setBaseUrlDraft] = React.useState("");
   const [failedAvatarUrl, setFailedAvatarUrl] = React.useState<string | null>(
     null,
   );
@@ -173,11 +172,9 @@ export function AccountProvidersSection({
       await onSetProviderApiKey({
         providerId: provider.id,
         apiKey: trimmed,
-        baseUrl: baseUrlDraft.trim() || provider.baseUrl,
       });
       setEditingProviderId(null);
       setApiKeyDraft("");
-      setBaseUrlDraft("");
     } catch {
       // Error surfaced via mutation toast & status banner
     }
@@ -389,11 +386,19 @@ export function AccountProvidersSection({
                         Use all credits
                       </div>
                       <div className="text-[11px] text-muted-ink">
-                        Bypass pacing windows
+                        {account.authMethod === "apiKey"
+                          ? "Requires Rayu Cloud OAuth sign-in"
+                          : "Bypass pacing windows"}
                       </div>
                     </div>
                     <Switch
                       checked={Boolean(account.bypassPacing)}
+                      disabled={account.authMethod === "apiKey"}
+                      title={
+                        account.authMethod === "apiKey"
+                          ? "Sign in with Rayu Cloud OAuth to toggle credit pacing"
+                          : undefined
+                      }
                       onCheckedChange={(checked) =>
                         void onSetBypassPacing(checked).catch(() => {})
                       }
@@ -499,10 +504,26 @@ export function AccountProvidersSection({
                     {analytics == null || analytics.available === false ? (
                       <div
                         data-testid="analytics-unavailable-notice"
-                        className="rounded-lg border border-hairline bg-inset px-3 py-2.5 text-xs text-muted-ink"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-hairline bg-inset px-3 py-2.5 text-xs text-muted-ink"
                       >
-                        Live usage analytics are unavailable while offline or
-                        disconnected from Rayu Cloud.
+                        <span>
+                          Detailed credit analytics are available in the Rayu
+                          Cloud web dashboard.
+                        </span>
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="xs"
+                          onClick={() =>
+                            postToHost({
+                              type: "rayucode.editor.openExternal",
+                              url: `${webBase}/dashboard`,
+                            })
+                          }
+                        >
+                          <span>Open Dashboard</span>
+                          <ExternalLink className="size-3" aria-hidden="true" />
+                        </Button>
                       </div>
                     ) : (analytics.breakdown ?? []).length === 0 ? (
                       <div
@@ -999,7 +1020,6 @@ export function AccountProvidersSection({
                       onClick={() => {
                         setEditingProviderId(isEditing ? null : provider.id);
                         setApiKeyDraft("");
-                        setBaseUrlDraft(provider.baseUrl ?? "");
                       }}
                       data-testid={`provider-connect-btn-${provider.id}`}
                     >
@@ -1023,7 +1043,8 @@ export function AccountProvidersSection({
                           <Trash2 className="size-3" aria-hidden="true" />
                           <span>Clear</span>
                         </Button>
-                        {provider.supportsOAuth && (
+                        {provider.supportsOAuth &&
+                          provider.supportsLogout !== false && (
                           <Button
                             type="button"
                             variant="ghost"
@@ -1054,15 +1075,6 @@ export function AccountProvidersSection({
                       data-testid={`provider-key-input-${provider.id}`}
                       className="h-7 min-w-0 flex-1 rounded border border-control-border bg-pane px-2 font-mono text-xs text-ink focus-visible:border-ring focus-visible:outline-none @min-[520px]/settings-stage:min-w-[200px]"
                     />
-                    {provider.category !== "native" && (
-                      <input
-                        type="text"
-                        value={baseUrlDraft}
-                        onChange={(e) => setBaseUrlDraft(e.target.value)}
-                        placeholder="Base URL (optional)"
-                        className="h-7 min-w-0 flex-1 rounded border border-control-border bg-pane px-2 font-mono text-xs text-ink focus-visible:border-ring focus-visible:outline-none @min-[520px]/settings-stage:min-w-[180px] @min-[520px]/settings-stage:flex-none"
-                      />
-                    )}
                     <Button
                       type="button"
                       variant="primary"

@@ -21,6 +21,7 @@ export interface McpServerDraft {
   brandId?: string;
   scope: "global" | "workspace";
   workspacePath?: string;
+  configPath?: string;
   transport: McpTransport;
   command: string;
   argsText: string;
@@ -43,6 +44,7 @@ export interface McpServerDialogProps {
     brandId?: string;
     scope: "global" | "workspace";
     workspacePath?: string;
+    configPath?: string;
     transport?: McpTransport;
     command?: string;
     args?: string[];
@@ -51,7 +53,12 @@ export interface McpServerDialogProps {
     shared?: boolean;
     timeoutSecs?: number;
   }) => Promise<void>;
-  onRemove?: (id: string, scope: "global" | "workspace", workspacePath?: string) => Promise<void>;
+  onRemove?: (
+    id: string,
+    scope: "global" | "workspace",
+    workspacePath?: string,
+    configPath?: string,
+  ) => Promise<void>;
   isSaving?: boolean;
 }
 
@@ -153,6 +160,7 @@ export function McpServerDialog({
           brandId: draft.brandId ?? cleanId,
           scope: draft.scope,
           workspacePath: draft.workspacePath,
+          ...(draft.configPath ? { configPath: draft.configPath } : {}),
           ...(transportChanged ? { transport: draft.transport } : {}),
           ...(draft.transport === "stdio" && commandChanged
             ? { command: draft.command.trim() }
@@ -205,7 +213,8 @@ export function McpServerDialog({
           <DialogDescription>
             Writes directly to{" "}
             <code className="font-mono text-xs text-body">
-              {draft.scope === "workspace" ? ".mcp.json" : "~/.rayu/mcp.json"}
+              {draft.configPath ||
+                (draft.scope === "workspace" ? ".mcp.json" : "~/.rayu/mcp.json")}
             </code>{" "}
             in the 7-layer Rust MCP discovery engine.
           </DialogDescription>
@@ -451,7 +460,12 @@ export function McpServerDialog({
                 disabled={isSaving}
                 data-testid="mcp-dialog-remove-btn"
                 onClick={() => {
-                  void onRemove(draft.id, draft.scope, draft.workspacePath)
+                  void onRemove(
+                    draft.id,
+                    draft.scope,
+                    draft.workspacePath,
+                    draft.configPath,
+                  )
                     .then(() => onOpenChange(false))
                     .catch((err) =>
                       setErrorMessage(

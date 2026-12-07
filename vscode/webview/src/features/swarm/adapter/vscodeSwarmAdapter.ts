@@ -200,6 +200,11 @@ function toSharedAgent(
     outputTail: agent.outputTail,
     isCoordinator,
     sessionId: agent.sessionId,
+    canResume:
+      !isCoordinator &&
+      (agent.status === "failed" ||
+        agent.status === "crashed" ||
+        agent.status === "ready"),
     canSalvage:
       agent.status === "failed" ||
       agent.status === "crashed" ||

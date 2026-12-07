@@ -74,7 +74,7 @@ export function SwarmView({
     salvageAgent,
     isMutatingAgent,
     pauseAll,
-    stopSwarm,
+    resumeAll,
     isPausingAll,
     sendDm,
     isSendingDm,
@@ -187,9 +187,9 @@ export function SwarmView({
     [pauseAll],
   );
 
-  const handleStopSwarm = React.useCallback(
-    async () => toSharedActionResult(await stopSwarm()),
-    [stopSwarm],
+  const handleResumeAll = React.useCallback(
+    async () => toSharedActionResult(await resumeAll()),
+    [resumeAll],
   );
 
   const handleDecidePlan = React.useCallback(
@@ -319,7 +319,7 @@ export function SwarmView({
         onSendDm={handleSendDm}
         onBroadcastPlan={handleBroadcastPlan}
         onTogglePauseAll={handleTogglePauseAll}
-        onStopSwarm={handleStopSwarm}
+        onResumeAll={handleResumeAll}
         onDecidePlan={handleDecidePlan}
         onOpenReadFile={(filePath, line) => openFileInEditor(filePath, line)}
         onOpenAgentWorktree={handleOpenAgentWorktree}

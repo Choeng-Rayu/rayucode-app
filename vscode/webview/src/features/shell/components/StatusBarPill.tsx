@@ -1,5 +1,6 @@
 import { reconnectMessage } from "../../../../../../electron/shared/reconnect.js";
 import * as React from "react";
+import { toast } from "sonner";
 import { formatDaemonVersionLabel } from "@rayu-dev/rayucode-session-core/client";
 import { Download, FileText, RefreshCw, RotateCcw } from "lucide-react";
 
@@ -53,7 +54,7 @@ export function StatusBarPill({
 }: StatusBarPillProps) {
   const daemonStatus = useAppStore((s) => s.daemonStatus);
   const setDaemonStatus = useAppStore((s) => s.setDaemonStatus);
-  const setActiveRoute = useAppStore((s) => s.setActiveRoute);
+  const openSettingsSection = useAppStore((s) => s.openSettingsSection);
   const [busy, setBusy] = React.useState(false);
 
   const { tone, label } = mapDaemonStateToTone(daemonStatus.state);
@@ -73,6 +74,8 @@ export function StatusBarPill({
     try {
       const next = await callRpc("daemon.reconnect");
       setDaemonStatus(next);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to reconnect bridge.");
     } finally {
       setBusy(false);
     }
@@ -83,6 +86,8 @@ export function StatusBarPill({
     try {
       const next = await callRpc("daemon.restart");
       setDaemonStatus(next);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to restart bridge.");
     } finally {
       setBusy(false);
     }
@@ -93,6 +98,8 @@ export function StatusBarPill({
     try {
       const next = await callRpc("daemon.updateEngine");
       setDaemonStatus(next);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to update engine.");
     } finally {
       setBusy(false);
     }
@@ -177,7 +184,7 @@ export function StatusBarPill({
           <span>Open bridge output log</span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem onClick={() => setActiveRoute("settings")}>
+        <DropdownMenuItem onClick={() => openSettingsSection("runtime")}>
           <span>Runtime &amp; Doctor settings</span>
         </DropdownMenuItem>
       </DropdownMenuContent>

@@ -139,7 +139,7 @@ describe("Settings v1.16 ~/.rayu/config.toml sync, validation & v1.15 fallback",
     });
   });
 
-  it("degrades gracefully on older v1.15 daemons: shows read-only info banner while keeping Local UI Preferences editable", async () => {
+  it("degrades gracefully on older v1.15 daemons: shows info banner, keeps RuntimeCommand::Features switches and Local UI Preferences editable, and disables v1.16-only config.patch controls", async () => {
     __setMockV116StateForTest({ configSupported: false });
 
     renderSettings(<SettingsView initialSection="features" />);
@@ -151,17 +151,28 @@ describe("Settings v1.16 ~/.rayu/config.toml sync, validation & v1.15 fallback",
       );
     });
 
-    // Synced engine switch is disabled
+    // RuntimeCommand::Features switches stay interactive on v1.15 daemons via fallback RPC
     const swarmSwitch = screen.getByTestId(
       "feature-switch-swarm",
     ) as HTMLButtonElement;
-    expect(swarmSwitch.disabled).toBe(true);
+    expect(swarmSwitch.disabled).toBe(false);
 
     // Local Voice switch remains interactive
     const voiceSwitch = screen.getByTestId(
       "voice-enabled-switch",
     ) as HTMLButtonElement;
     expect(voiceSwitch.disabled).toBe(false);
+
+    // Navigate to Models & Agents -> v1.16 config.patch-only controls are read-only on v1.15
+    fireEvent.click(screen.getByTestId("settings-nav-models"));
+    await waitFor(() => {
+      expect(screen.getByTestId("settings-section-models")).toBeTruthy();
+      expect(screen.getByTestId("settings-legacy-v115-banner")).toBeTruthy();
+    });
+    expect(
+      (screen.getByTestId("default-model-select") as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
 
     // Navigate to Appearance -> Local to VS Code badge and theme cards remain 100% interactive
     fireEvent.click(screen.getByTestId("settings-nav-appearance"));

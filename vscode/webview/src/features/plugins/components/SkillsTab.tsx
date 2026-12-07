@@ -1,4 +1,4 @@
-import { operationAvailable } from "@/lib/operation-result";
+import { useOperationAvailable } from "@/lib/operation-result";
 import * as React from "react";
 import {
   Box,
@@ -24,20 +24,15 @@ export function SkillsTab() {
     installSkillMutation,
     reloadSkillsMutation,
     toggleSkillMutation,
-    runSkillMutation,
   } = useSkillActions();
 
-  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const canInstallEndorsed = useOperationAvailable("plugins.skills.install");
 
   const [searchQuery, setSearchQuery] = React.useState("");
   const [scopeFilter, setScopeFilter] = React.useState<
     "all" | "project" | "global"
   >("all");
   const [createDialogOpen, setCreateDialogOpen] = React.useState(false);
-  const [lastTriggeredSkill, setLastTriggeredSkill] = React.useState<
-    string | null
-  >(null);
-  const [skillError, setSkillError] = React.useState<string | null>(null);
 
   const skills = data?.skills ?? [];
   const endorsed = data?.endorsed ?? [];
@@ -60,22 +55,21 @@ export function SkillsTab() {
     });
   };
 
-  const handleRunSkill = async (skillName: string) => {
-    setSkillError(null);
-    try {
-      await runSkillMutation.mutateAsync({
-        sessionId: activeSessionId ?? "ses_vscode_shell",
-        name: skillName,
-      });
-      setLastTriggeredSkill(skillName);
-    } catch (err) {
-      setLastTriggeredSkill(null);
-      setSkillError(
-        err instanceof Error
-          ? err.message
-          : `Failed to run "/${skillName}".`,
-      );
+  const handleUseSkillInChat = (skillName: string) => {
+    const store = useAppStore.getState();
+    store.queueComposerInjection({
+      id: `skill_${skillName}_${Date.now()}`,
+      prompt: `/${skillName} `,
+      mode: "replace",
+      autoSubmit: false,
+      sourceLabel: `Skill /${skillName}`,
+    });
+    if (store.activeSessionId) {
+      store.setActiveRoute("workspace");
+    } else {
+      store.openNewChatDraft();
     }
+    store.requestComposerFocus();
   };
 
   return (
@@ -187,28 +181,6 @@ export function SkillsTab() {
         </div>
       </header>
 
-      {skillError && (
-        <div
-          role="alert"
-          data-testid="skill-error-banner"
-          className="flex items-center justify-between rounded-xl border border-danger/40 bg-danger-soft px-4 py-2.5 text-xs text-danger"
-        >
-          <span>{skillError}</span>
-        </div>
-      )}
-
-      {lastTriggeredSkill && (
-        <div
-          data-testid="skill-triggered-banner"
-          className="flex items-center justify-between rounded-xl border border-brand/40 bg-brand-soft px-4 py-2.5 text-xs text-brand-text"
-        >
-          <span>
-            Attached <code className="font-mono">/{lastTriggeredSkill}</code> to
-            active session.
-          </span>
-        </div>
-      )}
-
       {/* Installed Skills List */}
       <section aria-label="Installed skills">
         <div className="mb-3 flex items-center justify-between gap-2">
@@ -297,13 +269,12 @@ export function SkillsTab() {
                     variant="ghost"
                     size="xs"
                     data-testid={`run-skill-btn-${skill.name}`}
-                    disabled={!operationAvailable("plugins.skills.run")}
-                    onClick={() => {
-                      void handleRunSkill(skill.name);
-                    }}
+                    disabled={skill.enabled === false}
+                    title={`Insert /${skill.name} into the chat composer`}
+                    onClick={() => handleUseSkillInChat(skill.name)}
                   >
                     <Play className="size-3" aria-hidden="true" />
-                    <span>Run</span>
+                    <span>Use in Chat</span>
                   </Button>
 
                   <Button
@@ -323,70 +294,72 @@ export function SkillsTab() {
         </div>
       </section>
 
-      {/* Endorsed Skills Catalog */}
-      <section aria-label="Endorsed skills catalog">
-        <div className="mb-3 flex items-center justify-between gap-2">
-          <div>
-            <h2 className="m-0 text-sm font-semibold tracking-tight text-ink">
-              Endorsed Skills Catalog
-            </h2>
-            <p className="mt-0.5 text-xs text-muted-ink">
-              Curated workflow templates synced with your workspace skill
-              registry.
-            </p>
+      {/* Endorsed Skills Catalog (only shown when returned by engine) */}
+      {endorsed.length > 0 && (
+        <section aria-label="Endorsed skills catalog">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div>
+              <h2 className="m-0 text-sm font-semibold tracking-tight text-ink">
+                Endorsed Skills Catalog
+              </h2>
+              <p className="mt-0.5 text-xs text-muted-ink">
+                Curated workflow templates synced with your workspace skill
+                registry.
+              </p>
+            </div>
           </div>
-        </div>
 
-        <div
-          data-testid="endorsed-skills-list"
-          className="grid grid-cols-1 gap-3 @min-[520px]/plugins-stage:grid-cols-2 @min-[760px]/plugins-stage:grid-cols-3"
-        >
-          {endorsed.map((item) => (
-            <div
-              key={item.name}
-              data-testid={`endorsed-skill-${item.name}`}
-              className="rayu-card-bevel flex flex-col justify-between gap-3 rounded-xl border border-premium bg-pane p-4 text-xs"
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2">
-                  <code className="font-mono text-xs font-semibold text-ink">
-                    /{item.name}
-                  </code>
-                  {item.category && (
-                    <Badge variant="outline" className="text-[10px]">
-                      {item.category}
+          <div
+            data-testid="endorsed-skills-list"
+            className="grid grid-cols-1 gap-3 @min-[520px]/plugins-stage:grid-cols-2 @min-[760px]/plugins-stage:grid-cols-3"
+          >
+            {endorsed.map((item) => (
+              <div
+                key={item.name}
+                data-testid={`endorsed-skill-${item.name}`}
+                className="rayu-card-bevel flex flex-col justify-between gap-3 rounded-xl border border-premium bg-pane p-4 text-xs"
+              >
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <code className="font-mono text-xs font-semibold text-ink">
+                      /{item.name}
+                    </code>
+                    {item.category && (
+                      <Badge variant="outline" className="text-[10px]">
+                        {item.category}
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="mt-2 text-xs leading-relaxed text-muted-ink">
+                    {item.description}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-end border-t border-hairline pt-2.5">
+                  {item.installed ? (
+                    <Badge variant="brand">
+                      <Check className="size-3" aria-hidden="true" />
+                      <span>Installed</span>
                     </Badge>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="default"
+                      size="xs"
+                      data-testid={`install-endorsed-skill-${item.name}`}
+                      disabled={!canInstallEndorsed}
+                      onClick={() => installSkillMutation.mutate(item)}
+                    >
+                      <Plus className="size-3" aria-hidden="true" />
+                      <span>Install</span>
+                    </Button>
                   )}
                 </div>
-                <p className="mt-2 text-xs leading-relaxed text-muted-ink">
-                  {item.description}
-                </p>
               </div>
-
-              <div className="flex items-center justify-end border-t border-hairline pt-2.5">
-                {item.installed ? (
-                  <Badge variant="brand">
-                    <Check className="size-3" aria-hidden="true" />
-                    <span>Installed</span>
-                  </Badge>
-                ) : (
-                  <Button
-                    type="button"
-                    variant="default"
-                    size="xs"
-                    data-testid={`install-endorsed-skill-${item.name}`}
-                    disabled={!operationAvailable("plugins.skills.install")}
-                    onClick={() => installSkillMutation.mutate(item)}
-                  >
-                    <Plus className="size-3" aria-hidden="true" />
-                    <span>Install</span>
-                  </Button>
-                )}
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
+            ))}
+          </div>
+        </section>
+      )}
 
       <CreateSkillDialog
         open={createDialogOpen}

@@ -146,7 +146,7 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
       expect(callRpcSpy).toHaveBeenCalledWith(
         "swarm.dm",
         expect.objectContaining({
-          agentId: "ui-shell",
+          agentId: "ses_worker_shell",
           message: "Prioritize CompactTopBar accessibility attributes",
         }),
       );
@@ -356,9 +356,8 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
         (screen.getByTestId("swarm-pause-all-btn") as HTMLButtonElement)
           .disabled,
       ).toBe(true);
-      expect(
-        (screen.getByTestId("swarm-stop-btn") as HTMLButtonElement).disabled,
-      ).toBe(true);
+      // Redundant swarm-stop-btn was removed (Kill All is the single truthful stop control)
+      expect(screen.queryByTestId("swarm-stop-btn")).toBeNull();
       expect(
         (screen.getByTestId("agent-dm-submit") as HTMLButtonElement).disabled,
       ).toBe(true);

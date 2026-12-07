@@ -147,6 +147,10 @@ export interface ExecutionTurn {
   sessionId: string;
   /** 1-based visible user message index matching Rust `RewindToUserMessage`. */
   userMessageIndex?: number;
+  /** 0-based persisted message index of the last message in this turn, for exact `fork_session`. */
+  sourceEndMessageIndex?: number;
+  /** Engine-assigned message ID of the last message in this turn, when present. */
+  sourceEndMessageId?: string;
   modelFallbackNotice?: string;
   userPrompt: string;
   userRefFiles?: string;
@@ -179,6 +183,8 @@ export interface HarnessModelRouteLike {
 }
 
 export interface HarnessHistoryMessageLike {
+  message_id?: string;
+  messageId?: string;
   role: string;
   content: string;
   origin?: string;
@@ -828,8 +834,13 @@ export function mapHistoryMessagesToTurns(
   messages: HarnessHistoryMessageLike[],
 ): ExecutionTurn[] {
   const turns: ExecutionTurn[] = [];
+  const rawIndexByMessage = new Map<HarnessHistoryMessageLike, number>(
+    messages.map((m, idx) => [m, idx]),
+  );
   let visibleUserMessageCount = 0;
   let currentUserMessageIndex: number | undefined;
+  let currentEndMessageIndex: number | undefined;
+  let currentEndMessageId: string | undefined;
   let currentUserPrompt: string | null = null;
   let currentUserRefFiles: string | undefined;
   let currentUserImages: Array<{ name: string; dataUrl: string }> | undefined;
@@ -916,6 +927,10 @@ export function mapHistoryMessagesToTurns(
       ...(currentUserMessageIndex !== undefined
         ? { userMessageIndex: currentUserMessageIndex }
         : {}),
+      ...(currentEndMessageIndex !== undefined
+        ? { sourceEndMessageIndex: currentEndMessageIndex }
+        : {}),
+      ...(currentEndMessageId ? { sourceEndMessageId: currentEndMessageId } : {}),
       userPrompt: currentUserPrompt,
       ...(currentUserRefFiles ? { userRefFiles: currentUserRefFiles } : {}),
       ...(currentUserImages ? { userImages: currentUserImages } : {}),
@@ -943,6 +958,8 @@ export function mapHistoryMessagesToTurns(
 
     currentUserPrompt = null;
     currentUserMessageIndex = undefined;
+    currentEndMessageIndex = undefined;
+    currentEndMessageId = undefined;
     currentUserRefFiles = undefined;
     currentUserImages = undefined;
     assistantChunks = [];
@@ -1027,6 +1044,12 @@ export function mapHistoryMessagesToTurns(
       flushTurn();
       visibleUserMessageCount += 1;
       currentUserMessageIndex = visibleUserMessageCount;
+      currentEndMessageIndex = rawIndexByMessage.get(msg);
+      const rawMsgId = msg.message_id ?? msg.messageId;
+      currentEndMessageId =
+        typeof rawMsgId === "string" && rawMsgId.trim()
+          ? rawMsgId.trim()
+          : undefined;
       const extracted = extractActiveEditorSelectionFromPrompt(msg.content);
       currentUserPrompt = extracted.prompt;
       currentUserRefFiles = extracted.refFiles;
@@ -1167,6 +1190,16 @@ export function mapHistoryMessagesToTurns(
           lastCacheReadTokens;
         lastRayuCredits =
           camelStats?.rayuCredits ?? snakeStats?.rayu_credits ?? lastRayuCredits;
+      }
+    }
+    if (currentUserPrompt !== null) {
+      const rawIdx = rawIndexByMessage.get(msg);
+      if (rawIdx !== undefined) {
+        currentEndMessageIndex = rawIdx;
+      }
+      const rawMsgId = msg.message_id ?? msg.messageId;
+      if (typeof rawMsgId === "string" && rawMsgId.trim()) {
+        currentEndMessageId = rawMsgId.trim();
       }
     }
   }

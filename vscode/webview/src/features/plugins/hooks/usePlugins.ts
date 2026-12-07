@@ -908,8 +908,8 @@ export function mcpListQueryOptions() {
       });
       return {
         servers,
-        totalTokenBudget: res.totalTokenBudget ?? 8000,
-        usedTokenBudget: res.usedTokenBudget ?? 0,
+        totalTokenBudget: res.totalTokenBudget,
+        usedTokenBudget: res.usedTokenBudget,
       };
     },
   });
@@ -923,9 +923,7 @@ export function skillsListQueryOptions() {
       const installedNames = new Set(
         res.skills.map((s) => s.name.toLowerCase()),
       );
-      const endorsedSource =
-        res.endorsed.length > 0 ? res.endorsed : ENDORSED_SKILLS_CATALOG;
-      const endorsed = endorsedSource.map((item) => ({
+      const endorsed = res.endorsed.map((item) => ({
         ...item,
         installed:
           Boolean(item.installed) ||
@@ -984,8 +982,8 @@ export function useMcpActions() {
           prev:
             | {
                 servers: McpServerView[];
-                totalTokenBudget: number;
-                usedTokenBudget: number;
+                totalTokenBudget?: number;
+                usedTokenBudget?: number;
               }
             | undefined,
         ) => {
@@ -997,13 +995,18 @@ export function useMcpActions() {
                 ? {
                     ...s,
                     enabled,
-                    status: enabled ? "connected" : "disabled",
+                    status: enabled
+                      ? s.status === "disabled"
+                        ? "cached"
+                        : s.status
+                      : "disabled",
                   }
                 : s,
             ),
           };
         },
       );
+      void queryClient.invalidateQueries({ queryKey: PLUGINS_KEYS.mcp() });
     },
   });
 
@@ -1032,6 +1035,7 @@ export function useMcpActions() {
       brandId?: string;
       scope: "global" | "workspace";
       workspacePath?: string;
+      configPath?: string;
       transport?: McpTransport;
       command?: string;
       args?: string[];
@@ -1052,6 +1056,7 @@ export function useMcpActions() {
               id: params.id,
               scope: params.scope,
               ...(workspacePath ? { workspacePath } : {}),
+              ...(params.configPath ? { configPath: params.configPath } : {}),
               ...(params.transport !== undefined ? { transport: params.transport } : {}),
               ...(params.command !== undefined ? { command: params.command } : {}),
               ...(params.args !== undefined ? { args: params.args } : {}),
@@ -1073,11 +1078,14 @@ export function useMcpActions() {
               timeoutSecs: params.timeoutSecs,
             };
       const res = await requireOperation(callRpc(rpcMethod, payload));
-      if (res.reloaded === false) {
+      if (res.reloadError) {
         toast.warning(
-          res.reloadError
-            ? `Saved MCP config, but engine reload failed: ${res.reloadError}`
-            : res.message ?? "Saved MCP config, but engine reload failed.",
+          `Saved MCP config, but engine reload failed: ${res.reloadError}`,
+        );
+      } else if (res.reloaded === false) {
+        toast.success(
+          res.message ??
+            `Saved MCP connector "${params.id}". Changes take effect on the next session.`,
         );
       } else {
         toast.success(
@@ -1103,6 +1111,7 @@ export function useMcpActions() {
       id: string;
       scope?: "global" | "workspace";
       workspacePath?: string;
+      configPath?: string;
     }) => {
       const res = await requireOperation(callRpc("plugins.mcp.remove", {
         ...params,
@@ -1111,11 +1120,14 @@ export function useMcpActions() {
             ? params.workspacePath ?? useAppStore.getState().activeProjectPath ?? undefined
             : undefined,
       }));
-      if (res.reloaded === false) {
+      if (res.reloadError) {
         toast.warning(
-          res.reloadError
-            ? `Removed MCP entry from config, but engine reload failed: ${res.reloadError}`
-            : res.message ?? "Removed MCP entry from config, but engine reload failed.",
+          `Removed MCP entry from config, but engine reload failed: ${res.reloadError}`,
+        );
+      } else if (res.reloaded === false) {
+        toast.success(
+          res.message ??
+            `Removed MCP connector "${params.id}". Changes take effect on the next session.`,
         );
       } else {
         toast.success(
@@ -1379,7 +1391,10 @@ export function useMemoryActions() {
         sessionId ? { sessionId } : undefined,
       ));
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
+      toast.success(
+        res.message || "Memory extraction scheduled in background.",
+      );
       void queryClient.invalidateQueries({ queryKey: PLUGINS_KEYS.memory() });
     },
   });

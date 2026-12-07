@@ -9,7 +9,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui";
 import { callRpc, cn, useAppStore } from "@/lib";
-import { operationAvailable, requireOperation } from "@/lib/operation-result";
+import { requireOperation, useOperationAvailable } from "@/lib/operation-result";
 
 import {
   createSpeechRecognition,
@@ -57,7 +57,7 @@ export function VoiceMicButton({
   }, []);
 
   const voiceStatus = voiceQuery.data?.voice;
-  const hostAllowsVoice = operationAvailable("settings.voice.update");
+  const hostAllowsVoice = useOperationAvailable("settings.voice.update");
   // Voice is only offered when the engine/host explicitly reports support; an
   // unknown capability list is NOT treated as supported.
   const hostSupportsVoice =

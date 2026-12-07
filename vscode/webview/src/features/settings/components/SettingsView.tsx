@@ -569,9 +569,30 @@ export function SettingsView({ initialSection, className }: SettingsViewProps) {
                         ? configValues["provider.default_model"]
                         : (models.defaultModel ?? "rayu:claude-sonnet-4-5")
                     }
-                    defaultEffort={models.defaultEffort}
-                    serviceTier={models.serviceTier}
-                    cacheTtl={models.cacheTtl}
+                    defaultEffort={
+                      typeof configValues["provider.anthropic_reasoning_effort"] === "string"
+                        ? (configValues["provider.anthropic_reasoning_effort"] as typeof models.defaultEffort)
+                        : typeof configValues["provider.openai_reasoning_effort"] === "string"
+                          ? (configValues["provider.openai_reasoning_effort"] as typeof models.defaultEffort)
+                          : models.defaultEffort
+                    }
+                    serviceTier={
+                      typeof configValues["provider.openai_service_tier"] === "string" &&
+                      ["auto", "priority", "ultrafast", "flex", "off"].includes(
+                        configValues["provider.openai_service_tier"],
+                      )
+                        ? (configValues["provider.openai_service_tier"] as typeof models.serviceTier)
+                        : configValues["provider.openai_service_tier"] === null
+                          ? "auto"
+                          : models.serviceTier
+                    }
+                    cacheTtl={
+                      typeof configValues["provider.anthropic_cache_ttl_1h"] === "boolean"
+                        ? configValues["provider.anthropic_cache_ttl_1h"]
+                          ? "1h"
+                          : "5m"
+                        : models.cacheTtl
+                    }
                     routes={models.routes}
                     roleOverrides={models.roleOverrides}
                     profiles={models.profiles}
@@ -623,6 +644,7 @@ export function SettingsView({ initialSection, className }: SettingsViewProps) {
                     defaultPermissionMode={defaultPermissionMode}
                     onSelectPermissionMode={setPermissionMode}
                     hooks={hooksData?.hooks ?? []}
+                    detectedPluginHooks={hooksData?.detectedPluginHooks}
                     configPath={hooksData?.configPath ?? configPath}
                     configSupported={configSupported}
                     configRequiresRestart={configRequiresRestart}
@@ -638,12 +660,29 @@ export function SettingsView({ initialSection, className }: SettingsViewProps) {
                   <RuntimeDoctorSection
                     daemonStatus={daemonStatus}
                     runtime={
-                      runtime ?? {
-                        socketPath: daemonStatus.socketPath ?? "",
-                        binaryPath: "",
-                        autoStart: true,
-                        transport: models.transport,
-                      }
+                      runtime
+                        ? {
+                            ...runtime,
+                            transport:
+                              typeof configValues["provider.openai_transport"] === "string" &&
+                              ["auto", "https", "websocket"].includes(
+                                configValues["provider.openai_transport"],
+                              )
+                                ? (configValues["provider.openai_transport"] as typeof models.transport)
+                                : runtime.transport,
+                          }
+                        : {
+                            socketPath: daemonStatus.socketPath ?? "",
+                            binaryPath: "",
+                            autoStart: true,
+                            transport:
+                              typeof configValues["provider.openai_transport"] === "string" &&
+                              ["auto", "https", "websocket"].includes(
+                                configValues["provider.openai_transport"],
+                              )
+                                ? (configValues["provider.openai_transport"] as typeof models.transport)
+                                : models.transport,
+                          }
                     }
                     telemetry={telemetry}
                     doctorResults={doctorResults}

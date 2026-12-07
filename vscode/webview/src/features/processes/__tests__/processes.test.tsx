@@ -233,6 +233,7 @@ describe("RayuCode VS Code Background Process Viewer (Wave 3C, Spec 03)", () => 
     await waitFor(() => {
       expect(rpcSpy).toHaveBeenCalledWith("background.output", {
         taskId: "bg_cargo_test",
+        sessionId: "ses_vscode_shell",
         maxBytes: 131072,
       });
     });
@@ -274,6 +275,7 @@ describe("RayuCode VS Code Background Process Viewer (Wave 3C, Spec 03)", () => 
     await waitFor(() => {
       expect(rpcSpy).toHaveBeenCalledWith("background.cancel", {
         taskId: "bg_cargo_test",
+        sessionId: "ses_vscode_shell",
       });
     });
 

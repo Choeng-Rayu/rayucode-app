@@ -1,4 +1,4 @@
-import { operationAvailable } from "@/lib/operation-result";
+import { useOperationAvailable } from "@/lib/operation-result";
 import * as React from "react";
 import type {
   ConfigFieldSchemaView,
@@ -142,6 +142,7 @@ export function FeaturesVoiceSection({
     () => new Map(configSchema.map((f) => [f.key, f])),
     [configSchema],
   );
+  const canUpdateVoice = useOperationAvailable("settings.voice.update");
   const engineReadOnly = !configSupported;
 
   const resolveBoolValue = (
@@ -203,10 +204,7 @@ export function FeaturesVoiceSection({
         </h2>
         <div
           data-testid="runtime-features-list"
-          className={cn(
-            "rayu-card-bevel divide-y divide-hairline overflow-hidden rounded-xl border border-premium bg-pane",
-            engineReadOnly && "opacity-60",
-          )}
+          className="rayu-card-bevel divide-y divide-hairline overflow-hidden rounded-xl border border-premium bg-pane"
         >
           {TEN_BOOLEAN_FEATURE_FLAGS.map((item) => {
             const configKey = `features.${item.key}`;
@@ -234,7 +232,6 @@ export function FeaturesVoiceSection({
                 </div>
                 <Switch
                   checked={resolveBoolValue(item.key)}
-                  disabled={engineReadOnly}
                   onCheckedChange={(checked) =>
                     void onSetFeatureFlag(item.key, checked).catch(() => {})
                   }
@@ -273,7 +270,6 @@ export function FeaturesVoiceSection({
             </div>
             <Select
               value={resolveUpdateChannel()}
-              disabled={engineReadOnly}
               onValueChange={(v) =>
                 void onSetFeatureFlag(
                   "update_channel",
@@ -307,12 +303,7 @@ export function FeaturesVoiceSection({
         <h2 className="mb-3 text-xs font-semibold text-ink">
           Opt-In Engine Tool Gates
         </h2>
-        <div
-          className={cn(
-            "rayu-card-bevel divide-y divide-hairline overflow-hidden rounded-xl border border-premium bg-pane",
-            engineReadOnly && "opacity-60",
-          )}
-        >
+        <div className="rayu-card-bevel divide-y divide-hairline overflow-hidden rounded-xl border border-premium bg-pane">
           <div
             data-testid="feature-row-codemode"
             className="flex items-center justify-between gap-4 px-4 py-3 text-xs"
@@ -336,7 +327,6 @@ export function FeaturesVoiceSection({
             </div>
             <Switch
               checked={features.codemode}
-              disabled={engineReadOnly}
               onCheckedChange={(checked) =>
                 void onSetFeatureFlag("codemode", checked).catch(() => {})
               }
@@ -368,7 +358,6 @@ export function FeaturesVoiceSection({
             </div>
             <Switch
               checked={features.integration_tools}
-              disabled={engineReadOnly}
               onCheckedChange={(checked) =>
                 void onSetFeatureFlag("integration_tools", checked).catch(
                   () => {},
@@ -381,108 +370,110 @@ export function FeaturesVoiceSection({
         </div>
       </div>
 
-      {/* Streaming Voice Dictation & Audio (Local UI / Device Preference — stays editable even on v1.15) */}
-      <div>
-        <div className="mb-3 flex flex-wrap items-center gap-2">
-          <h2 className="m-0 text-xs font-semibold text-ink">
-            Streaming Voice Dictation (rayucode-voice)
-          </h2>
-          <ConfigScopeBadge scope="local" />
-        </div>
-        <div className="rayu-card-bevel divide-y divide-hairline overflow-hidden rounded-xl border border-premium bg-pane">
-          <div className="flex items-center justify-between gap-4 px-4 py-3 text-xs">
-            <div className="min-w-0 flex-1">
-              <div className="font-medium text-ink">
-                Enable voice dictation ({voice.hotkeyHint ?? "Alt+V"})
-              </div>
-              <div className="mt-0.5 text-muted-ink">
-                {!voice.supported
-                  ? "Native audio capture hardware or pipeline is unavailable"
-                  : !operationAvailable("settings.voice.update")
-                    ? "Voice dictation settings are unavailable in this VS Code host"
-                    : "Native audio capture pipeline ready"}
-              </div>
-            </div>
-            <Switch
-              checked={voice.enabled}
-              onCheckedChange={(checked) =>
-                void onUpdateVoice({ enabled: checked }).catch(() => {})
-              }
-              aria-label="Enable voice dictation"
-              data-testid="voice-enabled-switch"
-              disabled={!voice.supported || !operationAvailable("settings.voice.update")}
-            />
+      {/* Streaming Voice Dictation & Audio (only shown when voice runtime is available) */}
+      {(canUpdateVoice || voice.supported) && (
+        <div>
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <h2 className="m-0 text-xs font-semibold text-ink">
+              Streaming Voice Dictation (rayucode-voice)
+            </h2>
+            <ConfigScopeBadge scope="local" />
           </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3 text-xs">
-            <div className="min-w-0 flex-1">
-              <div className="font-medium text-ink">Input microphone</div>
-              <div className="mt-0.5 text-muted-ink">
-                Audio input device for push-to-talk composer dictation
+          <div className="rayu-card-bevel divide-y divide-hairline overflow-hidden rounded-xl border border-premium bg-pane">
+            <div className="flex items-center justify-between gap-4 px-4 py-3 text-xs">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-ink">
+                  Enable voice dictation ({voice.hotkeyHint ?? "Alt+V"})
+                </div>
+                <div className="mt-0.5 text-muted-ink">
+                  {!voice.supported
+                    ? "Native audio capture hardware or pipeline is unavailable"
+                    : !canUpdateVoice
+                      ? "Voice dictation settings are unavailable in this VS Code host"
+                      : "Native audio capture pipeline ready"}
+                </div>
               </div>
+              <Switch
+                checked={voice.enabled}
+                onCheckedChange={(checked) =>
+                  void onUpdateVoice({ enabled: checked }).catch(() => {})
+                }
+                aria-label="Enable voice dictation"
+                data-testid="voice-enabled-switch"
+                disabled={!voice.supported || !canUpdateVoice}
+              />
             </div>
-            <Select
-              value={voice.deviceId ?? voice.devices[0]?.id ?? "default"}
-              onValueChange={(deviceId) =>
-                void onUpdateVoice({ deviceId }).catch(() => {})
-              }
-            >
-              <SelectTrigger
-                aria-label="Input microphone"
-                data-testid="voice-device-select"
-                disabled={!voice.supported || !operationAvailable("settings.voice.update")}
-                className="w-full @min-[500px]/settings-stage:w-[230px]"
+
+            <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3 text-xs">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-ink">Input microphone</div>
+                <div className="mt-0.5 text-muted-ink">
+                  Audio input device for push-to-talk composer dictation
+                </div>
+              </div>
+              <Select
+                value={voice.deviceId ?? voice.devices[0]?.id ?? "default"}
+                onValueChange={(deviceId) =>
+                  void onUpdateVoice({ deviceId }).catch(() => {})
+                }
               >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                {voice.devices.map((dev) => (
-                  <SelectItem key={dev.id} value={dev.id}>
-                    {dev.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="flex items-center justify-between gap-4 px-4 py-3 text-xs">
-            <div className="min-w-0 flex-1">
-              <div className="font-medium text-ink">Noise suppression</div>
-              <div className="mt-0.5 text-muted-ink">
-                Filter keyboard clicks and ambient fan noise during dictation
-              </div>
+                <SelectTrigger
+                  aria-label="Input microphone"
+                  data-testid="voice-device-select"
+                  disabled={!voice.supported || !canUpdateVoice}
+                  className="w-full @min-[500px]/settings-stage:w-[230px]"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent align="end">
+                  {voice.devices.map((dev) => (
+                    <SelectItem key={dev.id} value={dev.id}>
+                      {dev.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
-            <Switch
-              checked={voice.noiseSuppression}
-              onCheckedChange={(checked) =>
-                void onUpdateVoice({ noiseSuppression: checked }).catch(() => {})
-              }
-              aria-label="Noise suppression"
-              data-testid="voice-noise-suppression-switch"
-              disabled={!voice.supported || !operationAvailable("settings.voice.update")}
-            />
-          </div>
 
-          <div className="flex items-center justify-between gap-4 px-4 py-3 text-xs">
-            <div className="min-w-0 flex-1">
-              <div className="font-medium text-ink">Auto-send on silence</div>
-              <div className="mt-0.5 text-muted-ink">
-                Automatically submit dictated prompt after 1.5 seconds of
-                silence
+            <div className="flex items-center justify-between gap-4 px-4 py-3 text-xs">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-ink">Noise suppression</div>
+                <div className="mt-0.5 text-muted-ink">
+                  Filter keyboard clicks and ambient fan noise during dictation
+                </div>
               </div>
+              <Switch
+                checked={voice.noiseSuppression}
+                onCheckedChange={(checked) =>
+                  void onUpdateVoice({ noiseSuppression: checked }).catch(() => {})
+                }
+                aria-label="Noise suppression"
+                data-testid="voice-noise-suppression-switch"
+                disabled={!voice.supported || !canUpdateVoice}
+              />
             </div>
-            <Switch
-              checked={voice.autoSendOnSilence}
-              onCheckedChange={(checked) =>
-                void onUpdateVoice({ autoSendOnSilence: checked }).catch(() => {})
-              }
-              aria-label="Auto-send on silence"
-              data-testid="voice-autosend-switch"
-              disabled={!voice.supported || !operationAvailable("settings.voice.update")}
-            />
+
+            <div className="flex items-center justify-between gap-4 px-4 py-3 text-xs">
+              <div className="min-w-0 flex-1">
+                <div className="font-medium text-ink">Auto-send on silence</div>
+                <div className="mt-0.5 text-muted-ink">
+                  Automatically submit dictated prompt after 1.5 seconds of
+                  silence
+                </div>
+              </div>
+              <Switch
+                checked={voice.autoSendOnSilence}
+                onCheckedChange={(checked) =>
+                  void onUpdateVoice({ autoSendOnSilence: checked }).catch(() => {})
+                }
+                aria-label="Auto-send on silence"
+                data-testid="voice-autosend-switch"
+                disabled={!voice.supported || !canUpdateVoice}
+              />
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </section>
   );
 }
