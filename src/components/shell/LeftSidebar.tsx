@@ -931,6 +931,7 @@ export function SessionPane() {
       null
     )
 
+  const queryClient = useQueryClient()
   const versionInfoQuery = useQuery({
     queryKey: ["app", "version-info"],
     queryFn: () => ipcClient.app.getVersionInfo(),
@@ -947,14 +948,27 @@ export function SessionPane() {
     void ipcClient.updater.getState().then((next) => {
       if (active) setUpdaterState(next)
     })
-    const unsubscribe = ipcClient.updater.onStateChange((next) => {
+    const unsubscribeUpdater = ipcClient.updater.onStateChange((next) => {
       if (active) setUpdaterState(next)
+    })
+    let lastManagedVersion: string | undefined
+    const unsubscribeDaemon = ipcClient.daemon.onStatusChange((next) => {
+      if (!active) return
+      queryClient.setQueryData(["daemon", "status"], next)
+      if (
+        next.managedEngineVersion &&
+        next.managedEngineVersion !== lastManagedVersion
+      ) {
+        lastManagedVersion = next.managedEngineVersion
+        void queryClient.invalidateQueries({ queryKey: ["app", "version-info"] })
+      }
     })
     return () => {
       active = false
-      unsubscribe()
+      unsubscribeUpdater()
+      unsubscribeDaemon()
     }
-  }, [])
+  }, [queryClient])
 
   const desktopVersionLabel = versionInfoQuery.data?.appVersion
     ? `v${versionInfoQuery.data.appVersion}`

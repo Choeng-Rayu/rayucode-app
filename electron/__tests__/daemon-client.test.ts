@@ -2000,4 +2000,285 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       await daemon.shutdown()
     }
   })
+
+  it("clears engineUpdate state from restarting to updated/error after auto-download inside launchAndConnect", async () => {
+    vi.spyOn(RayucodeClient, "connect").mockRejectedValue(
+      new Error("ENOENT: no shared socket")
+    )
+    const downloadedPath = path.join(tmpDir, "managed", "v3.0.52", "rayu")
+    const fakeClient = Object.assign(new EventEmitter(), {
+      server: "rayu/3.0.52",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+
+    vi.spyOn(RayucodeClient, "launch").mockResolvedValueOnce(fakeClient)
+    const ensureImpl = vi.fn().mockImplementation(async (opts) => {
+      opts.onProgress?.({
+        phase: "ready",
+        version: "v3.0.52",
+        percent: 100,
+        message: "Rayu engine v3.0.52 installed — starting daemon...",
+      })
+      return {
+        binaryPath: downloadedPath,
+        version: "v3.0.52",
+        updated: true,
+        source: "managed-downloaded" as const,
+      }
+    })
+
+    const daemon = new RayuDaemonClient({
+      socketPath: path.join(tmpDir, "clear-restarting.sock"),
+      resolveBinary: () => undefined,
+      engineStorageDir: path.join(tmpDir, "engine-storage"),
+      autoUpdateEngine: true,
+      ensureManagedBinaryImpl: ensureImpl,
+    })
+
+    try {
+      const status = await daemon.launchAndConnect("/tmp")
+      expect(status.connected).toBe(true)
+      expect(status.engineUpdate?.state).toBe("updated")
+    } finally {
+      await daemon.shutdown()
+    }
+
+    // Failure after auto-download must also clear restarting -> error
+    vi.spyOn(RayucodeClient, "launch").mockRejectedValueOnce(
+      new Error("spawn ENOEXEC")
+    )
+    const failingDaemon = new RayuDaemonClient({
+      socketPath: path.join(tmpDir, "fail-after-download.sock"),
+      resolveBinary: () => undefined,
+      engineStorageDir: path.join(tmpDir, "engine-storage-2"),
+      autoUpdateEngine: true,
+      ensureManagedBinaryImpl: ensureImpl,
+    })
+    try {
+      const failedStatus = await failingDaemon.launchAndConnect("/tmp")
+      expect(failedStatus.connected).toBe(false)
+      expect(failedStatus.engineUpdate?.state).toBe("error")
+    } finally {
+      await failingDaemon.shutdown()
+    }
+  })
+
+  it("handles unexpected exceptions in checkAndUpdateEngine and omits bundled hint for offline repair", async () => {
+    const throwingDaemon = new RayuDaemonClient({
+      socketPath: path.join(tmpDir, "throw-update.sock"),
+      resolveBinary: () => "/tmp/bundled/rayu",
+      bundledEngineVersion: "v3.0.52",
+      engineStorageDir: path.join(tmpDir, "engine-storage-throw"),
+      autoUpdateEngine: true,
+      checkAndUpdateManagedBinaryImpl: vi
+        .fn()
+        .mockRejectedValue(new Error("disk quota exceeded")),
+    })
+    try {
+      const res = await throwingDaemon.checkAndUpdateEngine({ force: true })
+      expect(res.error).toContain("disk quota exceeded")
+      expect(throwingDaemon.getStatus().engineUpdate?.state).toBe("error")
+    } finally {
+      await throwingDaemon.shutdown()
+    }
+
+    // Offline forced check with no managed binary must omit bundled hint so a fresh copy is fetched
+    let capturedHint: string | undefined = "sentinel"
+    const repairStorage = path.join(tmpDir, "engine-storage-repair")
+    const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+    const repairedDir = path.join(repairStorage, "versions", "v3.0.52")
+    fs.mkdirSync(repairedDir, { recursive: true })
+    const repairedBin = path.join(repairedDir, binName)
+    fs.writeFileSync(repairedBin, "repaired", { mode: 0o755 })
+
+    const fakeClient = Object.assign(new EventEmitter(), {
+      server: "rayu/3.0.52",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+    vi.spyOn(RayucodeClient, "launch").mockResolvedValueOnce(fakeClient)
+
+    const repairDaemon = new RayuDaemonClient({
+      socketPath: path.join(tmpDir, "offline-repair.sock"),
+      resolveBinary: () => "/tmp/broken-bundled/rayu",
+      bundledEngineVersion: "v3.0.52",
+      engineStorageDir: repairStorage,
+      autoUpdateEngine: true,
+      checkAndUpdateManagedBinaryImpl: vi.fn().mockImplementation(async (opts) => {
+        capturedHint = opts.installedVersionHint
+        fs.writeFileSync(
+          path.join(repairStorage, "current.json"),
+          JSON.stringify({ version: "v3.0.52", binaryPath: repairedBin })
+        )
+        return {
+          checked: true,
+          updated: true,
+          currentVersion: "v3.0.52",
+          latestVersion: "v3.0.52",
+          binaryPath: repairedBin,
+        }
+      }),
+    })
+    try {
+      const res = await repairDaemon.checkAndUpdateEngine({ force: true })
+      expect(capturedHint).toBeUndefined()
+      expect(res.updated).toBe(true)
+      expect(res.restarted).toBe(true)
+      expect(repairDaemon.getStatus().connected).toBe(true)
+    } finally {
+      await repairDaemon.shutdown()
+    }
+  })
+
+  it("defers upgrade while a turn is active and applies automatically when the turn finishes", async () => {
+    const engineStorageDir = path.join(tmpDir, "engine-storage-defer")
+    const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+    const upgradedDir = path.join(engineStorageDir, "versions", "v3.0.53")
+    fs.mkdirSync(upgradedDir, { recursive: true })
+    const upgradedBin = path.join(upgradedDir, binName)
+    fs.writeFileSync(upgradedBin, "upgraded", { mode: 0o755 })
+
+    const oldClient = Object.assign(new EventEmitter(), {
+      server: "rayu/3.0.52",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      attachSession: vi.fn().mockResolvedValue({
+        session_id: "sess_busy_1",
+        status: "running",
+      }),
+      detachSession: vi.fn().mockResolvedValue(undefined),
+      setPermissionMode: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+    const newClient = Object.assign(new EventEmitter(), {
+      server: "rayu/3.0.53",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      attachSession: vi.fn().mockResolvedValue({
+        session_id: "sess_busy_1",
+        status: "idle",
+      }),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+
+    vi.spyOn(RayucodeClient, "connect").mockRejectedValue(
+      new Error("ENOENT: no shared socket")
+    )
+    const launchSpy = vi
+      .spyOn(RayucodeClient, "launch")
+      .mockResolvedValueOnce(oldClient)
+      .mockResolvedValueOnce(newClient)
+
+    const daemon = new RayuDaemonClient({
+      socketPath: path.join(tmpDir, "defer-upgrade.sock"),
+      resolveBinary: () => "/tmp/bundled-v3.0.52/rayu",
+      engineStorageDir,
+      autoUpdateEngine: true,
+      checkAndUpdateManagedBinaryImpl: vi.fn().mockImplementation(async () => {
+        fs.writeFileSync(
+          path.join(engineStorageDir, "current.json"),
+          JSON.stringify({ version: "v3.0.53", binaryPath: upgradedBin })
+        )
+        return {
+          checked: true,
+          updated: true,
+          currentVersion: "v3.0.53",
+          latestVersion: "v3.0.53",
+          binaryPath: upgradedBin,
+        }
+      }),
+    })
+
+    try {
+      await daemon.launchAndConnect("/tmp")
+      await daemon.attachSession("sess_busy_1")
+      // Mark turn active via streaming event
+      ;(oldClient as unknown as EventEmitter).emit("event", {
+        ev: "session_status",
+        session_id: "sess_busy_1",
+        status: "running",
+      })
+
+      const res = await daemon.checkAndUpdateEngine({ force: true })
+      expect(res.deferred).toBe(true)
+      expect(res.restarted).toBe(false)
+      expect(launchSpy).toHaveBeenCalledTimes(1)
+      expect(daemon.getStatus().engineUpdate?.state).toBe("pending_restart")
+
+      // Completing via session_status idle automatically triggers the deferred upgrade
+      ;(oldClient as unknown as EventEmitter).emit("event", {
+        ev: "session_status",
+        session_id: "sess_busy_1",
+        status: "idle",
+      })
+
+      await vi.waitFor(() => {
+        expect(launchSpy).toHaveBeenCalledTimes(2)
+        expect(daemon.getStatus().version).toBe("rayu/3.0.53")
+        expect(daemon.getStatus().engineUpdate?.state).toBe("updated")
+      })
+    } finally {
+      await daemon.shutdown()
+    }
+  })
+
+  it("background update check waits for in-flight launch and avoids double-restarting when already on latest", async () => {
+    const engineStorageDir = path.join(tmpDir, "engine-storage-race")
+    const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+    const v52Dir = path.join(engineStorageDir, "versions", "v3.0.52")
+    fs.mkdirSync(v52Dir, { recursive: true })
+    const v52Bin = path.join(v52Dir, binName)
+    fs.writeFileSync(v52Bin, "v52", { mode: 0o755 })
+    fs.writeFileSync(
+      path.join(engineStorageDir, "current.json"),
+      JSON.stringify({ version: "v3.0.52", binaryPath: v52Bin })
+    )
+
+    let releaseLaunch!: () => void
+    const fakeClient = Object.assign(new EventEmitter(), {
+      server: "rayu/3.0.52",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+
+    const launchSpy = vi.spyOn(RayucodeClient, "launch").mockImplementationOnce(
+      () =>
+        new Promise<RayucodeClient>((resolve) => {
+          releaseLaunch = () => resolve(fakeClient)
+        })
+    )
+
+    const daemon = new RayuDaemonClient({
+      socketPath: path.join(tmpDir, "race.sock"),
+      resolveBinary: () => v52Bin,
+      engineStorageDir,
+      autoUpdateEngine: true,
+      checkAndUpdateManagedBinaryImpl: vi.fn().mockResolvedValue({
+        checked: true,
+        updated: false,
+        currentVersion: "v3.0.52",
+        latestVersion: "v3.0.52",
+        binaryPath: v52Bin,
+      }),
+    })
+
+    try {
+      const launchPromise = daemon.launchAndConnect("/tmp")
+      const bgPromise = daemon.checkAndUpdateEngine({
+        force: false,
+        background: true,
+      })
+      releaseLaunch()
+      await launchPromise
+      const bgRes = await bgPromise
+      expect(bgRes.restarted).toBe(false)
+      expect(launchSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      await daemon.shutdown()
+    }
+  })
 })

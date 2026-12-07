@@ -48,9 +48,18 @@ export function AboutDialog({
     React.useState<DaemonStatus | null>(null)
   const [fetchedUpdaterState, setFetchedUpdaterState] =
     React.useState<DesktopUpdateState | null>(null)
+  const [prevOpen, setPrevOpen] = React.useState(open)
   const [checking, setChecking] = React.useState(false)
   const [updatingEngine, setUpdatingEngine] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
+
+  if (open !== prevOpen) {
+    setPrevOpen(open)
+    if (!open) {
+      setFetchedVersionInfo(null)
+      setFetchedDaemonStatus(null)
+    }
+  }
 
   React.useEffect(() => {
     if (!open) return

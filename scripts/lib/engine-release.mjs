@@ -94,9 +94,25 @@ export function releaseDownloadUrl(repo, version, assetName) {
   return `https://github.com/${repo}/releases/download/${encodeURIComponent(version)}/${assetName}`
 }
 
+function buildRequestHeaders(url, extraHeaders = {}) {
+  const headers = { "User-Agent": "rayucode-app-packager", ...extraHeaders }
+  const token = process.env.GITHUB_TOKEN || process.env.GH_TOKEN
+  if (token && !headers.Authorization) {
+    try {
+      const host = new URL(url).hostname.toLowerCase()
+      if (host === "api.github.com" || host === "github.com") {
+        headers.Authorization = `Bearer ${token}`
+      }
+    } catch {
+      // ignore invalid url
+    }
+  }
+  return headers
+}
+
 async function fetchTextWithTimeout(fetchImpl, url, headers, timeoutMs) {
   const res = await fetchImpl(url, {
-    headers: { "User-Agent": "rayucode-app-packager", ...headers },
+    headers: buildRequestHeaders(url, headers),
     signal: AbortSignal.timeout(timeoutMs),
   })
   if (!res.ok) {
@@ -109,7 +125,7 @@ async function headOk(fetchImpl, url, timeoutMs) {
   const res = await fetchImpl(url, {
     method: "HEAD",
     redirect: "follow",
-    headers: { "User-Agent": "rayucode-app-packager" },
+    headers: buildRequestHeaders(url),
     signal: AbortSignal.timeout(timeoutMs),
   })
   return res

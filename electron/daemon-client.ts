@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import { EventEmitter } from "node:events"
 import { clearAttachedSession, type SessionSlashRequest } from "./shared/session-slash-requests.js"
 import {
@@ -831,22 +831,26 @@ export class RayuDaemonClient extends EventEmitter {
               status: rawStatus,
             })
           }
+          if (rawStatus?.trim().toLowerCase() === "idle") {
+            this.applyPendingEngineUpgradeIfIdle()
+          }
         }
-        if (
-          (frame.ev === "turn_done" ||
-            frame.ev === "turn_stopped" ||
-            frame.ev === "turn_aborted") &&
-          sessionId
-        ) {
+        const isTerminalFrame =
+          frame.ev === "turn_done" ||
+          frame.ev === "turn_stopped" ||
+          frame.ev === "turn_aborted" ||
+          (frame.ev === "error" &&
+            (frame as { reply_to?: unknown }).reply_to === undefined)
+        if (isTerminalFrame && sessionId) {
           if (
-            frame.ev !== "turn_aborted" &&
+            (frame.ev === "turn_done" || frame.ev === "turn_stopped") &&
             this.pendingToolSync.has(sessionId)
           ) {
             this.pendingToolSync.delete(sessionId)
             void this.syncSessionTools(client, sessionId)
           }
           const queuedMode =
-            frame.ev !== "turn_aborted"
+            frame.ev === "turn_done" || frame.ev === "turn_stopped"
               ? this.pendingPermissionSync.get(sessionId)
               : undefined
           if (queuedMode) {
@@ -868,6 +872,7 @@ export class RayuDaemonClient extends EventEmitter {
         if (this.client === client) {
           this.handlePrimaryClientDisconnected(client)
         }
+        this.applyPendingEngineUpgradeIfIdle()
       },
       disconnectMessage: "Connection to Rayu daemon lost.",
     })
@@ -1049,12 +1054,153 @@ export class RayuDaemonClient extends EventEmitter {
     }
   }
 
-  private async stopExternalDesktopInstanceDaemonBestEffort(
+  private findExternalDesktopBridgePids(socketPath: string): number[] {
+    const found = new Set<number>()
+    const resolvedTarget = path.resolve(socketPath)
+    const lockPath = socketPath.endsWith(".sock")
+      ? `${socketPath.slice(0, -".sock".length)}.lock`
+      : `${socketPath}.lock`
+
+    const isAlive = (pid: number): boolean => {
+      if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false
+      try {
+        process.kill(pid, 0)
+        return true
+      } catch {
+        return false
+      }
+    }
+
+    try {
+      const rawPid = fs.readFileSync(lockPath, "utf8").trim()
+      const lockPid = Number.parseInt(rawPid, 10)
+      if (isAlive(lockPid)) {
+        found.add(lockPid)
+      }
+    } catch {
+      // Lock file absent or legacy 0-byte v3.0.38 lock
+    }
+
+    const matchesSocketArgs = (argv: string[]): boolean => {
+      if (!argv.includes("api-bridge")) return false
+      for (let i = 0; i < argv.length; i += 1) {
+        const arg = argv[i]
+        if (arg === "--api-socket" && i + 1 < argv.length) {
+          const candidate = argv[i + 1]
+          if (
+            candidate === socketPath ||
+            path.resolve(candidate) === resolvedTarget
+          ) {
+            return true
+          }
+        } else if (arg?.startsWith("--api-socket=")) {
+          const candidate = arg.slice("--api-socket=".length)
+          if (
+            candidate === socketPath ||
+            path.resolve(candidate) === resolvedTarget
+          ) {
+            return true
+          }
+        }
+      }
+      return false
+    }
+
+    if (process.platform === "linux") {
+      const myUid =
+        typeof process.getuid === "function" ? process.getuid() : undefined
+      try {
+        for (const entry of fs.readdirSync("/proc")) {
+          if (!/^\d+$/.test(entry)) continue
+          const pid = Number.parseInt(entry, 10)
+          if (!isAlive(pid)) continue
+          if (myUid !== undefined) {
+            try {
+              if (fs.statSync(`/proc/${pid}`).uid !== myUid) continue
+            } catch {
+              continue
+            }
+          }
+          try {
+            const raw = fs.readFileSync(`/proc/${pid}/cmdline`)
+            const argv = raw
+              .toString("utf8")
+              .split("\0")
+              .filter((part) => part.length > 0)
+            if (matchesSocketArgs(argv)) {
+              found.add(pid)
+            }
+          } catch {
+            // process exited
+          }
+        }
+      } catch {
+        // /proc unavailable
+      }
+    } else if (process.platform === "darwin") {
+      try {
+        const out = execFileSync("ps", ["-eo", "pid=,args="], {
+          encoding: "utf8",
+          timeout: 2_000,
+        })
+        for (const line of out.split(/\r?\n/)) {
+          const match = /^\s*(\d+)\s+(.*)$/.exec(line)
+          if (!match) continue
+          const pid = Number.parseInt(match[1] ?? "", 10)
+          const args = match[2] ?? ""
+          if (!isAlive(pid)) continue
+          if (
+            /\bapi-bridge\b/.test(args) &&
+            (args.includes(`--api-socket ${socketPath}`) ||
+              args.includes(`--api-socket=${socketPath}`) ||
+              args.includes(`--api-socket ${resolvedTarget}`) ||
+              args.includes(`--api-socket=${resolvedTarget}`))
+          ) {
+            found.add(pid)
+          }
+        }
+      } catch {
+        // ps unavailable
+      }
+    }
+
+    return Array.from(found)
+  }
+
+  private async stopExternalDesktopInstanceBridgeAndDaemonBestEffort(
     binaryPath: string,
     instanceHome: string
   ): Promise<void> {
     const runtimeDir = path.join(instanceHome, "run")
+    const apiSocket = path.join(runtimeDir, "rayu-api.sock")
     const daemonSocket = path.join(runtimeDir, "rayu.sock")
+
+    // Stop any previously adopted desktop-instance api-bridge first so
+    // `RayucodeClient.launch()` does not silently re-adopt the old binary.
+    const bridgePids = this.findExternalDesktopBridgePids(apiSocket)
+    for (const pid of bridgePids) {
+      try {
+        process.kill(pid, "SIGTERM")
+      } catch {
+        // already exited
+      }
+    }
+    if (bridgePids.length > 0) {
+      const deadline = Date.now() + 1_500
+      while (Date.now() < deadline) {
+        const stillAlive = bridgePids.some((pid) => {
+          try {
+            process.kill(pid, 0)
+            return true
+          } catch {
+            return false
+          }
+        })
+        if (!stillAlive) break
+        await new Promise((resolve) => setTimeout(resolve, 50))
+      }
+    }
+
     await new Promise<void>((resolve) => {
       try {
         execFile(
@@ -1082,6 +1228,10 @@ export class RayuDaemonClient extends EventEmitter {
     newBinaryPath?: string
   ): Promise<DaemonConnectionStatus> {
     if (this.shuttingDown) return this.getStatus()
+    if (this.launching) {
+      await this.launching.catch(() => {})
+      if (this.shuttingDown) return this.getStatus()
+    }
     const instanceHome = getDesktopInstanceHome()
     const instanceSocket = path.join(instanceHome, "run", "rayu-api.sock")
     this.recoverySessionId = this.attachedSessionId ?? this.recoverySessionId
@@ -1104,7 +1254,7 @@ export class RayuDaemonClient extends EventEmitter {
     if (previousLauncher) {
       await previousLauncher.close().catch(() => {})
     } else if (wasOnDesktopInstance && newBinaryPath) {
-      await this.stopExternalDesktopInstanceDaemonBestEffort(
+      await this.stopExternalDesktopInstanceBridgeAndDaemonBestEffort(
         newBinaryPath,
         instanceHome
       )
@@ -1145,9 +1295,31 @@ export class RayuDaemonClient extends EventEmitter {
             message: `Rust engine updated to ${version}`,
             checkedAt: Date.now(),
           })
+        } else {
+          const errMsg =
+            nextStatus.lastError ??
+            `Installed Rust engine ${version}, but failed to restart daemon.`
+          this.emitEngineUpdateStatus({
+            state: "error",
+            currentVersion: version,
+            latestVersion: version,
+            message: errMsg,
+            error: errMsg,
+            checkedAt: Date.now(),
+          })
         }
       })
-      .catch(() => {})
+      .catch((err) => {
+        const errMsg = err instanceof Error ? err.message : String(err)
+        this.emitEngineUpdateStatus({
+          state: "error",
+          currentVersion: version,
+          latestVersion: version,
+          message: errMsg,
+          error: errMsg,
+          checkedAt: Date.now(),
+        })
+      })
   }
 
   startEngineAutoUpdater(): void {
@@ -1203,148 +1375,241 @@ export class RayuDaemonClient extends EventEmitter {
     const background = Boolean(options?.background)
 
     const task = (async (): Promise<DesktopEngineUpdateResult> => {
-      if (this.shuttingDown) {
-        const msg = "RayuCode is shutting down."
-        return {
-          checked: false,
-          updated: false,
-          restarted: false,
-          deferred: false,
-          message: msg,
-          status: this.getStatus(),
-        }
-      }
-      if (process.env.RAYU_BINARY?.trim()) {
-        const msg = "Engine auto-update skipped because RAYU_BINARY is overridden."
-        return {
-          checked: false,
-          updated: false,
-          restarted: false,
-          deferred: false,
-          currentVersion: extractEngineSemver(this.status.version),
-          message: msg,
-          status: this.getStatus(),
-        }
-      }
-      if (!this.engineStorageDir) {
-        const msg = "Desktop managed engine storage is unavailable."
-        return {
-          checked: false,
-          updated: false,
-          restarted: false,
-          deferred: false,
-          error: msg,
-          message: msg,
-          status: this.getStatus(),
-        }
-      }
-
-      const resolved = this.resolveBinaryWithSource()
-      if (background && resolved?.source === "dev") {
-        const msg = "Using local developer rayu build; skipping background engine update."
-        return {
-          checked: false,
-          updated: false,
-          restarted: false,
-          deferred: false,
-          currentVersion: extractEngineSemver(this.status.version),
-          message: msg,
-          status: this.getStatus(),
-        }
-      }
-
-      const existingManaged = readManagedBinaryInfo(this.engineStorageDir)
-      const runningSemver = this.status.connected
-        ? extractEngineSemver(this.status.version)
-        : undefined
-      const installedVersionHint = existingManaged
-        ? undefined
-        : runningSemver ??
-          resolved?.version ??
-          (this.bundledEngineVersion && isValidReleaseTag(this.bundledEngineVersion)
-            ? this.bundledEngineVersion.trim()
-            : undefined) ??
-          (resolved?.path ? await probeBinarySemver(resolved.path) : undefined)
-
-      if (force) {
-        this.emitEngineUpdateStatus({
-          state: "checking",
-          currentVersion:
-            runningSemver ?? existingManaged?.version ?? installedVersionHint,
-          message: "Checking for latest Rust engine release...",
-        })
-      }
-
-      const res = await this.checkAndUpdateManagedBinaryImpl({
-        storageDir: this.engineStorageDir,
-        extensionVersion: this.appVersion,
-        installedVersionHint,
-        force,
-        checkIntervalMs: this.periodicEngineUpdateIntervalMs,
-        userAgent: "rayucode-desktop",
-        onProgress: (event) => {
-          const isActiveTransfer =
-            event.phase === "downloading" ||
-            event.phase === "verifying" ||
-            event.phase === "extracting" ||
-            event.phase === "installing" ||
-            event.phase === "ready"
-          if (force || isActiveTransfer) {
-            this.emitEngineUpdateStatus(this.mapInstallProgress(event))
+      try {
+        if (this.shuttingDown) {
+          const msg = "RayuCode is shutting down."
+          return {
+            checked: false,
+            updated: false,
+            restarted: false,
+            deferred: false,
+            message: msg,
+            status: this.getStatus(),
           }
-        },
-      })
+        }
+        if (process.env.RAYU_BINARY?.trim()) {
+          const msg = "Engine auto-update skipped because RAYU_BINARY is overridden."
+          return {
+            checked: false,
+            updated: false,
+            restarted: false,
+            deferred: false,
+            currentVersion: extractEngineSemver(this.status.version),
+            message: msg,
+            status: this.getStatus(),
+          }
+        }
+        if (!this.engineStorageDir) {
+          const msg = "Desktop managed engine storage is unavailable."
+          return {
+            checked: false,
+            updated: false,
+            restarted: false,
+            deferred: false,
+            error: msg,
+            message: msg,
+            status: this.getStatus(),
+          }
+        }
 
-      if (res.error) {
-        const msg = res.error
+        // Wait for any in-flight startup probe/launch/download to finish before a
+        // background check so startup and auto-update never race or double-restart.
+        if (background) {
+          if (this.engineInstallPromise) {
+            await this.engineInstallPromise.catch(() => {})
+          }
+          if (this.launching) {
+            await this.launching.catch(() => {})
+          } else if (this.checking) {
+            await this.checking.catch(() => {})
+          } else if (this.connecting) {
+            await this.connecting.catch(() => {})
+          }
+          if (this.shuttingDown) {
+            return {
+              checked: false,
+              updated: false,
+              restarted: false,
+              deferred: false,
+              message: "RayuCode is shutting down.",
+              status: this.getStatus(),
+            }
+          }
+        }
+
+        const resolved = this.resolveBinaryWithSource()
+        if (background && resolved?.source === "dev") {
+          const msg = "Using local developer rayu build; skipping background engine update."
+          return {
+            checked: false,
+            updated: false,
+            restarted: false,
+            deferred: false,
+            currentVersion: extractEngineSemver(this.status.version),
+            message: msg,
+            status: this.getStatus(),
+          }
+        }
+
+        const existingManaged = readManagedBinaryInfo(this.engineStorageDir)
+        const initialRunningSemver = this.status.connected
+          ? extractEngineSemver(this.status.version)
+          : undefined
+        // When the user explicitly clicks "Check & update engine" while offline
+        // and no managed binary exists yet, omit the bundled version hint so a
+        // fresh verified copy of the latest engine is downloaded to repair startup.
+        const omitHintForOfflineRepair =
+          force && !this.status.connected && !existingManaged
+        const installedVersionHint =
+          existingManaged || omitHintForOfflineRepair
+            ? undefined
+            : initialRunningSemver ??
+              resolved?.version ??
+              (this.bundledEngineVersion &&
+              isValidReleaseTag(this.bundledEngineVersion)
+                ? this.bundledEngineVersion.trim()
+                : undefined) ??
+              (resolved?.path ? await probeBinarySemver(resolved.path) : undefined)
+
         if (force) {
           this.emitEngineUpdateStatus({
-            state: "error",
+            state: "checking",
             currentVersion:
-              runningSemver ?? res.currentVersion ?? existingManaged?.version,
-            latestVersion: res.latestVersion,
-            message: msg,
-            error: msg,
-            checkedAt: Date.now(),
+              initialRunningSemver ?? existingManaged?.version ?? installedVersionHint,
+            message: "Checking for latest Rust engine release...",
           })
         }
-        return {
-          checked: res.checked,
-          updated: false,
-          restarted: false,
-          deferred: false,
-          currentVersion:
-            runningSemver ?? res.currentVersion ?? existingManaged?.version,
-          latestVersion: res.latestVersion,
-          error: msg,
-          message: msg,
-          status: this.getStatus(),
+
+        const res = await this.checkAndUpdateManagedBinaryImpl({
+          storageDir: this.engineStorageDir,
+          extensionVersion: this.appVersion,
+          installedVersionHint,
+          force,
+          checkIntervalMs: this.periodicEngineUpdateIntervalMs,
+          userAgent: "rayucode-desktop",
+          onProgress: (event) => {
+            const isActiveTransfer =
+              event.phase === "downloading" ||
+              event.phase === "verifying" ||
+              event.phase === "extracting" ||
+              event.phase === "installing" ||
+              event.phase === "ready"
+            if (force || isActiveTransfer) {
+              this.emitEngineUpdateStatus(this.mapInstallProgress(event))
+            }
+          },
+        })
+
+        // Re-read live connection version AFTER the async check so concurrent
+        // startup launches cannot trigger a redundant restart.
+        const liveRunningSemver = this.status.connected
+          ? extractEngineSemver(this.status.version)
+          : undefined
+
+        if (res.error) {
+          const msg = res.error
+          if (force) {
+            this.emitEngineUpdateStatus({
+              state: "error",
+              currentVersion:
+                liveRunningSemver ?? res.currentVersion ?? existingManaged?.version,
+              latestVersion: res.latestVersion,
+              message: msg,
+              error: msg,
+              checkedAt: Date.now(),
+            })
+          }
+          return {
+            checked: res.checked,
+            updated: false,
+            restarted: false,
+            deferred: false,
+            currentVersion:
+              liveRunningSemver ?? res.currentVersion ?? existingManaged?.version,
+            latestVersion: res.latestVersion,
+            error: msg,
+            message: msg,
+            status: this.getStatus(),
+          }
         }
-      }
 
-      const targetVersion = res.currentVersion ?? res.latestVersion
-      const cachedManagedIsNewerThanRunning =
-        Boolean(res.binaryPath && res.currentVersion) &&
-        (!this.status.connected ||
-          (runningSemver !== undefined &&
-            compareReleaseVersions(res.currentVersion!, runningSemver) > 0))
-      const shouldSwitchToManaged =
-        Boolean(res.binaryPath) &&
-        (res.updated || cachedManagedIsNewerThanRunning)
+        const targetVersion = res.currentVersion ?? res.latestVersion
+        const cachedManagedIsNewerThanRunning =
+          Boolean(res.binaryPath && res.currentVersion) &&
+          (!this.status.connected ||
+            (liveRunningSemver !== undefined &&
+              compareReleaseVersions(res.currentVersion!, liveRunningSemver) > 0))
+        const shouldSwitchToManaged =
+          Boolean(res.binaryPath) &&
+          (res.updated || cachedManagedIsNewerThanRunning)
 
-      if (res.binaryPath && res.currentVersion) {
-        this.managedEngineVersion = res.currentVersion
-      }
+        if (res.binaryPath && res.currentVersion) {
+          this.managedEngineVersion = res.currentVersion
+        }
 
-      if (shouldSwitchToManaged && res.binaryPath && res.currentVersion) {
-        this.preferManagedBinary = true
-        this.activeBinarySource = "managed"
-        if (this.pool.getActiveTurnSessionIds().length > 0) {
-          this.pendingEngineUpgradeVersion = res.currentVersion
-          this.pendingEngineUpgradeBinaryPath = res.binaryPath
-          const msg = `Rust engine ${res.currentVersion} downloaded; will apply when active turn finishes.`
+        if (shouldSwitchToManaged && res.binaryPath && res.currentVersion) {
+          this.preferManagedBinary = true
+          this.activeBinarySource = "managed"
+          if (this.pool.getActiveTurnSessionIds().length > 0) {
+            this.pendingEngineUpgradeVersion = res.currentVersion
+            this.pendingEngineUpgradeBinaryPath = res.binaryPath
+            const msg = `Rust engine ${res.currentVersion} downloaded; will apply when active turn finishes.`
+            this.emitEngineUpdateStatus({
+              state: "pending_restart",
+              currentVersion: res.currentVersion,
+              latestVersion: res.latestVersion ?? res.currentVersion,
+              percent: 100,
+              message: msg,
+              checkedAt: Date.now(),
+            })
+            return {
+              checked: res.checked,
+              updated: res.updated,
+              restarted: false,
+              deferred: true,
+              currentVersion: res.currentVersion,
+              latestVersion: res.latestVersion ?? res.currentVersion,
+              message: msg,
+              status: this.getStatus(),
+            }
+          }
+
           this.emitEngineUpdateStatus({
-            state: "pending_restart",
+            state: "restarting",
+            currentVersion: res.currentVersion,
+            latestVersion: res.latestVersion ?? res.currentVersion,
+            percent: 100,
+            message: `Switching to Rust engine ${res.currentVersion}...`,
+          })
+          const nextStatus = await this.restartForEngineUpgrade(res.binaryPath)
+          if (!nextStatus.connected) {
+            const errMsg =
+              nextStatus.lastError ??
+              `Installed Rust engine ${res.currentVersion}, but failed to start daemon.`
+            this.emitEngineUpdateStatus({
+              state: "error",
+              currentVersion: res.currentVersion,
+              latestVersion: res.latestVersion ?? res.currentVersion,
+              message: errMsg,
+              error: errMsg,
+              checkedAt: Date.now(),
+            })
+            return {
+              checked: res.checked,
+              updated: res.updated,
+              restarted: false,
+              deferred: false,
+              currentVersion: res.currentVersion,
+              latestVersion: res.latestVersion ?? res.currentVersion,
+              error: errMsg,
+              message: errMsg,
+              status: this.getStatus(),
+            }
+          }
+
+          const msg = `Rust engine updated to ${res.currentVersion}.`
+          this.emitEngineUpdateStatus({
+            state: "updated",
             currentVersion: res.currentVersion,
             latestVersion: res.latestVersion ?? res.currentVersion,
             percent: 100,
@@ -1353,9 +1618,9 @@ export class RayuDaemonClient extends EventEmitter {
           })
           return {
             checked: res.checked,
-            updated: res.updated,
-            restarted: false,
-            deferred: true,
+            updated: true,
+            restarted: true,
+            deferred: false,
             currentVersion: res.currentVersion,
             latestVersion: res.latestVersion ?? res.currentVersion,
             message: msg,
@@ -1363,82 +1628,113 @@ export class RayuDaemonClient extends EventEmitter {
           }
         }
 
-        this.emitEngineUpdateStatus({
-          state: "restarting",
-          currentVersion: res.currentVersion,
-          latestVersion: res.latestVersion ?? res.currentVersion,
-          percent: 100,
-          message: `Switching to Rust engine ${res.currentVersion}...`,
-        })
-        const nextStatus = await this.restartForEngineUpgrade(res.binaryPath)
-        if (!nextStatus.connected) {
+        // If the user explicitly clicked "Check & update engine" while offline
+        // and the local binary already matches latest, still attempt to start it.
+        if (force && !this.status.connected) {
+          this.emitEngineUpdateStatus({
+            state: "restarting",
+            currentVersion: targetVersion,
+            latestVersion: res.latestVersion ?? targetVersion,
+            percent: 100,
+            message: targetVersion
+              ? `Starting Rust engine ${targetVersion}...`
+              : "Starting Rust engine...",
+          })
+          const started = await this.launchAndConnect(this.activeWorkingDir ?? undefined)
+          if (started.connected) {
+            const liveVer =
+              extractEngineSemver(started.version) ?? targetVersion
+            const msg = liveVer
+              ? `Rust engine ${liveVer} is up to date and connected.`
+              : "Rust engine is connected."
+            this.emitEngineUpdateStatus({
+              state: "up_to_date",
+              currentVersion: liveVer,
+              latestVersion: res.latestVersion ?? liveVer,
+              percent: 100,
+              message: msg,
+              checkedAt: Date.now(),
+            })
+            return {
+              checked: res.checked,
+              updated: false,
+              restarted: true,
+              deferred: false,
+              currentVersion: liveVer,
+              latestVersion: res.latestVersion ?? liveVer,
+              message: msg,
+              status: this.getStatus(),
+            }
+          }
           const errMsg =
-            nextStatus.lastError ??
-            `Installed Rust engine ${res.currentVersion}, but failed to start daemon.`
+            started.lastError ?? "Failed to start the local Rust engine."
           this.emitEngineUpdateStatus({
             state: "error",
-            currentVersion: res.currentVersion,
-            latestVersion: res.latestVersion ?? res.currentVersion,
+            currentVersion: targetVersion,
+            latestVersion: res.latestVersion ?? targetVersion,
             message: errMsg,
             error: errMsg,
             checkedAt: Date.now(),
           })
           return {
             checked: res.checked,
-            updated: res.updated,
+            updated: false,
             restarted: false,
             deferred: false,
-            currentVersion: res.currentVersion,
-            latestVersion: res.latestVersion ?? res.currentVersion,
+            currentVersion: targetVersion,
+            latestVersion: res.latestVersion ?? targetVersion,
             error: errMsg,
             message: errMsg,
             status: this.getStatus(),
           }
         }
 
-        const msg = `Rust engine updated to ${res.currentVersion}.`
-        this.emitEngineUpdateStatus({
-          state: "updated",
-          currentVersion: res.currentVersion,
-          latestVersion: res.latestVersion ?? res.currentVersion,
-          percent: 100,
-          message: msg,
-          checkedAt: Date.now(),
-        })
+        const upToDateMsg = targetVersion
+          ? `Rust engine ${targetVersion} is up to date.`
+          : "Rust engine is up to date."
+        if (force || res.checked) {
+          this.emitEngineUpdateStatus({
+            state: "up_to_date",
+            currentVersion: liveRunningSemver ?? targetVersion,
+            latestVersion: res.latestVersion ?? targetVersion,
+            percent: 100,
+            message: upToDateMsg,
+            checkedAt: Date.now(),
+          })
+        }
         return {
           checked: res.checked,
-          updated: true,
-          restarted: true,
+          updated: false,
+          restarted: false,
           deferred: false,
-          currentVersion: res.currentVersion,
-          latestVersion: res.latestVersion ?? res.currentVersion,
+          currentVersion: liveRunningSemver ?? targetVersion,
+          latestVersion: res.latestVersion ?? targetVersion,
+          message: upToDateMsg,
+          status: this.getStatus(),
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        if (force || this.engineUpdateStatus?.state === "checking" || this.engineUpdateStatus?.state === "restarting") {
+          this.emitEngineUpdateStatus({
+            state: "error",
+            currentVersion:
+              this.managedEngineVersion ?? extractEngineSemver(this.status.version),
+            message: msg,
+            error: msg,
+            checkedAt: Date.now(),
+          })
+        }
+        return {
+          checked: true,
+          updated: false,
+          restarted: false,
+          deferred: false,
+          currentVersion:
+            this.managedEngineVersion ?? extractEngineSemver(this.status.version),
+          error: msg,
           message: msg,
           status: this.getStatus(),
         }
-      }
-
-      const upToDateMsg = targetVersion
-        ? `Rust engine ${targetVersion} is up to date.`
-        : "Rust engine is up to date."
-      if (force || res.checked) {
-        this.emitEngineUpdateStatus({
-          state: "up_to_date",
-          currentVersion: runningSemver ?? targetVersion,
-          latestVersion: res.latestVersion ?? targetVersion,
-          percent: 100,
-          message: upToDateMsg,
-          checkedAt: Date.now(),
-        })
-      }
-      return {
-        checked: res.checked,
-        updated: false,
-        restarted: false,
-        deferred: false,
-        currentVersion: runningSemver ?? targetVersion,
-        latestVersion: res.latestVersion ?? targetVersion,
-        message: upToDateMsg,
-        status: this.getStatus(),
       }
     })()
 
@@ -1778,6 +2074,7 @@ export class RayuDaemonClient extends EventEmitter {
     }
 
     const launch = (async () => {
+      let downloadedDuringLaunch: string | undefined
       try {
         let resolved = this.resolveBinaryWithSource()
         let usedFreshManaged = false
@@ -1791,6 +2088,7 @@ export class RayuDaemonClient extends EventEmitter {
             source: "managed",
             version: downloaded.version,
           }
+          downloadedDuringLaunch = downloaded.version
           usedFreshManaged = downloaded.updated
         }
         if (!resolved) {
@@ -1871,6 +2169,7 @@ export class RayuDaemonClient extends EventEmitter {
             source: "managed",
             version: downloaded.version,
           }
+          downloadedDuringLaunch = downloaded.version
           launched = await spawnLaunch(resolved.path)
         }
 
@@ -1882,6 +2181,16 @@ export class RayuDaemonClient extends EventEmitter {
         if (resolved.source === "managed" && resolved.version) {
           this.managedEngineVersion = resolved.version
         }
+        if (downloadedDuringLaunch) {
+          this.engineUpdateStatus = {
+            state: "updated",
+            currentVersion: downloadedDuringLaunch,
+            latestVersion: downloadedDuringLaunch,
+            percent: 100,
+            message: `Rust engine ${downloadedDuringLaunch} installed and running.`,
+            checkedAt: Date.now(),
+          }
+        }
         this.launchedClient = launched
         this.ownsLaunchedDaemon = true
         this.pool.pinClient(launched)
@@ -1892,6 +2201,19 @@ export class RayuDaemonClient extends EventEmitter {
         const reason =
           error instanceof Error ? error.message : String(error)
         const compactReason = reason.replace(/\s+/g, " ").trim()
+        if (
+          downloadedDuringLaunch ||
+          this.engineUpdateStatus?.state === "restarting"
+        ) {
+          this.engineUpdateStatus = {
+            state: "error",
+            currentVersion: downloadedDuringLaunch ?? this.managedEngineVersion,
+            latestVersion: downloadedDuringLaunch,
+            message: compactReason,
+            error: reason,
+            checkedAt: Date.now(),
+          }
+        }
         return this.updateStatus({
           connected: false,
           reconnecting: false,

@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { AboutDialog } from "@/components/shell/AboutDialog"
@@ -200,6 +200,99 @@ describe("Desktop <-> Rust parity utilities & AboutDialog", () => {
       expect(screen.getByTestId("about-engine-version")).toHaveTextContent(
         "v3.0.53"
       )
+    })
+  })
+
+  it("clears stale local daemon status when AboutDialog closes and reopens with fresher props", async () => {
+    vi.spyOn(ipcClient.updater, "getState").mockResolvedValue({
+      status: "up-to-date",
+      currentVersion: "0.1.11",
+      channel: "stable",
+      autoUpdateEnabled: true,
+      installMode: "linux-appimage",
+      canSelfInstall: true,
+    })
+    const listenerRef: {
+      current:
+        | ((st: Parameters<Parameters<typeof ipcClient.daemon.onStatusChange>[0]>[0]) => void)
+        | null
+    } = { current: null }
+    vi.spyOn(ipcClient.daemon, "onStatusChange").mockImplementation((cb) => {
+      listenerRef.current = cb
+      return () => {
+        listenerRef.current = null
+      }
+    })
+
+    const baseVersionInfo = {
+      appVersion: "0.1.11",
+      pinnedEngineVersion: "latest",
+      engineChannel: "latest" as const,
+      bundledEngineVersion: "v3.0.52",
+      electronVersion: "45.5.0",
+      nodeVersion: "22.22.1",
+      platform: "linux",
+      arch: "x64",
+      isPackaged: true,
+    }
+    const { rerender } = render(
+      <AboutDialog
+        open
+        onOpenChange={vi.fn()}
+        versionInfo={baseVersionInfo}
+        daemonStatus={{
+          connected: true,
+          reconnecting: false,
+          socketPath: "/tmp/rayu-api.sock",
+          version: "rayu/3.0.38",
+          latencyMs: 2,
+        }}
+      />
+    )
+    expect(screen.getByTestId("about-engine-version")).toHaveTextContent("v3.0.38")
+    act(() => {
+      listenerRef.current?.({
+        connected: true,
+        reconnecting: false,
+        socketPath: "/tmp/rayu-api.sock",
+        version: "rayu/3.0.39",
+        latencyMs: 2,
+      })
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId("about-engine-version")).toHaveTextContent("v3.0.39")
+    })
+
+    rerender(
+      <AboutDialog
+        open={false}
+        onOpenChange={vi.fn()}
+        versionInfo={baseVersionInfo}
+        daemonStatus={{
+          connected: true,
+          reconnecting: false,
+          socketPath: "/tmp/rayu-api.sock",
+          version: "rayu/3.0.52",
+          latencyMs: 2,
+        }}
+      />
+    )
+    rerender(
+      <AboutDialog
+        open
+        onOpenChange={vi.fn()}
+        versionInfo={baseVersionInfo}
+        daemonStatus={{
+          connected: true,
+          reconnecting: false,
+          socketPath: "/tmp/rayu-api.sock",
+          version: "rayu/3.0.52",
+          latencyMs: 2,
+        }}
+      />
+    )
+    await waitFor(() => {
+      expect(screen.getByTestId("about-engine-version")).toHaveTextContent("v3.0.52")
     })
   })
 })

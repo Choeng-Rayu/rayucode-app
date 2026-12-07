@@ -84,7 +84,7 @@ function main() {
     `# RayuCode Desktop ${tag}${prerelease ? " (Preview)" : ""}`,
     "",
     `- **Desktop Version:** \`${semver}\``,
-    `- **Pinned Rust Engine:** [\`${engineRepo}@${engineVersion}\`](https://github.com/${engineRepo}/releases/tag/${engineVersion}) (SHA-256 verified before bundling)`,
+    `- **Bundled Rust Engine:** [\`${engineRepo}@${engineVersion}\`](https://github.com/${engineRepo}/releases/tag/${engineVersion}) (SHA-256 verified before bundling; Desktop tracks \`latest\` and auto-updates at runtime)`,
     "",
     "## Package Verification & Signing Status",
     "",
