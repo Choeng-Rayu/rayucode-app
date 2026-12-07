@@ -31,6 +31,8 @@
     "build:electron": "tsc -p tsconfig.electron.json && node -e \"require('fs').copyFileSync('electron/preload.cjs','dist-electron/preload.cjs')\"",
     "build": "pnpm build:renderer && pnpm build:electron",
     "stage:binary": "node scripts/stage-rayu-binary.mjs",
+    "engine:latest": "node scripts/use-latest-engine.mjs",
+    "engine:latest:pin": "node scripts/use-latest-engine.mjs --pin",
     "package:mac": "pnpm stage:binary && pnpm build && pnpm exec electron-builder --config electron-builder.config.mjs --mac --publish=never",
     "package:win": "pnpm stage:binary && pnpm build && pnpm exec electron-builder --config electron-builder.config.mjs --win nsis appx zip --publish=never",
     "package:linux": "pnpm stage:binary && pnpm build && pnpm exec electron-builder --config electron-builder.config.mjs --linux AppImage deb rpm tar.gz --publish=never",

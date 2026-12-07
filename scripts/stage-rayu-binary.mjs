@@ -9,6 +9,12 @@
  * Usage:
  *   node scripts/stage-rayu-binary.mjs [--target-os mac|win|linux] [--target-arch arm64|x64]
  *                                      [--engine-version v3.0.10] [--from-local [path]]
+ *   node scripts/stage-rayu-binary.mjs --latest [--target-os ...] [--target-arch ...]
+ *
+ * `--latest` resolves the newest published engine release (fail-closed: the release
+ * must have SHA256SUMS plus the asset for this target) and stages from it. Use
+ * `scripts/use-latest-engine.mjs` when the TypeScript packages must match the
+ * staged binary — it resolves the tag ONCE and passes it to both scripts.
  */
 
 import { execFileSync } from "node:child_process"
@@ -16,50 +22,16 @@ import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import {
+  ASSET_MAP,
+  readEngineConfig,
+  resolveLatestEngineVersion,
+} from "./lib/engine-release.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const appRoot = path.resolve(__dirname, "..")
 const engineConfigPath = path.join(appRoot, "engine.json")
-
-const ASSET_MAP = {
-  "mac-arm64": {
-    assetName: "rayu-macos-aarch64.tar.gz",
-    entryName: "rayu-macos-aarch64",
-    binName: "rayu",
-    archiveType: "tar.gz",
-  },
-  "mac-x64": {
-    assetName: "rayu-macos-x86_64.tar.gz",
-    entryName: "rayu-macos-x86_64",
-    binName: "rayu",
-    archiveType: "tar.gz",
-  },
-  "win-x64": {
-    assetName: "rayu-windows-x86_64.exe",
-    entryName: "rayu-windows-x86_64.exe",
-    binName: "rayu.exe",
-    archiveType: "exe",
-  },
-  "win-arm64": {
-    assetName: "rayu-windows-aarch64.exe",
-    entryName: "rayu-windows-aarch64.exe",
-    binName: "rayu.exe",
-    archiveType: "exe",
-  },
-  "linux-x64": {
-    assetName: "rayu-linux-x86_64.tar.gz",
-    entryName: "rayu-linux-x86_64",
-    binName: "rayu",
-    archiveType: "tar.gz",
-  },
-  "linux-arm64": {
-    assetName: "rayu-linux-aarch64.tar.gz",
-    entryName: "rayu-linux-aarch64",
-    binName: "rayu",
-    archiveType: "tar.gz",
-  },
-}
 
 function mapPlatformToBuilderOs(platform) {
   if (platform === "darwin") return "mac"
@@ -172,20 +144,38 @@ async function main() {
   }
 
   if (hasFlag("--from-local")) {
+    if (hasFlag("--latest")) {
+      throw new Error("--latest cannot be combined with --from-local")
+    }
     const explicitPath = getArg("--from-local", undefined)
     stageFromLocal(targetOs, targetArch, targetSpec.binName, explicitPath)
     return
   }
 
-  const engineCfg = JSON.parse(fs.readFileSync(engineConfigPath, "utf8"))
-  const repo = engineCfg.repo || "Choeng-Rayu/rayucode-v2"
-  const version = getArg("--engine-version", process.env.RAYU_ENGINE_VERSION || engineCfg.version)
+  const useLatest = hasFlag("--latest")
+  const explicitVersion = getArg("--engine-version", undefined)
+  if (useLatest && (explicitVersion || process.env.RAYU_ENGINE_VERSION)) {
+    throw new Error(
+      "--latest cannot be combined with --engine-version or RAYU_ENGINE_VERSION; it resolves the version on its own"
+    )
+  }
+
+  const { repo, version: pinnedVersion } = readEngineConfig(engineConfigPath)
+  const version = useLatest
+    ? await resolveLatestEngineVersion({ repo, targetKey })
+    : explicitVersion || process.env.RAYU_ENGINE_VERSION || pinnedVersion
   if (!version) {
     throw new Error("Missing engine version in engine.json / --engine-version")
   }
+  if (hasFlag("--print-version")) {
+    process.stdout.write(`${version}\n`)
+    return
+  }
 
   const baseUrl = `https://github.com/${repo}/releases/download/${version}`
-  console.log(`Downloading engine ${version} (${targetSpec.assetName}) from ${repo}...`)
+  console.log(
+    `${useLatest ? "Latest published engine" : "Downloading engine"} ${version} (${targetSpec.assetName}) from ${repo}...`
+  )
 
   const sumsBuf = await fetchWithRetry(`${baseUrl}/SHA256SUMS`)
   const checksums = parseSha256Sums(sumsBuf.toString("utf8"))
@@ -263,6 +253,7 @@ async function main() {
         source: "github-release",
         repo,
         version,
+        resolved: useLatest ? "latest" : "pinned",
         assetName: targetSpec.assetName,
         sha256: actualSha,
         target: targetKey,
@@ -274,7 +265,10 @@ async function main() {
   console.log(`Staged ${targetSpec.binName} (${sizeMb} MB) -> ${path.relative(appRoot, destPath)}`)
 }
 
-main().catch((err) => {
-  console.error(err)
-  process.exit(1)
-})
+const entry = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+if (entry) {
+  main().catch((err) => {
+    console.error(err)
+    process.exit(1)
+  })
+}

@@ -10,6 +10,7 @@ This document explains how [`Choeng-Rayu/rayucode-app`](https://github.com/Choen
    [`engine.json`](../engine.json) pins a tested release tag (e.g. `v3.0.10`) of [`Choeng-Rayu/rayucode-v2`](https://github.com/Choeng-Rayu/rayucode-v2).
    - [`scripts/sync-engine.mjs`](../scripts/sync-engine.mjs) fetches `@rayu-dev/rayucode-sdk`, `@rayu-dev/rayucode-session-core`, and `@rayu-dev/rayucode-ui` at that exact tag (or from sibling `../rayucode-v2` locally).
    - [`scripts/stage-rayu-binary.mjs`](../scripts/stage-rayu-binary.mjs) downloads `SHA256SUMS` + the target `rayu` / `rayu.exe` binary from `rayucode-v2` Releases, fails closed on any checksum mismatch, and stages it into `resources/bin/<os>-<arch>/`.
+   - **Opt-in build-time "latest" (not used by CI):** `pnpm engine:latest` ([`scripts/use-latest-engine.mjs`](../scripts/use-latest-engine.mjs)) resolves the newest published engine release **once**, then syncs the TypeScript packages *and* stages the Rust sidecar from that single tag, and fails if the two artifacts ever disagree. Resolution is fail-closed: the tag is only accepted once its `SHA256SUMS` and the target's asset are actually downloadable, because upstream publishes `releases/latest/version` *before* uploading assets. `--pin` additionally writes the resolved tag into `engine.json`; without it `engine.json` is left untouched so release builds stay reproducible.
 2. **Release Channels (Preview & Stable):**
    - **Preview Release (Prerelease):** Push a tag with a prerelease suffix such as `v0.1.0-preview.1`, `v0.1.0-beta.1`, or `v0.1.0-rc.1` (or run **Release Desktop** via **Actions → Run workflow** with `prerelease: true`). Published on GitHub Releases as a **Prerelease**.
    - **Stable Release (Latest):** Push a clean SemVer tag such as `v0.1.0` (or run **Actions → Run workflow** with `prerelease: false`). Published as **Latest**.
@@ -95,6 +96,12 @@ When `WIN_CSC_LINK` + `WIN_CSC_KEY_PASSWORD` are set, NSIS `.exe` and executable
 # Bump version / update pinned engine in engine.json if needed, verify locally:
 node scripts/sync-engine.mjs
 pnpm install && pnpm build:engine && pnpm verify
+
+# Or: build against the newest published engine instead of the pin (resolves once,
+# syncs SDK + stages the binary from the same tag; --pin also writes engine.json):
+pnpm engine:latest            # engine.json unchanged
+pnpm engine:latest:pin         # also pins engine.json to the resolved tag
+pnpm install && pnpm build:engine
 
 # Preview release (published as GitHub Prerelease):
 git tag v0.1.0-preview.1

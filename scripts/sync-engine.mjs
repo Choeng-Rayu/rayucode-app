@@ -6,13 +6,24 @@
  *
  * Usage:
  *   node scripts/sync-engine.mjs [--local | --remote] [--version <tag>] [--source-dir <path>]
+ *   node scripts/sync-engine.mjs --latest            # newest published release (remote only)
+ *
+ * `--latest` is a build-time escape hatch: it resolves the newest published engine
+ * release and syncs from it. It always clones remotely (a sibling checkout cannot
+ * be proven to match a published tag) and records the resolved tag in
+ * `.engine/sync-meta.json` so `scripts/use-latest-engine.mjs` can verify the Rust
+ * sidecar is staged from the very same tag.
  */
 
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import {
+  readEngineConfig,
+  resolveLatestEngineVersion,
+} from "./lib/engine-release.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const appRoot = path.resolve(__dirname, "..")
@@ -107,19 +118,39 @@ function copyEnginePackages(sourceRoot, packages) {
 }
 
 function main() {
-  const cfg = JSON.parse(fs.readFileSync(engineConfigPath, "utf8"))
-  const repo = cfg.repo || "Choeng-Rayu/rayucode-v2"
-  const version =
-    getArgValue("--version") || process.env.RAYU_ENGINE_VERSION || cfg.version
+  const { repo, version: pinnedVersion, cfg } = readEngineConfig(engineConfigPath)
   const packages = Array.isArray(cfg.packages)
     ? cfg.packages
     : ["sdk/typescript", "packages/session-core", "packages/ui"]
+  const useLatest = hasFlag("--latest")
+  const explicitSourceDir = getArgValue("--source-dir")
+  const explicitVersion = getArgValue("--version")
 
+  if (useLatest) {
+    const conflicts = [
+      hasFlag("--local") && "--local",
+      hasFlag("--remote") && "--remote",
+      explicitSourceDir && "--source-dir",
+      explicitVersion && "--version",
+      process.env.RAYU_ENGINE_VERSION && "RAYU_ENGINE_VERSION",
+    ].filter(Boolean)
+    if (conflicts.length > 0) {
+      throw new Error(
+        `--latest cannot be combined with ${conflicts.join(", ")}; it resolves the version on its own`
+      )
+    }
+    runLatestSync(repo, packages).catch((err) => {
+      console.error(err)
+      process.exit(1)
+    })
+    return
+  }
+
+  const version = explicitVersion || process.env.RAYU_ENGINE_VERSION || pinnedVersion
   if (!version) {
     throw new Error("Missing engine version in engine.json or --version")
   }
 
-  const explicitSourceDir = getArgValue("--source-dir")
   if (explicitSourceDir) {
     const resolved = path.resolve(explicitSourceDir)
     console.log(`Using explicit engine source directory: ${resolved}`)
@@ -152,16 +183,7 @@ function main() {
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-engine-sync-"))
   try {
-    const cloneUrl = `https://github.com/${repo}.git`
-    console.log(`Cloning ${cloneUrl} (${version}) into temp dir...`)
-    execFileSync(
-      "git",
-      ["clone", "--depth", "1", "--branch", version, "--filter=blob:none", "--sparse", cloneUrl, tmpDir],
-      { stdio: "inherit" }
-    )
-    execFileSync("git", ["-C", tmpDir, "sparse-checkout", "set", ...packages], {
-      stdio: "inherit",
-    })
+    clonePackagesAtVersion(repo, version, packages, tmpDir)
     copyEnginePackages(tmpDir, packages)
     fs.writeFileSync(
       path.join(destRoot, "sync-meta.json"),
@@ -172,4 +194,38 @@ function main() {
   }
 }
 
-main()
+function clonePackagesAtVersion(repo, version, packages, tmpDir) {
+  const cloneUrl = `https://github.com/${repo}.git`
+  console.log(`Cloning ${cloneUrl} (${version}) into temp dir...`)
+  execFileSync(
+    "git",
+    ["clone", "--depth", "1", "--branch", version, "--filter=blob:none", "--sparse", cloneUrl, tmpDir],
+    { stdio: "inherit" }
+  )
+  execFileSync("git", ["-C", tmpDir, "sparse-checkout", "set", ...packages], {
+    stdio: "inherit",
+  })
+}
+
+async function runLatestSync(repo, packages) {
+  console.log(`Resolving the latest published engine release from ${repo}...`)
+  const version = await resolveLatestEngineVersion({ repo })
+  console.log(`Latest published engine release: ${version}`)
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-engine-sync-"))
+  try {
+    clonePackagesAtVersion(repo, version, packages, tmpDir)
+    copyEnginePackages(tmpDir, packages)
+    fs.writeFileSync(
+      path.join(destRoot, "sync-meta.json"),
+      JSON.stringify({ mode: "remote", repo, version, resolved: "latest" }, null, 2)
+    )
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  }
+  console.log(`Synced engine packages from the latest published release ${version}.`)
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main()
+}
