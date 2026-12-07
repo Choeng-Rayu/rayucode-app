@@ -584,7 +584,7 @@ export function ChatStream({
     try {
       const raw = await ipcClient.swarm.getRawSnapshot()
       if (!raw) return
-      const normalized = normalizeRawSwarmSnapshot(raw)
+      const normalized = normalizeRawSwarmSnapshot(raw, effectiveSessionId)
       if (normalized) {
         setSessionSwarmSnapshot(effectiveSessionId, normalized)
       }

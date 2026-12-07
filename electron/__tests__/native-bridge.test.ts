@@ -11,7 +11,7 @@ vi.mock("electron", () => ({
 }))
 
 import { readRealPowerPointDeck } from "../office-bridge"
-import { openInPowerPoint } from "../native-bridge"
+import { openInPowerPoint, openInVSCode } from "../native-bridge"
 
 const FIXTURES = path.join(__dirname, "fixtures")
 
@@ -72,5 +72,39 @@ describe("openInPowerPoint", () => {
     )
     expect(res.filePath).toBe(target)
     expect(fs.existsSync(target)).toBe(true)
+  })
+})
+
+describe("openInVSCode path confinement", () => {
+  let workspace: string
+  let outside: string
+  beforeEach(() => {
+    workspace = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-vsc-ws-"))
+    outside = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-vsc-out-"))
+  })
+  afterEach(() => {
+    fs.rmSync(workspace, { recursive: true, force: true })
+    fs.rmSync(outside, { recursive: true, force: true })
+  })
+
+  it("rejects flag-like paths and paths outside the workspace or ~/.rayu/worktrees", async () => {
+    const flagRes = await openInVSCode("--install-extension=evil.ext", undefined, workspace)
+    expect(flagRes.ok).toBe(false)
+    expect(flagRes.error).toMatch(/invalid path/i)
+
+    const outsideFile = path.join(outside, "secret.txt")
+    fs.writeFileSync(outsideFile, "secret")
+    const outRes = await openInVSCode(outsideFile, 1, workspace)
+    expect(outRes.ok).toBe(false)
+    expect(outRes.error).toMatch(/outside the active workspace/i)
+  })
+
+  it("rejects non-existent deep paths that escape through a symlinked ancestor", async () => {
+    const linkDir = path.join(workspace, "escaped-link")
+    fs.symlinkSync(outside, linkDir)
+    const escapedNested = path.join(linkDir, "nonexistent-dir", "deep", "file.ts")
+    const res = await openInVSCode(escapedNested, 10, workspace)
+    expect(res.ok).toBe(false)
+    expect(res.error).toMatch(/outside the active workspace/i)
   })
 })

@@ -49,7 +49,7 @@ export function toSharedSwarmAgent(
     canResume:
       agent.canResume !== undefined
         ? agent.canResume
-        : agent.state === "paused",
+        : agent.state === "paused" || agent.state === "failed",
     isCoordinator: agent.id === "coordinator" || agent.state === "coordinating",
   }
 }

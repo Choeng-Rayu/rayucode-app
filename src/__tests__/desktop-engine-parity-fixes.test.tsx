@@ -19,6 +19,8 @@ import { RayuAgentsManager } from "../../electron/agents-bridge"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { createDesktopMessageHostAdapter } from "@/features/execution-trace"
 import { SettingsView } from "@/features/settings"
+import { openWorktreeInVSCode } from "@/features/swarm/api/swarm-api"
+import { swarmStateSchema } from "@/features/swarm/schemas"
 import {
   ipcClient,
   mapRustAutomationsState,
@@ -505,9 +507,86 @@ describe("Desktop ↔ Rust engine parity regressions (Waves 1–4)", () => {
     expect(byId.get("w-closed")?.canResume).toBe(false)
     expect(byId.get("w-disc")?.state).toBe("stopped")
     expect(byId.get("w-disc")?.canResume).toBe(false)
-    expect(byId.get("w-crashed")?.state).toBe("stopped")
+    expect(byId.get("w-crashed")?.state).toBe("failed")
     expect(byId.get("w-crashed")?.canResume).toBe(true)
     expect(byId.get("w-idle-done")?.state).toBe("completed")
     expect(byId.get("w-idle-done")?.canResume).toBe(true)
+
+    // swarmStateSchema must accept "failed" workers without crashing Desktop queries
+    expect(() => swarmStateSchema.parse(mapped)).not.toThrow()
+  })
+
+  it("switches multi-swarm Desktop views using swarms[].members and label without bleeding foreign plans, and propagates openWorktreeInVSCode refusals", async () => {
+    const mappedB = mapRustSwarmSnapshotToSwarmState(
+      {
+        swarm_id: "sw_a",
+        members: [
+          {
+            session_id: "ses_a_coord",
+            swarm_id: "sw_a",
+            role: "coordinator",
+            friendly_name: "coord-a",
+            status: "ready",
+          },
+        ],
+        swarms: [
+          {
+            swarm_id: "sw_a",
+            label: "Alpha Swarm",
+            members: [
+              {
+                session_id: "ses_a_coord",
+                swarm_id: "sw_a",
+                role: "coordinator",
+                friendly_name: "coord-a",
+                status: "ready",
+              },
+            ],
+          },
+          {
+            swarm_id: "sw_b",
+            label: "Beta Sprint",
+            members: [
+              {
+                session_id: "ses_b_w1",
+                swarm_id: "sw_b",
+                role: "worker",
+                friendly_name: "beta-worker",
+                status: "streaming",
+                task_label: "Refactor auth",
+              },
+            ],
+          },
+        ],
+        plans: [
+          {
+            swarm_id: "sw_a",
+            version: 4,
+            items: [{ id: "p_a", content: "Alpha only task", status: "running" }],
+          },
+        ],
+      },
+      "sw_b"
+    )
+
+    expect(mappedB).not.toBeNull()
+    expect(mappedB!.swarmId).toBe("sw_b")
+    expect(mappedB!.title).toBe("Beta Sprint")
+    expect(mappedB!.agents.map((a) => a.name)).toEqual(["beta-worker"])
+    expect(mappedB!.planScopes).toHaveLength(0)
+    expect(() => swarmStateSchema.parse(mappedB)).not.toThrow()
+
+    const spy = vi
+      .spyOn(ipcClient.native, "openInVSCode")
+      .mockResolvedValue({ ok: false, error: "Refused outside workspace" })
+    try {
+      const res = await openWorktreeInVSCode("/etc/passwd")
+      expect(res.ok).toBe(false)
+      if (!res.ok) {
+        expect(res.error).toContain("Refused outside workspace")
+      }
+    } finally {
+      spy.mockRestore()
+    }
   })
 })

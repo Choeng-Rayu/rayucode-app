@@ -41,6 +41,7 @@ export function SwarmView({ className }: SwarmViewProps) {
     spawnWorker,
     isSpawning,
     toggleAgentState,
+    stopAgent,
     isTogglingAgent,
     sendDm,
     isSendingDm,
@@ -76,6 +77,11 @@ export function SwarmView({ className }: SwarmViewProps) {
     [toggleAgentState]
   )
 
+  const handleStopAgent = React.useCallback(
+    async (agentId: string) => toSharedActionResult(await stopAgent(agentId)),
+    [stopAgent]
+  )
+
   const handleSendDm = React.useCallback(
     async (agentId: string, message: string) =>
       toSharedActionResult(await sendDm(agentId, message)),
@@ -100,9 +106,14 @@ export function SwarmView({ className }: SwarmViewProps) {
 
   const handleOpenAgentWorktree = React.useCallback(
     async (agent: SharedSwarmAgent) => {
-      const result = await openWorktreeInVSCode(agent.worktree)
+      const targetPath = agent.worktreePath?.trim()
+      if (!targetPath) {
+        toast.error(`No isolated worktree path available for ${agent.name}`)
+        return
+      }
+      const result = await openWorktreeInVSCode(targetPath)
       if (result.ok) {
-        toast(`Opened ${agent.worktree} in VS Code`)
+        toast(`Opened ${targetPath} in VS Code`)
       } else {
         toast.error(result.error)
       }
@@ -184,6 +195,7 @@ export function SwarmView({ className }: SwarmViewProps) {
       onHoverAgent={() => prefetchSwarm()}
       onSpawnWorker={handleSpawnWorker}
       onToggleAgentState={handleToggleAgentState}
+      onStopAgent={handleStopAgent}
       onSendDm={handleSendDm}
       onBroadcastPlan={handleBroadcastPlan}
       onTogglePauseAll={handleTogglePauseAll}

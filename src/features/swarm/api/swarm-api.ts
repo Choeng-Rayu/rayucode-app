@@ -182,7 +182,7 @@ export async function toggleAllSwarmWorkers(
     const isWakeable =
       agent.canResume !== undefined
         ? agent.canResume
-        : agent.state === "paused"
+        : agent.state === "paused" || agent.state === "failed"
     return isWakeable
   })
 
@@ -239,6 +239,9 @@ export async function openWorktreeInVSCode(
 ): Promise<ActionResult<{ ok: boolean }>> {
   try {
     const res = await ipcClient.native.openInVSCode(worktreePath)
+    if (!res.ok) {
+      return err(res.error || "Failed to open worktree in VS Code")
+    }
     return ok(res)
   } catch (error) {
     return err(

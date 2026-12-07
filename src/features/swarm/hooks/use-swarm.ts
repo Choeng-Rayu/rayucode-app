@@ -23,7 +23,9 @@ function areAllWorkersWakeable(agents: readonly SwarmAgent[]): boolean {
   const runningCount = agents.filter((a) => a.state === "running").length
   const wakeableCount = agents.filter((a) => {
     if (a.id === "coordinator" || a.state === "coordinating") return false
-    return a.canResume !== undefined ? a.canResume : a.state === "paused"
+    return a.canResume !== undefined
+      ? a.canResume
+      : a.state === "paused" || a.state === "failed"
   }).length
   return runningCount === 0 && wakeableCount > 0
 }
@@ -46,6 +48,7 @@ export interface UseSwarmResult {
   spawnWorker: (input: SpawnWorkerInput) => Promise<ActionResult<SwarmState>>
   isSpawning: boolean
   toggleAgentState: (agentId: string) => Promise<ActionResult<SwarmState>>
+  stopAgent: (agentId: string) => Promise<ActionResult<SwarmState>>
   isTogglingAgent: boolean
   sendDm: (
     agentId: string,
@@ -142,10 +145,12 @@ export function useSwarm(): UseSwarmResult {
         swarmKeys.state(nextSwarmId),
         result.data
       )
-      queryClient.setQueryData<SwarmState>(
-        swarmKeys.state(selectedSwarmId),
-        result.data
-      )
+      if (selectedSwarmId === nextSwarmId) {
+        queryClient.setQueryData<SwarmState>(
+          swarmKeys.state(selectedSwarmId),
+          result.data
+        )
+      }
       const spawned =
         result.data.agents.find(
           (a) => a.name === variables.name.trim() || a.id === variables.name.trim()
@@ -287,6 +292,18 @@ export function useSwarm(): UseSwarmResult {
     [query.data?.agents, toggleAgentMutation]
   )
 
+  const stopAgent = React.useCallback(
+    (agentId: string) => {
+      const target = query.data?.agents.find((a) => a.id === agentId)
+      return toggleAgentMutation.mutateAsync({
+        agentId,
+        currentState: target?.state,
+        canResume: false,
+      })
+    },
+    [query.data?.agents, toggleAgentMutation]
+  )
+
   const sendDm = React.useCallback(
     (agentId: string, message: string) =>
       sendDmMutation.mutateAsync({ agentId, message }),
@@ -327,6 +344,7 @@ export function useSwarm(): UseSwarmResult {
     spawnWorker,
     isSpawning: spawnMutation.isPending,
     toggleAgentState,
+    stopAgent,
     isTogglingAgent: toggleAgentMutation.isPending,
     sendDm,
     isSendingDm: sendDmMutation.isPending,
