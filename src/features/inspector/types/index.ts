@@ -1,6 +1,6 @@
 import type { ChangedFileDiff, ChangesState } from "@/lib/ipc-client"
 
-export type InspectorConnectorStatus = "Linked" | "Reconnect"
+export type InspectorConnectorStatus = "Linked" | "Reconnect" | "Disabled"
 
 export type InspectorOutputKind =
   | "browser"

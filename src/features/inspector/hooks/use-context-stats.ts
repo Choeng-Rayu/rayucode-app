@@ -54,6 +54,15 @@ export function useInspectorState() {
     if (usedTokens <= 0) {
       return query.data
     }
+    // Prefer authoritative Rust /context breakdown when already populated unless
+    // we have an explicit effectiveBudget from the session stream (or baseline is 0 / 0).
+    const hasAuthoritativeBreakdown =
+      query.data.context.rows.length > 0 &&
+      query.data.context.tokensSummary !== "0 / 0" &&
+      !query.data.context.tokensSummary.startsWith("0 ")
+    if (hasAuthoritativeBreakdown && !sessionUsage.effectiveBudget) {
+      return query.data
+    }
     const budget = sessionUsage.effectiveBudget ?? 200_000
     const pct = Math.min(100, Math.round((usedTokens / budget) * 100))
     return {

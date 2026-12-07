@@ -34,7 +34,7 @@ export const inspectorConnectorSchema = z.object({
   id: z.string().min(1),
   glyph: z.string().min(1).max(2),
   name: z.string().min(1),
-  status: z.enum(["Linked", "Reconnect"]).optional(),
+  status: z.enum(["Linked", "Reconnect", "Disabled"]).optional(),
   primary: z.boolean(),
 })
 

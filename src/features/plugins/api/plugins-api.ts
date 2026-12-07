@@ -99,6 +99,22 @@ export async function toggleSkillEnabled(
   }
 }
 
+export async function toggleMcpServer(
+  serverId: string,
+  enable: boolean
+): Promise<ActionResult<PluginsState>> {
+  try {
+    const raw = await ipcClient.plugins.toggleMcp(serverId, enable)
+    return ok(pluginsStateSchema.parse(raw))
+  } catch (error) {
+    return err(
+      error instanceof Error
+        ? error.message
+        : `Failed to ${enable ? "enable" : "disable"} MCP server`
+    )
+  }
+}
+
 export async function testMcpServer(serverId: string): Promise<
   ActionResult<{
     ok: boolean

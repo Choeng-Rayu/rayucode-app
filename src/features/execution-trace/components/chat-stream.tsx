@@ -23,7 +23,10 @@ import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
 import { ChatSkeleton } from "@/components/ui/page-skeletons"
-import { sessionsQueryOptions } from "@/features/sessions"
+import {
+  capabilitiesQueryOptions,
+  sessionsQueryOptions,
+} from "@/features/sessions"
 import {
   useAppStore,
   type MidTurnMessageItem,
@@ -38,7 +41,7 @@ import {
   toMessageTurn,
   useDesktopMessageHostAdapter,
 } from "../adapter/desktop-message-adapter"
-import { traceKeys, traceTurnsQueryOptions } from "../api/trace-api"
+import { traceTurnsQueryOptions } from "../api/trace-api"
 import {
   cancelMidTurnMessage,
   clearSessionLiveTurn,
@@ -267,20 +270,29 @@ export function ChatStream({
     setPendingStreamPrompt,
   ])
 
+  const [submittingPermissionId, setSubmittingPermissionId] = React.useState<
+    string | null
+  >(null)
+
   const handlePermissionDecision = React.useCallback(
     async (
       decision: "allow_once" | "allow_always" | "deny",
       req: MessageApprovalRequest
     ) => {
-      clearPendingPermission(req.sessionId, req.requestId)
+      if (submittingPermissionId === req.requestId) return
+      setSubmittingPermissionId(req.requestId)
       const daemonDecision = decision === "allow_once" ? "allow" : decision
 
       try {
-        await ipcClient.trace.respondToPermission(
+        const res = await ipcClient.trace.respondToPermission(
           req.sessionId,
           req.requestId,
           daemonDecision
         )
+        if (res && res.ok === false) {
+          throw new Error("Permission decision was rejected by daemon")
+        }
+        clearPendingPermission(req.sessionId, req.requestId)
         if (
           daemonDecision !== "deny" &&
           /powerpoint|presentation|slide/i.test(
@@ -292,25 +304,46 @@ export function ChatStream({
         toast(
           daemonDecision === "deny"
             ? `Denied ${req.toolName}`
-            : `Approved ${req.toolName}`
+            : daemonDecision === "allow_always"
+              ? `Allowed ${req.toolName} for this session`
+              : `Allowed ${req.toolName} once`
         )
-      } catch {
-        toast.error("Failed to send permission decision to daemon")
+      } catch (err) {
+        toast.error(
+          err instanceof Error && err.message
+            ? err.message
+            : "Failed to send permission decision to daemon"
+        )
+      } finally {
+        setSubmittingPermissionId((prev) =>
+          prev === req.requestId ? null : prev
+        )
       }
     },
-    [clearPendingPermission]
+    [clearPendingPermission, submittingPermissionId]
   )
 
   const handleDeclineQuestion = React.useCallback(async () => {
     if (!pendingQuestion) return
     const req = pendingQuestion
     try {
-      await ipcClient.harness.respondToQuestion(req.sessionId, req.requestId, {
-        kind: "declined",
-      })
+      const res = await ipcClient.harness.respondToQuestion(
+        req.sessionId,
+        req.requestId,
+        {
+          kind: "declined",
+        }
+      )
+      if (res && res.ok === false) {
+        throw new Error("Failed to dismiss question in daemon")
+      }
       clearPendingQuestion(req.sessionId, req.requestId)
-    } catch {
-      toast.error("Failed to dismiss question in daemon")
+    } catch (err) {
+      toast.error(
+        err instanceof Error && err.message
+          ? err.message
+          : "Failed to dismiss question in daemon"
+      )
     }
   }, [clearPendingQuestion, pendingQuestion])
 
@@ -344,14 +377,21 @@ export function ChatStream({
         }
       }
       try {
-        await ipcClient.harness.respondToQuestion(
+        const res = await ipcClient.harness.respondToQuestion(
           req.sessionId,
           req.requestId,
           { kind: "answered", answers: formatted }
         )
+        if (res && res.ok === false) {
+          throw new Error("Failed to send question response to daemon")
+        }
         clearPendingQuestion(req.sessionId, req.requestId)
-      } catch {
-        toast.error("Failed to send question response to daemon")
+      } catch (err) {
+        toast.error(
+          err instanceof Error && err.message
+            ? err.message
+            : "Failed to send question response to daemon"
+        )
       }
     },
     [clearPendingQuestion, handleDeclineQuestion, pendingQuestion]
@@ -515,17 +555,6 @@ export function ChatStream({
     [onForked, setActiveSession]
   )
 
-  const handlePinToggled = React.useCallback(
-    (turnId: string, pinned: boolean) => {
-      queryClient.setQueryData<ExecutionTurn[]>(
-        traceKeys.turns(effectiveSessionId),
-        (prev) =>
-          prev?.map((t) => (t.id === turnId ? { ...t, pinned } : t)) ?? prev
-      )
-    },
-    [effectiveSessionId, queryClient]
-  )
-
   const {
     mergedLatestSwarmActivity,
     liveDockSwarmModel,
@@ -662,12 +691,27 @@ export function ChatStream({
     [midTurnMessages]
   )
 
+  const capabilitiesQuery = useQuery(
+    capabilitiesQueryOptions(effectiveSessionId || undefined)
+  )
+  const canControlSwarmLifecycle = React.useMemo(() => {
+    const caps = capabilitiesQuery.data
+    if (!caps) return true
+    const swarmFlag = caps.features.find(
+      (f) => f.key === "swarm" || f.key === "features.swarm"
+    )
+    const hasSwarmCommand =
+      caps.commands.length === 0 ||
+      caps.commands.some((c) => c.name === "swarm")
+    return hasSwarmCommand && (swarmFlag ? swarmFlag.enabled : true)
+  }, [capabilitiesQuery.data])
+
   const beforeComposerSlot = (
     <>
       <SharedChatSwarmDock
         sessionId={effectiveSessionId}
         model={liveDockSwarmModel}
-        canControlLifecycle
+        canControlLifecycle={canControlSwarmLifecycle}
         isMutating={isSwarmMutating}
         onStopAgent={handleStopSwarmAgent}
         onResumeAgent={handleResumeSwarmAgent}
@@ -706,7 +750,7 @@ export function ChatStream({
         loadingFallback={<ChatSkeleton />}
         fileChangesSnapshot={sharedFileChanges}
         latestSwarmActivityOverride={mergedLatestSwarmActivity}
-        canControlSwarmLifecycle
+        canControlSwarmLifecycle={canControlSwarmLifecycle}
         isSwarmMutating={isSwarmMutating}
         onStopSwarmAgent={handleStopSwarmAgent}
         onResumeSwarmAgent={handleResumeSwarmAgent}
@@ -714,6 +758,10 @@ export function ChatStream({
         onOpenSwarmView={handleOpenSwarmView}
         pendingPermission={activePermission}
         pendingPermissionQueueCount={pendingPermissionQueueCount}
+        isPermissionSubmitting={Boolean(
+          activePermission &&
+            submittingPermissionId === activePermission.requestId
+        )}
         onPermissionDecision={(decision, req) => {
           void handlePermissionDecision(decision, req)
         }}
@@ -738,7 +786,6 @@ export function ChatStream({
         onCancelMidTurnMessage={(id) => {
           void cancelMidTurnMessage(effectiveSessionId, id)
         }}
-        onPinToggled={handlePinToggled}
         beforeComposerSlot={beforeComposerSlot}
         composerSlot={bottomComposer}
         containerClassName="max-w-[780px] px-3.5 pt-5 pb-10 @min-[520px]/chat:px-6"

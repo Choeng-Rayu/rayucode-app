@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
 import type { ActionResult } from "@/lib/action-result"
+import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
 
 import {
@@ -101,22 +102,59 @@ export function useChanges(): UseChangesResult {
   const [lastCommit, setLastCommit] = React.useState<CommitReceipt | null>(null)
   const [createdPr, setCreatedPr] = React.useState<CreatePrReceipt | null>(null)
 
+  const activeSessionId = useAppStore((s) => s.activeSessionId)
+  const sessionFileChanges = useAppStore((s) =>
+    activeSessionId ? s.sessionFileChangesBySession[activeSessionId] : undefined
+  )
   const query = useQuery(changesStateQueryOptions())
 
+  const mergedChanges = React.useMemo<ChangesState | undefined>(() => {
+    const base = query.data
+    if (!base || !sessionFileChanges?.files?.length) return base
+    const norm = (p: string) => p.replace(/\\/g, "/").replace(/^\.\//, "")
+    const byNormPath = new Map(
+      sessionFileChanges.files.flatMap((entry) => [
+        [norm(entry.path), entry] as const,
+        [norm(entry.display_path), entry] as const,
+      ])
+    )
+    return {
+      ...base,
+      files: base.files.map((file) => {
+        const key = norm(file.path)
+        const matched =
+          byNormPath.get(key) ??
+          sessionFileChanges.files.find(
+            (e) =>
+              norm(e.path).endsWith(`/${key}`) ||
+              key.endsWith(`/${norm(e.display_path)}`)
+          )
+        if (!matched) return file
+        if (matched.status === "kept") {
+          return { ...file, accepted: true, rejected: false }
+        }
+        if (matched.status === "undone") {
+          return { ...file, accepted: false, rejected: true }
+        }
+        return file
+      }),
+    }
+  }, [query.data, sessionFileChanges])
+
   const summary = React.useMemo(
-    () => computeChangesSummary(query.data),
-    [query.data]
+    () => computeChangesSummary(mergedChanges),
+    [mergedChanges]
   )
 
   const rawSelectedFile = React.useMemo(() => {
-    const files = query.data?.files ?? []
+    const files = mergedChanges?.files ?? []
     if (files.length === 0) return undefined
     if (selectedFileId) {
       const matched = files.find((f) => f.id === selectedFileId)
       if (matched) return matched
     }
     return files[0]
-  }, [query.data, selectedFileId])
+  }, [mergedChanges, selectedFileId])
 
   const lazyDiffQuery = useQuery({
     queryKey: ["changes", "file-diff", rawSelectedFile?.path ?? ""] as const,
@@ -334,7 +372,7 @@ export function useChanges(): UseChangesResult {
   }, [query])
 
   return {
-    changes: query.data,
+    changes: mergedChanges,
     isLoading: query.isLoading,
     isError: query.isError,
     error: query.error instanceof Error ? query.error : null,

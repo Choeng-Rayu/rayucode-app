@@ -9,6 +9,7 @@ import {
   setFeaturedPlugin,
   setMemoryEnabled,
   testMcpServer,
+  toggleMcpServer,
   togglePluginInstall,
   toggleSkillEnabled,
 } from "../api/plugins-api"
@@ -112,6 +113,30 @@ export function useToggleSkill() {
   })
 }
 
+export function useToggleMcpServer() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: ({ serverId, enable }: { serverId: string; enable: boolean }) =>
+      toggleMcpServer(serverId, enable),
+    onSuccess: (result, variables) => {
+      if (!result.ok) {
+        toast.error(result.error)
+        return
+      }
+      queryClient.setQueryData<PluginsState>(
+        pluginsQueryKeys.state(),
+        result.data
+      )
+      toast(
+        variables.enable
+          ? `Enabled MCP server "${variables.serverId}"`
+          : `Disabled MCP server "${variables.serverId}"`
+      )
+    },
+  })
+}
+
 export function useTestMcpServer() {
   const queryClient = useQueryClient()
 
@@ -148,7 +173,7 @@ export function useSetMemoryEnabled() {
       )
       toast(
         enabled
-          ? "Session memory enabled in Rust engine"
+          ? "Session memory enabled for new turns and active session"
           : "Session memory disabled in Rust engine"
       )
     },

@@ -2,12 +2,15 @@ import { z } from "zod"
 
 export const overnightRunStatusSchema = z.enum([
   "Running",
+  "Cancelling",
   "Paused",
   "Completed",
   "Cancelled",
+  "Failed",
 ])
 
 export const automationPermissionModeSchema = z.enum([
+  "Default",
   "Plan",
   "Auto-edit",
   "Full Manage",
@@ -36,6 +39,7 @@ export const automationScheduleSchema = z.object({
   modeBadge: automationPermissionModeSchema,
   cronSummary: z.string().min(1),
   repo: z.string().min(1),
+  workingDir: z.string().optional(),
   description: z.string().min(1),
   enabled: z.boolean(),
   prompt: z.string().optional(),
@@ -60,7 +64,7 @@ export const ambientApprovalItemSchema = z.object({
 export const morningHandoffReportSchema = z.object({
   id: z.string().min(1),
   title: z.string().min(1),
-  status: z.literal("Completed"),
+  status: z.enum(["Completed", "Cancelled", "Failed"]),
   timestamp: z.string().min(1),
   testsSummary: z.string().min(1),
   credits: z.string().min(1),
@@ -136,8 +140,6 @@ export const launchOvernightInputSchema = z.object({
     "max 4 agents",
     "max 6 agents",
   ]),
-  permissionMode: z.enum(["Auto-edit", "Plan (read-only)", "Full Manage"]),
-  handoffTime: z.string().trim().min(1, "Specify a morning handoff time"),
 })
 
 export const createScheduleInputSchema = z

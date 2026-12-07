@@ -68,6 +68,7 @@ import {
   useSetFeaturedPlugin,
   useSetMemoryEnabled,
   useTestMcpServer,
+  useToggleMcpServer,
   useTogglePluginInstall,
   useToggleSkill,
 } from "../hooks/use-plugins"
@@ -172,6 +173,7 @@ export function PluginsView({
   const setFeaturedMutation = useSetFeaturedPlugin()
   const toggleSkillMutation = useToggleSkill()
   const testMcpMutation = useTestMcpServer()
+  const toggleMcpMutation = useToggleMcpServer()
   const setMemoryEnabledMutation = useSetMemoryEnabled()
   const extractMemoryMutation = useExtractSessionMemory()
 
@@ -887,6 +889,13 @@ export function PluginsView({
                                       ? `Connected · ${plugin.liveToolCount} tools`
                                       : "Connected"}
                                   </span>
+                                ) : plugin.liveStatus === "disabled" ? (
+                                  <span
+                                    data-testid={`plugin-status-${plugin.id}`}
+                                    className="shrink-0 rounded-full border border-hairline bg-inset px-2 py-px text-[10.5px] font-medium text-muted-ink"
+                                  >
+                                    Disabled
+                                  </span>
                                 ) : plugin.liveStatus === "disconnected" ? (
                                   <Tooltip>
                                     <TooltipTrigger asChild>
@@ -969,6 +978,23 @@ export function PluginsView({
                                 >
                                   <Activity className="size-3.5" />
                                   <span>Test connection</span>
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  data-testid={`plugin-toggle-enabled-${plugin.id}`}
+                                  disabled={toggleMcpMutation.isPending}
+                                  onClick={() =>
+                                    toggleMcpMutation.mutate({
+                                      serverId: plugin.mcpServerId ?? plugin.id,
+                                      enable: plugin.liveStatus === "disabled",
+                                    })
+                                  }
+                                >
+                                  <SlidersHorizontal className="size-3.5" />
+                                  <span>
+                                    {plugin.liveStatus === "disabled"
+                                      ? "Enable server"
+                                      : "Disable server"}
+                                  </span>
                                 </DropdownMenuItem>
                                 <DropdownMenuItem
                                   onClick={() =>
@@ -1240,12 +1266,16 @@ export function PluginsView({
                       size="sm"
                       data-testid="extract-memory-btn"
                       disabled={
-                        !activeSessionId || extractMemoryMutation.isPending
+                        !activeSessionId ||
+                        activeSessionId.startsWith("ses_") ||
+                        extractMemoryMutation.isPending
                       }
                       className="rounded-full"
                       onClick={() => {
-                        if (!activeSessionId) {
-                          toast.info("Open a session first to extract memory.")
+                        if (!activeSessionId || activeSessionId.startsWith("ses_")) {
+                          toast.info(
+                            "Open or start a live daemon session first to extract memory."
+                          )
                           return
                         }
                         extractMemoryMutation.mutate(activeSessionId)

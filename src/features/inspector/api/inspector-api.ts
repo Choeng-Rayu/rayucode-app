@@ -329,7 +329,21 @@ function normalizeInspectorState(raw: InspectorState): InspectorViewModel {
       rows,
       bufferRow: {
         ...raw.context.bufferRow,
-        barWidthPct: usePrototypeDefaults ? 8 : 0,
+        barWidthPct: usePrototypeDefaults
+          ? 8
+          : (() => {
+              const parsed = Number.parseFloat(
+                raw.context.bufferRow.pctLabel.replace("%", "")
+              )
+              if (
+                raw.context.bufferRow.tokensLabel === "0" ||
+                !Number.isFinite(parsed) ||
+                parsed <= 0
+              ) {
+                return 0
+              }
+              return Math.max(1.5, Math.min(100, parsed))
+            })(),
       },
       freeRow: {
         ...raw.context.freeRow,

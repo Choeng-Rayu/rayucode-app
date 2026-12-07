@@ -365,10 +365,18 @@ export function SidebarProjectsPane({
     () => new Set(sidebarState.archivedChatIds),
     [sidebarState.archivedChatIds]
   )
-  const pinnedChatSet = React.useMemo(
-    () => new Set(sidebarState.pinnedChatIds),
-    [sidebarState.pinnedChatIds]
+  const [unpinnedChatIds, setUnpinnedChatIds] = React.useState<Set<string>>(
+    () => new Set()
   )
+  const pinnedChatSet = React.useMemo(() => {
+    const next = new Set(sidebarState.pinnedChatIds)
+    for (const session of liveSessions) {
+      if (session.saved && !unpinnedChatIds.has(session.id)) {
+        next.add(session.id)
+      }
+    }
+    return next
+  }, [liveSessions, sidebarState.pinnedChatIds, unpinnedChatIds])
   const collapsedSet = React.useMemo(
     () => new Set(sidebarState.collapsedProjectIds ?? []),
     [sidebarState.collapsedProjectIds]
@@ -1119,18 +1127,50 @@ export function SidebarProjectsPane({
   }
 
   const handleTogglePinChat = (chat: ChatListItem) => {
-    const pinned = pinnedChatSet.has(chat.id)
+    const wasPinned = pinnedChatSet.has(chat.id)
+    const nextPinned = !wasPinned
+    setUnpinnedChatIds((prev) => {
+      const next = new Set(prev)
+      if (nextPinned) next.delete(chat.id)
+      else next.add(chat.id)
+      return next
+    })
     persistSidebarState((prev) => ({
       ...prev,
-      pinnedChatIds: pinned
-        ? prev.pinnedChatIds.filter((id) => id !== chat.id)
-        : [chat.id, ...prev.pinnedChatIds],
+      pinnedChatIds: nextPinned
+        ? Array.from(new Set([chat.id, ...prev.pinnedChatIds]))
+        : prev.pinnedChatIds.filter((id) => id !== chat.id),
     }))
-    toast(pinned ? `Unpinned "${chat.title}"` : `Pinned "${chat.title}"`)
+    void ipcClient.sessions
+      .setSaved(chat.id, nextPinned)
+      .then(() => {
+        void queryClient.invalidateQueries({ queryKey: ["sessions"] })
+        toast(nextPinned ? `Pinned "${chat.title}"` : `Unpinned "${chat.title}"`)
+      })
+      .catch((err: unknown) => {
+        setUnpinnedChatIds((prev) => {
+          const next = new Set(prev)
+          if (wasPinned) next.delete(chat.id)
+          else next.add(chat.id)
+          return next
+        })
+        persistSidebarState((prev) => ({
+          ...prev,
+          pinnedChatIds: wasPinned
+            ? Array.from(new Set([chat.id, ...prev.pinnedChatIds]))
+            : prev.pinnedChatIds.filter((id) => id !== chat.id),
+        }))
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : `Failed to ${nextPinned ? "pin" : "unpin"} "${chat.title}"`
+        )
+      })
   }
 
   const handleArchiveChat = (chat: ChatListItem) => {
-    if (activeSessionId === chat.id) {
+    const prevActive = activeSessionId === chat.id ? chat.id : null
+    if (prevActive) {
       setActiveSession(null)
       setActiveRoute("home")
     }
@@ -1139,25 +1179,57 @@ export function SidebarProjectsPane({
       archivedChatIds: Array.from(new Set([...prev.archivedChatIds, chat.id])),
     }))
     setHoverCard(null)
-    void ipcClient.sessions.archive(chat.id).then(() =>
-      queryClient.invalidateQueries({ queryKey: ["sessions"] })
-    )
-    toast(`Archived "${chat.title}"`, {
-      action: {
-        label: "Undo",
-        onClick: () => {
-          persistSidebarState((prev) => ({
-            ...prev,
-            archivedChatIds: prev.archivedChatIds.filter(
-              (id) => id !== chat.id
-            ),
-          }))
-          void ipcClient.sessions.restore(chat.id).then(() =>
-            queryClient.invalidateQueries({ queryKey: ["sessions"] })
-          )
-        },
-      },
-    })
+    void ipcClient.sessions
+      .archive(chat.id)
+      .then(() => {
+        void queryClient.invalidateQueries({ queryKey: ["sessions"] })
+        toast(`Archived "${chat.title}"`, {
+          action: {
+            label: "Undo",
+            onClick: () => {
+              persistSidebarState((prev) => ({
+                ...prev,
+                archivedChatIds: prev.archivedChatIds.filter(
+                  (id) => id !== chat.id
+                ),
+              }))
+              void ipcClient.sessions
+                .restore(chat.id)
+                .then(() => {
+                  void queryClient.invalidateQueries({ queryKey: ["sessions"] })
+                })
+                .catch((err: unknown) => {
+                  persistSidebarState((prev) => ({
+                    ...prev,
+                    archivedChatIds: Array.from(
+                      new Set([...prev.archivedChatIds, chat.id])
+                    ),
+                  }))
+                  toast.error(
+                    err instanceof Error
+                      ? err.message
+                      : `Failed to restore "${chat.title}"`
+                  )
+                })
+            },
+          },
+        })
+      })
+      .catch((err: unknown) => {
+        persistSidebarState((prev) => ({
+          ...prev,
+          archivedChatIds: prev.archivedChatIds.filter((id) => id !== chat.id),
+        }))
+        if (prevActive) {
+          setActiveSession(prevActive)
+          setActiveRoute("workspace")
+        }
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : `Failed to archive "${chat.title}"`
+        )
+      })
   }
 
   const handleCommitRenameChat = async (chat: ChatListItem) => {
@@ -1165,12 +1237,18 @@ export function SidebarProjectsPane({
     setRenamingChatId(null)
     setRenamingTitle("")
     if (!clean || clean === chat.title) return
-    await ipcClient.sessions.rename(chat.id, clean)
-    if (activeSessionId === chat.id) {
-      setActiveSessionTitle(clean)
+    try {
+      await ipcClient.sessions.rename(chat.id, clean)
+      if (activeSessionId === chat.id) {
+        setActiveSessionTitle(clean)
+      }
+      void queryClient.invalidateQueries({ queryKey: ["sessions"] })
+      toast(`Renamed chat to "${clean}"`)
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : `Failed to rename "${chat.title}"`
+      )
     }
-    void queryClient.invalidateQueries({ queryKey: ["sessions"] })
-    toast(`Renamed chat to "${clean}"`)
   }
 
   const handleCreateSection = (event: React.FormEvent) => {

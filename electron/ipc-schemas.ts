@@ -224,6 +224,12 @@ export const HarnessRenameSessionSchema = z.object({
   title: z.string().trim().min(1).max(200),
 })
 
+export const HarnessSetSessionSavedSchema = z.object({
+  sessionId: z.string().min(1),
+  saved: z.boolean(),
+  label: z.string().trim().max(200).optional(),
+})
+
 const ImageAttachmentTupleSchema = z.tuple([
   z.string().min(1).max(128),
   z.string().min(1),

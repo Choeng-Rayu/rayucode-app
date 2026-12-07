@@ -27,6 +27,10 @@ export interface SwarmViewProps {
 export function SwarmView({ className }: SwarmViewProps) {
   const {
     swarm,
+    selectSwarm,
+    showLaunchpad,
+    setShowLaunchpad,
+    capabilities,
     isLoading,
     isError,
     error,
@@ -106,10 +110,31 @@ export function SwarmView({ className }: SwarmViewProps) {
     []
   )
 
+  const handleOpenAgentChat = React.useCallback((agent: SharedSwarmAgent) => {
+    if (!agent.sessionId) return
+    const store = useAppStore.getState()
+    store.setActiveSession(agent.sessionId)
+    store.setActiveRoute("workspace")
+  }, [])
+
   const handleInspectWorktreeDiff = React.useCallback(
     (worktree: SharedSwarmWorktree) => {
-      useAppStore.getState().openCodeFile(worktree.file, 1)
-      toast(`Inspecting ${worktree.file} (${worktree.branch})`)
+      const target = worktree.path || worktree.file
+      const looksLikeFile =
+        !worktree.path && /\.[a-zA-Z0-9]{1,8}$/.test(worktree.file)
+      if (looksLikeFile) {
+        useAppStore.getState().openCodeFile(worktree.file, 1)
+        toast(`Inspecting ${worktree.file} (${worktree.branch})`)
+        return
+      }
+      void openWorktreeInVSCode(target).then((res) => {
+        if (res.ok) {
+          toast(`Opened worktree ${worktree.branch} in VS Code`)
+        } else {
+          useAppStore.getState().setActiveRoute("changes")
+          toast.error(res.error)
+        }
+      })
     },
     []
   )
@@ -117,9 +142,12 @@ export function SwarmView({ className }: SwarmViewProps) {
   return (
     <SharedSwarmView
       swarm={sharedSwarm}
+      swarms={swarm?.swarms}
       selectedAgentId={selectedAgentId}
       selectedAgent={sharedSelectedAgent}
       modelOptions={modelOptions}
+      capabilities={capabilities}
+      showLaunchpad={showLaunchpad}
       isLoading={isLoading}
       isError={isError || (!isLoading && !swarm)}
       errorMessage={error?.message}
@@ -144,6 +172,14 @@ export function SwarmView({ className }: SwarmViewProps) {
       }
       unavailableActionsSlot={<EngineRecoveryButton onStarted={refetch} />}
       onRefetch={refetch}
+      onSelectSwarm={selectSwarm}
+      onShowLaunchpad={setShowLaunchpad}
+      onLaunchComplete={(launchedSwarmId) => {
+        setShowLaunchpad(false)
+        if (launchedSwarmId) {
+          selectSwarm(launchedSwarmId)
+        }
+      }}
       onSelectAgent={selectAgent}
       onHoverAgent={() => prefetchSwarm()}
       onSpawnWorker={handleSpawnWorker}
@@ -153,7 +189,18 @@ export function SwarmView({ className }: SwarmViewProps) {
       onTogglePauseAll={handleTogglePauseAll}
       onOpenReadFile={handleOpenReadFile}
       onOpenAgentWorktree={handleOpenAgentWorktree}
+      onOpenAgentChat={handleOpenAgentChat}
       onInspectWorktreeDiff={handleInspectWorktreeDiff}
+      onOpenWorktreeWindow={(wt) => {
+        const target = wt.path || wt.file
+        void openWorktreeInVSCode(target).then((res) => {
+          if (res.ok) {
+            toast(`Opened ${wt.branch} in VS Code`)
+          } else {
+            toast.error(res.error)
+          }
+        })
+      }}
       className={className}
     />
   )

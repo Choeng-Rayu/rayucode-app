@@ -19,11 +19,16 @@ import { useLaunchOvernightMission } from "../hooks/use-automations"
 import {
   OVERNIGHT_AGENT_CAP_OPTIONS,
   OVERNIGHT_DURATION_OPTIONS,
-  OVERNIGHT_HANDOFF_TIME_OPTIONS,
-  OVERNIGHT_PERMISSION_OPTIONS,
   launchOvernightInputSchema,
 } from "../schemas"
 import type { AutomationsState, LaunchOvernightInput } from "../types"
+
+function computeEstimatedWakeLabel(duration: string): string {
+  const hours = Number.parseInt(duration.replace(/[^0-9]/g, ""), 10)
+  if (!Number.isFinite(hours) || hours <= 0) return "—"
+  const target = new Date(Date.now() + hours * 3_600_000)
+  return target.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+}
 
 export interface OvernightLauncherProps {
   open: boolean
@@ -95,8 +100,6 @@ export function OvernightLauncher({
     workingDir: workspaceOptions[0]?.workingDir,
     duration: "8h",
     maxAgents: "4 agents",
-    permissionMode: "Auto-edit",
-    handoffTime: "07:30 AM",
   })
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
   const inputRef = React.useRef<HTMLInputElement>(null)
@@ -152,8 +155,6 @@ export function OvernightLauncher({
       workingDir: workspaceOptions[0]?.workingDir,
       duration: "8h",
       maxAgents: "4 agents",
-      permissionMode: "Auto-edit",
-      handoffTime: "07:30 AM",
     })
     onLaunched?.(result.data)
     onClose()
@@ -289,49 +290,12 @@ export function OvernightLauncher({
           </SelectContent>
         </Select>
 
-        <Select
-          value={form.permissionMode}
-          onValueChange={(value) =>
-            setForm((prev) => ({ ...prev, permissionMode: value }))
-          }
+        <span
+          data-testid="overnight-estimated-wake"
+          className="inline-flex items-center rounded-md border border-hairline bg-inset px-2.5 py-1 font-mono text-[11px] text-muted-ink tabular-nums"
         >
-          <SelectTrigger
-            size="sm"
-            aria-label="Permissions"
-            data-testid="overnight-permission-select"
-          >
-            <SelectValue placeholder="Permissions" />
-          </SelectTrigger>
-          <SelectContent position="popper" align="start">
-            {OVERNIGHT_PERMISSION_OPTIONS.map((opt) => (
-              <SelectItem key={opt.value} value={opt.value}>
-                {opt.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <Select
-          value={form.handoffTime}
-          onValueChange={(value) =>
-            setForm((prev) => ({ ...prev, handoffTime: value }))
-          }
-        >
-          <SelectTrigger
-            size="sm"
-            aria-label="Morning handoff time"
-            data-testid="overnight-handoff-select"
-          >
-            <SelectValue placeholder="Handoff time" />
-          </SelectTrigger>
-          <SelectContent position="popper" align="start">
-            {OVERNIGHT_HANDOFF_TIME_OPTIONS.map((time) => (
-              <SelectItem key={time} value={time}>
-                Handoff {time}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+          Est. wake ~{computeEstimatedWakeLabel(form.duration)}
+        </span>
 
         <div className="flex-1" />
 

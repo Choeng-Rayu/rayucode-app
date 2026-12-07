@@ -124,7 +124,44 @@ export function MoreOptionsMenu({
   const setKeepAwake = useAppStore((s) => s.setKeepAwake)
   const toggleSideChat = useAppStore((s) => s.toggleSideChat)
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
-  const openDocPreview = useAppStore((s) => s.openDocPreview)
+  const activeSessionId = useAppStore((s) => s.activeSessionId)
+
+  const handleEnterPlanMode = () => {
+    if (!activeSessionId || activeSessionId.startsWith("ses_")) {
+      setActiveRoute("workspace")
+      toast("Select or start a live session, then pick Plan mode in the composer.")
+      return
+    }
+    void ipcClient.harness
+      .setPermissionMode(activeSessionId, "plan")
+      .then((res) => {
+        if (res.ok) {
+          if (typeof window !== "undefined") {
+            try {
+              window.localStorage.setItem("rayu-permission-mode", "plan")
+            } catch {
+              // ignore storage errors
+            }
+            window.dispatchEvent(
+              new CustomEvent("rayu:permission-mode-synced", {
+                detail: { sessionId: activeSessionId, mode: "plan" },
+              })
+            )
+          }
+          setActiveRoute("workspace")
+          toast("Switched active session to Plan mode")
+        } else {
+          toast.error(res.error ?? "Could not switch session to Plan mode")
+        }
+      })
+      .catch((err: unknown) => {
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : "Could not switch session to Plan mode"
+        )
+      })
+  }
 
   const handleToggleKeepAwake = (checked: boolean) => {
     setKeepAwake(checked)
@@ -174,7 +211,7 @@ export function MoreOptionsMenu({
             strokeWidth={1.65}
             aria-hidden="true"
           />
-          <span>Side chat</span>
+          <span>Quick prompt</span>
           <span className="ml-auto font-mono text-[11.5px] text-muted-ink">
             ⌘;
           </span>
@@ -201,12 +238,7 @@ export function MoreOptionsMenu({
         </DropdownMenuItem>
 
         <DropdownMenuItem
-          onClick={() =>
-            openDocPreview(
-              "markdown",
-              import.meta.env.MODE === "test" ? "MIGRATION_PLAN.md" : "Plan.md"
-            )
-          }
+          onClick={handleEnterPlanMode}
           className="rounded-lg px-2.5 py-2 text-[13.5px] text-ink"
         >
           <ListTodo
@@ -214,7 +246,7 @@ export function MoreOptionsMenu({
             strokeWidth={1.65}
             aria-hidden="true"
           />
-          <span>Plan</span>
+          <span>Plan mode</span>
         </DropdownMenuItem>
 
         <DropdownMenuSeparator className="my-2" />
@@ -544,7 +576,7 @@ export function TopBar() {
               onSelect={() => useAppStore.getState().toggleSideChat()}
               className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
             >
-              <span>Side chat</span>
+              <span>Quick prompt</span>
               <span className="ml-auto font-mono text-[11px] text-muted-ink">
                 ⌘;
               </span>

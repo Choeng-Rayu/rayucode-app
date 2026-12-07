@@ -279,6 +279,25 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
     permissionModeRef.current = permissionMode
   }, [permissionMode])
 
+  React.useEffect(() => {
+    if (typeof window === "undefined") return
+    const onSynced = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ sessionId?: string; mode?: PermissionModeId }>
+      ).detail
+      if (!detail?.mode) return
+      const sid = useAppStore.getState().activeSessionId
+      if (sid && detail.sessionId && detail.sessionId !== sid) return
+      permissionModeRef.current = detail.mode
+      setPermissionModeState(detail.mode)
+      persistPermissionMode(detail.mode)
+    }
+    window.addEventListener("rayu:permission-mode-synced", onSynced)
+    return () => {
+      window.removeEventListener("rayu:permission-mode-synced", onSynced)
+    }
+  }, [])
+
   // Reconcile live active model & effort whenever daemon emits `model_info`.
   // Note: Rust `ApiEvent::ModelInfo` omits `reasoning_effort` when cleared
   // (`skip_serializing_if = "Option::is_none"`), so absent effort overwrites
@@ -347,68 +366,95 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
     })
   }, [])
 
-  const setModel = React.useCallback((model: ModelOption) => {
-    const previousModelId = modelIdRef.current
-    const previousEffort = effortRef.current
-    setLocalModelId(model.id)
-    setDeferredNoticeState(null)
+  const setModel = React.useCallback(
+    async (
+      model: ModelOption
+    ): Promise<{ ok: boolean; deferred?: boolean; error?: string }> => {
+      const previousModelId = modelIdRef.current
+      const previousEffort = effortRef.current
+      setLocalModelId(model.id)
+      setDeferredNoticeState(null)
 
-    const nextLadder = resolveEffortLadder(model)
-    let reconciledEffort = ""
-    if (!nextLadder.supported) {
-      setLocalEffort("")
-      persistEffort("")
-    } else {
-      const currentLower = effortRef.current.trim().toLowerCase()
-      const validStop = nextLadder.stops.find(
-        (s) => s.toLowerCase() === currentLower
-      )
-      reconciledEffort = validStop ?? nextLadder.defaultStop ?? ""
-      setLocalEffort(reconciledEffort)
-      persistEffort(reconciledEffort)
-    }
-
-    if (typeof window !== "undefined") {
-      try {
-        window.localStorage.setItem(MODEL_ID_STORAGE_KEY, model.id)
-      } catch {
-        // ignore storage errors
+      const nextLadder = resolveEffortLadder(model)
+      let reconciledEffort = ""
+      if (!nextLadder.supported) {
+        setLocalEffort("")
+        persistEffort("")
+      } else {
+        const currentLower = effortRef.current.trim().toLowerCase()
+        const validStop = nextLadder.stops.find(
+          (s) => s.toLowerCase() === currentLower
+        )
+        reconciledEffort = validStop ?? nextLadder.defaultStop ?? ""
+        setLocalEffort(reconciledEffort)
+        persistEffort(reconciledEffort)
       }
-    }
 
-    const sid = useAppStore.getState().activeSessionId
-    const previousSessionInfo = sid
-      ? useAppStore.getState().sessionModelInfoBySession[sid]
-      : undefined
-    if (sid) {
-      useAppStore.getState().setSessionModelInfo(sid, {
-        provider: model.provider,
-        model: model.id,
-        reasoningEffort: reconciledEffort || undefined,
-      })
-    }
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.setItem(MODEL_ID_STORAGE_KEY, model.id)
+        } catch {
+          // ignore storage errors
+        }
+      }
 
-    const spec = formatHarnessModelSpec(model.id, model.provider, model.apiMethod)
-    if (sid && !sid.startsWith("ses_") && spec) {
-      const revertModel = () => {
-        setLocalModelId(previousModelId)
-        setLocalEffort(previousEffort)
-        persistEffort(previousEffort)
+      const sid = useAppStore.getState().activeSessionId
+      const previousSessionInfo = sid
+        ? useAppStore.getState().sessionModelInfoBySession[sid]
+        : undefined
+      if (sid) {
         useAppStore.getState().setSessionModelInfo(sid, {
-          provider: previousSessionInfo?.provider,
-          model: previousSessionInfo?.model ?? previousModelId,
-          reasoningEffort:
-            previousSessionInfo?.reasoningEffort ??
-            (previousEffort || undefined),
+          provider: model.provider,
+          model: model.id,
+          reasoningEffort: reconciledEffort || undefined,
         })
       }
 
-      void ipcClient.harness
-        .setModel(sid, spec)
-        .then((res) => {
+      const spec = formatHarnessModelSpec(model.id, model.provider, model.apiMethod)
+      if (sid && !sid.startsWith("ses_") && spec) {
+        const revertModel = () => {
+          setLocalModelId(previousModelId)
+          setLocalEffort(previousEffort)
+          persistEffort(previousEffort)
+          if (typeof window !== "undefined") {
+            try {
+              window.localStorage.setItem(MODEL_ID_STORAGE_KEY, previousModelId)
+            } catch {
+              // ignore storage errors
+            }
+          }
+          useAppStore.getState().setSessionModelInfo(sid, {
+            provider: previousSessionInfo?.provider,
+            model: previousSessionInfo?.model ?? previousModelId,
+            reasoningEffort:
+              previousSessionInfo?.reasoningEffort ??
+              (previousEffort || undefined),
+          })
+        }
+
+        try {
+          const res = await ipcClient.harness.setModel(sid, spec)
           if (!res || res.ok) {
             setDeferredNoticeState(null)
-            return
+            if (
+              nextLadder.supported &&
+              reconciledEffort &&
+              reconciledEffort.toLowerCase() !== previousEffort.trim().toLowerCase()
+            ) {
+              const effRes = await ipcClient.harness
+                .setReasoningEffort(sid, reconciledEffort)
+                .catch(() => null)
+              if (effRes && !effRes.ok && effRes.code === "busy") {
+                ipcClient.harness.clearSyncedEffort(sid)
+                ipcClient.harness.stagePromptEffort(sid, reconciledEffort)
+                setDeferredNoticeState({
+                  sessionId: sid,
+                  text: "Applies on next turn",
+                })
+                return { ok: true, deferred: true }
+              }
+            }
+            return { ok: true }
           }
           if (res.code === "busy") {
             ipcClient.harness.clearSyncedModel(sid)
@@ -420,60 +466,67 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
               sessionId: sid,
               text: "Applies on next turn",
             })
-            return
+            return { ok: true, deferred: true }
           }
           revertModel()
-          toast.error(res.error ?? `Failed to switch model to ${model.label}`)
-        })
-        .catch((error: unknown) => {
+          const msg = res.error ?? `Failed to switch model to ${model.label}`
+          toast.error(msg)
+          return { ok: false, error: msg }
+        } catch (error: unknown) {
           revertModel()
-          toast.error(
+          const msg =
             error instanceof Error
               ? error.message
               : `Failed to switch model to ${model.label}`
-          )
-        })
-    }
-  }, [])
+          toast.error(msg)
+          return { ok: false, error: msg }
+        }
+      }
+      return { ok: true }
+    },
+    []
+  )
 
-  const setEffort = React.useCallback((nextEffort: ReasoningEffort) => {
-    const normalized = nextEffort.trim().toLowerCase()
-    if (!normalized || normalized === "auto") return
+  const setEffort = React.useCallback(
+    async (
+      nextEffort: ReasoningEffort
+    ): Promise<{ ok: boolean; deferred?: boolean; error?: string }> => {
+      const normalized = nextEffort.trim().toLowerCase()
+      if (!normalized || normalized === "auto") return { ok: true }
 
-    const previousEffort = effortRef.current
-    setLocalEffort(normalized)
-    persistEffort(normalized)
-    setDeferredNoticeState(null)
+      const previousEffort = effortRef.current
+      setLocalEffort(normalized)
+      persistEffort(normalized)
+      setDeferredNoticeState(null)
 
-    const sid = useAppStore.getState().activeSessionId
-    const previousSessionInfo = sid
-      ? useAppStore.getState().sessionModelInfoBySession[sid]
-      : undefined
-    if (sid) {
-      useAppStore.getState().setSessionModelInfo(sid, {
-        ...previousSessionInfo,
-        reasoningEffort: normalized,
-      })
-    }
-
-    if (sid && !sid.startsWith("ses_")) {
-      const revertEffort = () => {
-        setLocalEffort(previousEffort)
-        persistEffort(previousEffort)
+      const sid = useAppStore.getState().activeSessionId
+      const previousSessionInfo = sid
+        ? useAppStore.getState().sessionModelInfoBySession[sid]
+        : undefined
+      if (sid) {
         useAppStore.getState().setSessionModelInfo(sid, {
           ...previousSessionInfo,
-          reasoningEffort:
-            previousSessionInfo?.reasoningEffort ??
-            (previousEffort || undefined),
+          reasoningEffort: normalized,
         })
       }
 
-      void ipcClient.harness
-        .setReasoningEffort(sid, normalized)
-        .then((res) => {
+      if (sid && !sid.startsWith("ses_")) {
+        const revertEffort = () => {
+          setLocalEffort(previousEffort)
+          persistEffort(previousEffort)
+          useAppStore.getState().setSessionModelInfo(sid, {
+            ...previousSessionInfo,
+            reasoningEffort:
+              previousSessionInfo?.reasoningEffort ??
+              (previousEffort || undefined),
+          })
+        }
+
+        try {
+          const res = await ipcClient.harness.setReasoningEffort(sid, normalized)
           if (!res || res.ok) {
             setDeferredNoticeState(null)
-            return
+            return { ok: true }
           }
           if (res.code === "busy") {
             ipcClient.harness.clearSyncedEffort(sid)
@@ -482,21 +535,27 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
               sessionId: sid,
               text: "Applies on next turn",
             })
-            return
+            return { ok: true, deferred: true }
           }
           revertEffort()
-          toast.error(res.error ?? `Failed to set reasoning effort to ${normalized}`)
-        })
-        .catch((error: unknown) => {
+          const msg =
+            res.error ?? `Failed to set reasoning effort to ${normalized}`
+          toast.error(msg)
+          return { ok: false, error: msg }
+        } catch (error: unknown) {
           revertEffort()
-          toast.error(
+          const msg =
             error instanceof Error
               ? error.message
               : "Failed to update reasoning effort"
-          )
-        })
-    }
-  }, [])
+          toast.error(msg)
+          return { ok: false, error: msg }
+        }
+      }
+      return { ok: true }
+    },
+    []
+  )
 
   const setPermissionMode = React.useCallback(
     async (

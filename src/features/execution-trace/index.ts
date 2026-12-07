@@ -1,3 +1,4 @@
+export { createDesktopMessageHostAdapter } from "./adapter/desktop-message-adapter"
 export {
   forkTurnFromHere,
   openDiffInVSCode,

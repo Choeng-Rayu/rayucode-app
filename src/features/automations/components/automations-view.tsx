@@ -6,6 +6,7 @@ import {
   Clock,
   FileText,
   Network,
+  Pencil,
   Plus,
   ShieldAlert,
   Trash2,
@@ -26,6 +27,7 @@ import { ErrorState } from "@/components/ui/error-state"
 import { AutomationsSkeleton } from "@/components/ui/page-skeletons"
 import { Switch } from "@/components/ui/switch"
 import { useAppStore } from "@/lib/app-store"
+import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
 import {
@@ -64,7 +66,7 @@ function RunStatusPulse({ status }: { status: OvernightRunStatus }) {
       </span>
     )
   }
-  if (status === "Paused") {
+  if (status === "Paused" || status === "Cancelling") {
     return (
       <span
         className="size-1.5 shrink-0 rounded-full bg-warn"
@@ -72,7 +74,7 @@ function RunStatusPulse({ status }: { status: OvernightRunStatus }) {
       />
     )
   }
-  if (status === "Cancelled") {
+  if (status === "Cancelled" || status === "Failed") {
     return (
       <span
         className="size-1.5 shrink-0 rounded-full bg-danger"
@@ -92,7 +94,7 @@ function RunStatusBadge({ status }: { status: OvernightRunStatus }) {
   const toneClass =
     status === "Running" || status === "Completed"
       ? "bg-brand-soft text-brand-text border-transparent"
-      : status === "Paused"
+      : status === "Paused" || status === "Cancelling"
         ? "bg-warn-soft text-warn border-transparent"
         : "bg-danger-soft text-danger border-transparent"
 
@@ -147,7 +149,11 @@ function OvernightRunRow({
   onReview,
   onCancel,
 }: OvernightRunRowProps) {
-  const isTerminal = run.status === "Cancelled" || run.status === "Completed"
+  const isTerminal =
+    run.status === "Cancelled" ||
+    run.status === "Completed" ||
+    run.status === "Failed"
+  const isCancellingState = run.status === "Cancelling"
   const logId = `ovn-log-${run.id}`
 
   return (
@@ -226,12 +232,12 @@ function OvernightRunRow({
               type="button"
               variant="destructive"
               size="sm"
-              disabled={isCancelling}
+              disabled={isCancelling || isCancellingState}
               data-testid={`cancel-run-${run.id}`}
               onClick={onCancel}
             >
               <X className="size-3" aria-hidden="true" />
-              Cancel
+              {isCancellingState ? "Cancelling..." : "Cancel"}
             </Button>
           ) : null}
         </div>
@@ -256,6 +262,7 @@ interface ScheduleRowProps {
   schedule: AutomationSchedule
   triggeredRecently: boolean
   isBusy: boolean
+  onEdit: () => void
   onRunNow: () => void
   onToggle: () => void
   onDelete: () => void
@@ -265,6 +272,7 @@ function ScheduleRow({
   schedule,
   triggeredRecently,
   isBusy,
+  onEdit,
   onRunNow,
   onToggle,
   onDelete,
@@ -312,6 +320,18 @@ function ScheduleRow({
           aria-label={`Enable ${schedule.title}`}
           data-testid={`schedule-switch-${schedule.id}`}
         />
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          disabled={isBusy}
+          aria-label={`Edit ${schedule.title}`}
+          data-testid={`edit-schedule-${schedule.id}`}
+          onClick={onEdit}
+          className="text-muted-ink hover:text-ink"
+        >
+          <Pencil className="size-3.5" aria-hidden="true" />
+        </Button>
         <Button
           type="button"
           variant="ghost"
@@ -398,7 +418,14 @@ function MorningReportRow({
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2 font-medium text-ink">
           <span>{report.title}</span>
-          <span className="inline-flex items-center rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand-text">
+          <span
+            className={cn(
+              "inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-medium",
+              report.status === "Completed"
+                ? "bg-brand-soft text-brand-text"
+                : "bg-danger-soft text-danger"
+            )}
+          >
             {report.status}
           </span>
         </div>
@@ -432,27 +459,66 @@ export function AutomationsView({ className }: AutomationsViewProps) {
   const runScheduleNowMutation = useRunScheduleNow()
   const deleteScheduleMutation = useDeleteSchedule()
   const decideApprovalMutation = useDecideAmbientApproval()
-  const { cancelRun, isCancelling, reviewRun, isReviewing } =
+  const { cancelRun, isCancelling, reviewRun, isReviewing, loadLog } =
     useOvernightRunActions()
 
   const [launcherOpen, setLauncherOpen] = React.useState(false)
   const [scheduleDialogOpen, setScheduleDialogOpen] = React.useState(false)
+  const [editingSchedule, setEditingSchedule] =
+    React.useState<AutomationSchedule | null>(null)
+  const [enablingAmbient, setEnablingAmbient] = React.useState(false)
   const [activeReview, setActiveReview] =
     React.useState<OvernightReviewResult | null>(null)
   const [expandedLogs, setExpandedLogs] = React.useState<Record<string, boolean>>(
     {}
   )
+  const [loadedLogsByRunId, setLoadedLogsByRunId] = React.useState<
+    Record<string, string[]>
+  >({})
   const [triggeredSchedules, setTriggeredSchedules] = React.useState<
     Record<string, boolean>
   >({})
 
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
 
-  const handleToggleLog = (runId: string) => {
+  const handleToggleLog = (run: OvernightRun) => {
+    const willExpand = !expandedLogs[run.id]
     setExpandedLogs((prev) => ({
       ...prev,
-      [runId]: !prev[runId],
+      [run.id]: willExpand,
     }))
+    const hasPlaceholderOnly =
+      run.eventLog.length === 0 ||
+      (run.eventLog.length === 1 &&
+        run.eventLog[0] === "Event log available on expand.")
+    if (willExpand && hasPlaceholderOnly && !loadedLogsByRunId[run.id]) {
+      void loadLog(run.id).then((res) => {
+        if (res.ok && res.data.length > 0) {
+          setLoadedLogsByRunId((prev) => ({ ...prev, [run.id]: res.data }))
+        }
+      })
+    }
+  }
+
+  const handleEnableAmbient = async () => {
+    setEnablingAmbient(true)
+    try {
+      const res = await ipcClient.harness.patchConfig({
+        "ambient.enabled": true,
+      })
+      if (!res.ok) {
+        toast.error(res.error ?? "Failed to enable ambient scheduler")
+        return
+      }
+      toast.success("Enabled ambient scheduler in ~/.rayu/config.toml")
+      void refetch()
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to enable ambient scheduler"
+      )
+    } finally {
+      setEnablingAmbient(false)
+    }
   }
 
   const handleReviewRun = async (runId: string) => {
@@ -712,11 +778,15 @@ export function AutomationsView({ className }: AutomationsViewProps) {
               running.map((run) => (
                 <OvernightRunRow
                   key={run.id}
-                  run={run}
+                  run={
+                    loadedLogsByRunId[run.id]
+                      ? { ...run, eventLog: loadedLogsByRunId[run.id] }
+                      : run
+                  }
                   expanded={Boolean(expandedLogs[run.id])}
                   isCancelling={isCancelling}
                   isReviewing={isReviewing}
-                  onToggleExpand={() => handleToggleLog(run.id)}
+                  onToggleExpand={() => handleToggleLog(run)}
                   onReview={() => {
                     void handleReviewRun(run.id)
                   }}
@@ -743,12 +813,43 @@ export function AutomationsView({ className }: AutomationsViewProps) {
               variant="ghost"
               size="xs"
               disabled={data?.available === false}
-              onClick={() => setScheduleDialogOpen(true)}
+              onClick={() => {
+                setEditingSchedule(null)
+                setScheduleDialogOpen(true)
+              }}
             >
               <Plus className="size-3" aria-hidden="true" />
               Add schedule
             </Button>
           </div>
+
+          {data?.ambientEnabled === false && data?.available !== false ? (
+            <div
+              data-testid="ambient-disabled-banner"
+              role="status"
+              className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-warn/35 bg-warn-soft px-3.5 py-2.5 text-xs text-warn"
+            >
+              <span>
+                Background ambient scheduler is paused (
+                <code className="font-mono text-[11px]">
+                  ambient.enabled = false
+                </code>
+                ). Scheduled tasks won&apos;t fire automatically until enabled.
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={enablingAmbient}
+                data-testid="enable-ambient-btn"
+                onClick={() => {
+                  void handleEnableAmbient()
+                }}
+              >
+                {enablingAmbient ? "Enabling..." : "Enable ambient scheduler"}
+              </Button>
+            </div>
+          ) : null}
 
           <div
             data-testid="ovn-schedules-list"
@@ -766,6 +867,10 @@ export function AutomationsView({ className }: AutomationsViewProps) {
                   schedule={schedule}
                   triggeredRecently={Boolean(triggeredSchedules[schedule.id])}
                   isBusy={scheduleBusy}
+                  onEdit={() => {
+                    setEditingSchedule(schedule)
+                    setScheduleDialogOpen(true)
+                  }}
                   onRunNow={() => {
                     void handleTriggerScheduleNow(schedule)
                   }}
@@ -815,7 +920,11 @@ export function AutomationsView({ className }: AutomationsViewProps) {
 
       <CreateScheduleDialog
         open={scheduleDialogOpen}
-        onOpenChange={setScheduleDialogOpen}
+        onOpenChange={(nextOpen) => {
+          setScheduleDialogOpen(nextOpen)
+          if (!nextOpen) setEditingSchedule(null)
+        }}
+        editingSchedule={editingSchedule}
       />
 
       <Dialog

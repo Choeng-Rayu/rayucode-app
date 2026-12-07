@@ -38,6 +38,12 @@ const rayuApi = {
       ipcRenderer.invoke("rayu:harness:create-session", { workingDir, title }),
     renameSession: (sessionId, title) =>
       ipcRenderer.invoke("rayu:harness:rename-session", { sessionId, title }),
+    setSessionSaved: (sessionId, saved, label) =>
+      ipcRenderer.invoke("rayu:harness:set-session-saved", {
+        sessionId,
+        saved,
+        ...(label !== undefined ? { label } : {}),
+      }),
     archiveSession: (sessionId) =>
       ipcRenderer.invoke("rayu:harness:archive-session", { sessionId }),
     restoreSession: (sessionId) =>

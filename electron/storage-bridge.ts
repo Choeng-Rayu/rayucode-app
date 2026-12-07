@@ -73,6 +73,7 @@ export interface LocalMcpServerEntry {
   timeout?: number
   revision?: string
   installed: boolean
+  enabled?: boolean
 }
 
 export interface UpsertMcpServerInput {
@@ -650,12 +651,6 @@ export function listLocalExtensions(
           const isEnabled =
             cfg?.disabled === true ? false : cfg?.enabled !== false
           const existingIdx = mcpServers.findIndex((m) => m.id === key)
-          if (!isEnabled) {
-            if (existingIdx >= 0) {
-              mcpServers.splice(existingIdx, 1)
-            }
-            continue
-          }
           const commandStr = cfg?.command
             ? [cfg.command, ...(Array.isArray(cfg.args) ? cfg.args : [])].join(" ")
             : undefined
@@ -685,6 +680,7 @@ export function listLocalExtensions(
             ...(typeof cfg?.timeout === "number" ? { timeout: cfg.timeout } : {}),
             revision: readRes.revision,
             installed: true,
+            enabled: isEnabled,
           }
           if (existingIdx >= 0) {
             mcpServers[existingIdx] = entry

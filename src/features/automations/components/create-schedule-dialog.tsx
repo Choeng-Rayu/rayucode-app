@@ -23,16 +23,21 @@ import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
-import { useCreateSchedule } from "../hooks/use-automations"
+import { useCreateSchedule, useUpdateSchedule } from "../hooks/use-automations"
 import {
   createScheduleInputSchema,
   SCHEDULE_CRON_PRESETS,
 } from "../schemas"
-import type { AutomationPermissionMode, CreateScheduleInput } from "../types"
+import type {
+  AutomationPermissionMode,
+  AutomationSchedule,
+  CreateScheduleInput,
+} from "../types"
 
 export interface CreateScheduleDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
+  editingSchedule?: AutomationSchedule | null
 }
 
 function shortWorkspaceLabel(pathLike: string): string {
@@ -44,9 +49,13 @@ function shortWorkspaceLabel(pathLike: string): string {
 export function CreateScheduleDialog({
   open,
   onOpenChange,
+  editingSchedule = null,
 }: CreateScheduleDialogProps) {
   const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
   const createMutation = useCreateSchedule()
+  const updateMutation = useUpdateSchedule()
+  const isEditing = Boolean(editingSchedule)
+  const isSaving = createMutation.isPending || updateMutation.isPending
   const recentQuery = useQuery({
     queryKey: ["workspace", "recent"],
     queryFn: () => ipcClient.workspace.listRecent(),
@@ -64,11 +73,12 @@ export function CreateScheduleDialog({
       items.push({ value: trimmed, label: label || shortWorkspaceLabel(trimmed) })
     }
     add(activeWorkspacePath)
+    add(editingSchedule?.workingDir)
     for (const r of recentQuery.data ?? []) {
       add(r.path, r.name)
     }
     return items
-  }, [activeWorkspacePath, recentQuery.data])
+  }, [activeWorkspacePath, editingSchedule?.workingDir, recentQuery.data])
 
   const [title, setTitle] = React.useState("")
   const [prompt, setPrompt] = React.useState("")
@@ -82,8 +92,35 @@ export function CreateScheduleDialog({
     string | null
   >(null)
   const [permissionMode, setPermissionMode] =
-    React.useState<AutomationPermissionMode>("Auto-edit")
+    React.useState<AutomationPermissionMode>("Default")
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null)
+  const formSyncKey = open ? (editingSchedule?.id ?? "__new__") : "__closed__"
+  const [prevFormSyncKey, setPrevFormSyncKey] = React.useState(formSyncKey)
+  if (formSyncKey !== prevFormSyncKey) {
+    setPrevFormSyncKey(formSyncKey)
+    if (open) {
+      if (editingSchedule) {
+        setTitle(editingSchedule.title)
+        setPrompt(editingSchedule.prompt ?? editingSchedule.description)
+        setRecurrenceKind(editingSchedule.recurrenceKind ?? "cron")
+        setCronExpr(editingSchedule.cronExpr ?? "0 9 * * *")
+        setEveryMinutes(String(editingSchedule.everyMinutes ?? 60))
+        setWorkingDirOverride(editingSchedule.workingDir ?? "__ambient__")
+        setPermissionMode(editingSchedule.modeBadge)
+        setErrorMessage(null)
+      } else {
+        setTitle("")
+        setPrompt("")
+        setRecurrenceKind("cron")
+        setCronExpr("0 9 * * *")
+        setEveryMinutes("60")
+        setWakeInMinutes("30")
+        setWorkingDirOverride(null)
+        setPermissionMode("Default")
+        setErrorMessage(null)
+      }
+    }
+  }
 
   const workingDir = workingDirOverride ?? activeWorkspacePath ?? "__ambient__"
 
@@ -122,14 +159,23 @@ export function CreateScheduleDialog({
     }
 
     setErrorMessage(null)
-    const result = await createMutation.mutateAsync(parsed.data)
+    const result = editingSchedule
+      ? await updateMutation.mutateAsync({
+          scheduleId: editingSchedule.id,
+          input: { ...parsed.data, enabled: editingSchedule.enabled },
+        })
+      : await createMutation.mutateAsync(parsed.data)
     if (!result.ok) {
       setErrorMessage(result.error)
       toast.error(result.error)
       return
     }
 
-    toast.success(`Scheduled "${parsed.data.title}"`)
+    toast.success(
+      editingSchedule
+        ? `Updated schedule "${parsed.data.title}"`
+        : `Scheduled "${parsed.data.title}"`
+    )
     setTitle("")
     setPrompt("")
     onOpenChange(false)
@@ -147,7 +193,7 @@ export function CreateScheduleDialog({
               className="size-4 text-brand-text"
               aria-hidden="true"
             />
-            New Scheduled Task
+            {isEditing ? "Edit Scheduled Task" : "New Scheduled Task"}
           </DialogTitle>
           <DialogDescription className="text-xs text-muted-ink">
             Schedule a recurring cron/interval check or one-shot task in the
@@ -311,6 +357,7 @@ export function CreateScheduleDialog({
                   <SelectValue placeholder="Mode" />
                 </SelectTrigger>
                 <SelectContent position="popper">
+                  <SelectItem value="Default">Default (Ask)</SelectItem>
                   <SelectItem value="Plan">Plan (read-only)</SelectItem>
                   <SelectItem value="Auto-edit">Auto-edit</SelectItem>
                   <SelectItem value="Full Manage">Full Manage</SelectItem>
@@ -342,11 +389,17 @@ export function CreateScheduleDialog({
               type="submit"
               variant="primary"
               size="sm"
-              disabled={createMutation.isPending}
+              disabled={isSaving}
               data-testid="create-schedule-submit-btn"
             >
               <Plus className="size-3.5" aria-hidden="true" />
-              {createMutation.isPending ? "Creating..." : "Create schedule"}
+              {isSaving
+                ? isEditing
+                  ? "Saving..."
+                  : "Creating..."
+                : isEditing
+                  ? "Save schedule"
+                  : "Create schedule"}
             </Button>
           </DialogFooter>
         </form>
