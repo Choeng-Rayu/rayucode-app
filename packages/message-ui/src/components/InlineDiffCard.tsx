@@ -151,7 +151,7 @@ export function InlineDiffCard({
   };
 
   const handleAccept = () => {
-    if (useLiveReview && !isDesktopProfile) {
+    if (useLiveReview) {
       void runLiveReview("keep");
       return;
     }
@@ -161,7 +161,7 @@ export function InlineDiffCard({
   };
 
   const handleReject = () => {
-    if (useLiveReview && !isDesktopProfile) {
+    if (useLiveReview) {
       void runLiveReview("undo");
       return;
     }
@@ -171,7 +171,7 @@ export function InlineDiffCard({
   };
 
   const handleReset = () => {
-    if (useLiveReview && !isDesktopProfile) {
+    if (useLiveReview) {
       void runLiveReview("redo");
       return;
     }
@@ -335,12 +335,10 @@ export function InlineDiffCard({
         >
           {decision === "accepted"
             ? isDesktopProfile
-              ? "Accepted · staged for commit"
+              ? "Accepted · kept in session"
               : "Accepted · staged in session"
             : decision === "rejected"
-              ? isDesktopProfile
-                ? "Rejected · rayu will revise"
-                : "Reverted · changes undone"
+              ? "Reverted · changes undone"
               : diff.hint}
         </span>
         <span className="flex-1" />

@@ -214,22 +214,19 @@ export function ClarifyingQuestionCard({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleSelectOption, isMultiQuestion, onDismiss, primaryItem]);
 
-  const hasAnyAnswer = React.useMemo(() => {
-    return items.some((item) => {
+  const answeredCount = React.useMemo(() => {
+    return items.filter((item) => {
       const sel = selectedByQuestion[item.question] ?? [];
       const custom = (customByQuestion[item.question] ?? "").trim();
       return sel.length > 0 || custom.length > 0;
-    });
+    }).length;
   }, [customByQuestion, items, selectedByQuestion]);
+
+  const allQuestionsAnswered = items.length > 0 && answeredCount === items.length;
 
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!hasAnyAnswer) {
-      if (onDismiss) {
-        onDismiss();
-      } else {
-        onSubmitAnswer({}, undefined, { declined: true });
-      }
+    if (!allQuestionsAnswered) {
       return;
     }
 
@@ -494,17 +491,27 @@ export function ClarifyingQuestionCard({
           >
             {isDesktop ? "Skip / Decline" : "Skip"}
           </UiButton>
-          <UiButton
-            type="submit"
-            variant="primary"
-            size="sm"
-            data-testid={
-              isDesktop ? "live-question-submit-btn" : "clarifying-submit-btn"
-            }
-            disabled={!hasAnyAnswer}
-          >
-            {isDesktop ? "Submit answer" : "Submit"}
-          </UiButton>
+          <div className="flex items-center gap-2.5">
+            {isMultiQuestion ? (
+              <span
+                data-testid="clarifying-answer-progress"
+                className="font-mono text-[11px] text-muted-ink tabular-nums"
+              >
+                {answeredCount} / {items.length} answered
+              </span>
+            ) : null}
+            <UiButton
+              type="submit"
+              variant="primary"
+              size="sm"
+              data-testid={
+                isDesktop ? "live-question-submit-btn" : "clarifying-submit-btn"
+              }
+              disabled={!allQuestionsAnswered}
+            >
+              {isDesktop ? "Submit answer" : "Submit"}
+            </UiButton>
+          </div>
         </div>
       </form>
     </div>

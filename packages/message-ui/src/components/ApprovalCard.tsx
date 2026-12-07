@@ -59,9 +59,10 @@ export function ApprovalCard({
   const isDesktop = host.capabilities?.testIdProfile === "desktop";
   const riskMeta = resolveRiskBadge(request.riskTier);
   const previewText = formatCommandPreview(request);
-  const isComputerUse = /computer|powerpoint|excel|mac|presentation/i.test(
-    `${request.toolName} ${request.description}`,
-  );
+  const isComputerUse =
+    /\b(computer[\s_-]*use|desktop[\s_-]*|powerpoint|excel|presentation)\b/i.test(
+      `${request.toolName} ${request.description}`,
+    );
 
   return (
     <div
@@ -88,7 +89,11 @@ export function ApprovalCard({
             )}
           </span>
           <span className="font-mono text-xs font-semibold text-ink">
-            {isComputerUse && isDesktop ? "Computer Use" : request.toolName}
+            {isComputerUse && isDesktop
+              ? request.toolName.trim().toLowerCase() === "computer use"
+                ? "Computer Use"
+                : `Computer Use · ${request.toolName}`
+              : request.toolName}
           </span>
           {queueCount > 1 ? (
             <UiBadge
@@ -143,7 +148,7 @@ export function ApprovalCard({
               onClick={() => onDecision("allow_always", request)}
               className="mr-auto rounded-full"
             >
-              Always allow
+              Allow for session
             </UiButton>
             <UiButton
               type="button"
@@ -165,7 +170,7 @@ export function ApprovalCard({
               onClick={() => onDecision("allow_once", request)}
               className="rounded-full"
             >
-              Allow this conversation
+              Allow once
             </UiButton>
           </>
         ) : (

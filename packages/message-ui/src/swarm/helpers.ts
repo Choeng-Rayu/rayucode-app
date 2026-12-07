@@ -26,6 +26,15 @@ export const SWARM_WORKER_ROLES = [
   "Worktree Manager",
 ] as const;
 
+export const SWARM_EFFORT_OPTIONS = [
+  { value: "auto", label: "Effort: Auto" },
+  { value: "low", label: "Effort: Low" },
+  { value: "medium", label: "Effort: Medium" },
+  { value: "high", label: "Effort: High" },
+  { value: "xhigh", label: "Effort: Extra High" },
+  { value: "max", label: "Effort: Max" },
+] as const;
+
 export const SWARM_WORKTREE_SCOPES = [
   { value: "new git worktree", label: "Create new git worktree" },
   { value: "local checkout", label: "Current workspace" },
@@ -186,6 +195,13 @@ export function computeSharedSwarmTelemetry(
   const pausedCount = agents.filter((a) => a.state === "paused").length;
   const blockedCount = agents.filter((a) => a.state === "blocked").length;
   const failedCount = agents.filter((a) => a.state === "failed").length;
+  const wakeableCount = agents.filter(
+    (a) =>
+      !isCoordinatorAgent(a) &&
+      (a.canResume !== undefined
+        ? a.canResume
+        : a.state === "paused" || a.state === "failed"),
+  ).length;
   const pendingProposalCount = (swarm?.pendingProposals ?? []).filter(
     (p) => p.status === "pending",
   ).length;
@@ -204,7 +220,8 @@ export function computeSharedSwarmTelemetry(
     failedCount,
     worktreeCount: worktrees.length,
     conflictCount: swarm?.conflictCount ?? 0,
-    allWorkersPaused: runningCount === 0 && stoppedCount + pausedCount > 0,
+    wakeableCount,
+    allWorkersPaused: runningCount === 0 && wakeableCount > 0,
     planLabel,
     planVersionShort,
     pendingProposalCount,
@@ -224,10 +241,11 @@ export function validateSpawnWorkerInput(
   existingAgentNames: readonly string[],
 ): { ok: true; data: SharedSwarmSpawnInput } | { ok: false; fieldErrors: Record<string, string> } {
   const name = input.name.trim();
-  const role = input.role.trim();
+  const role = input.role.trim() || "Worker";
   const model = input.model.trim();
   const worktree = input.worktree.trim();
   const task = input.task.trim();
+  const effort = input.effort?.trim();
   const fieldErrors: Record<string, string> = {};
 
   if (name.length < 2) {
@@ -240,9 +258,6 @@ export function validateSpawnWorkerInput(
     fieldErrors.name = `Worker "${name}" already exists in this swarm`;
   }
 
-  if (!role) {
-    fieldErrors.role = "Select or enter a worker role";
-  }
   if (!model) {
     fieldErrors.model = "Select a model";
   }
@@ -265,6 +280,7 @@ export function validateSpawnWorkerInput(
       model,
       worktree,
       task,
+      ...(effort && effort !== "auto" ? { effort } : {}),
       ...(input.swarmId?.trim() ? { swarmId: input.swarmId.trim() } : {}),
     },
   };

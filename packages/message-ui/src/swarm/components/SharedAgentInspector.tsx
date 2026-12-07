@@ -31,6 +31,7 @@ import type {
 export interface SharedAgentInspectorProps {
   agent: SharedSwarmAgent | undefined;
   planVersion?: string;
+  planSummary?: string;
   capabilities?: SharedSwarmCapabilities;
   isTogglingAgent?: boolean;
   isSendingDm?: boolean;
@@ -54,6 +55,7 @@ export interface SharedAgentInspectorProps {
 export function SharedAgentInspector({
   agent,
   planVersion = "plan v3",
+  planSummary,
   capabilities,
   isTogglingAgent = false,
   isSendingDm = false,
@@ -112,8 +114,15 @@ export function SharedAgentInspector({
       : null;
 
   const isCoordinator = isCoordinatorAgent(agent);
-  const isStoppedOrPaused =
-    agent.state === "stopped" || agent.state === "paused";
+  const isWakeable =
+    agent.canResume !== undefined
+      ? agent.canResume
+      : agent.state === "paused" || agent.state === "failed";
+  const isClosed = agent.state === "stopped" && !isWakeable;
+  const isActiveWorker =
+    !isCoordinator &&
+    !isClosed &&
+    (agent.state === "running" || agent.state === "blocked");
   const doneTodos = agent.todoLane.filter(
     (item) => item.status === "done",
   ).length;
@@ -237,7 +246,18 @@ export function SharedAgentInspector({
                 disabled={isBroadcasting || !canBroadcast}
                 data-testid="swarm-broadcast-plan-btn"
                 onClick={() => {
-                  const text = `Broadcast ${planVersion}: align active workers on the shared plan.`;
+                  const activeTodoTexts = agent.todoLane
+                    .filter((t) => t.status !== "done")
+                    .slice(0, 3)
+                    .map((t) => t.text);
+                  const detail =
+                    planSummary?.trim() ||
+                    (activeTodoTexts.length > 0
+                      ? activeTodoTexts.join("; ")
+                      : agent.task.trim());
+                  const text = detail
+                    ? `Shared ${planVersion}: ${detail}`
+                    : `Align on shared ${planVersion}.`;
                   void onBroadcast(text);
                 }}
               >
@@ -280,28 +300,39 @@ export function SharedAgentInspector({
                 </UiButton>
               )}
 
-              {onToggleAgentState && canStopAgent && (
-                <UiButton
-                  type="button"
-                  variant={isStoppedOrPaused ? "outline" : "destructive"}
-                  size="sm"
-                  disabled={isTogglingAgent}
-                  onClick={() => void onToggleAgentState(agent.id)}
-                  data-slot="agent-lifecycle-toggle"
-                  data-testid="inspector-kill-btn"
+              {isClosed ? (
+                <span
+                  data-testid="inspector-closed-badge"
+                  className="rounded-full border border-hairline bg-inset px-2.5 py-1 font-mono text-[11px] text-muted-ink"
                 >
-                  {isStoppedOrPaused ? (
-                    <>
-                      <Play className="size-3" aria-hidden="true" />
-                      <span>Resume</span>
-                    </>
-                  ) : (
-                    <>
-                      <Square className="size-3" aria-hidden="true" />
-                      <span>Stop</span>
-                    </>
-                  )}
-                </UiButton>
+                  Closed
+                </span>
+              ) : (
+                onToggleAgentState &&
+                canStopAgent &&
+                (isActiveWorker || isWakeable) && (
+                  <UiButton
+                    type="button"
+                    variant={isWakeable ? "outline" : "destructive"}
+                    size="sm"
+                    disabled={isTogglingAgent}
+                    onClick={() => void onToggleAgentState(agent.id)}
+                    data-slot="agent-lifecycle-toggle"
+                    data-testid="inspector-kill-btn"
+                  >
+                    {isWakeable ? (
+                      <>
+                        <Play className="size-3" aria-hidden="true" />
+                        <span>Wake</span>
+                      </>
+                    ) : (
+                      <>
+                        <Square className="size-3" aria-hidden="true" />
+                        <span>Stop</span>
+                      </>
+                    )}
+                  </UiButton>
+                )
               )}
             </>
           )}

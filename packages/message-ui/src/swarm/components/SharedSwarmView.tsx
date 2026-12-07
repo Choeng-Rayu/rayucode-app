@@ -65,6 +65,7 @@ export interface SharedSwarmViewProps {
   ) => Promise<SharedSwarmActionResult>;
   onBroadcastPlan?: (message: string) => Promise<SharedSwarmActionResult>;
   onTogglePauseAll?: () => Promise<SharedSwarmActionResult>;
+  onResumeAll?: () => Promise<SharedSwarmActionResult>;
   onStopSwarm?: () => Promise<SharedSwarmActionResult>;
   onDecidePlan?: (
     proposalId: string,
@@ -115,6 +116,7 @@ export function SharedSwarmView({
   onSendDm,
   onBroadcastPlan,
   onTogglePauseAll,
+  onResumeAll,
   onStopSwarm,
   onDecidePlan,
   onOpenReadFile,
@@ -166,6 +168,14 @@ export function SharedSwarmView({
   const canPauseAll = capabilities?.canPauseAll !== false;
   const canBroadcast = capabilities?.canBroadcast !== false;
   const canDecidePlan = capabilities?.canDecidePlan !== false;
+  const activePlanSummary = React.useMemo(() => {
+    const scopes = swarm?.planScopes ?? [];
+    if (scopes.length === 0) return undefined;
+    return scopes
+      .slice(0, 3)
+      .map((s) => `${s.ownerRoute}: ${s.description}`)
+      .join(" | ");
+  }, [swarm?.planScopes]);
 
   const handleSelectAgent = React.useCallback(
     (agentId: string) => {
@@ -444,20 +454,30 @@ export function SharedSwarmView({
             <span>Spawn worker</span>
           </UiButton>
 
-          {onTogglePauseAll && (
+          {(onTogglePauseAll || onResumeAll) && (
             <UiButton
               type="button"
               variant="ghost"
               size="sm"
-              disabled={isTogglingAll || !canPauseAll}
-              onClick={() => void onTogglePauseAll()}
+              disabled={
+                isTogglingAll ||
+                !canPauseAll ||
+                (telemetry.runningCount === 0 && !telemetry.allWorkersPaused)
+              }
+              onClick={() => {
+                if (telemetry.allWorkersPaused) {
+                  void (onResumeAll ?? onTogglePauseAll)?.();
+                } else {
+                  void onTogglePauseAll?.();
+                }
+              }}
               data-slot="toggle-pause-all-btn"
               data-testid="swarm-pause-all-btn"
             >
               {telemetry.allWorkersPaused ? (
                 <>
                   <Play className="size-3.5" aria-hidden="true" />
-                  <span>Resume All</span>
+                  <span>Wake All</span>
                 </>
               ) : onStopSwarm ? (
                 <>
@@ -531,7 +551,9 @@ export function SharedSwarmView({
           <strong className="font-semibold text-ink tabular-nums">
             {telemetry.worktreeCount} worktrees
           </strong>
-          <span>· {telemetry.conflictCount} file conflicts</span>
+          {typeof swarm.conflictCount === "number" && (
+            <span>· {telemetry.conflictCount} file conflicts</span>
+          )}
         </span>
 
         <span aria-hidden="true" className="text-hairline-strong">
@@ -558,20 +580,24 @@ export function SharedSwarmView({
 
         <span className="flex-1" />
 
-        {(swarm.credits || typeof swarm.kvCachePct === "number") && (
-          <span
-            data-testid="telemetry-cost-kv"
-            className="inline-flex items-center gap-1.5 font-mono text-xs whitespace-nowrap text-brand-text tabular-nums"
-          >
-            {swarm.credits && <span>{swarm.credits}</span>}
-            {swarm.credits && typeof swarm.kvCachePct === "number" && (
-              <span aria-hidden="true">·</span>
-            )}
-            {typeof swarm.kvCachePct === "number" && (
-              <span>{swarm.kvCachePct}% KV warm</span>
-            )}
-          </span>
-        )}
+        {(() => {
+          const hasCredits =
+            Boolean(swarm.credits) && swarm.credits?.trim() !== "—";
+          const hasKv =
+            typeof swarm.kvCachePct === "number" &&
+            (swarm.kvCachePct > 0 || hasCredits);
+          if (!hasCredits && !hasKv) return null;
+          return (
+            <span
+              data-testid="telemetry-cost-kv"
+              className="inline-flex items-center gap-1.5 font-mono text-xs whitespace-nowrap text-brand-text tabular-nums"
+            >
+              {hasCredits && <span>{swarm.credits}</span>}
+              {hasCredits && hasKv && <span aria-hidden="true">·</span>}
+              {hasKv && <span>{swarm.kvCachePct}% KV warm</span>}
+            </span>
+          );
+        })()}
       </div>
 
       {/* Inline Spawn Worker Bar */}
@@ -649,6 +675,7 @@ export function SharedSwarmView({
             <SharedAgentInspector
               agent={selectedAgent}
               planVersion={swarm.planVersion}
+              planSummary={activePlanSummary}
               capabilities={capabilities}
               isTogglingAgent={isTogglingAgent}
               isSendingDm={isSendingDm}
@@ -709,6 +736,7 @@ export function SharedSwarmView({
             <SharedAgentInspector
               agent={selectedAgent}
               planVersion={swarm.planVersion}
+              planSummary={activePlanSummary}
               capabilities={capabilities}
               isTogglingAgent={isTogglingAgent}
               isSendingDm={isSendingDm}
