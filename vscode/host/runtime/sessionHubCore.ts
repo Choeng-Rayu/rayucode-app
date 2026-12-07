@@ -1972,6 +1972,33 @@ export class SessionHubCore extends EventEmitter {
     archived: boolean,
   ): Promise<WorkspaceLedgerView> {
     await this.workspacesReadyPromise;
+    const caps = this.bridgeManager.getStatus().capabilities;
+    if (caps.includes("session_archive")) {
+      const client = await this.getClient(sessionId).catch(() => null);
+      if (client) {
+        if (archived && typeof client.archiveSession === "function") {
+          await client.archiveSession(sessionId).catch((err) => {
+            if (
+              err instanceof HarnessError &&
+              (err.code === "unsupported" || err.code === "unknown_request")
+            ) {
+              return;
+            }
+            throw err;
+          });
+        } else if (!archived && typeof client.restoreSession === "function") {
+          await client.restoreSession(sessionId).catch((err) => {
+            if (
+              err instanceof HarnessError &&
+              (err.code === "unsupported" || err.code === "unknown_request")
+            ) {
+              return;
+            }
+            throw err;
+          });
+        }
+      }
+    }
     const ledger = await this.workspaceRegistry.setArchived(sessionId, archived);
     const map = { ...this.getLegacyArchivedMap(), [sessionId]: archived };
     await this.host.workspaceState.update(ARCHIVED_SESSIONS_KEY, map);
@@ -2006,8 +2033,14 @@ export class SessionHubCore extends EventEmitter {
             : "idle";
 
     const isPinned = pinnedSet.has(info.session_id) || Boolean(info.saved);
+    const supportsEngineArchive = this.bridgeManager
+      .getStatus()
+      .capabilities.includes("session_archive");
     const isArchived =
-      !isPinned && (archivedSet.has(info.session_id) || Boolean(info.archived));
+      !isPinned &&
+      (supportsEngineArchive && typeof info.archived === "boolean"
+        ? info.archived
+        : archivedSet.has(info.session_id) || Boolean(info.archived));
 
     const normalizedSource = normalizeSessionSource(info.source);
     const sourceTool = sessionSourceToFilterGroup(normalizedSource);
@@ -2620,6 +2653,16 @@ export class SessionHubCore extends EventEmitter {
       const listed = await control.listSessions({ limit: 1 }).catch(() => []);
       if (listed[0]) {
         targetSessionId = listed[0].session_id;
+      } else if (
+        command === "background" &&
+        typeof control.globalRuntimeCommand === "function" &&
+        control.capabilities?.includes("global_runtime_commands")
+      ) {
+        const res = await control.globalRuntimeCommand(command, args);
+        return {
+          ...res,
+          session_id: res.session_id ?? "",
+        };
       } else if (isGlobalRuntimeCommand(command)) {
         throw new Error(
           `Daemon does not support global_runtime_commands and has no active session for "${command}".`,

@@ -1097,9 +1097,27 @@ export class WorkspacePanelManager
           void vscodeApi.window.showWarningMessage(resolved.warning);
           break;
         }
+        let command: string | undefined;
+        if (message.cliAction) {
+          switch (message.cliAction.kind) {
+            case "mcp.login":
+              command = `rayu mcp login ${message.cliAction.serverId}`;
+              break;
+            case "mcp.logout":
+              command = `rayu mcp logout ${message.cliAction.serverId}`;
+              break;
+            case "selfdev.build":
+              command = "rayu self-dev --build";
+              break;
+            case "selfdev.reload":
+              command = "rayu self-dev --reload";
+              break;
+          }
+        }
         this.editorBridge.openTerminal({
           cwd: resolved.cwd,
           name: message.name,
+          ...(command ? { command } : {}),
         });
         break;
       }

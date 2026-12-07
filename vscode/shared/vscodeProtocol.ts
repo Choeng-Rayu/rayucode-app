@@ -1209,6 +1209,7 @@ export const ProviderEntryViewSchema = z.object({
   baseUrl: z.string().optional(),
   modelCount: z.number().int().nonnegative().optional(),
   supportsOAuth: z.boolean().optional(),
+  supportsLogout: z.boolean().optional(),
 });
 export type ProviderEntryView = z.infer<typeof ProviderEntryViewSchema>;
 
@@ -1439,8 +1440,10 @@ export const HookEventIdSchema = z.enum([
   "post_tool",
   "post_tool_feedback",
   "turn_start",
+  "turn_start_context",
   "turn_end",
   "session_start",
+  "session_start_context",
   "session_end",
 ]);
 export type HookEventId = z.infer<typeof HookEventIdSchema>;
@@ -1773,7 +1776,12 @@ export const RpcContractSchemas = {
     result: z.object({ ok: z.boolean(), title: z.string() }),
   },
   "sessions.fork": {
-    params: z.object({ sessionId: z.string(), atTurnId: z.string().optional() }),
+    params: z.object({
+      sessionId: z.string(),
+      atTurnId: z.string().optional(),
+      upToMessageIndex: z.number().int().nonnegative().optional(),
+      upToMessageId: z.string().min(1).optional(),
+    }),
     result: z.object({ session: SessionSummaryViewSchema }),
   },
   "sessions.transfer": {
@@ -1871,12 +1879,13 @@ export const RpcContractSchemas = {
     result: z.object({ tasks: z.array(BackgroundProcessViewSchema) }),
   },
   "background.status": {
-    params: z.object({ taskId: z.string() }),
+    params: z.object({ taskId: z.string(), sessionId: z.string().optional() }),
     result: z.object({ task: BackgroundProcessViewSchema.nullable() }),
   },
   "background.output": {
     params: z.object({
       taskId: z.string(),
+      sessionId: z.string().optional(),
       maxBytes: z.number().int().positive().max(2_000_000).optional(),
     }),
     result: BackgroundProcessOutputViewSchema,
@@ -1911,6 +1920,7 @@ export const RpcContractSchemas = {
     params: z.object({
       swarmId: z.string().optional(),
       label: z.string().min(1).max(80),
+      role: z.string().max(80).optional(),
       model: z.string().optional(),
       effort: z.string().optional(),
       workingDir: z.string().optional(),
@@ -1938,7 +1948,12 @@ export const RpcContractSchemas = {
     result: OkResultSchema,
   },
   "swarm.pauseAll": {
-    params: z.object({ swarmId: z.string().optional() }).optional(),
+    params: z
+      .object({
+        swarmId: z.string().optional(),
+        pause: z.boolean().optional(),
+      })
+      .optional(),
     result: OkResultSchema,
   },
   "swarm.broadcast": {
@@ -2079,11 +2094,11 @@ export const RpcContractSchemas = {
     result: QualityStatusViewSchema,
   },
   "automations.quality.setAutoReview": {
-    params: z.object({ enabled: z.boolean() }),
+    params: z.object({ enabled: z.boolean(), sessionId: z.string().optional() }),
     result: z.object({ ok: z.boolean(), enabled: z.boolean() }),
   },
   "automations.quality.setAutoJudge": {
-    params: z.object({ enabled: z.boolean() }),
+    params: z.object({ enabled: z.boolean(), sessionId: z.string().optional() }),
     result: z.object({ ok: z.boolean(), enabled: z.boolean() }),
   },
   "automations.quality.runReview": {
@@ -2127,7 +2142,10 @@ export const RpcContractSchemas = {
   },
   "plugins.mcp.toggle": {
     params: z.object({ id: z.string(), enabled: z.boolean() }),
-    result: OkResultSchema,
+    result: OkResultSchema.extend({
+      reloaded: z.boolean().optional(),
+      reloadError: z.string().optional(),
+    }),
   },
   "plugins.mcp.reload": {
     params: EmptyParamsSchema,
@@ -2159,6 +2177,7 @@ export const RpcContractSchemas = {
     params: z.object({
       id: z.string().min(1),
       workspacePath: z.string().optional(),
+      configPath: z.string().optional(),
       scope: z.enum(["global", "workspace"]).optional(),
       transport: McpTransportSchema.optional(),
       command: z.string().optional(),
@@ -2181,6 +2200,7 @@ export const RpcContractSchemas = {
     params: z.object({
       id: z.string().min(1),
       workspacePath: z.string().optional(),
+      configPath: z.string().optional(),
       scope: z.enum(["global", "workspace"]).optional(),
     }),
     result: OkResultSchema.extend({
@@ -2273,7 +2293,12 @@ export const RpcContractSchemas = {
   },
   "plugins.memory.extract": {
     params: z.object({ sessionId: z.string().optional() }).optional(),
-    result: z.object({ ok: z.boolean(), extractedCount: z.number().int().nonnegative().optional() }),
+    result: z.object({
+      ok: z.boolean(),
+      scheduled: z.boolean().optional(),
+      extractedCount: z.number().int().nonnegative().optional(),
+      message: z.string().optional(),
+    }),
   },
   "plugins.memory.remember": {
     params: z.object({
@@ -2663,7 +2688,7 @@ export const RpcContractSchemas = {
     result: z.object({ ok: z.boolean(), ttl: CacheTtlSchema }),
   },
   "settings.models.setTransport": {
-    params: z.object({ transport: ProviderTransportSchema }),
+    params: z.object({ transport: ProviderTransportSchema, sessionId: z.string().optional() }),
     result: z.object({ ok: z.boolean(), transport: ProviderTransportSchema }),
   },
   "settings.models.setRoleOverride": {
@@ -2751,6 +2776,7 @@ export const RpcContractSchemas = {
     result: z.object({
       hooks: z.array(HookEntryViewSchema),
       configPath: z.string().optional(),
+      detectedPluginHooks: z.array(z.string()).optional(),
     }),
   },
   "settings.hooks.openConfig": {
@@ -2979,6 +3005,20 @@ export const WebviewToHostMessageSchema = z.discriminatedUnion("type", [
     sessionId: z.string().optional(),
     cwd: z.string().optional(),
     name: z.string().optional(),
+    cliAction: z
+      .discriminatedUnion("kind", [
+        z.object({
+          kind: z.literal("mcp.login"),
+          serverId: z.string().regex(/^[a-zA-Z0-9._-]+$/),
+        }),
+        z.object({
+          kind: z.literal("mcp.logout"),
+          serverId: z.string().regex(/^[a-zA-Z0-9._-]+$/),
+        }),
+        z.object({ kind: z.literal("selfdev.build") }),
+        z.object({ kind: z.literal("selfdev.reload") }),
+      ])
+      .optional(),
   }),
   z.object({
     type: z.literal("rayucode.editor.openWorktreeWindow"),

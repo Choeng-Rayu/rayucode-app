@@ -3123,3 +3123,55 @@ test("SessionHub re-applies orchestrator permission mode after a session socket 
     "expected fresh socket for evicted session to re-apply orchestrator mode",
   );
 });
+
+test("SessionHubCore setSessionArchivedLedger syncs archive/restore with daemon RPCs when session_archive capability is advertised", async (t) => {
+  const tmpDir = createTempDir("rayu-vscode-hub-archive-sync-");
+  const wsOne = path.join(tmpDir, "ws-archive-sync");
+  fs.mkdirSync(wsOne, { recursive: true });
+  const registryPath = path.join(tmpDir, "workspaces.json");
+
+  const registry = new WorkspaceRegistry({
+    filePath: registryPath,
+    enableWatch: false,
+  });
+  const sessionsById = new Map<string, SessionInfo>([
+    [
+      "ses_sync_target",
+      {
+        session_id: "ses_sync_target",
+        title: "Synced archive session",
+        working_dir: wsOne,
+        status: "idle",
+        updated_at_ms: 1000,
+      },
+    ],
+  ]);
+  const bridge = new FakeBridgeManager({
+    sessionsById,
+    capabilities: ["permissions", "runtime_commands", "session_archive"],
+  });
+  const { adapter } = createHostAdapter({
+    folders: [{ name: "ws-archive-sync", fsPath: wsOne }],
+  });
+
+  const hub = new SessionHubCore(adapter, bridge, {
+    workspaceRegistry: registry,
+  });
+  t.after(() => {
+    hub.dispose();
+    registry.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const archived = await hub.setSessionArchivedLedger("ses_sync_target", true);
+  assert.ok(archived.archivedSessionIds.includes("ses_sync_target"));
+  assert.deepEqual(bridge.controlClient.archiveSessionCalls, [
+    "ses_sync_target",
+  ]);
+
+  const restored = await hub.setSessionArchivedLedger("ses_sync_target", false);
+  assert.equal(restored.archivedSessionIds.includes("ses_sync_target"), false);
+  assert.deepEqual(bridge.controlClient.restoreSessionCalls, [
+    "ses_sync_target",
+  ]);
+});
