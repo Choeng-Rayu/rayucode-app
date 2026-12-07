@@ -21,6 +21,7 @@ export interface WorkspaceCodeFile {
   language: string
   startLine: number
   lines: string[]
+  sizeBytes?: number
   truncated?: boolean
   isBinary?: boolean
   revision?: string
@@ -46,6 +47,7 @@ const EXT_TO_LANG: Record<string, string> = {
   ".cjs": "javascript",
   ".json": "json",
   ".jsonc": "jsonc",
+  ".ipynb": "json",
   ".md": "markdown",
   ".mdx": "markdown",
   ".css": "css",
@@ -157,11 +159,21 @@ export async function getWorkspaceInfo(rootDir: string): Promise<WorkspaceInfo> 
   }
 }
 
+export const DEFAULT_MAX_READ_BYTES = 2 * 1024 * 1024
+export const MAX_READ_BYTES_CEILING = 32 * 1024 * 1024
+
 export async function readWorkspaceFile(
   rootDir: string,
   filePath: string,
-  maxBytes = 256_000
+  maxBytes = DEFAULT_MAX_READ_BYTES
 ): Promise<WorkspaceCodeFile> {
+  const effectiveMaxBytes = Math.max(
+    1,
+    Math.min(
+      Number.isFinite(maxBytes) ? Math.floor(maxBytes) : DEFAULT_MAX_READ_BYTES,
+      MAX_READ_BYTES_CEILING
+    )
+  )
   const resolved = resolveSafeWorkspacePath(rootDir, filePath)
   const realRoot = resolveRealpathWithFallback(rootDir)
   const stat = await fs.stat(resolved)
@@ -171,7 +183,7 @@ export async function readWorkspaceFile(
 
   const handle = await fs.open(resolved, "r")
   try {
-    const readSize = Math.min(stat.size, maxBytes)
+    const readSize = Math.min(stat.size, effectiveMaxBytes)
     const buffer = Buffer.alloc(readSize)
     const { bytesRead } = await handle.read(buffer, 0, readSize, 0)
     const active = buffer.subarray(0, bytesRead)
@@ -190,6 +202,7 @@ export async function readWorkspaceFile(
         language: "text",
         startLine: 1,
         lines: ["[Binary file — preview unavailable]"],
+        sizeBytes: stat.size,
         truncated,
         isBinary: true,
       }
@@ -206,6 +219,7 @@ export async function readWorkspaceFile(
       language: detectLanguageFromPath(resolved),
       startLine: 1,
       lines: content.split("\n"),
+      sizeBytes: stat.size,
       truncated,
       isBinary: false,
       ...(revision ? { revision } : {}),
@@ -315,6 +329,7 @@ export async function writeWorkspaceFile(
       language: detectLanguageFromPath(resolved),
       startLine: 1,
       lines: content.split("\n"),
+      sizeBytes: nextBytes.byteLength,
       truncated: false,
       isBinary: false,
       revision,

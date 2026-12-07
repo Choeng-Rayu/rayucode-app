@@ -144,6 +144,12 @@ export const HarnessImportExternalSessionsPayloadSchema = z.object({
 
 export const WorkspaceReadFilePayloadSchema = z.object({
   filePath: z.string().min(1),
+  maxBytes: z
+    .number()
+    .int()
+    .min(1024)
+    .max(32 * 1024 * 1024)
+    .optional(),
 })
 
 export const WorkspaceWriteFilePayloadSchema = z.object({

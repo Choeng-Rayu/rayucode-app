@@ -12,6 +12,7 @@ export const previewTabKindSchema = z.enum([
   "image",
   "pdf",
   "data",
+  "notebook",
 ])
 
 export const browserDeviceModeSchema = z.enum(["desktop", "mobile"])

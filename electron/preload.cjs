@@ -190,8 +190,13 @@ const rayuApi = {
     findMentions: (query, sessionId) =>
       ipcRenderer.invoke("rayu:workspace:list-files", { query, sessionId }),
     captureAppshot: () => ipcRenderer.invoke("rayu:workspace:capture-appshot"),
-    readFile: (filePath) =>
-      ipcRenderer.invoke("rayu:workspace:read-file", { filePath }),
+    readFile: (filePath, options) =>
+      ipcRenderer.invoke(
+        "rayu:workspace:read-file",
+        options && typeof options.maxBytes === "number"
+          ? { filePath, maxBytes: options.maxBytes }
+          : { filePath }
+      ),
     writeFile: (input) =>
       ipcRenderer.invoke("rayu:workspace:write-file", input),
     listFiles: () => ipcRenderer.invoke("rayu:workspace:list-files"),

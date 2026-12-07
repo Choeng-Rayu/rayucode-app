@@ -1,5 +1,6 @@
 import * as React from "react";
 import {
+  BookOpen,
   Braces,
   Check,
   Code2,
@@ -102,6 +103,8 @@ function FileCategoryInlineIcon({
       return <ImageIcon className={className} aria-hidden="true" />;
     case "data":
       return <Braces className={className} aria-hidden="true" />;
+    case "notebook":
+      return <BookOpen className={className} aria-hidden="true" />;
     case "diagram":
       return <Network className={className} aria-hidden="true" />;
     case "word":

@@ -310,7 +310,8 @@ export function SixIconStrip({ className }: { className?: string }) {
         activeRightTab === "audio" ||
         activeRightTab === "image" ||
         activeRightTab === "pdf" ||
-        activeRightTab === "data")
+        activeRightTab === "data" ||
+        activeRightTab === "notebook")
     ) {
       return true
     }

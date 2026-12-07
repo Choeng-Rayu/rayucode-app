@@ -60,6 +60,7 @@ function getDefaultWidthClass(
     case "image":
     case "pdf":
     case "data":
+    case "notebook":
     case "code":
       return "w-[54%] min-w-[380px] max-w-[calc(100%-320px)]"
     default:

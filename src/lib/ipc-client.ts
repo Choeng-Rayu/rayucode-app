@@ -3767,12 +3767,16 @@ export interface RayuBridgeApi {
       }>
     >
     captureAppshot?: () => Promise<{ name: string; dataUrl: string } | null>
-    readFile?: (filePath: string) => Promise<{
+    readFile?: (
+      filePath: string,
+      options?: { maxBytes?: number }
+    ) => Promise<{
       pill: string
       path: string
       language: string
       startLine: number
       lines: string[]
+      sizeBytes?: number
       truncated?: boolean
       isBinary?: boolean
       revision?: string
@@ -3790,6 +3794,7 @@ export interface RayuBridgeApi {
         language: string
         startLine: number
         lines: string[]
+        sizeBytes?: number
         truncated?: boolean
         isBinary?: boolean
         revision?: string
@@ -7025,12 +7030,16 @@ export const ipcClient = {
       }
       return state
     },
-    async getCodeFile(fileKey: string): Promise<{
+    async getCodeFile(
+      fileKey: string,
+      options?: { maxBytes?: number }
+    ): Promise<{
       pill: string
       path: string
       language: string
       startLine: number
       lines: string[]
+      sizeBytes?: number
       truncated?: boolean
       isBinary?: boolean
       revision?: string
@@ -7038,7 +7047,10 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.workspace?.readFile && fileKey) {
         try {
-          const realFile = await bridge.workspace.readFile(fileKey)
+          const realFile =
+            options?.maxBytes !== undefined
+              ? await bridge.workspace.readFile(fileKey, options)
+              : await bridge.workspace.readFile(fileKey)
           if (realFile && realFile.lines.length > 0) {
             return realFile
           }
@@ -7075,6 +7087,7 @@ export const ipcClient = {
         language: string
         startLine: number
         lines: string[]
+        sizeBytes?: number
         truncated?: boolean
         isBinary?: boolean
         revision?: string

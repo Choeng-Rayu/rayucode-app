@@ -35,6 +35,7 @@ describe("workspace-bridge security and language detection", () => {
     expect(detectLanguageFromPath("src/session/lookup.rs")).toBe("rust")
     expect(detectLanguageFromPath("src/App.tsx")).toBe("tsx")
     expect(detectLanguageFromPath("package.json")).toBe("json")
+    expect(detectLanguageFromPath("notebooks/analysis.ipynb")).toBe("json")
     expect(detectLanguageFromPath("README.md")).toBe("markdown")
     expect(detectLanguageFromPath("unknown.xyz")).toBe("text")
   })
@@ -141,6 +142,87 @@ describe("workspace-bridge security and language detection", () => {
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true })
       fs.rmSync(outsideDir, { recursive: true, force: true })
+    }
+  })
+
+  it("reads >256 KB notebooks cleanly by default and supports larger maxBytes overrides with exact sizeBytes", async () => {
+    const tmpRoot = fs.mkdtempSync(
+      path.join(fs.realpathSync(os.tmpdir()), "rayu-ws-ipynb-")
+    )
+    try {
+      // ~380 KB notebook (previously truncated at 256 KB and unreadable)
+      const largeNotebook = JSON.stringify({
+        nbformat: 4,
+        nbformat_minor: 5,
+        metadata: { kernelspec: { display_name: "Python 3", language: "python" } },
+        cells: [
+          {
+            cell_type: "code",
+            execution_count: 1,
+            source: ["print('hello')"],
+            outputs: [
+              {
+                output_type: "display_data",
+                data: { "image/png": "A".repeat(380_000) },
+                metadata: {},
+              },
+            ],
+            metadata: {},
+          },
+        ],
+      })
+      const nbPath = path.join(tmpRoot, "analysis.ipynb")
+      fs.writeFileSync(nbPath, largeNotebook, "utf8")
+      const byteLength = Buffer.byteLength(largeNotebook, "utf8")
+      expect(byteLength).toBeGreaterThan(256_000)
+
+      const res = await readWorkspaceFile(tmpRoot, "analysis.ipynb")
+      expect(res.language).toBe("json")
+      expect(res.truncated).toBe(false)
+      expect(res.sizeBytes).toBe(byteLength)
+      expect(res.revision).toMatch(/^[a-f0-9]{64}$/)
+      expect(() => JSON.parse(res.lines.join("\n"))).not.toThrow()
+
+      // >2 MB notebook truncates at default 2 MB cap, but succeeds with higher maxBytes
+      const multiMbNotebook = JSON.stringify({
+        nbformat: 4,
+        nbformat_minor: 5,
+        metadata: {},
+        cells: [
+          {
+            cell_type: "code",
+            execution_count: 1,
+            source: ["x = 1"],
+            outputs: [
+              {
+                output_type: "display_data",
+                data: { "image/png": "B".repeat(2_300_000) },
+                metadata: {},
+              },
+            ],
+            metadata: {},
+          },
+        ],
+      })
+      const hugePath = path.join(tmpRoot, "plots.ipynb")
+      fs.writeFileSync(hugePath, multiMbNotebook, "utf8")
+      const hugeLen = Buffer.byteLength(multiMbNotebook, "utf8")
+
+      const defaultTruncated = await readWorkspaceFile(tmpRoot, "plots.ipynb")
+      expect(defaultTruncated.truncated).toBe(true)
+      expect(defaultTruncated.sizeBytes).toBe(hugeLen)
+      expect(defaultTruncated.revision).toBeUndefined()
+
+      const expandedRead = await readWorkspaceFile(
+        tmpRoot,
+        "plots.ipynb",
+        25 * 1024 * 1024
+      )
+      expect(expandedRead.truncated).toBe(false)
+      expect(expandedRead.sizeBytes).toBe(hugeLen)
+      expect(() => JSON.parse(expandedRead.lines.join("\n"))).not.toThrow()
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true })
     }
   })
 })

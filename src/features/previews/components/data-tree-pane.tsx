@@ -29,7 +29,9 @@ import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
-import { parseStructuredData } from "../utils/media-format"
+import { formatByteSize, parseStructuredData } from "../utils/media-format"
+
+const DATA_TREE_MAX_BYTES = 5 * 1024 * 1024
 
 export interface DataTreePaneProps {
   className?: string
@@ -249,6 +251,7 @@ function TreeNodeRow({
 }
 
 export function DataTreePane({ className }: DataTreePaneProps) {
+  const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
   const activeDataFilePath = useAppStore((s) => s.activeDataFilePath)
   const activeDocPill = useAppStore((s) => s.activeDocPill)
   const openCodeFile = useAppStore((s) => s.openCodeFile)
@@ -257,8 +260,11 @@ export function DataTreePane({ className }: DataTreePaneProps) {
   const targetPath = activeDataFilePath?.trim() || activeDocPill?.trim() || ""
 
   const fileQuery = useQuery({
-    queryKey: ["data-tree-pane", "file", targetPath],
-    queryFn: () => ipcClient.inspector.getCodeFile(targetPath),
+    queryKey: ["data-tree-pane", "file", activeWorkspacePath, targetPath],
+    queryFn: () =>
+      ipcClient.inspector.getCodeFile(targetPath, {
+        maxBytes: DATA_TREE_MAX_BYTES,
+      }),
     enabled: Boolean(targetPath),
   })
 
@@ -495,9 +501,15 @@ export function DataTreePane({ className }: DataTreePaneProps) {
 
       {/* Main Tree or Raw Content */}
       <ScrollArea className="min-h-0 flex-1 bg-canvas">
-        {viewMode === "raw" || (parsed && !parsed.ok) ? (
+        {viewMode === "raw" || fileQuery.data.truncated || (parsed && !parsed.ok) ? (
           <div data-testid="data-raw-view" className="bg-inset p-3.5">
-            {parsed && !parsed.ok && viewMode === "tree" ? (
+            {fileQuery.data.truncated ? (
+              <div className="mb-3 rounded-lg border border-warn/35 bg-warn-soft px-3 py-2 text-xs text-warn">
+                {fileQuery.data.sizeBytes
+                  ? `File is ${formatByteSize(fileQuery.data.sizeBytes)} (exceeds 5 MB tree preview limit) — showing truncated raw preview.`
+                  : "File exceeds 5 MB tree preview limit — showing truncated raw preview."}
+              </div>
+            ) : parsed && !parsed.ok && viewMode === "tree" ? (
               <div className="mb-3 rounded-lg border border-warn/35 bg-warn-soft px-3 py-2 text-xs text-warn">
                 Parse error ({parsed.error}) — showing raw source.
               </div>

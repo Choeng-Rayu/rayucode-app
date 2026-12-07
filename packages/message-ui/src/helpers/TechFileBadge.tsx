@@ -77,6 +77,13 @@ function resolveTechBadge(filePath: string): TechBadgeSpec | null {
       fgClass: "text-tech-rs-fg",
     };
   }
+  if (lower.endsWith(".ipynb")) {
+    return {
+      label: "NB",
+      bgClass: "bg-tech-rs-bg",
+      fgClass: "text-tech-rs-fg",
+    };
+  }
   if (lower.endsWith(".py")) {
     return {
       label: "PY",

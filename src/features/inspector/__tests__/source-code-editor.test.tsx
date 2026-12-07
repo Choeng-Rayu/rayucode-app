@@ -114,4 +114,35 @@ describe("SourceCodeEditor live syntax-highlighted editing", () => {
     expect(highlight.scrollTop).toBe(120)
     expect(highlight.scrollLeft).toBe(48)
   })
+
+  it("shows an accurate >2 MB truncation banner and notebook preview switch for oversized .ipynb files", () => {
+    const truncatedNotebook: InspectorCodeFile = {
+      pill: "model.ipynb",
+      path: "notebooks/model.ipynb",
+      language: "json",
+      startLine: 1,
+      defaultLine: 1,
+      lines: ['{"nbformat": 4}'],
+      sizeBytes: 3_500_000,
+      truncated: true,
+    }
+
+    renderWithProviders(
+      <SourceCodeEditor
+        fileKey="notebooks/model.ipynb"
+        file={truncatedNotebook}
+        renderReadOnlyView={() => <div>Read-only body</div>}
+      />
+    )
+
+    expect(screen.getByTestId("code-editor-edit-btn")).toBeDisabled()
+    const banner = screen.getByTestId("code-editor-truncated-banner")
+    expect(banner).toHaveTextContent("Showing first 2 MB of 3.34 MB file")
+
+    fireEvent.click(screen.getByTestId("code-editor-open-notebook-btn"))
+    expect(useAppStore.getState().activeRightTab).toBe("notebook")
+    expect(useAppStore.getState().activeNotebookFilePath).toBe(
+      "notebooks/model.ipynb"
+    )
+  })
 })

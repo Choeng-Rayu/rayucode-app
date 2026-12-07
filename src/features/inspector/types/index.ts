@@ -21,6 +21,7 @@ export type PreviewDocumentTab =
   | "image"
   | "pdf"
   | "data"
+  | "notebook"
 
 export interface ContextBreakdownSubItem {
   key: string
@@ -89,6 +90,7 @@ export interface InspectorCodeFile {
   startLine: number
   defaultLine: number
   lines: string[]
+  sizeBytes?: number
   truncated?: boolean
   isBinary?: boolean
   revision?: string

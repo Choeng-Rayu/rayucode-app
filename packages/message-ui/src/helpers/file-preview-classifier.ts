@@ -8,6 +8,7 @@ export type FilePreviewCategory =
   | "image"
   | "pdf"
   | "data"
+  | "notebook"
   | "markdown"
   | "diagram"
   | "code";
@@ -64,6 +65,7 @@ const IMAGE_EXTS = new Set([
 ]);
 const PDF_EXTS = new Set([".pdf"]);
 const DATA_EXTS = new Set([".json", ".jsonc", ".json5", ".yaml", ".yml"]);
+const NOTEBOOK_EXTS = new Set([".ipynb"]);
 const MARKDOWN_EXTS = new Set([".md", ".mdx", ".markdown"]);
 const DIAGRAM_EXTS = new Set([".mmd", ".mermaid"]);
 
@@ -148,6 +150,7 @@ export const ALL_RECOGNIZED_FILE_EXTS = new Set<string>([
   ...IMAGE_EXTS,
   ...PDF_EXTS,
   ...DATA_EXTS,
+  ...NOTEBOOK_EXTS,
   ...MARKDOWN_EXTS,
   ...DIAGRAM_EXTS,
   ...CODE_AND_TEXT_EXTS,
@@ -319,6 +322,7 @@ export function classifyFilePreviewCategory(
   if (IMAGE_EXTS.has(ext)) return "image";
   if (PDF_EXTS.has(ext)) return "pdf";
   if (DATA_EXTS.has(ext)) return "data";
+  if (NOTEBOOK_EXTS.has(ext)) return "notebook";
   if (MARKDOWN_EXTS.has(ext)) return "markdown";
   if (DIAGRAM_EXTS.has(ext)) return "diagram";
   return "code";

@@ -423,6 +423,7 @@ export async function fetchCodeFile(
     startLine: raw.startLine,
     defaultLine: DEFAULT_CODE_LINE_BY_FILE[fileKey] ?? raw.startLine,
     lines: raw.lines,
+    ...(raw.sizeBytes !== undefined ? { sizeBytes: raw.sizeBytes } : {}),
     ...(raw.truncated !== undefined ? { truncated: raw.truncated } : {}),
     ...(raw.isBinary !== undefined ? { isBinary: raw.isBinary } : {}),
     ...(raw.revision !== undefined ? { revision: raw.revision } : {}),
@@ -450,6 +451,9 @@ export async function saveCodeFile(
     startLine: res.file.startLine,
     defaultLine: DEFAULT_CODE_LINE_BY_FILE[filePath] ?? res.file.startLine,
     lines: res.file.lines,
+    ...(res.file.sizeBytes !== undefined
+      ? { sizeBytes: res.file.sizeBytes }
+      : {}),
     ...(res.file.truncated !== undefined
       ? { truncated: res.file.truncated }
       : {}),

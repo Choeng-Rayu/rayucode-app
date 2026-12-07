@@ -410,7 +410,8 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
       category === "audio" ||
       category === "image" ||
       category === "pdf" ||
-      category === "data"
+      category === "data" ||
+      category === "notebook"
     ) {
       openFileInPreview(filePath)
       return

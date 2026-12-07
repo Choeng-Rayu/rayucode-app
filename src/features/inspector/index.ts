@@ -30,6 +30,11 @@ export {
 } from "./hooks/use-context-stats"
 
 export {
+  useHighlightedCodeLines,
+  type UseHighlightedCodeOptions,
+} from "./hooks/use-highlighted-code"
+
+export {
   acceptInspectorDiff,
   codeFileQueryOptions,
   fetchCodeFile,

@@ -867,7 +867,11 @@ function registerIpcHandlers(): void {
     "rayu:workspace:read-file",
     async (_event, rawPayload: unknown) => {
       const parsed = WorkspaceReadFilePayloadSchema.parse(rawPayload)
-      return readWorkspaceFile(activeWorkspaceDir, parsed.filePath)
+      return readWorkspaceFile(
+        activeWorkspaceDir,
+        parsed.filePath,
+        parsed.maxBytes
+      )
     }
   )
 

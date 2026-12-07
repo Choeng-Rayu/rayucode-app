@@ -1,5 +1,6 @@
 import * as React from "react";
 import {
+  BookOpen,
   Braces,
   FileCode2,
   FileSpreadsheet,
@@ -135,6 +136,8 @@ export function CiteLink({
         />
       ) : kind === "data" ? (
         <Braces className="size-3 shrink-0 text-code-str" aria-hidden="true" />
+      ) : kind === "notebook" ? (
+        <BookOpen className="size-3 shrink-0 text-office-ppt" aria-hidden="true" />
       ) : kind === "markdown" || kind === "pdf" || kind === "html" ? (
         <FileText
           className="size-3 shrink-0 text-code-type"
