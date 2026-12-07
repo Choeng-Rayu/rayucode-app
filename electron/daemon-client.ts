@@ -462,6 +462,7 @@ export class RayuDaemonClient extends EventEmitter {
   private readonly MAX_SESSION_CLIENTS = 6
   private readonly pool: SessionSocketPool<RayucodeClient>
   private readonly sessionQueue = new SessionOperationQueue()
+  private readonly claimingClients = new WeakSet<RayucodeClient>()
   private knownSessionIds = new Set<string>()
   private boundPrimaryCloseClients = new WeakSet<RayucodeClient>()
   private historyRequestSeq = 0
@@ -560,6 +561,37 @@ export class RayuDaemonClient extends EventEmitter {
           isTodoToolEvent(frame as unknown as Record<string, unknown>)
         ) {
           void this.refreshAndEmitTodos(resolvedSid, client)
+        }
+        if (
+          (frame.ev === "turn_done" ||
+            frame.ev === "turn_stopped" ||
+            frame.ev === "turn_aborted") &&
+          sessionId
+        ) {
+          const cachedInfo = this.sessionInfoCache.get(sessionId)
+          if (
+            cachedInfo &&
+            (cachedInfo.status === "running" ||
+              cachedInfo.status === "processing")
+          ) {
+            this.sessionInfoCache.set(sessionId, {
+              ...cachedInfo,
+              status: "idle",
+            })
+          }
+        }
+        if (frame.ev === "session_status" && resolvedSid) {
+          const rawStatus =
+            typeof (frame as { status?: unknown }).status === "string"
+              ? (frame as { status: string }).status
+              : null
+          const cachedInfo = this.sessionInfoCache.get(resolvedSid)
+          if (cachedInfo && rawStatus) {
+            this.sessionInfoCache.set(resolvedSid, {
+              ...cachedInfo,
+              status: rawStatus,
+            })
+          }
         }
         if (
           (frame.ev === "turn_done" || frame.ev === "turn_stopped") &&
@@ -1267,10 +1299,13 @@ export class RayuDaemonClient extends EventEmitter {
     // any active streaming session's socket.
     let targetClient = client
     const boundToOther =
-      this.attachedSessionId !== null || this.pool.isClientBound(targetClient)
+      this.attachedSessionId !== null ||
+      this.pool.isClientBound(targetClient) ||
+      this.claimingClients.has(targetClient)
     if (boundToOther) {
       targetClient = await this.dialSessionSocket()
     }
+    this.claimingClients.add(targetClient)
     let info: SessionInfo
     try {
       info = await targetClient.attachSession(sessionId)
@@ -1283,6 +1318,8 @@ export class RayuDaemonClient extends EventEmitter {
         }
       }
       throw err
+    } finally {
+      this.claimingClients.delete(targetClient)
     }
     this.client = targetClient
     this.attachedSessionId = info.session_id
@@ -1479,10 +1516,20 @@ export class RayuDaemonClient extends EventEmitter {
       // provisional session on the first `create_session` subscribe. Open a
       // fresh session socket without closing previous session sockets so
       // background streams keep running uninterrupted.
-      if (this.attachedSessionId !== null || this.pool.size() > 0) {
+      if (
+        this.attachedSessionId !== null ||
+        this.pool.size() > 0 ||
+        this.claimingClients.has(client)
+      ) {
         client = await this.dialSessionSocket()
       }
-      const info = await client.createSession({ workingDir })
+      this.claimingClients.add(client)
+      let info: SessionInfo
+      try {
+        info = await client.createSession({ workingDir })
+      } finally {
+        this.claimingClients.delete(client)
+      }
       this.client = client
       this.attachedSessionId = info.session_id
       this.sessionWorkingDirs.set(
@@ -1530,11 +1577,18 @@ export class RayuDaemonClient extends EventEmitter {
         await this.syncDesiredPermissionMode(pooled, sessionId)
         const cached = this.sessionInfoCache.get(sessionId)
         if (cached) {
-          const isActive = this.pool.getActiveTurnSessionIds().includes(sessionId)
+          const isActive = this.pool
+            .getActiveTurnSessionIds()
+            .includes(sessionId)
           const resolved: SessionInfo = isActive
             ? { ...cached, status: "running" }
-            : cached
-          if (resolved.status === "running" || resolved.status === "processing") {
+            : cached.status === "running" || cached.status === "processing"
+              ? { ...cached, status: "idle" }
+              : cached
+          if (resolved !== cached) {
+            this.sessionInfoCache.set(sessionId, resolved)
+          }
+          if (isActive) {
             this.pool.markTurnActive(resolved.session_id)
             this.emit("harness-event", {
               v: 1,
@@ -1586,11 +1640,18 @@ export class RayuDaemonClient extends EventEmitter {
         await this.syncDesiredPermissionMode(client, sessionId)
         const cached = this.sessionInfoCache.get(sessionId)
         if (cached) {
-          const isActive = this.pool.getActiveTurnSessionIds().includes(sessionId)
+          const isActive = this.pool
+            .getActiveTurnSessionIds()
+            .includes(sessionId)
           const resolved: SessionInfo = isActive
             ? { ...cached, status: "running" }
-            : cached
-          if (resolved.status === "running" || resolved.status === "processing") {
+            : cached.status === "running" || cached.status === "processing"
+              ? { ...cached, status: "idle" }
+              : cached
+          if (resolved !== cached) {
+            this.sessionInfoCache.set(sessionId, resolved)
+          }
+          if (isActive) {
             this.pool.markTurnActive(resolved.session_id)
             this.emit("harness-event", {
               v: 1,
@@ -1623,10 +1684,12 @@ export class RayuDaemonClient extends EventEmitter {
       if (
         (this.attachedSessionId !== null &&
           this.attachedSessionId !== sessionId) ||
-        this.pool.isClientBound(client)
+        this.pool.isClientBound(client) ||
+        this.claimingClients.has(client)
       ) {
         client = await this.dialSessionSocket()
       }
+      this.claimingClients.add(client)
       let info: SessionInfo
       try {
         info = await client.attachSession(sessionId)
@@ -1639,6 +1702,8 @@ export class RayuDaemonClient extends EventEmitter {
           }
         }
         throw err
+      } finally {
+        this.claimingClients.delete(client)
       }
       this.client = client
       this.attachedSessionId = info.session_id
@@ -1676,22 +1741,40 @@ export class RayuDaemonClient extends EventEmitter {
     })
   }
 
+  async setSessionSaved(
+    sessionId: string,
+    saved: boolean,
+    label?: string
+  ): Promise<void> {
+    return this.runSerialized(async () => {
+      let client = await this.connect()
+      client = await this.ensureAttached(client, sessionId)
+      await client.setSessionSaved(sessionId, saved, label)
+    })
+  }
+
   async renameSession(sessionId: string, title: string): Promise<void> {
     return this.runSerialized(async () => {
       let client = await this.connect()
       client = await this.ensureAttached(client, sessionId)
       await client.renameSession(sessionId, title)
+      const cached = this.sessionInfoCache.get(sessionId)
+      if (cached) {
+        this.sessionInfoCache.set(sessionId, { ...cached, title })
+      }
     })
   }
 
   async archiveSession(sessionId: string): Promise<void> {
     const client = await this.connect()
     await client.archiveSession(sessionId)
+    this.sessionInfoCache.delete(sessionId)
   }
 
   async restoreSession(sessionId: string): Promise<void> {
     const client = await this.connect()
     await client.restoreSession(sessionId)
+    this.sessionInfoCache.delete(sessionId)
   }
 
   async getHistory(

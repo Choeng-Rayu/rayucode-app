@@ -179,11 +179,28 @@ export class HostDeltaCoalescer<
     this.pendingBySession.clear()
   }
 
+  private flushFromTimer(): void {
+    this.timer = null
+    if (this.pendingBySession.size === 0) {
+      this.cooldownSessions.clear()
+      return
+    }
+    const entries = Array.from(this.pendingBySession.entries())
+    this.pendingBySession.clear()
+    this.cooldownSessions.clear()
+    for (const [sessionId, entry] of entries) {
+      this.cooldownSessions.add(sessionId)
+      this.emit(entry.frame)
+    }
+    if (!this.disposed && this.cooldownSessions.size > 0) {
+      this.scheduleFlush()
+    }
+  }
+
   private scheduleFlush(): void {
     if (this.timer !== null) return
     this.timer = setTimeout(() => {
-      this.timer = null
-      this.flushAll()
+      this.flushFromTimer()
     }, this.windowMs)
     if (typeof this.timer === "object" && "unref" in this.timer) {
       this.timer.unref?.()

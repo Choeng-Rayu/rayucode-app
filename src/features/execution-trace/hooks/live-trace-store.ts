@@ -695,10 +695,19 @@ export function stopActiveSessionTurn(sessionId: string): void {
   }
 
   if (existingLive && hasRenderableTurnContent(existingLive)) {
+    const startedAt =
+      existingLive.startedAtMs ?? startedAtBySession.get(sessionId);
+    const finalWorkedDuration =
+      typeof startedAt === "number" && startedAt > 0
+        ? formatDurationSeconds(
+            Math.max(1, Math.floor((Date.now() - startedAt) / 1000))
+          )
+        : existingLive.workedDuration
     let stoppedTurn: ExecutionTurn = {
       ...existingLive,
       isLive: false,
       activeToolStatus: null,
+      workedDuration: finalWorkedDuration,
     }
     if (
       !stoppedTurn.userPrompt.trim() &&

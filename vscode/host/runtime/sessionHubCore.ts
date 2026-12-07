@@ -211,6 +211,7 @@ export class SessionHubCore extends EventEmitter {
   private swarmPollTimer: ReturnType<typeof setInterval> | null = null;
   private swarmRefreshInFlight: Promise<SwarmStatusView | null> | null = null;
   private lastEventSwarmRefreshMs = 0;
+  private swarmEventRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly frameCoalescer: HostDeltaCoalescer<Record<string, unknown>>;
   private readonly pendingModelBySession = new Map<
     string,
@@ -3298,12 +3299,14 @@ export class SessionHubCore extends EventEmitter {
     if (!swarm && !rawSnapshot) return "";
     const parts: string[] = [];
     if (swarm) {
+      const lastBoard = swarm.board.at(-1);
       parts.push(
-        `s:${swarm.swarmId}:${swarm.label}:${swarm.planVersion}:${swarm.planLabel ?? ""}:${swarm.board.length}:${swarm.board.at(-1)?.seq ?? ""}:${swarm.planItems.length}:${swarm.pendingProposals.length}:${swarm.worktrees.length}:${swarm.conflicts.length}`,
+        `s:${swarm.swarmId}:${swarm.label}:${swarm.planVersion}:${swarm.planLabel ?? ""}:${swarm.creditsUsed ?? ""}:${swarm.kvWarmPercent ?? ""}:${swarm.board.length}:${lastBoard?.seq ?? ""}:${lastBoard?.text.slice(-32) ?? ""}:${swarm.planItems.length}:${swarm.pendingProposals.length}:${swarm.worktrees.length}:${swarm.conflicts.length}`,
       );
       for (const a of swarm.agents) {
+        const tailSlice = a.outputTail ? a.outputTail.slice(-64) : "";
         parts.push(
-          `${a.agentId}|${a.status}|${a.model ?? ""}|${a.taskLabel ?? ""}|${a.liveStatus ?? ""}|${a.currentIntent ?? ""}|${a.outputTail?.length ?? 0}|${a.todoItems?.length ?? 0}|${a.todoCompleted ?? 0}/${a.todoTotal ?? 0}|${a.updatedAtMs ?? 0}`,
+          `${a.agentId}|${a.status}|${a.model ?? ""}|${a.taskLabel ?? ""}|${a.liveStatus ?? ""}|${a.currentIntent ?? ""}|${a.outputTail?.length ?? 0}:${tailSlice}|${a.filesTouched?.length ?? 0}|+${a.diffAdditions ?? 0}/-${a.diffDeletions ?? 0}|${a.todoItems?.length ?? 0}|${a.todoCompleted ?? 0}/${a.todoTotal ?? 0}|${a.updatedAtMs ?? 0}`,
         );
       }
     }
@@ -3313,8 +3316,9 @@ export class SessionHubCore extends EventEmitter {
         : [];
       parts.push(`raw_sub:${subagents.length}`);
       for (const s of subagents) {
+        const rawTail = String(s.output_tail ?? "");
         parts.push(
-          `${String(s.id ?? s.session_id ?? "")}|${String(s.status ?? "")}|${String(s.output_tail ?? "").length}`,
+          `${String(s.id ?? s.session_id ?? "")}|${String(s.status ?? "")}|${rawTail.length}:${rawTail.slice(-64)}`,
         );
       }
     }
@@ -3323,9 +3327,26 @@ export class SessionHubCore extends EventEmitter {
 
   private triggerSwarmRefreshFromEvent(): void {
     const now = Date.now();
-    if (now - this.lastEventSwarmRefreshMs < 1_500) return;
-    this.lastEventSwarmRefreshMs = now;
-    void this.refreshSwarmStatus().catch(() => {});
+    const elapsed = now - this.lastEventSwarmRefreshMs;
+    if (elapsed >= 1_500) {
+      if (this.swarmEventRefreshTimer) {
+        clearTimeout(this.swarmEventRefreshTimer);
+        this.swarmEventRefreshTimer = null;
+      }
+      this.lastEventSwarmRefreshMs = now;
+      void this.refreshSwarmStatus().catch(() => {});
+      return;
+    }
+    // Schedule a single trailing refresh so rapid spawn -> complete events
+    // inside the 1.5s throttle window never leave the UI stuck on an earlier state.
+    if (!this.swarmEventRefreshTimer) {
+      this.swarmEventRefreshTimer = setTimeout(() => {
+        this.swarmEventRefreshTimer = null;
+        this.lastEventSwarmRefreshMs = Date.now();
+        void this.refreshSwarmStatus().catch(() => {});
+      }, 1_500 - elapsed);
+      this.swarmEventRefreshTimer.unref?.();
+    }
   }
 
   setActiveSwarm(
@@ -3464,6 +3485,10 @@ export class SessionHubCore extends EventEmitter {
     if (this.swarmPollTimer) {
       clearInterval(this.swarmPollTimer);
       this.swarmPollTimer = null;
+    }
+    if (this.swarmEventRefreshTimer) {
+      clearTimeout(this.swarmEventRefreshTimer);
+      this.swarmEventRefreshTimer = null;
     }
     this.streamingBySession.clear();
     this.pendingModelBySession.clear();
