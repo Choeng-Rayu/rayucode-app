@@ -1,7 +1,6 @@
-import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import type { IpcMainInvokeEvent } from "electron"
+import type { IpcMainInvokeEvent, WebContents } from "electron"
 
 import { getBlockedBrowserTargetReason } from "./shared/path-and-git-guards.js"
 
@@ -39,19 +38,7 @@ export function isTrustedRendererUrl(
   if (parsed.protocol === "file:") {
     try {
       const filePath = path.resolve(fileURLToPath(parsed))
-      const resolvedDist = path.resolve(options.distDir)
-      let realFile = filePath
-      let realDist = resolvedDist
-      try {
-        if (fs.existsSync(filePath)) realFile = fs.realpathSync(filePath)
-        if (fs.existsSync(resolvedDist)) realDist = fs.realpathSync(resolvedDist)
-      } catch {
-        // Fall back to lexical resolution
-      }
-      return (
-        realFile === realDist ||
-        realFile.startsWith(`${realDist}${path.sep}`)
-      )
+      return filePath === path.resolve(options.distDir, "index.html")
     } catch {
       return false
     }
@@ -61,13 +48,19 @@ export function isTrustedRendererUrl(
 }
 
 export function assertTrustedSender(
-  event: Pick<IpcMainInvokeEvent, "senderFrame">,
-  options: TrustedRendererOptions
+  event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">,
+  options: TrustedRendererOptions,
+  trustedContents: WebContents | undefined
 ): void {
   const frameUrl = event.senderFrame?.url ?? ""
-  if (!isTrustedRendererUrl(frameUrl, options)) {
+  if (
+    !trustedContents ||
+    event.sender !== trustedContents ||
+    event.senderFrame !== trustedContents.mainFrame ||
+    !isTrustedRendererUrl(frameUrl, options)
+  ) {
     throw new Error(
-      `Blocked IPC call from untrusted renderer frame: ${frameUrl || "(empty)"}`
+      "Blocked IPC call from an untrusted renderer frame."
     )
   }
 }

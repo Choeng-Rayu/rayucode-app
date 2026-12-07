@@ -1,3 +1,4 @@
+import type { WebContents, WebFrameMain } from "electron"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -20,40 +21,24 @@ import {
 import { openExternal, openInExcel } from "../native-bridge"
 
 describe("Electron IPC origin security & native-bridge guards", () => {
-  it("allows only matching dev origin or dist/ file URLs in assertTrustedSender", () => {
+  it("allows privileged IPC only from the owned main renderer", () => {
     const distDir = "/app/desktop/dist"
+    const options = { distDir, devServerUrl: "http://localhost:5173" }
     const indexFileUrl = pathToFileURL(path.join(distDir, "index.html")).toString()
+    const mainFrame = { url: indexFileUrl } as WebFrameMain
+    const sender = { mainFrame } as WebContents
 
-    expect(
-      isTrustedRendererUrl("http://localhost:5173/index.html", {
-        devServerUrl: "http://localhost:5173",
-        distDir,
-      })
-    ).toBe(true)
-
-    expect(
-      isTrustedRendererUrl(indexFileUrl, {
-        distDir,
-      })
-    ).toBe(true)
-
-    expect(() =>
-      assertTrustedSender(
-        { senderFrame: { url: "https://evil.example/phish.html" } },
-        { devServerUrl: "http://localhost:5173", distDir }
-      )
-    ).toThrow(/untrusted renderer frame/i)
-
-    expect(() =>
-      assertTrustedSender(
-        { senderFrame: { url: "file:///etc/passwd" } },
-        { distDir }
-      )
-    ).toThrow(/untrusted renderer frame/i)
-
-    expect(() =>
-      assertTrustedSender({ senderFrame: { url: "" } }, { distDir })
-    ).toThrow(/untrusted renderer frame/i)
+    expect(isTrustedRendererUrl("http://localhost:5173/index.html", options)).toBe(true)
+    expect(isTrustedRendererUrl(indexFileUrl, options)).toBe(true)
+    expect(isTrustedRendererUrl(pathToFileURL(path.join(distDir, "other.html")).href, options)).toBe(false)
+    expect(isTrustedRendererUrl("https://example.com", options)).toBe(false)
+    expect(() => assertTrustedSender({ sender, senderFrame: mainFrame }, options, sender)).not.toThrow()
+    expect(() => assertTrustedSender(
+      { sender, senderFrame: { url: indexFileUrl } as WebFrameMain }, options, sender
+    )).toThrow(/untrusted renderer frame/i)
+    expect(() => assertTrustedSender(
+      { sender: { mainFrame } as WebContents, senderFrame: mainFrame }, options, sender
+    )).toThrow(/untrusted renderer frame/i)
   })
 
   it("restricts webview navigation URLs and native.openExternal to safe HTTP(S) schemes", async () => {

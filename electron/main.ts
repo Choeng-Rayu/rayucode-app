@@ -323,7 +323,7 @@ const trustedOriginOptions = {
 function registerIpcHandlers(): void {
   const handleTrusted: typeof ipcMain.handle = (channel, listener) =>
     ipcMain.handle(channel, (event, ...args) => {
-      assertTrustedSender(event, trustedOriginOptions)
+      assertTrustedSender(event, trustedOriginOptions, mainWindow?.webContents)
       return listener(event, ...args)
     })
 
