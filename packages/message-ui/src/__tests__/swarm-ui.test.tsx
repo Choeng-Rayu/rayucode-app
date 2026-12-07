@@ -620,4 +620,100 @@ describe("@rayu-dev/rayucode-message-ui/swarm", () => {
     expect(screen.getByTestId("inspector-closed-badge")).toHaveTextContent("Closed");
     expect(screen.queryByTestId("inspector-kill-btn")).toBeNull();
   });
+
+  it("preserves Windows drive paths in parseReadFileEntry and enforces case-insensitive worker name uniqueness", () => {
+    expect(parseReadFileEntry("C:\\repo\\src\\app.ts")).toEqual({
+      path: "C:\\repo\\src\\app.ts",
+      line: 1,
+    });
+    expect(parseReadFileEntry("C:\\repo\\src\\app.ts:42:10")).toEqual({
+      path: "C:\\repo\\src\\app.ts",
+      line: 42,
+    });
+    expect(parseReadFileEntry("C:/repo/src/app.ts:L12")).toEqual({
+      path: "C:/repo/src/app.ts",
+      line: 1,
+    });
+    expect(parseReadFileEntry("src/app.ts:18-24")).toEqual({
+      path: "src/app.ts",
+      line: 18,
+    });
+
+    expect(getDefaultWorkerName(["Worker-1", "WORKER-2"])).toBe("worker-3");
+    const dupCheck = validateSpawnWorkerInput(
+      {
+        name: "Auth-Worker",
+        role: "Worker",
+        model: "claude-sonnet-4-5",
+        worktree: "new git worktree",
+        task: "Check case-insensitive collision",
+      },
+      ["auth-worker"],
+    );
+    expect(dupCheck.ok).toBe(false);
+    if (!dupCheck.ok) {
+      expect(dupCheck.fieldErrors.name).toMatch(/already exists/i);
+    }
+  });
+
+  it("offers View running swarm on partial launchpad failure and explicit Stop alongside Wake for idle workers", async () => {
+    const onLaunchComplete = vi.fn();
+    const onSpawnWorker = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true as const, swarmId: "swm_partial_1" })
+      .mockResolvedValueOnce({ ok: false as const, error: "Quota exceeded" });
+
+    render(
+      <SharedSwarmView
+        swarm={null}
+        selectedAgentId=""
+        selectedAgent={undefined}
+        onSelectAgent={vi.fn()}
+        onSpawnWorker={onSpawnWorker}
+        onLaunchComplete={onLaunchComplete}
+      />,
+    );
+
+    fireEvent.change(screen.getByTestId("swarm-launchpad-goal"), {
+      target: { value: "Verify partial launchpad recovery" },
+    });
+    fireEvent.click(screen.getByTestId("launch-swarm-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        /Started 1\/2 workers before failing on @verifier-1: Quota exceeded/,
+      );
+    });
+    fireEvent.click(screen.getByTestId("launch-view-running-swarm-btn"));
+    expect(onLaunchComplete).toHaveBeenCalledWith("swm_partial_1");
+
+    const fixture = createFixtureSwarm();
+    const idleWorker = {
+      ...fixture.agents[1]!,
+      state: "paused" as const,
+      canResume: true,
+    };
+    const onStopAgent = vi.fn().mockResolvedValue({ ok: true as const });
+    const onToggleAgentState = vi.fn().mockResolvedValue({ ok: true as const });
+
+    render(
+      <SharedSwarmView
+        swarm={{ ...fixture, agents: [fixture.agents[0]!, idleWorker] }}
+        selectedAgentId="worker-1"
+        selectedAgent={idleWorker}
+        onSelectAgent={vi.fn()}
+        onSpawnWorker={vi.fn().mockResolvedValue({ ok: true })}
+        onToggleAgentState={onToggleAgentState}
+        onStopAgent={onStopAgent}
+      />,
+    );
+
+    expect(screen.getByTestId("inspector-kill-btn")).toHaveTextContent("Wake");
+    const explicitStopBtn = screen.getByTestId("inspector-stop-btn");
+    expect(explicitStopBtn).toHaveTextContent("Stop");
+    fireEvent.click(explicitStopBtn);
+    await waitFor(() => {
+      expect(onStopAgent).toHaveBeenCalledWith("worker-1");
+    });
+  });
 });

@@ -40,6 +40,8 @@ export interface SharedAgentInspectorProps {
   openWorktreeLabel?: string;
   onBackToRoster?: () => void;
   onToggleAgentState?: (agentId: string) => Promise<SharedSwarmActionResult>;
+  /** Explicit stop action for idle/wakeable workers so users can both Wake and Stop them. */
+  onStopAgent?: (agentId: string) => Promise<SharedSwarmActionResult>;
   onSalvageAgent?: (agentId: string) => Promise<SharedSwarmActionResult>;
   onSendDm?: (
     agentId: string,
@@ -64,6 +66,7 @@ export function SharedAgentInspector({
   openWorktreeLabel = "VS Code",
   onBackToRoster,
   onToggleAgentState,
+  onStopAgent,
   onSalvageAgent,
   onSendDm,
   onBroadcast,
@@ -308,31 +311,48 @@ export function SharedAgentInspector({
                   Closed
                 </span>
               ) : (
-                onToggleAgentState &&
-                canStopAgent &&
-                (isActiveWorker || isWakeable) && (
-                  <UiButton
-                    type="button"
-                    variant={isWakeable ? "outline" : "destructive"}
-                    size="sm"
-                    disabled={isTogglingAgent}
-                    onClick={() => void onToggleAgentState(agent.id)}
-                    data-slot="agent-lifecycle-toggle"
-                    data-testid="inspector-kill-btn"
-                  >
-                    {isWakeable ? (
-                      <>
-                        <Play className="size-3" aria-hidden="true" />
-                        <span>Wake</span>
-                      </>
-                    ) : (
-                      <>
-                        <Square className="size-3" aria-hidden="true" />
-                        <span>Stop</span>
-                      </>
+                <>
+                  {onToggleAgentState &&
+                    canStopAgent &&
+                    (isActiveWorker || isWakeable) && (
+                      <UiButton
+                        type="button"
+                        variant={isWakeable ? "outline" : "destructive"}
+                        size="sm"
+                        disabled={isTogglingAgent}
+                        onClick={() => void onToggleAgentState(agent.id)}
+                        data-slot="agent-lifecycle-toggle"
+                        data-testid="inspector-kill-btn"
+                      >
+                        {isWakeable ? (
+                          <>
+                            <Play className="size-3" aria-hidden="true" />
+                            <span>Wake</span>
+                          </>
+                        ) : (
+                          <>
+                            <Square className="size-3" aria-hidden="true" />
+                            <span>Stop</span>
+                          </>
+                        )}
+                      </UiButton>
                     )}
-                  </UiButton>
-                )
+
+                  {onStopAgent && canStopAgent && isWakeable && (
+                    <UiButton
+                      type="button"
+                      variant="destructive"
+                      size="sm"
+                      disabled={isTogglingAgent}
+                      onClick={() => void onStopAgent(agent.id)}
+                      data-slot="agent-stop-btn"
+                      data-testid="inspector-stop-btn"
+                    >
+                      <Square className="size-3" aria-hidden="true" />
+                      <span>Stop</span>
+                    </UiButton>
+                  )}
+                </>
               )}
             </>
           )}
