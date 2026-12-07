@@ -122,6 +122,70 @@ import {
 
 const execFileAsync = promisify(execFile);
 
+function safeRealpath(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    const trailingSegments: string[] = [];
+    let cursor = resolved;
+    while (true) {
+      const parent = path.dirname(cursor);
+      if (!parent || parent === cursor) {
+        return resolved;
+      }
+      trailingSegments.unshift(path.basename(cursor));
+      cursor = parent;
+      try {
+        return path.join(fs.realpathSync(cursor), ...trailingSegments);
+      } catch {
+        // Continue walking up to the deepest existing ancestor.
+      }
+    }
+  }
+}
+
+function isSwarmWorkingDirAllowed(
+  candidateDir: string,
+  primaryWorkspaceDir?: string,
+): boolean {
+  const trimmed = candidateDir.trim();
+  if (!trimmed || /[\0\r\n]/.test(trimmed)) return false;
+  const resolved = path.resolve(trimmed);
+  const allowedRoots = [
+    path.join(os.homedir(), ".rayu", "worktrees"),
+    ...(primaryWorkspaceDir?.trim() ? [path.resolve(primaryWorkspaceDir.trim())] : []),
+  ];
+  const candidate = safeRealpath(resolved);
+  return allowedRoots.some((root) => {
+    const realRoot = safeRealpath(root);
+    const rel = path.relative(realRoot, candidate);
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  });
+}
+
+const SWARM_TLDR_MARKER = "\u200b\u200b";
+const SWARM_TLDR_STATES = new Set([
+  "swarm-tldr:collapsed",
+  "swarm-tldr:expanded",
+]);
+
+function unwrapSwarmTldrText(raw: string): string {
+  if (!raw || !raw.startsWith(SWARM_TLDR_MARKER)) return raw;
+  const afterStart = raw.slice(SWARM_TLDR_MARKER.length);
+  const secondIdx = afterStart.indexOf(SWARM_TLDR_MARKER);
+  if (secondIdx <= 0) return raw;
+  const state = afterStart.slice(0, secondIdx);
+  if (!SWARM_TLDR_STATES.has(state)) return raw;
+  const rest = afterStart.slice(secondIdx + SWARM_TLDR_MARKER.length);
+  const nl = rest.indexOf("\n");
+  if (nl >= 0) {
+    const body = rest.slice(nl + 1).trim();
+    return body || rest.slice(0, nl).trim();
+  }
+  return rest.trim();
+}
+
 /**
  * Create an isolated git worktree under `~/.rayu/worktrees/` for a swarm worker
  * when `cwd` is inside a git repository. Returns `null` for non-git folders or
@@ -1067,7 +1131,13 @@ export function mapRawSwarmAgent(raw: unknown, idx: number): SwarmAgentView {
       "stopped",
     ].includes(rawStatus)
       ? rawStatus
-      : rawStatus === "working" || rawStatus === "active"
+      : rawStatus === "working" ||
+          rawStatus === "active" ||
+          rawStatus === "streaming" ||
+          rawStatus === "thinking" ||
+          rawStatus === "reasoning" ||
+          rawStatus === "sending" ||
+          rawStatus === "running_tool"
         ? "running"
         : rawStatus === "waiting" || rawStatus === "idle" || rawStatus === "paused"
           ? "ready"
@@ -1245,7 +1315,12 @@ export function mapRawSwarmBoardMessage(
 
   let kind: SwarmBoardMessageView["kind"] = "lifecycle";
   let text = "";
-  let channel = typeof m.channel === "string" ? m.channel : undefined;
+  let channel =
+    typeof m.channel === "string"
+      ? m.channel
+      : typeof eventObj.channel === "string"
+        ? eventObj.channel
+        : undefined;
 
   if (typeof m.text === "string" && m.text.length > 0) {
     text = m.text;
@@ -1257,12 +1332,17 @@ export function mapRawSwarmBoardMessage(
     ) as SwarmBoardMessageView["kind"];
   } else if (eventType === "notification") {
     const notifType = String(eventObj.notification_type ?? "").toLowerCase();
+    if (!channel && notifType.startsWith("#")) {
+      channel = notifType.slice(1);
+    }
     kind =
-      notifType === "dm" || notifType === "direct"
+      notifType === "dm" ||
+      notifType === "direct" ||
+      notifType === "cross_swarm_dm"
         ? "dm"
         : notifType === "completion" || notifType === "completed"
           ? "completion"
-          : notifType === "channel"
+          : notifType === "channel" || notifType.startsWith("#") || Boolean(channel)
             ? "channel"
             : "broadcast";
     text = String(eventObj.message ?? eventObj.text ?? "");
@@ -1322,15 +1402,24 @@ export function mapRawSwarmBoardMessage(
               : "";
   }
 
+  const resolvedTo =
+    typeof m.to === "string" && m.to.trim()
+      ? m.to.trim()
+      : typeof eventObj.to_name === "string" && eventObj.to_name.trim()
+        ? eventObj.to_name.trim()
+        : typeof eventObj.to_session === "string" && eventObj.to_session.trim()
+          ? eventObj.to_session.trim()
+          : undefined;
+
   return {
     seq: typeof m.seq === "number" ? m.seq : typeof m.id === "number" ? m.id : idx + 1,
     kind,
     from: String(
       m.from ?? m.session_name ?? m.agent ?? m.session_id ?? "coordinator",
     ),
-    to: typeof m.to === "string" ? m.to : undefined,
+    to: resolvedTo,
     channel,
-    text,
+    text: unwrapSwarmTldrText(text),
     timestampMs: parseTimestampMs(m.timestamp_ms ?? m.timestampMs),
   };
 }
@@ -1375,19 +1464,92 @@ export function mapRawSwarmStatus(
     .map((m, idx) => mapRawSwarmBoardMessage(m, idx));
 
   const rawPlans = asArray(data.plans).map(asRecord);
-  const matchedPlan =
-    (resolvedSwarmId
-      ? rawPlans.find((p) => String(p.swarm_id ?? "") === resolvedSwarmId)
-      : undefined) ??
-    (selectedSwarm?.plan ? asRecord(selectedSwarm.plan) : undefined) ??
-    rawPlans[0];
+  const matchedPlan = resolvedSwarmId
+    ? rawPlans.find((p) => String(p.swarm_id ?? "") === resolvedSwarmId) ??
+      (selectedSwarm?.plan ? asRecord(selectedSwarm.plan) : undefined)
+    : (selectedSwarm?.plan ? asRecord(selectedSwarm.plan) : undefined) ??
+      rawPlans[0];
   const rawPlanItems = asArray(
     matchedPlan?.items ?? rawSwarm.plan_items ?? rawSwarm.planItems,
   );
+  const nameBySession = new Map<string, string>();
+  for (const agent of agents) {
+    if (agent.sessionId) nameBySession.set(agent.sessionId, agent.label);
+    if (agent.agentId) nameBySession.set(agent.agentId, agent.label);
+  }
+  const mapPlanStatus = (
+    raw: unknown,
+  ): SwarmStatusView["planItems"][number]["status"] => {
+    const s = String(raw ?? "pending").trim().toLowerCase();
+    if (s === "completed" || s === "done" || s === "finished") return "completed";
+    if (
+      s === "in_progress" ||
+      s === "running" ||
+      s === "running_stale" ||
+      s === "queued" ||
+      s === "active"
+    ) {
+      return "in_progress";
+    }
+    if (s === "blocked" || s === "failed" || s === "stopped" || s === "crashed") {
+      return "blocked";
+    }
+    return "pending";
+  };
+
+  const explicitWorktrees = asArray(rawSwarm.worktrees).map((w, idx) => {
+    const wt = asRecord(w);
+    return {
+      id: String(wt.id ?? `wt_${idx}`),
+      branch: String(wt.branch ?? "HEAD"),
+      path: String(wt.path ?? ""),
+      manager: typeof wt.manager === "string" ? wt.manager : undefined,
+      agents: asArray(wt.agents).map(String),
+      dirtyFiles: typeof wt.dirty_files === "number" ? wt.dirty_files : 0,
+    };
+  });
+  const synthesizedWorktrees = (() => {
+    if (explicitWorktrees.length > 0) return explicitWorktrees;
+    const coordDir = agents
+      .find((a) => a.role === "coordinator")
+      ?.worktreePath?.trim()
+      .replace(/[\\/]+$/, "");
+    const byPath = new Map<
+      string,
+      { branch: string; agents: string[]; manager?: string }
+    >();
+    for (const agent of agents) {
+      const dir = agent.worktreePath?.trim().replace(/[\\/]+$/, "");
+      if (!dir || dir === coordDir) continue;
+      const existing = byPath.get(dir);
+      if (existing) {
+        if (!existing.agents.includes(agent.label)) {
+          existing.agents.push(agent.label);
+        }
+      } else {
+        byPath.set(dir, {
+          branch: agent.branch || path.basename(dir),
+          agents: [agent.label],
+          manager: agent.label,
+        });
+      }
+    }
+    return Array.from(byPath.entries()).map(([wtPath, info], idx) => ({
+      id: `wt_synth_${idx}`,
+      branch: info.branch,
+      path: wtPath,
+      manager: info.manager,
+      agents: info.agents,
+      dirtyFiles: 0,
+    }));
+  })();
 
   return {
     swarmId: resolvedSwarmId ?? "default",
-    label: String(rawSwarm.label ?? resolvedSwarmId ?? "Active Swarm"),
+    label:
+      (typeof rawSwarm.label === "string" && rawSwarm.label.trim()) ||
+      resolvedSwarmId ||
+      "Active Swarm",
     planVersion:
       typeof matchedPlan?.version === "number"
         ? matchedPlan.version
@@ -1408,27 +1570,30 @@ export function mapRawSwarmStatus(
     board,
     planItems: rawPlanItems.map((p, idx) => {
       const item = asRecord(p);
+      const rawAssignee =
+        typeof item.assigned_to === "string" && item.assigned_to.trim()
+          ? item.assigned_to.trim()
+          : typeof item.assignee === "string" && item.assignee.trim()
+            ? item.assignee.trim()
+            : typeof item.owner === "string" && item.owner.trim()
+              ? item.owner.trim()
+              : undefined;
       return {
         id: String(item.id ?? `plan_${idx}`),
         phase: typeof item.phase === "string" ? item.phase : undefined,
-        title: String(item.title ?? item.description ?? ""),
-        assignee:
-          typeof item.assignee === "string"
-            ? item.assignee
-            : typeof item.owner === "string"
-              ? item.owner
-              : undefined,
-        status: (
-          ["pending", "in_progress", "completed", "blocked"].includes(
-            String(item.status),
-          )
-            ? String(item.status)
-            : "pending"
-        ) as SwarmStatusView["planItems"][number]["status"],
+        title: String(item.content ?? item.title ?? item.description ?? ""),
+        assignee: rawAssignee
+          ? nameBySession.get(rawAssignee) ?? rawAssignee
+          : undefined,
+        status: mapPlanStatus(item.status),
       };
     }),
     pendingProposals: asArray(
-      rawSwarm.pending_proposals ?? rawSwarm.pendingProposals,
+      rawSwarm.pending_proposals ??
+        rawSwarm.pendingProposals ??
+        (!resolvedSwarmId || String(data.swarm_id ?? "") === resolvedSwarmId
+          ? data.pending_proposals ?? data.pendingProposals
+          : undefined),
     ).map((p, idx) => {
       const prop = asRecord(p);
       return {
@@ -1446,17 +1611,7 @@ export function mapRawSwarmStatus(
         createdAtMs: parseTimestampMs(prop.created_at_ms ?? prop.created_at),
       };
     }),
-    worktrees: asArray(rawSwarm.worktrees).map((w, idx) => {
-      const wt = asRecord(w);
-      return {
-        id: String(wt.id ?? `wt_${idx}`),
-        branch: String(wt.branch ?? "HEAD"),
-        path: String(wt.path ?? ""),
-        manager: typeof wt.manager === "string" ? wt.manager : undefined,
-        agents: asArray(wt.agents).map(String),
-        dirtyFiles: typeof wt.dirty_files === "number" ? wt.dirty_files : 0,
-      };
-    }),
+    worktrees: synthesizedWorktrees,
     conflicts: asArray(rawSwarm.conflicts).map((c) => {
       const cf = asRecord(c);
       return {
@@ -1987,7 +2142,9 @@ export interface FeatureRouterEditor {
     column?: number;
     preview?: boolean;
   }): Promise<void>;
-  openWorktreeWindow(folderPath: string): Promise<void>;
+  openWorktreeWindow(
+    folderPath: string,
+  ): Promise<{ ok: boolean; error?: string } | void>;
   openExternal(url: string): Promise<void>;
   pickFiles(options?: {
     canSelectMany?: boolean;
@@ -3772,9 +3929,17 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           typeof s.running_count === "number"
             ? s.running_count
             : members.filter((m) =>
-                ["running", "working", "active", "spawned"].includes(
-                  String(m.status ?? "").toLowerCase(),
-                ),
+                [
+                  "running",
+                  "working",
+                  "active",
+                  "spawned",
+                  "streaming",
+                  "thinking",
+                  "reasoning",
+                  "sending",
+                  "running_tool",
+                ].includes(String(m.status ?? "").toLowerCase()),
               ).length;
         const completedCount =
           typeof s.completed_count === "number"
@@ -3796,10 +3961,27 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       });
       return { swarms };
     },
-    "swarm.setLabel": async () => ({
-      ok: false,
-      message: "Swarm title updates are not supported via runtime_command yet.",
-    }),
+    "swarm.setLabel": async (params) => {
+      if (!hasCapability("swarm_mutations_v1")) {
+        return {
+          ok: false,
+          message:
+            "Updating swarm labels requires a newer Rayu engine (swarm_mutations_v1).",
+        };
+      }
+      const args = [
+        "label",
+        ...(params.swarmId?.trim() ? ["--swarm", params.swarmId.trim()] : []),
+        params.label.trim(),
+      ];
+      const { data, message } = await requireRuntimeCmd("swarm", args);
+      const swarm = mapRawSwarmStatus(data, params.swarmId);
+      deps.sessionHub.setActiveSwarm?.(swarm, data);
+      return {
+        ok: true,
+        message: message || `Updated swarm label to "${params.label.trim()}".`,
+      };
+    },
     "swarm.spawn": async (params) => {
       if (!hasCapability("swarm_mutations_v1")) {
         return {
@@ -3810,6 +3992,16 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       }
       const primaryDir = await getPrimaryWorkspaceDir();
       let workingDir = params.workingDir?.trim() || primaryDir;
+      if (
+        params.workingDir?.trim() &&
+        !isSwarmWorkingDirAllowed(params.workingDir.trim(), primaryDir)
+      ) {
+        return {
+          ok: false,
+          message:
+            "Refused to spawn worker outside the active workspace or ~/.rayu/worktrees.",
+        };
+      }
       if (params.useWorktree && workingDir) {
         const createdWorktree = await tryCreateSwarmGitWorktree(workingDir);
         if (createdWorktree) {
@@ -3820,6 +4012,10 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         params.model && params.model !== "inherit"
           ? params.model.trim()
           : undefined;
+      const normalizedRole = params.role
+        ?.trim()
+        .toLowerCase()
+        .replace(/[\s-]+/g, "_");
       const payload: Record<string, unknown> = {
         name: params.label.trim(),
         label: params.label.trim(),
@@ -3827,7 +4023,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           ? `[Role: ${params.role.trim()}]\n${params.prompt.trim()}`
           : params.prompt.trim(),
         spawn_mode: "headless",
-        ...(params.role?.trim() ? { role: params.role.trim() } : {}),
+        ...(normalizedRole ? { role: normalizedRole } : {}),
         ...(model ? { model } : {}),
         ...(params.effort?.trim() ? { effort: params.effort.trim() } : {}),
         ...(workingDir ? { working_dir: workingDir } : {}),
@@ -3838,12 +4034,44 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         "spawn",
         JSON.stringify(payload),
       ]);
-      const swarm = mapRawSwarmStatus(data, params.swarmId);
-      deps.sessionHub.setActiveSwarm?.(swarm, data);
       const spawnedId =
         typeof data.spawned_session_id === "string"
           ? data.spawned_session_id
           : undefined;
+      let targetSwarmId = params.swarmId?.trim() || undefined;
+      if (!targetSwarmId && spawnedId) {
+        const directMember = asArray(data.members)
+          .map(asRecord)
+          .find(
+            (m) => String(m.session_id ?? m.id ?? "").trim() === spawnedId,
+          );
+        const directSwarm =
+          typeof directMember?.swarm_id === "string"
+            ? directMember.swarm_id.trim()
+            : "";
+        if (directSwarm) {
+          targetSwarmId = directSwarm;
+        } else {
+          const matchingSwarm = asArray(data.swarms)
+            .map(asRecord)
+            .find((s) =>
+              asArray(s.members)
+                .map(asRecord)
+                .some(
+                  (m) => String(m.session_id ?? m.id ?? "").trim() === spawnedId,
+                ),
+            );
+          const matchedId =
+            typeof matchingSwarm?.swarm_id === "string"
+              ? matchingSwarm.swarm_id.trim()
+              : "";
+          if (matchedId) {
+            targetSwarmId = matchedId;
+          }
+        }
+      }
+      const swarm = mapRawSwarmStatus(data, targetSwarmId);
+      deps.sessionHub.setActiveSwarm?.(swarm, data);
       const agent =
         (spawnedId
           ? swarm?.agents.find((a) => a.sessionId === spawnedId)
@@ -3864,10 +4092,14 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
             "Stopping or resuming swarm workers requires a newer Rayu engine (swarm_mutations_v1).",
         };
       }
+      const scopeArgs = params.swarmId?.trim()
+        ? ["--swarm", params.swarmId.trim()]
+        : [];
       const args = params.resume
-        ? ["resume", params.agentId]
+        ? ["resume", ...scopeArgs, params.agentId]
         : [
             "stop",
+            ...scopeArgs,
             params.agentId,
             ...(params.force ? ["--force"] : []),
           ];
@@ -3883,10 +4115,27 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
             : `Stopped worker ${params.agentId}.`),
       };
     },
-    "swarm.salvage": async () => ({
-      ok: false,
-      message: "Swarm salvage via runtime_command is not supported yet.",
-    }),
+    "swarm.salvage": async (params) => {
+      if (!hasCapability("swarm_mutations_v1")) {
+        return {
+          ok: false,
+          message:
+            "Salvaging swarm workers requires a newer Rayu engine (swarm_mutations_v1).",
+        };
+      }
+      const args = [
+        "salvage",
+        ...(params.swarmId?.trim() ? ["--swarm", params.swarmId.trim()] : []),
+        params.agentId,
+      ];
+      const { data, message } = await requireRuntimeCmd("swarm", args);
+      const swarm = mapRawSwarmStatus(data, params.swarmId);
+      deps.sessionHub.setActiveSwarm?.(swarm, data);
+      return {
+        ok: true,
+        message: message || `Salvaged tasks from worker ${params.agentId}.`,
+      };
+    },
     "swarm.pauseAll": async (params) => {
       if (!hasCapability("swarm_mutations_v1")) {
         return {
@@ -3895,8 +4144,15 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
             "Stopping or resuming all swarm workers requires a newer Rayu engine (swarm_mutations_v1).",
         };
       }
+      const scopeArgs = params?.swarmId?.trim()
+        ? ["--swarm", params.swarmId.trim()]
+        : [];
       if (params?.pause === false) {
-        const resumeAllRes = await execRuntimeCmd("swarm", ["resume", "all"]);
+        const resumeAllRes = await execRuntimeCmd("swarm", [
+          "resume",
+          ...scopeArgs,
+          "all",
+        ]);
         if (resumeAllRes.ok) {
           const swarm = mapRawSwarmStatus(resumeAllRes.data, params.swarmId);
           deps.sessionHub.setActiveSwarm?.(swarm, resumeAllRes.data);
@@ -3925,7 +4181,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         let lastError: string | undefined;
         for (const worker of wakeable) {
           const target = worker.sessionId || worker.agentId;
-          const r = await execRuntimeCmd("swarm", ["resume", target]);
+          const r = await execRuntimeCmd("swarm", [
+            "resume",
+            ...scopeArgs,
+            target,
+          ]);
           if (r.ok) {
             wokeCount += 1;
           } else if (r.message) {
@@ -3948,7 +4208,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           message: `Woke ${wokeCount} swarm worker${wokeCount === 1 ? "" : "s"}.`,
         };
       }
-      const { data, message } = await requireRuntimeCmd("swarm", ["stop", "all"]);
+      const { data, message } = await requireRuntimeCmd("swarm", [
+        "stop",
+        ...scopeArgs,
+        "all",
+      ]);
       const swarm = mapRawSwarmStatus(data, params?.swarmId);
       deps.sessionHub.setActiveSwarm?.(swarm, data);
       return {
@@ -3964,10 +4228,12 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
             "Broadcasting to swarm workers requires a newer Rayu engine (swarm_mutations_v1).",
         };
       }
-      const { data, message } = await requireRuntimeCmd("swarm", [
+      const args = [
         "broadcast",
+        ...(params.swarmId?.trim() ? ["--swarm", params.swarmId.trim()] : []),
         params.message,
-      ]);
+      ];
+      const { data, message } = await requireRuntimeCmd("swarm", args);
       const swarm = mapRawSwarmStatus(data, params.swarmId);
       deps.sessionHub.setActiveSwarm?.(swarm, data);
       const lastSeq = swarm?.board[swarm.board.length - 1]?.seq;
@@ -3997,12 +4263,44 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         });
       return { messages };
     },
-    "swarm.planDecide": async () => ({
-      ok: false,
-      message: "Swarm plan approval via runtime_command is not supported yet.",
-    }),
+    "swarm.planDecide": async (params) => {
+      if (!hasCapability("swarm_mutations_v1")) {
+        return {
+          ok: false,
+          message:
+            "Approving or rejecting swarm plan proposals requires a newer Rayu engine (swarm_mutations_v1).",
+        };
+      }
+      const subCmd =
+        params.decision === "approve" ? "approve_plan" : "reject_plan";
+      const args = [
+        subCmd,
+        ...(params.swarmId?.trim() ? ["--swarm", params.swarmId.trim()] : []),
+        params.proposalId,
+        ...(params.decision === "reject" && params.reason?.trim()
+          ? [params.reason.trim()]
+          : []),
+      ];
+      const { data, message } = await requireRuntimeCmd("swarm", args);
+      const swarm = mapRawSwarmStatus(data, params.swarmId);
+      deps.sessionHub.setActiveSwarm?.(swarm, data);
+      return {
+        ok: true,
+        message:
+          message ||
+          (params.decision === "approve"
+            ? `Approved plan proposal ${params.proposalId}.`
+            : `Rejected plan proposal ${params.proposalId}.`),
+      };
+    },
     "swarm.worktreeOpen": async (params) => {
-      await deps.editorBridge.openWorktreeWindow(params.path);
+      const res = await deps.editorBridge.openWorktreeWindow(params.path);
+      if (res && !res.ok) {
+        return {
+          ok: false,
+          message: res.error || "Refused to open folder outside allowed roots.",
+        };
+      }
       return { ok: true };
     },
     "swarm.dm": async (params) => {
@@ -4013,11 +4311,13 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
             "Direct-messaging swarm workers requires a newer Rayu engine (swarm_mutations_v1).",
         };
       }
-      const { data, message } = await requireRuntimeCmd("swarm", [
+      const args = [
         "dm",
+        ...(params.swarmId?.trim() ? ["--swarm", params.swarmId.trim()] : []),
         params.agentId,
         params.message,
-      ]);
+      ];
+      const { data, message } = await requireRuntimeCmd("swarm", args);
       const swarm = mapRawSwarmStatus(data, params.swarmId);
       deps.sessionHub.setActiveSwarm?.(swarm, data);
       const lastSeq = swarm?.board[swarm.board.length - 1]?.seq;

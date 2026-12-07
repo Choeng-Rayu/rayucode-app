@@ -20,6 +20,7 @@ import {
   mapRawFileChangeDiff,
   mapRawFileChangesSnapshot,
   mapRawHistoryMessage,
+  mapRawSwarmStatus,
   normalizeCredentialProviderId,
   normalizeHarnessRequestFrame,
   normalizeImageAttachments,
@@ -5530,4 +5531,205 @@ test("featureRouters covers exact turn fork, swarm resume-all + fallback, role s
   assert.equal(selfDevStatus.ok, true);
   assert.match(selfDevStatus.output ?? "", /3\.0\.5/);
   assert.match(selfDevStatus.output ?? "", /\/tmp\/rayu-audit\.sock/);
+});
+
+test("swarm security confinement, wired label/salvage/planDecide mutations, and plan/TLDR mapping", async () => {
+  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-vsc-swarm-ws-"));
+  const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-vsc-swarm-out-"));
+  const runtimeCalls: Array<{ command: string; args: string[] }> = [];
+
+  try {
+    const router = createFeatureRouter({
+      bridgeManager: {
+        getStatus: () => ({
+          state: "connected",
+          version: "rayu-harness-v1.16",
+          protocolVersion: "1.16",
+          capabilities: ["swarm_control", "swarm_mutations_v1"],
+        }),
+      } as unknown as FeatureRouterDeps["bridgeManager"],
+      sessionHub: {
+        getActiveSessionId: () => "ses_coord",
+        getPrimaryWorkspaceDir: () => workspaceDir,
+        setActiveSwarm: () => {},
+        runtimeCommand: async (command: string, args: string[]) => {
+          runtimeCalls.push({ command, args });
+          return {
+            ok: true,
+            data: {
+              swarm_id: "swm_a",
+              swarms: [
+                {
+                  swarm_id: "swm_a",
+                  label: "Auth Sprint",
+                  live: true,
+                  members: [
+                    {
+                      session_id: "ses_coord",
+                      friendly_name: "coordinator",
+                      role: "coordinator",
+                      status: "running",
+                      working_dir: workspaceDir,
+                    },
+                    {
+                      session_id: "ses_w1",
+                      friendly_name: "builder-1",
+                      role: "worker",
+                      status: "streaming",
+                      working_dir: path.join(workspaceDir, "wt-1"),
+                    },
+                  ],
+                },
+              ],
+              plans: [],
+              board: [],
+            },
+            message: "ok",
+          };
+        },
+      } as unknown as FeatureRouterDeps["sessionHub"],
+      editorBridge: {
+        openWorktreeWindow: async (folderPath: string) =>
+          folderPath.startsWith(workspaceDir)
+            ? { ok: true }
+            : { ok: false, error: `Refused outside root: ${folderPath}` },
+      } as unknown as FeatureRouterDeps["editorBridge"],
+    } as unknown as FeatureRouterDeps);
+
+    // 1. swarm.spawn refuses workingDir outside workspace/worktrees
+    const refusedSpawn = await router.call("swarm.spawn", {
+      label: "rogue-worker",
+      prompt: "Attempt escape",
+      workingDir: outsideDir,
+    });
+    assert.equal(refusedSpawn.ok, false);
+    assert.match(refusedSpawn.message ?? "", /outside the active workspace/i);
+    assert.equal(runtimeCalls.length, 0);
+
+    // 2. swarm.worktreeOpen propagates editorBridge refusal as ok: false
+    const refusedOpen = await router.call("swarm.worktreeOpen", { path: outsideDir });
+    assert.equal(refusedOpen.ok, false);
+    assert.match(refusedOpen.message ?? "", /Refused outside root/);
+
+    // 3. swarm.setLabel, swarm.salvage, and swarm.planDecide dispatch scoped Rust commands
+    const labelRes = await router.call("swarm.setLabel", {
+      swarmId: "swm_a",
+      label: "Auth Sprint",
+    });
+    assert.equal(labelRes.ok, true);
+    assert.deepEqual(runtimeCalls[0], {
+      command: "swarm",
+      args: ["label", "--swarm", "swm_a", "Auth Sprint"],
+    });
+
+    const salvageRes = await router.call("swarm.salvage", {
+      swarmId: "swm_a",
+      agentId: "ses_w1",
+    });
+    assert.equal(salvageRes.ok, true);
+    assert.deepEqual(runtimeCalls[1], {
+      command: "swarm",
+      args: ["salvage", "--swarm", "swm_a", "ses_w1"],
+    });
+
+    const approveRes = await router.call("swarm.planDecide", {
+      swarmId: "swm_a",
+      proposalId: "ses_w1",
+      decision: "approve",
+    });
+    assert.equal(approveRes.ok, true);
+    assert.deepEqual(runtimeCalls[2], {
+      command: "swarm",
+      args: ["approve_plan", "--swarm", "swm_a", "ses_w1"],
+    });
+
+    const rejectRes = await router.call("swarm.planDecide", {
+      swarmId: "swm_a",
+      proposalId: "ses_w1",
+      decision: "reject",
+      reason: "Needs tests first",
+    });
+    assert.equal(rejectRes.ok, true);
+    assert.deepEqual(runtimeCalls[3], {
+      command: "swarm",
+      args: ["reject_plan", "--swarm", "swm_a", "ses_w1", "Needs tests first"],
+    });
+
+    // 4. mapRawSwarmStatus avoids foreign plan bleed, maps content/assigned_to, unwraps TLDR, synthesizes worktrees
+    const mapped = mapRawSwarmStatus(
+      {
+        swarms: [
+          {
+            swarm_id: "swm_a",
+            label: "Auth Sprint",
+            live: true,
+            pending_proposals: [
+              {
+                proposal_id: "ses_w1",
+                version: 2,
+                author: "builder-1",
+                summary: "1 item(s): Add JWT rotation",
+                status: "pending",
+                created_at_ms: 1700000000000,
+              },
+            ],
+            members: [
+              {
+                session_id: "ses_coord",
+                friendly_name: "coordinator",
+                role: "coordinator",
+                status: "ready",
+                working_dir: workspaceDir,
+              },
+              {
+                session_id: "ses_w1",
+                friendly_name: "builder-1",
+                role: "worker",
+                status: "thinking",
+                working_dir: path.join(workspaceDir, "wt-auth"),
+              },
+            ],
+          },
+        ],
+        plans: [
+          {
+            swarm_id: "swm_other",
+            version: 9,
+            items: [{ id: "foreign_1", content: "Foreign task", status: "queued" }],
+          },
+        ],
+        board: [
+          {
+            seq: 5,
+            swarm_id: "swm_a",
+            session_id: "ses_w1",
+            session_name: "builder-1",
+            event: {
+              type: "notification",
+              notification_type: "cross_swarm_dm",
+              to_name: "coordinator",
+              message:
+                "\u200b\u200bswarm-tldr:collapsed\u200b\u200bShort summary\nDetailed cross-swarm note",
+            },
+            timestamp_ms: 1700000001000,
+          },
+        ],
+      },
+      "swm_a",
+    );
+    assert.ok(mapped);
+    assert.equal(mapped.label, "Auth Sprint");
+    assert.equal(mapped.planItems.length, 0, "must not fall back to swm_other plan");
+    assert.equal(mapped.pendingProposals.length, 1);
+    assert.equal(mapped.pendingProposals[0]?.proposalId, "ses_w1");
+    assert.equal(mapped.agents[1]?.status, "running", "thinking maps to running");
+    assert.equal(mapped.worktrees.length, 1);
+    assert.equal(mapped.worktrees[0]?.path, path.join(workspaceDir, "wt-auth"));
+    assert.equal(mapped.board[0]?.kind, "dm");
+    assert.equal(mapped.board[0]?.to, "coordinator");
+    assert.equal(mapped.board[0]?.text, "Detailed cross-swarm note");
+  } finally {
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+    fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
 });

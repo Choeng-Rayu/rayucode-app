@@ -957,7 +957,9 @@ export class EditorBridge implements vscode.Disposable {
     }
   }
 
-  async openWorktreeWindow(folderPath: string): Promise<void> {
+  async openWorktreeWindow(
+    folderPath: string,
+  ): Promise<{ ok: boolean; error?: string }> {
     const vscodeApi = getVscode();
     const allowedRoots = [
       path.join(os.homedir(), ".rayu", "worktrees"),
@@ -965,14 +967,14 @@ export class EditorBridge implements vscode.Disposable {
     ];
     const uri = resolveWorkspaceFileUri(folderPath);
     if (!uri || !isPathWithinAnyRoot(allowedRoots, uri.fsPath)) {
-      void vscodeApi.window.showWarningMessage(
-        `Refused to open folder outside workspace or Rayu worktrees: ${folderPath}`,
-      );
-      return;
+      const error = `Refused to open folder outside workspace or Rayu worktrees: ${folderPath}`;
+      void vscodeApi.window.showWarningMessage(error);
+      return { ok: false, error };
     }
     await vscodeApi.commands.executeCommand("vscode.openFolder", uri, {
       forceNewWindow: true,
     });
+    return { ok: true };
   }
 
   async openMarkdownPreview(

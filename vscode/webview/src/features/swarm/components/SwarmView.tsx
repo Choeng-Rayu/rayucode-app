@@ -164,6 +164,12 @@ export function SwarmView({
     [killAgent],
   );
 
+  const handleStopAgent = React.useCallback(
+    async (agentId: string) =>
+      toSharedActionResult(await killAgent(agentId, false, { resume: false })),
+    [killAgent],
+  );
+
   const handleSalvageAgent = React.useCallback(
     async (agentId: string) =>
       toSharedActionResult(await salvageAgent(agentId)),
@@ -315,6 +321,7 @@ export function SwarmView({
         onSpawnWorker={handleSpawnWorker}
         onLaunchComplete={handleLaunchComplete}
         onToggleAgentState={handleToggleAgentState}
+        onStopAgent={handleStopAgent}
         onSalvageAgent={handleSalvageAgent}
         onSendDm={handleSendDm}
         onBroadcastPlan={handleBroadcastPlan}

@@ -4,9 +4,6 @@ import { useAppStore } from "./app-store";
 import { isVsCodeWebview } from "./rpc-client";
 
 const permanentlyUnavailableMethods = new Set<string>([
-  "swarm.setLabel",
-  "swarm.salvage",
-  "swarm.planDecide",
   "automations.overnight.pause",
   "automations.overnight.runNow",
   "plugins.mcp.login",
@@ -28,6 +25,9 @@ const permanentlyUnavailableMethods = new Set<string>([
 ]);
 
 const capabilityGatedMethods: Record<string, string> = {
+  "swarm.setLabel": "swarm_mutations_v1",
+  "swarm.salvage": "swarm_mutations_v1",
+  "swarm.planDecide": "swarm_mutations_v1",
   "swarm.spawn": "swarm_mutations_v1",
   "swarm.kill": "swarm_mutations_v1",
   "swarm.pauseAll": "swarm_mutations_v1",
