@@ -1,6 +1,10 @@
-import type { TelegramApprovalItem, TelegramState } from "@/lib/ipc-client"
+import type {
+  TelegramApprovalItem,
+  TelegramEligibleSession,
+  TelegramState,
+} from "@/lib/ipc-client"
 
-export type { TelegramApprovalItem, TelegramState }
+export type { TelegramApprovalItem, TelegramEligibleSession, TelegramState }
 
 export type TelegramConnectionMode = TelegramState["mode"]
 

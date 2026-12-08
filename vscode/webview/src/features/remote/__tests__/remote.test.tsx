@@ -314,4 +314,83 @@ describe("Remote Access Feature (Real Telegram & Gateway)", () => {
       window.acquireVsCodeApi = prevAcquire;
     }
   });
+
+  it("DC-11: renders Bridge inactive state, Clear local link, and cross-product eligibleSessions", async () => {
+    const origCallRpc = rpcClient.callRpc;
+    const rpcSpy = vi.spyOn(rpcClient, "callRpc").mockImplementation((async (
+      method: string,
+      params?: unknown,
+    ) => {
+      if (method === "remote.telegram.status") {
+        return {
+          linked: true,
+          configured: true,
+          statusLabel: "Linked",
+          mode: "hosted",
+          botHandle: "@RayuCodeBot",
+          chatId: "842910443",
+          boundSessionId: "session_cli_live_1",
+          authPath: "~/.rayu/telegram-remote.json",
+          daemonOnline: true,
+          remoteUninstallEnabled: false,
+          bridgeRunning: false,
+          bridgeWarning:
+            "Telegram polling bridge is inactive on this daemon socket.",
+          eligibleSessions: [
+            {
+              id: "session_cli_live_1",
+              title: "[CLI] Fix remote bridge",
+              cwd: "/repo/a",
+              attached: true,
+              status: "active",
+              product: "cli",
+            },
+            {
+              id: "session_desktop_live_2",
+              title: "[Desktop] Ship release",
+              cwd: "/repo/b",
+              attached: true,
+              status: "active",
+              product: "desktop",
+            },
+          ],
+          approvals: [],
+        };
+      }
+      if (method === "remote.telegram.disconnect") {
+        return { ok: true, localOnly: Boolean((params as { localOnly?: boolean })?.localOnly) };
+      }
+      return origCallRpc(method as never, params as never);
+    }) as typeof rpcClient.callRpc);
+
+    try {
+      renderWithQuery(<RemoteView />);
+
+      await waitFor(() => {
+        expect(screen.getByTestId("tg-status-pill").textContent).toBe(
+          "Bridge inactive",
+        );
+      });
+      expect(screen.getByTestId("tg-bridge-warning-banner").textContent).toContain(
+        "Telegram polling bridge is inactive",
+      );
+      expect(
+        (screen.getByTestId("tg-test-ping-btn") as HTMLButtonElement).disabled,
+      ).toBe(true);
+      expect(
+        (screen.getByTestId("tg-drive-active-session-btn") as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+
+      const clearBtn = screen.getByTestId("tg-disconnect-local-btn");
+      fireEvent.click(clearBtn);
+      await waitFor(() => {
+        expect(rpcSpy).toHaveBeenCalledWith("remote.telegram.disconnect", {
+          localOnly: true,
+        });
+      });
+    } finally {
+      rpcSpy.mockRestore();
+    }
+  });
 });

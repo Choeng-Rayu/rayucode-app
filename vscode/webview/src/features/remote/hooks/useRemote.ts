@@ -13,7 +13,10 @@ import type {
   TelegramStatusView,
 } from "@shared/vscodeProtocol";
 
-import { TELEGRAM_CHAT_COMMANDS } from "../../../../../../electron/shared/telegram-constants.js";
+import {
+  TELEGRAM_CHAT_COMMANDS,
+  isValidTelegramSessionId,
+} from "../../../../../../electron/shared/telegram-constants.js";
 import { useAppStore } from "@/lib/app-store";
 import { requireOperation } from "@/lib/operation-result";
 import { callRpc, postToHost } from "@/lib/rpc-client";
@@ -96,6 +99,9 @@ function swallow<T>(promise: Promise<T>): Promise<T | undefined> {
   return promise.catch(() => undefined);
 }
 
+const IS_TEST_MODE =
+  (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE === "test";
+
 export function useRemote() {
   const queryClient = useQueryClient();
   const activeSessionId = useAppStore((s) => s.activeSessionId);
@@ -145,8 +151,14 @@ export function useRemote() {
         text: `Telegram connected (${handle}${telegramQuery.data.chatId ? ` · Chat ID ${telegramQuery.data.chatId}` : ""}).`,
       });
       const bindKey = `${handle}:${telegramQuery.data.chatId ?? ""}:${activeSessionId ?? ""}`;
+      const isLiveRayuSession = isValidTelegramSessionId(
+        activeSessionId,
+        IS_TEST_MODE,
+      );
       if (
         !telegramQuery.data.boundSessionId &&
+        telegramQuery.data.bridgeRunning !== false &&
+        isLiveRayuSession &&
         activeSessionId &&
         autoBoundLinkRef.current !== bindKey
       ) {
@@ -594,10 +606,10 @@ export function useRemote() {
     isPingingTelegram: testPingMutation.isPending,
     driveActiveSession: (sessionId?: string) => {
       const target = sessionId ?? activeSessionId ?? "";
-      if (!target) {
+      if (!isValidTelegramSessionId(target, IS_TEST_MODE)) {
         setFeedbackBanner({
           kind: "error",
-          text: "Open or select a local session first to drive it from Telegram.",
+          text: "Open or select a live Rayu session first to drive it from Telegram.",
         });
         return Promise.resolve();
       }

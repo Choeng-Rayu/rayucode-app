@@ -2284,4 +2284,76 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       await daemon.shutdown()
     }
   })
+
+  it("DC-3: restartForEngineUpgrade stops the desktop-instance daemon even after owned launcher close preserves it", async () => {
+    const engineStorageDir = path.join(tmpDir, "engine-storage-tg-upgrade")
+    const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+    const v52Dir = path.join(engineStorageDir, "versions", "v3.0.52")
+    const v53Dir = path.join(engineStorageDir, "versions", "v3.0.53")
+    fs.mkdirSync(v52Dir, { recursive: true })
+    fs.mkdirSync(v53Dir, { recursive: true })
+    const v52Bin = path.join(v52Dir, binName)
+    const v53Bin = path.join(v53Dir, binName)
+    fs.writeFileSync(v52Bin, "v52", { mode: 0o755 })
+    fs.writeFileSync(v53Bin, "v53", { mode: 0o755 })
+
+    const oldClient = Object.assign(new EventEmitter(), {
+      server: "rayu/3.0.52",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+    const newClient = Object.assign(new EventEmitter(), {
+      server: "rayu/3.0.53",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+
+    vi.spyOn(RayucodeClient, "launch")
+      .mockResolvedValueOnce(oldClient)
+      .mockResolvedValueOnce(newClient)
+
+    const daemon = new RayuDaemonClient({
+      socketPath: path.join(tmpDir, "tg-upgrade.sock"),
+      resolveBinary: () => v52Bin,
+      engineStorageDir,
+      autoUpdateEngine: false,
+      checkAndUpdateManagedBinaryImpl: vi.fn().mockResolvedValue({
+        checked: true,
+        updated: true,
+        currentVersion: "v3.0.52",
+        latestVersion: "v3.0.53",
+        binaryPath: v53Bin,
+      }),
+    })
+
+    const stopExternalSpy = vi
+      .spyOn(
+        daemon as unknown as {
+          stopExternalDesktopInstanceBridgeAndDaemonBestEffort: (
+            binaryPath: string,
+            instanceHome: string
+          ) => Promise<void>
+        },
+        "stopExternalDesktopInstanceBridgeAndDaemonBestEffort"
+      )
+      .mockResolvedValue(undefined)
+
+    try {
+      await daemon.launchAndConnect("/tmp")
+      const res = await daemon.checkAndUpdateEngine({
+        force: true,
+        background: false,
+      })
+      expect(res.restarted).toBe(true)
+      expect(oldClient.close).toHaveBeenCalledTimes(1)
+      expect(stopExternalSpy).toHaveBeenCalledWith(
+        v53Bin,
+        expect.stringContaining("desktop-instance")
+      )
+    } finally {
+      await daemon.shutdown()
+    }
+  })
 })

@@ -51,6 +51,10 @@ import {
   useTelegramState,
 } from "../hooks/use-telegram"
 import {
+  formatTelegramProductBadge,
+  isValidTelegramSessionId,
+} from "../../../../electron/shared/telegram-constants.js"
+import {
   connectBotTokenInputSchema,
   SUPPLEMENTAL_TELEGRAM_COMMANDS,
 } from "../schemas"
@@ -330,10 +334,16 @@ export function TelegramView({ className }: TelegramViewProps) {
       const hasDriving =
         Boolean(currentDriving) && currentDriving.toLowerCase() !== "none"
       const bindKey = `${data.connectedBotHandle}:${data.chatId}:${activeSessionId ?? ""}`
-      const isLiveSession =
-        Boolean(activeSessionId) &&
-        (import.meta.env.MODE === "test" || !activeSessionId!.startsWith("ses_"))
-      if (!hasDriving && isLiveSession && autoBoundLinkRef.current !== bindKey) {
+      const isLiveSession = isValidTelegramSessionId(
+        activeSessionId,
+        import.meta.env.MODE === "test"
+      )
+      if (
+        !hasDriving &&
+        data.bridgeRunning !== false &&
+        isLiveSession &&
+        autoBoundLinkRef.current !== bindKey
+      ) {
         autoBoundLinkRef.current = bindKey
         void selectSessionMutation
           .mutateAsync(activeSessionId!)
@@ -400,15 +410,17 @@ export function TelegramView({ className }: TelegramViewProps) {
 
   const handleDriveActiveSession = async () => {
     if (
-      !activeSessionId ||
-      (import.meta.env.MODE !== "test" && activeSessionId.startsWith("ses_"))
+      !isValidTelegramSessionId(
+        activeSessionId,
+        import.meta.env.MODE === "test"
+      )
     ) {
       toast.info(
-        "Open or start a live daemon session first to drive it from Telegram."
+        "Open or start a live Rayu daemon session first to drive it from Telegram."
       )
       return
     }
-    const result = await selectSessionMutation.mutateAsync(activeSessionId)
+    const result = await selectSessionMutation.mutateAsync(activeSessionId!)
     if (!result.ok) {
       toast.error(result.error)
       return
@@ -416,16 +428,20 @@ export function TelegramView({ className }: TelegramViewProps) {
     toast.success(`Attached ${activeSessionId} to Telegram bridge`)
   }
 
-  const handleDisconnect = async () => {
+  const handleDisconnect = async (localOnly = false) => {
     if (!data) return
     setSelectedTab("connected")
-    const result = await disconnect()
+    const result = await disconnect(localOnly)
     if (!result.ok) {
       toast.error(result.error)
       return
     }
     setLastPingNote(null)
-    toast.info(`Disconnected ${data.connectedBotHandle} from this host`)
+    toast.info(
+      localOnly
+        ? `Cleared local Telegram link for ${data.connectedBotHandle}`
+        : `Disconnected ${data.connectedBotHandle} from this host`
+    )
   }
 
   const handleByoSubmit = async (
@@ -576,16 +592,41 @@ export function TelegramView({ className }: TelegramViewProps) {
     : 10
   const showReplaceAction = Boolean(
     hostedError &&
-      /already has a Telegram link|replace-existing/i.test(hostedError)
+      /already has a Telegram link|replace-existing|disconnect before pairing/i.test(
+        hostedError
+      )
   )
 
   const pendingApprovalsCount = data.approvals.filter(
     (item) => item.status === "pending"
   ).length
   const commands = mergeCommands(data.commands)
-  const matchedDrivingSession = sessionsQuery.data?.find(
-    (sess) => sess.id === data.drivingSession
-  )
+  const selectableSessions =
+    data.eligibleSessions && data.eligibleSessions.length > 0
+      ? data.eligibleSessions.map((sess) => {
+          const badge = formatTelegramProductBadge(sess.product)
+          const cleanTitle = sess.title || sess.id
+          const hasPrefix = badge && cleanTitle.startsWith(`[${badge}]`)
+          const label =
+            badge && !hasPrefix ? `[${badge}] ${cleanTitle}` : cleanTitle
+          return {
+            id: sess.id,
+            label: sess.attached ? `${label} · Live` : label,
+            title: cleanTitle,
+          }
+        })
+      : (sessionsQuery.data ?? [])
+          .filter((sess) =>
+            isValidTelegramSessionId(sess.id, import.meta.env.MODE === "test")
+          )
+          .map((sess) => ({
+            id: sess.id,
+            label: sess.title || sess.id,
+            title: sess.title || sess.id,
+          }))
+  const matchedDrivingSession =
+    selectableSessions.find((sess) => sess.id === data.drivingSession) ??
+    sessionsQuery.data?.find((sess) => sess.id === data.drivingSession)
   const drivingSessionDisplay = matchedDrivingSession?.title
     ? `${matchedDrivingSession.title} (${data.drivingSession.slice(0, 8)})`
     : data.drivingSession
@@ -886,11 +927,10 @@ export function TelegramView({ className }: TelegramViewProps) {
                     >
                       {drivingSessionDisplay}
                     </span>
-                    {isListening &&
-                    (sessionsQuery.data?.length ?? 0) > 0 ? (
+                    {isListening && selectableSessions.length > 0 ? (
                       <Select
                         value={
-                          sessionsQuery.data?.some(
+                          selectableSessions.some(
                             (s) => s.id === data.drivingSession
                           )
                             ? data.drivingSession
@@ -914,14 +954,14 @@ export function TelegramView({ className }: TelegramViewProps) {
                         <SelectTrigger
                           aria-label="Choose Telegram driving session"
                           data-testid="tg-session-picker"
-                          className="h-7 w-[200px] text-xs"
+                          className="h-7 w-[220px] text-xs"
                         >
                           <SelectValue placeholder="Switch session..." />
                         </SelectTrigger>
                         <SelectContent align="end">
-                          {(sessionsQuery.data ?? []).map((sess) => (
+                          {selectableSessions.map((sess) => (
                             <SelectItem key={sess.id} value={sess.id}>
-                              {sess.title || sess.id}
+                              {sess.label}
                             </SelectItem>
                           ))}
                         </SelectContent>
@@ -956,12 +996,27 @@ export function TelegramView({ className }: TelegramViewProps) {
                       .
                     </div>
                   </div>
-                  <span
-                    data-testid="tg-auth-path"
-                    className="font-mono text-xs text-body"
-                  >
-                    {data.authPath}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      data-testid="tg-auth-path"
+                      className="font-mono text-xs text-body"
+                    >
+                      {data.authPath}
+                    </span>
+                    {data.configured ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-testid="tg-disconnect-local-btn"
+                        onClick={() => {
+                          void handleDisconnect(true)
+                        }}
+                      >
+                        Clear local link
+                      </Button>
+                    ) : null}
+                  </div>
                 </div>
               </div>
             </TabsContent>
@@ -1141,7 +1196,9 @@ export function TelegramView({ className }: TelegramViewProps) {
                           }
                           data-testid="tg-generate-qr-btn"
                           onClick={() => {
-                            void handleStartHosted(isQrExpired)
+                            void handleStartHosted(
+                              Boolean(isQrExpired || data.configured)
+                            )
                           }}
                         >
                           <QrCode className="size-3.5" aria-hidden="true" />

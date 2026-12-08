@@ -5802,6 +5802,59 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           ? data.mode
           : activePairing?.mode;
 
+      let eligibleSessions:
+        | Array<{
+            id: string;
+            title: string;
+            cwd: string;
+            attached: boolean;
+            status: string;
+            product?: "cli" | "desktop" | "vscode" | null;
+            updatedAt?: number;
+          }>
+        | undefined;
+      if (linked) {
+        try {
+          const sessionsRes = await requireRuntimeCmd("telegram", ["sessions"]);
+          const rawSessions = Array.isArray(sessionsRes.data.sessions)
+            ? sessionsRes.data.sessions
+            : [];
+          const mapped = rawSessions
+            .map((item) => {
+              const rec = asRecord(item);
+              const id = typeof rec.id === "string" ? rec.id.trim() : "";
+              if (!id) return null;
+              const product: "cli" | "desktop" | "vscode" | null =
+                rec.product === "cli" ||
+                rec.product === "desktop" ||
+                rec.product === "vscode"
+                  ? rec.product
+                  : null;
+              return {
+                id,
+                title:
+                  typeof rec.title === "string" && rec.title.trim()
+                    ? rec.title.trim()
+                    : id,
+                cwd: typeof rec.cwd === "string" ? rec.cwd : "",
+                attached: Boolean(rec.attached),
+                status: typeof rec.status === "string" ? rec.status : "idle",
+                product,
+                updatedAt:
+                  typeof rec.updated_at === "number"
+                    ? rec.updated_at
+                    : undefined,
+              };
+            })
+            .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+          if (mapped.length > 0) {
+            eligibleSessions = mapped;
+          }
+        } catch {
+          // Legacy daemons without `telegram sessions` fall back to sessions.list.
+        }
+      }
+
       return {
         linked,
         configured,
@@ -5881,6 +5934,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           statusLabel: typeof data.status === "string" ? data.status : null,
         }),
         approvals,
+        ...(eligibleSessions ? { eligibleSessions } : {}),
       };
     },
     "remote.telegram.linkHosted": async (params) => {

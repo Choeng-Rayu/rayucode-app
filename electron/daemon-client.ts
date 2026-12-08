@@ -1253,7 +1253,12 @@ export class RayuDaemonClient extends EventEmitter {
     }
     if (previousLauncher) {
       await previousLauncher.close().catch(() => {})
-    } else if (wasOnDesktopInstance && newBinaryPath) {
+    }
+    // Always stop the desktop-instance daemon on an explicit engine upgrade:
+    // `previousLauncher.close()` intentionally preserves the daemon when an
+    // active Telegram link or overnight run exists (for normal app quit), so
+    // an upgrade must explicitly stop the old binary before relaunching.
+    if (wasOnDesktopInstance && newBinaryPath) {
       await this.stopExternalDesktopInstanceBridgeAndDaemonBestEffort(
         newBinaryPath,
         instanceHome

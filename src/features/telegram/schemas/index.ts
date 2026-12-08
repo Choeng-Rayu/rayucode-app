@@ -34,6 +34,16 @@ export const telegramCommandItemSchema = z.object({
   description: z.string().min(1),
 })
 
+export const telegramEligibleSessionSchema = z.object({
+  id: z.string().min(1),
+  title: z.string(),
+  cwd: z.string(),
+  attached: z.boolean(),
+  status: z.string(),
+  product: z.enum(["cli", "desktop", "vscode"]).nullable().optional(),
+  updatedAt: z.number().optional(),
+})
+
 export const telegramStateSchema = z.object({
   mode: telegramConnectionModeSchema,
   connectedBotHandle: z.string().min(1),
@@ -57,6 +67,7 @@ export const telegramStateSchema = z.object({
   daemonError: z.string().nullable().optional(),
   bridgeRunning: z.boolean().optional(),
   bridgeWarning: z.string().nullable().optional(),
+  eligibleSessions: z.array(telegramEligibleSessionSchema).optional(),
 })
 
 export const connectBotTokenInputSchema = z.object({
