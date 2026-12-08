@@ -19,8 +19,7 @@ import { RayuAgentsManager } from "../../electron/agents-bridge"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { createDesktopMessageHostAdapter } from "@/features/execution-trace"
 import { SettingsView } from "@/features/settings"
-import { openWorktreeInVSCode } from "@/features/swarm/api/swarm-api"
-import { swarmStateSchema } from "@/features/swarm/schemas"
+import { openWorktreeInVSCode, swarmStateSchema } from "@/features/swarm"
 import {
   ipcClient,
   mapRustAutomationsState,
