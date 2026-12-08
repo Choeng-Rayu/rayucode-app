@@ -1253,7 +1253,12 @@ export class RayuDaemonClient extends EventEmitter {
     }
     if (previousLauncher) {
       await previousLauncher.close().catch(() => {})
-    } else if (wasOnDesktopInstance && newBinaryPath) {
+    }
+    // Always stop the desktop-instance daemon on an explicit engine upgrade:
+    // `previousLauncher.close()` intentionally preserves the daemon when an
+    // active Telegram link or overnight run exists (for normal app quit), so
+    // an upgrade must explicitly stop the old binary before relaunching.
+    if (wasOnDesktopInstance && newBinaryPath) {
       await this.stopExternalDesktopInstanceBridgeAndDaemonBestEffort(
         newBinaryPath,
         instanceHome
@@ -2968,7 +2973,11 @@ export class RayuDaemonClient extends EventEmitter {
 
   async getHistory(
     rawSessionId: string
-  ): Promise<{ messages: HistoryMessage[]; images: RenderedImage[] }> {
+  ): Promise<{
+    messages: HistoryMessage[]
+    images: RenderedImage[]
+    superseded?: boolean
+  }> {
     const sessionId = await this.resolveAttachableSessionId(rawSessionId)
     const seq = ++this.historyRequestSeq
     this.latestHistorySessionId = sessionId
@@ -2984,7 +2993,7 @@ export class RayuDaemonClient extends EventEmitter {
         seq !== this.historyRequestSeq &&
         this.latestHistorySessionId !== sessionId
       ) {
-        return { messages: [], images: [] }
+        return { messages: [], images: [], superseded: true }
       }
       let client = await this.connect()
       client = await this.ensureAttached(client, sessionId, {
@@ -2994,7 +3003,7 @@ export class RayuDaemonClient extends EventEmitter {
         seq !== this.historyRequestSeq &&
         this.latestHistorySessionId !== sessionId
       ) {
-        return { messages: [], images: [] }
+        return { messages: [], images: [], superseded: true }
       }
       return client.getHistoryWithImages(sessionId)
     })

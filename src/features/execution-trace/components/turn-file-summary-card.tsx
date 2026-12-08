@@ -14,12 +14,16 @@ import type { FileChangesSnapshot } from "../types"
 export interface TurnFileSummaryCardProps {
   sessionId: string
   snapshot: FileChangesSnapshot
+  isLive?: boolean
+  defaultExpanded?: boolean
   className?: string
 }
 
 export function TurnFileSummaryCard({
   sessionId,
   snapshot,
+  isLive,
+  defaultExpanded,
   className,
 }: TurnFileSummaryCardProps) {
   const queryClient = useQueryClient()
@@ -34,6 +38,8 @@ export function TurnFileSummaryCard({
       <SharedTurnFileSummaryCard
         sessionId={sessionId}
         snapshot={mappedSnapshot}
+        isLive={isLive}
+        defaultExpanded={defaultExpanded}
         className={className}
       />
     </MessageHostProvider>

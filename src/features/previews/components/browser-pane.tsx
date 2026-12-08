@@ -25,6 +25,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { MoreOptionsMenu } from "@/components/shell/TopBar"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -151,6 +152,7 @@ export function BrowserPane({ className }: BrowserPaneProps) {
   const queryClient = useQueryClient()
   const fullView = useAppStore((s) => s.fullView)
   const setFullView = useAppStore((s) => s.setFullView)
+  const chatCollapsedByRight = useAppStore((s) => s.chatCollapsedByRight)
   const toggleRightSidebar = useAppStore((s) => s.toggleRightSidebar)
 
   const { data } = useQuery(previewsQueryOptions())
@@ -618,8 +620,9 @@ export function BrowserPane({ className }: BrowserPaneProps) {
           </Tooltip>
         </div>
 
-        {/* Right Header Controls: Full View + Sidebar Toggle */}
+        {/* Right Header Controls: More Options (when full/clipped), Full View + Sidebar Toggle */}
         <div className="flex shrink-0 items-center gap-1">
+          {(fullView || chatCollapsedByRight) && <MoreOptionsMenu />}
           <Tooltip>
             <TooltipTrigger asChild>
               <button

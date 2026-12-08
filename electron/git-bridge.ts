@@ -55,7 +55,13 @@ export interface GitChangedFile {
 }
 
 export interface GitChangesPayload {
+  isGitRepo?: boolean
   branch: string
+  upstream?: string | null
+  remoteName?: string | null
+  hasRemote?: boolean
+  ahead?: number
+  behind?: number
   pullRequestBase?: string
   aheadOfPullRequestBase?: number
   totalChangedFiles: number
@@ -63,6 +69,14 @@ export interface GitChangesPayload {
   totalAdditions: number
   totalDeletions: number
   files: GitChangedFile[]
+}
+
+export interface GitSyncActionResult {
+  ok: boolean
+  branch: string
+  remote?: string | null
+  output?: string
+  error?: string
 }
 
 export interface GitCommitReceipt {
@@ -238,7 +252,18 @@ export async function getGitBranch(cwd: string): Promise<string | null> {
     const out = await runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"])
     return out.trim() || null
   } catch {
-    return null
+    try {
+      // Unborn repository (after `git init`, before first commit)
+      const isInside = await runGit(cwd, [
+        "rev-parse",
+        "--is-inside-work-tree",
+      ])
+      if (isInside.trim() !== "true") return null
+      const sym = await runGit(cwd, ["symbolic-ref", "--short", "HEAD"])
+      return sym.trim() || "main"
+    } catch {
+      return null
+    }
   }
 }
 
@@ -553,8 +578,47 @@ export async function getGitChanges(
   const totalAdditions = files.reduce((sum, f) => sum + f.additions, 0)
   const totalDeletions = files.reduce((sum, f) => sum + f.deletions, 0)
 
+  const [upstreamOut, remotesOut] = await Promise.all([
+    runGit(cwd, [
+      "rev-parse",
+      "--abbrev-ref",
+      "--symbolic-full-name",
+      "@{u}",
+    ]).catch(() => ""),
+    runGit(cwd, ["remote"]).catch(() => ""),
+  ])
+  const upstream = upstreamOut.trim() || null
+  const remotes = remotesOut
+    .split("\n")
+    .map((r) => r.trim())
+    .filter(Boolean)
+  const remoteName = upstream
+    ? upstream.split("/")[0] || remotes[0] || null
+    : remotes.includes("origin")
+      ? "origin"
+      : remotes[0] || null
+  let ahead = 0
+  let behind = 0
+  if (upstream) {
+    const lr = await runGit(cwd, [
+      "rev-list",
+      "--left-right",
+      "--count",
+      `${upstream}...HEAD`,
+    ]).catch(() => "")
+    const [bStr, aStr] = lr.trim().split(/\s+/)
+    behind = Number.parseInt(bStr ?? "0", 10) || 0
+    ahead = Number.parseInt(aStr ?? "0", 10) || 0
+  }
+
   return {
+    isGitRepo: true,
     branch,
+    upstream,
+    remoteName,
+    hasRemote: remotes.length > 0,
+    ahead,
+    behind,
     pullRequestBase,
     aheadOfPullRequestBase,
     totalChangedFiles: entries.length,
@@ -564,6 +628,136 @@ export async function getGitChanges(
     totalAdditions,
     totalDeletions,
     files,
+  }
+}
+
+export async function createGitBranch(
+  cwd: string,
+  branch: string,
+  checkout = true
+): Promise<{ ok: boolean; branch: string; error?: string }> {
+  const target = branch.trim()
+  if (!target) {
+    return { ok: false, branch: (await getGitBranch(cwd)) ?? "main", error: "Branch name is required" }
+  }
+  if (!isSafeGitBranchRef(target)) {
+    return {
+      ok: false,
+      branch: (await getGitBranch(cwd)) ?? "main",
+      error: `Invalid branch name: "${target}"`,
+    }
+  }
+  try {
+    if (checkout) {
+      await runGit(cwd, ["checkout", "-b", target])
+    } else {
+      await runGit(cwd, ["branch", target])
+    }
+    const current = (await getGitBranch(cwd)) ?? target
+    return { ok: true, branch: current }
+  } catch (err) {
+    const current = (await getGitBranch(cwd)) ?? target
+    return {
+      ok: false,
+      branch: current,
+      error: summarizeGitError(err, `Could not create branch ${target}`),
+    }
+  }
+}
+
+export async function fetchGitOrigin(cwd: string): Promise<GitSyncActionResult> {
+  const branch = (await getGitBranch(cwd)) ?? "main"
+  try {
+    const out = await runGit(cwd, ["fetch", "--all", "--prune"])
+    return { ok: true, branch, output: out.trim() || "Fetched latest refs from remote." }
+  } catch (err) {
+    return {
+      ok: false,
+      branch,
+      error: summarizeGitError(err, "Could not fetch from remote"),
+    }
+  }
+}
+
+export async function pullGitBranch(cwd: string): Promise<GitSyncActionResult> {
+  const branch = (await getGitBranch(cwd)) ?? "main"
+  try {
+    const out = await runGit(cwd, ["pull", "--ff-only"])
+    return { ok: true, branch, output: out.trim() || "Already up to date." }
+  } catch (err) {
+    return {
+      ok: false,
+      branch,
+      error: summarizeGitError(
+        err,
+        "Could not fast-forward pull. Commit or stash local changes, or rebase in terminal."
+      ),
+    }
+  }
+}
+
+export async function pushGitBranch(
+  cwd: string,
+  setUpstream = true
+): Promise<GitSyncActionResult> {
+  const branch = (await getGitBranch(cwd)) ?? "main"
+  const remotesOut = await runGit(cwd, ["remote"]).catch(() => "")
+  const remotes = remotesOut
+    .split("\n")
+    .map((r) => r.trim())
+    .filter(Boolean)
+  if (remotes.length === 0) {
+    return {
+      ok: false,
+      branch,
+      remote: null,
+      error: "No git remote configured. Add a remote (e.g. `git remote add origin <url>`) first.",
+    }
+  }
+  const remote = remotes.includes("origin") ? "origin" : remotes[0]
+  const hasUpstream = Boolean(
+    (
+      await runGit(cwd, [
+        "rev-parse",
+        "--abbrev-ref",
+        "--symbolic-full-name",
+        "@{u}",
+      ]).catch(() => "")
+    ).trim()
+  )
+  try {
+    const args =
+      !hasUpstream && setUpstream
+        ? ["push", "-u", remote, branch]
+        : ["push"]
+    const out = await runGit(cwd, args)
+    return {
+      ok: true,
+      branch,
+      remote,
+      output: out.trim() || `Pushed ${branch} to ${remote}.`,
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      branch,
+      remote,
+      error: summarizeGitError(err, `Could not push ${branch} to ${remote}`),
+    }
+  }
+}
+
+export async function initGitRepo(cwd: string): Promise<GitSyncActionResult> {
+  try {
+    await runGit(cwd, ["init", "-b", "main"]).catch(() => runGit(cwd, ["init"]))
+    const branch = (await getGitBranch(cwd)) ?? "main"
+    return { ok: true, branch, output: `Initialized git repository on branch ${branch}.` }
+  } catch (err) {
+    return {
+      ok: false,
+      branch: "",
+      error: summarizeGitError(err, "Could not initialize git repository"),
+    }
   }
 }
 
@@ -696,22 +890,59 @@ export async function createGitPullRequest(
     summary: string
   }
 ): Promise<GitCreatePrReceipt> {
-  const { stdout } = await execFileAsync(
-    "gh",
-    [
-      "pr",
-      "create",
-      "--base",
-      input.baseBranch,
-      "--head",
-      input.headBranch,
-      "--title",
-      input.title,
-      "--body",
-      input.summary,
-    ],
-    { cwd, maxBuffer: 2 * 1024 * 1024 }
+  // Ensure the head branch is pushed to a remote before running `gh pr create`.
+  const hasUpstream = Boolean(
+    (
+      await runGit(cwd, [
+        "rev-parse",
+        "--abbrev-ref",
+        "--symbolic-full-name",
+        "@{u}",
+      ]).catch(() => "")
+    ).trim()
   )
+  if (!hasUpstream) {
+    const pushRes = await pushGitBranch(cwd, true)
+    if (!pushRes.ok) {
+      throw new Error(
+        pushRes.error ??
+          `Push branch "${input.headBranch}" to a remote before creating a pull request.`
+      )
+    }
+  }
+
+  let stdout: string
+  try {
+    const res = await execFileAsync(
+      "gh",
+      [
+        "pr",
+        "create",
+        "--base",
+        input.baseBranch,
+        "--head",
+        input.headBranch,
+        "--title",
+        input.title,
+        "--body",
+        input.summary,
+      ],
+      { cwd, maxBuffer: 2 * 1024 * 1024 }
+    )
+    stdout = res.stdout
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code
+    if (code === "ENOENT") {
+      throw new Error(
+        "GitHub CLI (`gh`) is not installed. Install `gh` and run `gh auth login` to create pull requests from Desktop.",
+        { cause: err }
+      )
+    }
+    throw new Error(
+      summarizeGitError(err, "Could not create pull request via gh CLI"),
+      { cause: err }
+    )
+  }
   const url =
     stdout
       .split("\n")

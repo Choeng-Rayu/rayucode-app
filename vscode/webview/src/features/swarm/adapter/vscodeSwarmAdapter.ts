@@ -34,6 +34,7 @@ import type {
 function mapVsCodeAgentStatus(
   status: SwarmAgentStatus,
   role: SwarmAgentView["role"],
+  latestCompletionReport?: string,
 ): SharedSwarmAgentState {
   if (
     role === "coordinator" &&
@@ -43,9 +44,10 @@ function mapVsCodeAgentStatus(
   }
   switch (status) {
     case "spawned":
-    case "ready":
     case "running":
       return "running";
+    case "ready":
+      return latestCompletionReport?.trim() ? "completed" : "paused";
     case "completed":
       return "completed";
     case "blocked":
@@ -187,7 +189,11 @@ function toSharedAgent(
     worktree: worktreeLabel,
     worktreePath: agent.worktreePath,
     branch: agent.branch,
-    state: mapVsCodeAgentStatus(agent.status, agent.role),
+    state: mapVsCodeAgentStatus(
+      agent.status,
+      agent.role,
+      agent.latestCompletionReport,
+    ),
     task: resolvedTask,
     model: agent.model || "Inherit",
     laneProgressLabel,

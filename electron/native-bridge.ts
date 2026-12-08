@@ -213,20 +213,63 @@ function resolveUserPath(rawPath: string, workspaceDir: string): string {
   return expanded.toLowerCase().endsWith(".pptx") ? expanded : `${expanded}.pptx`
 }
 
+function safeRealpath(targetPath: string): string {
+  const resolved = path.resolve(targetPath)
+  try {
+    return fs.realpathSync(resolved)
+  } catch {
+    const trailingSegments: string[] = []
+    let cursor = resolved
+    while (true) {
+      const parent = path.dirname(cursor)
+      if (!parent || parent === cursor) {
+        return resolved
+      }
+      trailingSegments.unshift(path.basename(cursor))
+      cursor = parent
+      try {
+        return path.join(fs.realpathSync(cursor), ...trailingSegments)
+      } catch {
+        // Continue walking up to the deepest existing ancestor.
+      }
+    }
+  }
+}
+
+function isPathWithinAllowedRoot(candidatePath: string, rootPath: string): boolean {
+  const candidate = safeRealpath(candidatePath)
+  const root = safeRealpath(rootPath)
+  const rel = path.relative(root, candidate)
+  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel))
+}
+
 export async function openInVSCode(
   targetPath: string,
   line?: number,
   workspaceDir = process.cwd()
-): Promise<{ ok: boolean }> {
+): Promise<{ ok: boolean; error?: string }> {
   const trimmed = targetPath.trim()
-  if (!trimmed || /[\0\r\n]/.test(trimmed)) {
-    return { ok: false }
+  if (!trimmed || /[\0\r\n]/.test(trimmed) || trimmed.startsWith("-")) {
+    return { ok: false, error: "Invalid path for VS Code." }
   }
   const expanded = trimmed.startsWith("~/")
     ? path.join(os.homedir(), trimmed.slice(2))
     : path.isAbsolute(trimmed)
       ? trimmed
       : path.resolve(workspaceDir, trimmed)
+  if (expanded.startsWith("-")) {
+    return { ok: false, error: "Invalid path for VS Code." }
+  }
+  const allowedRoots = [
+    path.resolve(workspaceDir),
+    path.join(os.homedir(), ".rayu", "worktrees"),
+  ]
+  if (!allowedRoots.some((root) => isPathWithinAllowedRoot(expanded, root))) {
+    return {
+      ok: false,
+      error: "Refused to open path outside the active workspace or ~/.rayu/worktrees.",
+    }
+  }
   const safeLine =
     typeof line === "number" && Number.isInteger(line) && line > 0
       ? line
@@ -234,13 +277,13 @@ export async function openInVSCode(
   const target = safeLine ? `${expanded}:${safeLine}` : expanded
   return new Promise((resolve) => {
     const finish = (err: Error | null) => {
-      resolve({ ok: !err })
+      resolve({ ok: !err, ...(err ? { error: err.message } : {}) })
     }
     if (process.platform === "win32") {
       // Node 22+ rejects direct `execFile("code.cmd", ...)` with EINVAL.
       // Reject cmd.exe metacharacters before invoking cmd.exe /c.
       if (/[&|<>^%!"\r\n\0]/.test(target)) {
-        resolve({ ok: false })
+        resolve({ ok: false, error: "Invalid characters in path for VS Code." })
         return
       }
       execFile(

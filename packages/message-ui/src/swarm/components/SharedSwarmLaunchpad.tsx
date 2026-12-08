@@ -77,6 +77,11 @@ export function SharedSwarmLaunchpad({
   );
   const [useWorktree, setUseWorktree] = React.useState(true);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const [partialLaunch, setPartialLaunch] = React.useState<{
+    spawnedCount: number;
+    totalCount: number;
+    swarmId?: string;
+  } | null>(null);
   const [isLaunchingTeam, setIsLaunchingTeam] = React.useState(false);
   const [showCustomBar, setShowCustomBar] = React.useState(false);
 
@@ -111,9 +116,12 @@ export function SharedSwarmLaunchpad({
     }
 
     setErrorMessage(null);
+    setPartialLaunch(null);
     setIsLaunchingTeam(true);
     try {
       let launchedSwarmId: string | undefined;
+      let spawnedCount = 0;
+      const totalCount = activePreset.workers.length;
       for (const spec of activePreset.workers) {
         let result: SharedSwarmActionResult;
         try {
@@ -127,24 +135,48 @@ export function SharedSwarmLaunchpad({
           });
         } catch (err) {
           if (isMountedRef.current) {
+            const detail =
+              err instanceof Error ? err.message : "Failed to spawn worker";
             setErrorMessage(
-              err instanceof Error ? err.message : "Failed to spawn worker",
+              spawnedCount > 0
+                ? `Started ${spawnedCount}/${totalCount} workers before failing on @${spec.name}: ${detail}`
+                : detail,
             );
+            if (spawnedCount > 0) {
+              setPartialLaunch({
+                spawnedCount,
+                totalCount,
+                swarmId: launchedSwarmId,
+              });
+            }
           }
           return;
         }
         if (!result.ok) {
           if (isMountedRef.current) {
-            setErrorMessage(result.error);
+            setErrorMessage(
+              spawnedCount > 0
+                ? `Started ${spawnedCount}/${totalCount} workers before failing on @${spec.name}: ${result.error}`
+                : result.error,
+            );
+            if (spawnedCount > 0) {
+              setPartialLaunch({
+                spawnedCount,
+                totalCount,
+                swarmId: launchedSwarmId,
+              });
+            }
           }
           return;
         }
+        spawnedCount += 1;
         if (!launchedSwarmId && result.swarmId) {
           launchedSwarmId = result.swarmId;
         }
       }
       if (isMountedRef.current) {
         setGoal("");
+        setPartialLaunch(null);
       }
       onLaunchComplete?.(launchedSwarmId);
     } finally {
@@ -213,6 +245,7 @@ export function SharedSwarmLaunchpad({
             onChange={(e) => {
               setGoal(e.target.value);
               if (errorMessage) setErrorMessage(null);
+              if (partialLaunch) setPartialLaunch(null);
             }}
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
@@ -333,9 +366,20 @@ export function SharedSwarmLaunchpad({
           <div
             role="alert"
             data-slot="swarm-launchpad-error"
-            className="rounded-lg border border-danger/35 bg-danger-soft px-3 py-2 text-xs text-danger"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/35 bg-danger-soft px-3 py-2 text-xs text-danger"
           >
-            {errorMessage}
+            <span>{errorMessage}</span>
+            {partialLaunch && onLaunchComplete && (
+              <UiButton
+                type="button"
+                variant="outline"
+                size="sm"
+                data-testid="launch-view-running-swarm-btn"
+                onClick={() => onLaunchComplete(partialLaunch.swarmId)}
+              >
+                View running swarm
+              </UiButton>
+            )}
           </div>
         )}
       </form>

@@ -8,6 +8,7 @@ import {
   formatExcelSummaryForAi,
   formatWordSummaryForAi,
   readRealExcelWorkbook,
+  readRealMarkdownFile,
   readRealPowerPointDeck,
   readRealWordDocument,
   writeRealExcelWorkbook,
@@ -462,5 +463,22 @@ describe("office-bridge (real .xlsx & .pptx generation and reading)", () => {
         "data:image/png;base64,"
       )
     ).toBe(true)
+  })
+
+  it("reads real UTF-8 markdown files larger than 256 KB without truncation and rejects non-markdown extensions", () => {
+    const largeBody = "# Large Design Doc\n\n" + "Line of prose for markdown preview.\n".repeat(9000)
+    expect(Buffer.byteLength(largeBody, "utf8")).toBeGreaterThan(256 * 1024)
+    const mdPath = path.join(tmpDir, "ARCHITECTURE.md")
+    fs.writeFileSync(mdPath, largeBody, "utf8")
+
+    const parsed = readRealMarkdownFile(tmpDir, mdPath)
+    expect(parsed.fileName).toBe("ARCHITECTURE.md")
+    expect(parsed.filePath).toBe(mdPath)
+    expect(parsed.content).toBe(largeBody)
+    expect(parsed.truncated).toBeUndefined()
+
+    const txtPath = path.join(tmpDir, "notes.txt")
+    fs.writeFileSync(txtPath, "plain text", "utf8")
+    expect(() => readRealMarkdownFile(tmpDir, txtPath)).toThrow(/Unsupported markdown file/i)
   })
 })

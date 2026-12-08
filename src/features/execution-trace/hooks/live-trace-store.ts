@@ -1,9 +1,9 @@
 import * as React from "react"
+import { reconcileChatTurns } from "@rayu-dev/rayucode-message-ui/helpers"
 import {
   extractTodosFromHarnessFrame,
   normalizeLiveSwarmPushMessage,
   normalizeRawSwarmSnapshot,
-  reconcileChatTurns,
 } from "@rayu-dev/rayucode-session-core/client"
 import { useQueryClient, type QueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -24,6 +24,7 @@ import {
   type HarnessStreamTracker,
 } from "@/lib/harness-adapter"
 import {
+  clearNewlyCreatedEmptySession,
   ipcClient,
   type CloudChatMessage,
   type PromptImageAttachment,
@@ -53,7 +54,11 @@ export type ReconcilableExecutionTurn = ExecutionTurn & {
 export function toReconcilableTurn(
   turn: ExecutionTurn
 ): ReconcilableExecutionTurn {
-  const recordedBaseCount = baseHistoryCountByTurnId.get(turn.id)
+  const recordedBaseCount =
+    typeof turn.baseHistoryTurnCount === "number" &&
+    turn.baseHistoryTurnCount >= 0
+      ? turn.baseHistoryTurnCount
+      : baseHistoryCountByTurnId.get(turn.id)
   return {
     ...turn,
     ...(recordedBaseCount !== undefined
@@ -252,6 +257,26 @@ function prepareTrackerForPrompt(
   return tracker
 }
 
+function computeNextBaseHistoryTurnCount(
+  queryClient: QueryClient | null,
+  sessionId: string
+): number {
+  const existingTurns =
+    queryClient?.getQueryData<ExecutionTurn[]>(traceKeys.turns(sessionId)) ?? []
+  const nonLiveCount = existingTurns.filter((t) => !t.isLive).length
+  const settled =
+    useLiveTraceStore.getState().completedLiveTurnsBySession[sessionId] ?? []
+  const completedNextSlot = settled.reduce((count, turn) => {
+    const slot =
+      typeof turn.baseHistoryTurnCount === "number" &&
+      turn.baseHistoryTurnCount >= 0
+        ? turn.baseHistoryTurnCount
+        : baseHistoryCountByTurnId.get(turn.id)
+    return Math.max(count, typeof slot === "number" ? slot + 1 : 0)
+  }, settled.length)
+  return Math.max(nonLiveCount, completedNextSlot)
+}
+
 function resolveDaemonLiveTurnBase(
   queryClient: QueryClient,
   sessionId: string
@@ -282,7 +307,10 @@ function resolveDaemonLiveTurnBase(
   }
   return {
     userPrompt: "",
-    baseHistoryTurnCount: nonLiveTurns.length,
+    baseHistoryTurnCount: computeNextBaseHistoryTurnCount(
+      queryClient,
+      sessionId
+    ),
   }
 }
 
@@ -293,6 +321,20 @@ export function startSessionLiveTurn(input: StartLiveTurnInput): ExecutionTurn {
       : Date.now()
   startedAtBySession.set(input.sessionId, startedAt)
   abnormalStopBySession.delete(input.sessionId)
+  const hasImplicitHistoryContext =
+    activeControllerQueryClient !== null ||
+    (useLiveTraceStore.getState().completedLiveTurnsBySession[input.sessionId]
+      ?.length ?? 0) > 0
+  const resolvedBaseHistoryTurnCount =
+    typeof input.baseHistoryTurnCount === "number" &&
+    input.baseHistoryTurnCount >= 0
+      ? input.baseHistoryTurnCount
+      : hasImplicitHistoryContext
+        ? computeNextBaseHistoryTurnCount(
+            activeControllerQueryClient,
+            input.sessionId
+          )
+        : undefined
   const elapsedSec = Math.max(1, Math.floor((Date.now() - startedAt) / 1000))
   const turn: ExecutionTurn = {
     id: `live_turn_${Date.now()}_${turnSequence++}`,
@@ -300,6 +342,9 @@ export function startSessionLiveTurn(input: StartLiveTurnInput): ExecutionTurn {
     userRefFiles: input.userRefFiles,
     userPrompt: input.userPrompt,
     userImages: input.userImages,
+    ...(resolvedBaseHistoryTurnCount !== undefined
+      ? { baseHistoryTurnCount: resolvedBaseHistoryTurnCount }
+      : {}),
     workedDuration: formatDurationSeconds(elapsedSec),
     startedAtMs: startedAt,
     isLive: true,
@@ -317,34 +362,32 @@ export function startSessionLiveTurn(input: StartLiveTurnInput): ExecutionTurn {
     kvCachePct: 0,
     pinned: false,
   }
-  if (
-    typeof input.baseHistoryTurnCount === "number" &&
-    input.baseHistoryTurnCount >= 0
-  ) {
-    baseHistoryCountByTurnId.set(turn.id, input.baseHistoryTurnCount)
+  if (resolvedBaseHistoryTurnCount !== undefined) {
+    baseHistoryCountByTurnId.set(turn.id, resolvedBaseHistoryTurnCount)
   }
-  useLiveTraceStore.setState((state) => ({
-    liveTurnsBySession: {
-      ...state.liveTurnsBySession,
-      [input.sessionId]: turn,
-    },
-    baseHistoryTurnCountBySession: {
-      ...state.baseHistoryTurnCountBySession,
-      [input.sessionId]:
-        typeof input.baseHistoryTurnCount === "number" &&
-        input.baseHistoryTurnCount >= 0
-          ? input.baseHistoryTurnCount
-          : (state.baseHistoryTurnCountBySession[input.sessionId] ?? 0),
-    },
-    lastEventAtMsBySession: {
-      ...state.lastEventAtMsBySession,
-      [input.sessionId]: startedAt,
-    },
-    daemonSessionStatusBySession: {
-      ...state.daemonSessionStatusBySession,
-      [input.sessionId]: { status: "running", updatedAtMs: startedAt },
-    },
-  }))
+  useLiveTraceStore.setState((state) => {
+    const nextBaseCounts = { ...state.baseHistoryTurnCountBySession }
+    if (resolvedBaseHistoryTurnCount !== undefined) {
+      nextBaseCounts[input.sessionId] = resolvedBaseHistoryTurnCount
+    } else {
+      delete nextBaseCounts[input.sessionId]
+    }
+    return {
+      liveTurnsBySession: {
+        ...state.liveTurnsBySession,
+        [input.sessionId]: turn,
+      },
+      baseHistoryTurnCountBySession: nextBaseCounts,
+      lastEventAtMsBySession: {
+        ...state.lastEventAtMsBySession,
+        [input.sessionId]: startedAt,
+      },
+      daemonSessionStatusBySession: {
+        ...state.daemonSessionStatusBySession,
+        [input.sessionId]: { status: "running", updatedAtMs: startedAt },
+      },
+    }
+  })
   patchCachedSessionStatus(
     activeControllerQueryClient,
     input.sessionId,
@@ -736,16 +779,23 @@ export function stopActiveSessionTurn(sessionId: string): void {
     }
     if (typeof baseHistoryCount === "number" && baseHistoryCount >= 0) {
       baseHistoryCountByTurnId.set(stoppedTurn.id, baseHistoryCount)
+      stoppedTurn = {
+        ...stoppedTurn,
+        baseHistoryTurnCount: baseHistoryCount,
+      }
     }
     if (!completedTurnIds.has(stoppedTurn.id)) {
       completedTurnIds.add(stoppedTurn.id)
+      const priorCompleted = (
+        useLiveTraceStore.getState().completedLiveTurnsBySession[sessionId] ?? []
+      ).filter((t) => t.id !== stoppedTurn.id)
       ipcClient.trace.recordTurn(stoppedTurn)
       useLiveTraceStore.setState((state) => {
         const prevCompleted = state.completedLiveTurnsBySession[sessionId] ?? []
         const nextCompleted = [
           ...prevCompleted.filter((t) => t.id !== stoppedTurn.id),
           stoppedTurn,
-        ].slice(-5)
+        ].slice(-12)
         return {
           completedLiveTurnsBySession: {
             ...state.completedLiveTurnsBySession,
@@ -760,6 +810,7 @@ export function stopActiveSessionTurn(sessionId: string): void {
             const history = prev ?? []
             return reconcileChatTurns({
               historyTurns: history.map(toReconcilableTurn),
+              completedLiveTurns: priorCompleted.map(toReconcilableTurn),
               liveTurn: toReconcilableTurn(stoppedTurn),
               baseHistoryTurnCount: baseHistoryCount,
             })
@@ -840,6 +891,10 @@ function getOrCreateBatcher(
       }
       if (typeof baseHistoryCount === "number" && baseHistoryCount >= 0) {
         baseHistoryCountByTurnId.set(finalTurn.id, baseHistoryCount)
+        finalTurn = {
+          ...finalTurn,
+          baseHistoryTurnCount: baseHistoryCount,
+        }
       }
 
       const shouldPersistAndDisplay =
@@ -850,6 +905,11 @@ function getOrCreateBatcher(
       if (shouldPersistAndDisplay) {
         if (!completedTurnIds.has(finalTurn.id)) {
           completedTurnIds.add(finalTurn.id)
+          const priorCompleted = (
+            useLiveTraceStore.getState().completedLiveTurnsBySession[
+              sessionId
+            ] ?? []
+          ).filter((t) => t.id !== finalTurn.id)
           ipcClient.trace.recordTurn(finalTurn)
           useLiveTraceStore.setState((state) => {
             const prevCompleted =
@@ -857,7 +917,7 @@ function getOrCreateBatcher(
             const nextCompleted = [
               ...prevCompleted.filter((t) => t.id !== finalTurn.id),
               finalTurn,
-            ].slice(-5)
+            ].slice(-12)
             return {
               completedLiveTurnsBySession: {
                 ...state.completedLiveTurnsBySession,
@@ -871,6 +931,7 @@ function getOrCreateBatcher(
               const history = prev ?? []
               return reconcileChatTurns({
                 historyTurns: history.map(toReconcilableTurn),
+                completedLiveTurns: priorCompleted.map(toReconcilableTurn),
                 liveTurn: toReconcilableTurn(finalTurn),
                 baseHistoryTurnCount: baseHistoryCount,
               })
@@ -1089,18 +1150,17 @@ export function processHarnessFrame(
       const mergedImages = fallbackSteers.flatMap((item) => item.images ?? [])
       if (point === "turn_start") {
         if (texts.length > 0 || mergedImages.length > 0) {
-          const existingTurns =
-            queryClient.getQueryData<ExecutionTurn[]>(
-              traceKeys.turns(targetSessionId)
-            ) ?? []
-          const nonLiveCount = existingTurns.filter((t) => !t.isLive).length
+          const baseHistoryTurnCount = computeNextBaseHistoryTurnCount(
+            queryClient,
+            targetSessionId
+          )
           prepareTrackerForPrompt(targetSessionId, nowMs)
           startSessionLiveTurn({
             sessionId: targetSessionId,
             userPrompt: texts.join("\n\n"),
             ...(mergedImages.length > 0 ? { userImages: mergedImages } : {}),
             startedAtMs: nowMs,
-            baseHistoryTurnCount: nonLiveCount,
+            baseHistoryTurnCount,
           })
         }
         return
@@ -1423,10 +1483,14 @@ export function dispatchPendingStreamPrompt(
   )
 
   if (isLiveDaemon || isCloudLive) {
+    clearNewlyCreatedEmptySession(sessionId)
     const existingTurns =
       queryClient.getQueryData<ExecutionTurn[]>(traceKeys.turns(sessionId)) ??
       []
-    const baseHistoryTurnCount = existingTurns.filter((t) => !t.isLive).length
+    const baseHistoryTurnCount = computeNextBaseHistoryTurnCount(
+      queryClient,
+      sessionId
+    )
     const history: CloudChatMessage[] = []
     for (const t of existingTurns) {
       if (t.isLive) continue

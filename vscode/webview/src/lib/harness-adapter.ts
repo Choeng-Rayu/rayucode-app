@@ -1,11 +1,11 @@
 import {
+  extractActiveEditorSelectionFromPrompt,
   extractModelFallbackFromFrame,
   readToolDurationMs,
   splitBatchOutputSections,
 } from "@rayu-dev/rayucode-message-ui/helpers";
 import { formatRayuCredits } from "@rayu-dev/rayucode-sdk/browser";
 import {
-  extractActiveEditorSelectionFromPrompt,
   extractSwarmActivityFromToolCalls,
   filterVisibleHistory,
   isSwarmOrSubagentToolName,
@@ -613,6 +613,7 @@ const ENGINE_INTERNAL_RECOVERY_PREFIXES = [
   "Perform one final, independent policy check. Prefer a safe and useful constrained response when possible.",
   "[System reminder: your previous response ended ",
   "[Attached image associated with the preceding tool result:",
+  "[Older tool screenshot omitted from history to bound transcript size:",
 ] as const;
 
 function isEngineInternalRecoveryPrompt(content: string): boolean {

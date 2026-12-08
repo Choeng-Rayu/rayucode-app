@@ -278,6 +278,7 @@ function TraceGroupIcon({ title }: { title: string }) {
 interface TraceGroupSectionProps {
   group: MessageTraceGroup;
   sessionId?: string;
+  isLive?: boolean;
   defaultOpen?: boolean;
   defaultOpenShellSet: Set<string>;
   onOpenCodeFile: (file: string, line?: number | null, path?: string) => void;
@@ -292,6 +293,7 @@ interface TraceGroupSectionProps {
 function TraceGroupSection({
   group,
   sessionId,
+  isLive = false,
   defaultOpen = true,
   defaultOpenShellSet,
   onOpenCodeFile,
@@ -619,7 +621,12 @@ function TraceGroupSection({
             <ToolStepCard key={ts.id} step={ts} sessionId={sessionId} />
           ))}
           {group.diffCards?.map((dc) => (
-            <InlineDiffCard key={dc.id} diff={dc} sessionId={sessionId} />
+            <InlineDiffCard
+              key={dc.id}
+              diff={dc}
+              sessionId={sessionId}
+              isLive={isLive}
+            />
           ))}
         </div>
       )}
@@ -1062,6 +1069,7 @@ export const WorkTrace = React.memo(function WorkTrace({
                     key={coalescedGroup.id}
                     group={coalescedGroup}
                     sessionId={resolvedSessionId}
+                    isLive={Boolean(isLive)}
                     defaultOpen={isImagePreviewGroup || Boolean(isLive)}
                     defaultOpenShellSet={defaultOpenShellSet}
                     onOpenCodeFile={handleOpenCodeFile}
@@ -1086,6 +1094,7 @@ export const WorkTrace = React.memo(function WorkTrace({
                       <TraceGroupSection
                         group={group}
                         sessionId={resolvedSessionId}
+                        isLive={Boolean(isLive)}
                         defaultOpen
                         defaultOpenShellSet={defaultOpenShellSet}
                         onOpenCodeFile={handleOpenCodeFile}

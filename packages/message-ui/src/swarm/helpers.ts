@@ -229,8 +229,11 @@ export function computeSharedSwarmTelemetry(
 }
 
 export function getDefaultWorkerName(existingNames: readonly string[]): string {
+  const normalized = new Set(
+    existingNames.map((name) => name.trim().toLowerCase()),
+  );
   let index = 1;
-  while (existingNames.includes(`worker-${index}`)) {
+  while (normalized.has(`worker-${index}`)) {
     index += 1;
   }
   return `worker-${index}`;
@@ -247,6 +250,9 @@ export function validateSpawnWorkerInput(
   const task = input.task.trim();
   const effort = input.effort?.trim();
   const fieldErrors: Record<string, string> = {};
+  const existingLower = new Set(
+    existingAgentNames.map((existing) => existing.trim().toLowerCase()),
+  );
 
   if (name.length < 2) {
     fieldErrors.name = "Worker name must be at least 2 characters";
@@ -254,7 +260,7 @@ export function validateSpawnWorkerInput(
     fieldErrors.name = "Worker name must be at most 32 characters";
   } else if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) {
     fieldErrors.name = "Use letters, numbers, hyphens, or underscores only";
-  } else if (existingAgentNames.includes(name)) {
+  } else if (existingLower.has(name.toLowerCase())) {
     fieldErrors.name = `Worker "${name}" already exists in this swarm`;
   }
 
@@ -298,16 +304,19 @@ export function validateSendDmInput(
 
 export function parseReadFileEntry(raw: string): { path: string; line: number } {
   const trimmed = raw.trim();
-  const match = trimmed.match(/^(.+?):(\d+)(?:-\d+)?$/);
-  if (match && match[1]) {
+  // Match trailing :line, :line-end, or :line:col (without splitting a Windows drive prefix like C:\...)
+  const match = trimmed.match(/^(.+?):(\d+)(?::\d+)?(?:-\d+(?::\d+)?)?$/);
+  if (match && match[1] && !/^[a-zA-Z]$/.test(match[1])) {
     const parsedLine = Number.parseInt(match[2] ?? "1", 10);
     return {
       path: match[1],
       line: Number.isFinite(parsedLine) && parsedLine > 0 ? parsedLine : 1,
     };
   }
-  const colonIdx = trimmed.indexOf(":");
-  if (colonIdx > 0) {
+  // Skip any Windows drive letter prefix (e.g. "C:\" or "C:/") before scanning for suffix colons.
+  const searchStart = /^[a-zA-Z]:[\\/]/.test(trimmed) ? 2 : 0;
+  const colonIdx = trimmed.indexOf(":", searchStart);
+  if (colonIdx > searchStart) {
     return { path: trimmed.slice(0, colonIdx), line: 1 };
   }
   return { path: trimmed, line: 1 };

@@ -58,6 +58,7 @@ export interface SharedSwarmViewProps {
   ) => Promise<SharedSwarmActionResult>;
   onLaunchComplete?: (launchedSwarmId?: string) => void;
   onToggleAgentState?: (agentId: string) => Promise<SharedSwarmActionResult>;
+  onStopAgent?: (agentId: string) => Promise<SharedSwarmActionResult>;
   onSalvageAgent?: (agentId: string) => Promise<SharedSwarmActionResult>;
   onSendDm?: (
     agentId: string,
@@ -112,6 +113,7 @@ export function SharedSwarmView({
   onSpawnWorker,
   onLaunchComplete,
   onToggleAgentState,
+  onStopAgent,
   onSalvageAgent,
   onSendDm,
   onBroadcastPlan,
@@ -684,6 +686,7 @@ export function SharedSwarmView({
               openWorktreeLabel={openWorktreeLabel}
               onBackToRoster={() => setCompactPanel("roster")}
               onToggleAgentState={onToggleAgentState}
+              onStopAgent={onStopAgent}
               onSalvageAgent={onSalvageAgent}
               onSendDm={onSendDm ? handleSendDm : undefined}
               onBroadcast={
@@ -743,6 +746,7 @@ export function SharedSwarmView({
               isBroadcasting={isBroadcasting}
               openWorktreeLabel={openWorktreeLabel}
               onToggleAgentState={onToggleAgentState}
+              onStopAgent={onStopAgent}
               onSalvageAgent={onSalvageAgent}
               onSendDm={onSendDm ? handleSendDm : undefined}
               onBroadcast={

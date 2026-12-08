@@ -42,6 +42,10 @@ import { useAppStore } from "@/lib/app-store";
 import { cn } from "@/lib/utils";
 
 import {
+  formatTelegramProductBadge,
+  isValidTelegramSessionId,
+} from "../../../../../../electron/shared/telegram-constants.js";
+import {
   TELEGRAM_COMMANDS,
   type TelegramSetupMode,
 } from "../hooks/useRemote";
@@ -80,6 +84,8 @@ export interface TelegramTabProps {
 
 const BOT_TOKEN_PATTERN = /^\d{6,12}:[A-Za-z0-9_-]{20,}$/;
 const CHAT_ID_PATTERN = /^\d{5,20}$/;
+const IS_TEST_MODE =
+  (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE === "test";
 
 export function TelegramTab({
   telegram,
@@ -126,6 +132,32 @@ export function TelegramTab({
   );
   const isDaemonOffline = !telegram.daemonOnline;
   const isLinked = telegram.linked && telegram.daemonOnline;
+  const isListening = isLinked && telegram.bridgeRunning !== false;
+  const showBridgeInactive =
+    !isDaemonOffline &&
+    Boolean(telegram.configured || telegram.linked) &&
+    telegram.bridgeRunning === false;
+  const selectableSessions =
+    telegram.eligibleSessions && telegram.eligibleSessions.length > 0
+      ? telegram.eligibleSessions.map((sess) => {
+          const badge = formatTelegramProductBadge(sess.product);
+          const cleanTitle = sess.title || sess.id;
+          const hasPrefix = badge && cleanTitle.startsWith(`[${badge}]`);
+          const label =
+            badge && !hasPrefix ? `[${badge}] ${cleanTitle}` : cleanTitle;
+          return {
+            id: sess.id,
+            label: sess.attached ? `${label} · Live` : label,
+          };
+        })
+      : sessions
+          .filter((sess) =>
+            isValidTelegramSessionId(sess.sessionId, IS_TEST_MODE),
+          )
+          .map((sess) => ({
+            id: sess.sessionId,
+            label: sess.title || sess.sessionId,
+          }));
   const botHandle = telegram.botHandle
     ? `@${telegram.botHandle.replace(/^@+/, "")}`
     : null;
@@ -254,9 +286,9 @@ export function TelegramTab({
         <div className="flex min-w-0 items-center gap-3">
           <RunStatusPulse
             status={
-              isLinked
+              isListening
                 ? "running"
-                : hasActiveQr || isDaemonOffline
+                : showBridgeInactive || hasActiveQr || isDaemonOffline
                   ? "warn"
                   : "idle"
             }
@@ -266,28 +298,32 @@ export function TelegramTab({
               <span>
                 {isDaemonOffline
                   ? "Rust daemon offline"
-                  : isLinked
+                  : isListening
                     ? `Connected via ${botHandle ?? "Telegram"}`
-                    : hasActiveQr
-                      ? `Waiting for pairing (${botHandle ?? "Telegram"})`
-                      : "Telegram Remote Disconnected"}
+                    : showBridgeInactive
+                      ? `Bridge inactive (${botHandle ?? "Telegram"})`
+                      : hasActiveQr
+                        ? `Waiting for pairing (${botHandle ?? "Telegram"})`
+                        : "Telegram Remote Disconnected"}
               </span>
               <span
                 data-testid="tg-status-pill"
                 className={cn(
                   "rounded-full px-2 py-0.5 text-[10.5px] font-medium",
-                  isLinked
+                  isListening
                     ? "bg-brand-soft text-brand-text"
-                    : hasActiveQr
+                    : showBridgeInactive || hasActiveQr
                       ? "bg-warn-soft text-warn"
                       : "bg-danger-soft text-danger",
                 )}
               >
                 {isDaemonOffline
                   ? "Offline"
-                  : isLinked
-                    ? "Connected"
-                    : telegram.statusLabel || "Disconnected"}
+                  : showBridgeInactive
+                    ? "Bridge inactive"
+                    : isListening
+                      ? "Connected"
+                      : telegram.statusLabel || "Disconnected"}
               </span>
               {telegram.mode && (
                 <span className="rounded-full border border-hairline bg-inset px-2 py-0.5 font-mono text-[10.5px] text-muted-ink">
@@ -325,7 +361,7 @@ export function TelegramTab({
             type="button"
             variant="default"
             size="sm"
-            disabled={!isLinked || isPinging}
+            disabled={!isListening || isPinging}
             onClick={() => void onSendTestPing()}
             data-testid="tg-test-ping-btn"
           >
@@ -407,10 +443,12 @@ export function TelegramTab({
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                {sessions.length > 0 && isLinked && (
+                {selectableSessions.length > 0 && isListening && (
                   <Select
                     value={
-                      sessions.some((s) => s.sessionId === telegram.boundSessionId)
+                      selectableSessions.some(
+                        (s) => s.id === telegram.boundSessionId,
+                      )
                         ? telegram.boundSessionId
                         : undefined
                     }
@@ -420,14 +458,14 @@ export function TelegramTab({
                     <SelectTrigger
                       aria-label="Choose Telegram driving session"
                       data-testid="tg-session-picker"
-                      className="h-7 w-full max-w-full text-xs @min-[480px]/remote:w-[210px]"
+                      className="h-7 w-full max-w-full text-xs @min-[480px]/remote:w-[230px]"
                     >
                       <SelectValue placeholder="Choose a session..." />
                     </SelectTrigger>
                     <SelectContent align="end">
-                      {sessions.map((sess) => (
-                        <SelectItem key={sess.sessionId} value={sess.sessionId}>
-                          {sess.title || sess.sessionId}
+                      {selectableSessions.map((sess) => (
+                        <SelectItem key={sess.id} value={sess.id}>
+                          {sess.label}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -438,7 +476,7 @@ export function TelegramTab({
                     type="button"
                     variant="default"
                     size="sm"
-                    disabled={!isLinked || isDrivingSession}
+                    disabled={!isListening || isDrivingSession}
                     onClick={() => void onDriveActiveSession(activeSessionId)}
                     data-testid="tg-drive-active-session-btn"
                   >

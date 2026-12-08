@@ -10,6 +10,7 @@ import {
   type PreviewDocumentTab,
 } from "@/features/inspector"
 import { PreviewsHost } from "@/features/previews"
+import { useAnimatedPresence } from "@/hooks/use-animated-presence"
 import { useAppStore, type RightTabId } from "@/lib/app-store"
 import { cn } from "@/lib/utils"
 
@@ -85,6 +86,7 @@ export function RightInspectorHost({
 
   const asideRef = React.useRef<HTMLElement | null>(null)
   const [isDragging, setIsDragging] = React.useState(false)
+  const { mounted, visible, phase } = useAnimatedPresence(!rightCollapsed, 180)
 
   const handleResizeStart = React.useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
@@ -135,10 +137,11 @@ export function RightInspectorHost({
     [fullView, leftCollapsed, setChatCollapsedByRight, setRightWidthPx]
   )
 
-  if (rightCollapsed) {
+  if (!mounted) {
     return null
   }
 
+  const isSlidingClosed = !visible && !fullView
   const hasCustomSelfHeader =
     rightMode === "document" &&
     !documentSlot &&
@@ -166,26 +169,41 @@ export function RightInspectorHost({
       ref={asideRef}
       aria-label="Environment, context and previews"
       data-chat-clipped={chatCollapsedByRight ? "true" : "false"}
+      data-panel-phase={phase}
       style={
-        !fullView && !chatCollapsedByRight && rightWidthPx !== null
+        !fullView &&
+        !chatCollapsedByRight &&
+        !isSlidingClosed &&
+        rightWidthPx !== null
           ? { width: `${rightWidthPx}px` }
           : undefined
       }
       className={cn(
         "flex h-full shrink-0 flex-col border-hairline bg-canvas",
-        !fullView && "relative",
-        !isDragging && "transition-[width] duration-150",
+        !fullView && "relative overflow-hidden",
+        !isDragging && "rayu-panel-slide",
         fullView
-          ? "fixed inset-0 z-40 w-screen max-w-none min-w-0 border-l-0"
-          : chatCollapsedByRight
-            ? cn("min-w-0 flex-1 border-l-0", !leftCollapsed && "border-t")
-            : cn(
-                !isSeamlessContextHeader && "border-l",
-                !leftCollapsed && "border-t",
-                rightWidthPx === null
-                  ? getDefaultWidthClass(rightMode, activeRightTab)
-                  : "min-w-[280px] max-w-[calc(100%-320px)]"
-              )
+          ? cn(
+              "fixed inset-0 z-40 w-screen max-w-none min-w-0 border-l-0",
+              visible
+                ? "translate-x-0 opacity-100"
+                : "pointer-events-none translate-x-6 opacity-0"
+            )
+          : isSlidingClosed
+            ? "pointer-events-none w-0 min-w-0 max-w-0 translate-x-6 border-l-0 opacity-0"
+            : chatCollapsedByRight
+              ? cn(
+                  "min-w-0 flex-1 translate-x-0 border-l-0 opacity-100",
+                  !leftCollapsed && "border-t"
+                )
+              : cn(
+                  "translate-x-0 opacity-100",
+                  !isSeamlessContextHeader && "border-l",
+                  !leftCollapsed && "border-t",
+                  rightWidthPx === null
+                    ? getDefaultWidthClass(rightMode, activeRightTab)
+                    : "min-w-[280px] max-w-[calc(100%-320px)]"
+                )
       )}
     >
       {/* Interactive Drag-Resize & Snap-Clip Divider Handle */}
@@ -242,8 +260,9 @@ export function RightInspectorHost({
       {!hasCustomSelfHeader && <RightSidebarTopBar />}
 
       <div
+        key={`${rightMode}:${activeRightTab}`}
         className={cn(
-          "flex min-h-0 flex-1 flex-col overflow-hidden",
+          "rayu-panel-content-enter flex min-h-0 flex-1 flex-col overflow-hidden",
           isSeamlessContextHeader && "border-l border-hairline"
         )}
       >

@@ -9,14 +9,44 @@ export interface TelegramCommandDefinition {
   description: string
 }
 
+export interface TelegramEligibleSession {
+  id: string
+  title: string
+  cwd: string
+  attached: boolean
+  status: string
+  product?: "cli" | "desktop" | "vscode" | null
+  updatedAt?: number
+}
+
+export function formatTelegramProductBadge(
+  product?: string | null
+): string | null {
+  if (product === "desktop") return "Desktop"
+  if (product === "vscode") return "VS Code"
+  if (product === "cli") return "CLI"
+  return null
+}
+
+export function isValidTelegramSessionId(
+  id: string | null | undefined,
+  allowTestDraftPrefix = false
+): boolean {
+  if (!id) return false
+  const trimmed = id.trim()
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(trimmed)) return false
+  if (!allowTestDraftPrefix && trimmed.startsWith("ses_")) return false
+  return true
+}
+
 export const TELEGRAM_CHAT_COMMANDS: readonly TelegramCommandDefinition[] = [
   {
     command: "/sessions",
-    description: "Pick which local RayuCode session to drive",
+    description: "Pick which RayuCode session (CLI, Desktop, or VS Code) to drive",
   },
   {
     command: "/switch",
-    description: "Switch directly to another local RayuCode session",
+    description: "Switch directly to another open or recent RayuCode session",
   },
   {
     command: "/status",
@@ -36,15 +66,19 @@ export const TELEGRAM_CHAT_COMMANDS: readonly TelegramCommandDefinition[] = [
   },
   {
     command: "/interrupt",
-    description: "Cancel the currently running Telegram turn",
+    description: "Cancel the currently running turn on the selected session",
   },
   {
     command: "/answer",
     description: "Reply to a pending interactive question from the agent",
   },
   {
-    command: "/stop",
+    command: "/disconnect",
     description: "Disconnect Telegram remote control from this host",
+  },
+  {
+    command: "/stop",
+    description: "Alias for /disconnect — unlink Telegram from this host",
   },
   {
     command: "/uninstall",

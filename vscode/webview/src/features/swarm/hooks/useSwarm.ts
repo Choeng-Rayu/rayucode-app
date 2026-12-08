@@ -81,6 +81,7 @@ export interface UseSwarmResult {
   killAgent: (
     agentId: string,
     pauseOnly?: boolean,
+    options?: { resume?: boolean },
   ) => Promise<{ ok: boolean; error?: string }>;
   salvageAgent: (agentId: string) => Promise<{ ok: boolean; error?: string }>;
   isMutatingAgent: boolean;
@@ -337,17 +338,21 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     mutationFn: async ({
       agentId,
       pauseOnly,
+      resume,
     }: {
       agentId: string;
       pauseOnly?: boolean;
+      resume?: boolean;
     }) => {
       const targetAgent = swarm?.agents.find(
         (a) => a.agentId === agentId || a.sessionId === agentId,
       );
       const shouldResume =
-        targetAgent?.status === "failed" ||
-        targetAgent?.status === "crashed" ||
-        targetAgent?.status === "ready";
+        resume !== undefined
+          ? resume
+          : targetAgent?.status === "failed" ||
+            targetAgent?.status === "crashed" ||
+            targetAgent?.status === "ready";
       await requireOperation(rpcClient.callRpc("swarm.kill", {
         swarmId: swarm?.swarmId ?? activeSwarmId,
         agentId: targetAgent?.sessionId || agentId,
@@ -550,9 +555,17 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
   });
 
   const killAgent = React.useCallback(
-    async (agentId: string, pauseOnly?: boolean) => {
+    async (
+      agentId: string,
+      pauseOnly?: boolean,
+      options?: { resume?: boolean },
+    ) => {
       try {
-        await killAgentMutation.mutateAsync({ agentId, pauseOnly });
+        await killAgentMutation.mutateAsync({
+          agentId,
+          pauseOnly,
+          resume: options?.resume,
+        });
         return { ok: true };
       } catch (err) {
         return {

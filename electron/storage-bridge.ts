@@ -104,9 +104,20 @@ export interface LocalSkillEntry {
 export interface LocalMemoryEntry {
   id: string
   path: string
+  filePath?: string
+  scope?: "project" | "global"
   tokens: string
   updatedAt: string
   preview: string
+}
+
+export interface InstructionFilePayload {
+  path: string
+  label: string
+  scope: "project" | "global"
+  exists: boolean
+  content: string
+  mtimeMs?: number
 }
 
 export interface McpConfigErrorEntry {
@@ -748,20 +759,41 @@ export function listLocalExtensions(
   }
 
   const memories: LocalMemoryEntry[] = []
-  const memoryCandidates = [
-    path.join(workspaceDir, "AGENTS.md"),
-    path.join(workspaceDir, "RAYU.md"),
-    path.join(workspaceDir, ".rayu", "RAYU.md"),
-    path.join(workspaceDir, "RAYU.local.md"),
-    path.join(os.homedir(), "AGENTS.md"),
-    path.join(getRayuConfigDir(), "RAYU.md"),
+  const memoryCandidates: Array<{
+    filePath: string
+    label: string
+    scope: "project" | "global"
+  }> = [
+    { filePath: path.join(workspaceDir, "AGENTS.md"), label: "AGENTS.md", scope: "project" },
+    { filePath: path.join(workspaceDir, "CLAUDE.md"), label: "CLAUDE.md", scope: "project" },
+    { filePath: path.join(workspaceDir, "RAYU.md"), label: "RAYU.md", scope: "project" },
+    {
+      filePath: path.join(workspaceDir, ".rayu", "RAYU.md"),
+      label: ".rayu/RAYU.md",
+      scope: "project",
+    },
+    {
+      filePath: path.join(workspaceDir, "RAYU.local.md"),
+      label: "RAYU.local.md",
+      scope: "project",
+    },
+    {
+      filePath: path.join(os.homedir(), "AGENTS.md"),
+      label: "~/AGENTS.md",
+      scope: "global",
+    },
+    {
+      filePath: path.join(getRayuConfigDir(), "RAYU.md"),
+      label: "~/.rayu/RAYU.md",
+      scope: "global",
+    },
   ]
 
-  for (const memFile of memoryCandidates) {
+  for (const candidate of memoryCandidates) {
     try {
-      const stat = fs.statSync(memFile)
+      const stat = fs.statSync(candidate.filePath)
       if (!stat.isFile()) continue
-      const content = fs.readFileSync(memFile, "utf8")
+      const content = fs.readFileSync(candidate.filePath, "utf8")
       const preview = content
         .split(/\r?\n/)
         .map((l) => l.trim())
@@ -770,10 +802,10 @@ export function listLocalExtensions(
         .join(" ")
         .slice(0, 180)
       memories.push({
-        id: `mem_${path.basename(memFile)}_${memories.length}`,
-        path: memFile.startsWith(workspaceDir)
-          ? path.relative(workspaceDir, memFile)
-          : `~/.rayu/${path.basename(memFile)}`,
+        id: `mem_${candidate.label.replace(/[^a-zA-Z0-9._-]+/g, "_")}_${memories.length}`,
+        path: candidate.label,
+        filePath: candidate.filePath,
+        scope: candidate.scope,
         tokens: estimateTokensLabel(stat.size),
         updatedAt: formatMtimeLabel(stat.mtimeMs),
         preview: preview || "Project instructions & memory file",
@@ -1025,6 +1057,174 @@ export function toggleLocalSkill(
   }
   writeDesktopPreferences({ disabledSkills: Array.from(set) })
   return listLocalExtensions(workspaceDir)
+}
+
+function resolveAllowlistedInstructionTarget(
+  workspaceDir: string,
+  targetPath: string
+): { resolved: string; label: string; scope: "project" | "global" } {
+  const trimmed = targetPath.trim()
+  if (!trimmed) {
+    throw new Error("Instruction file path is required.")
+  }
+  const realWorkspaceDir = (() => {
+    try {
+      return fs.realpathSync(workspaceDir)
+    } catch {
+      return path.resolve(workspaceDir)
+    }
+  })()
+  const realHomeDir = (() => {
+    try {
+      return fs.realpathSync(os.homedir())
+    } catch {
+      return path.resolve(os.homedir())
+    }
+  })()
+  const realRayuDir = (() => {
+    try {
+      return fs.realpathSync(getRayuConfigDir())
+    } catch {
+      return path.resolve(getRayuConfigDir())
+    }
+  })()
+
+  const allowed: Array<{
+    resolved: string
+    altResolved: string
+    label: string
+    scope: "project" | "global"
+  }> = [
+    {
+      resolved: path.resolve(workspaceDir, "AGENTS.md"),
+      altResolved: path.resolve(realWorkspaceDir, "AGENTS.md"),
+      label: "AGENTS.md",
+      scope: "project",
+    },
+    {
+      resolved: path.resolve(workspaceDir, "CLAUDE.md"),
+      altResolved: path.resolve(realWorkspaceDir, "CLAUDE.md"),
+      label: "CLAUDE.md",
+      scope: "project",
+    },
+    {
+      resolved: path.resolve(workspaceDir, "RAYU.md"),
+      altResolved: path.resolve(realWorkspaceDir, "RAYU.md"),
+      label: "RAYU.md",
+      scope: "project",
+    },
+    {
+      resolved: path.resolve(workspaceDir, ".rayu", "RAYU.md"),
+      altResolved: path.resolve(realWorkspaceDir, ".rayu", "RAYU.md"),
+      label: ".rayu/RAYU.md",
+      scope: "project",
+    },
+    {
+      resolved: path.resolve(workspaceDir, "RAYU.local.md"),
+      altResolved: path.resolve(realWorkspaceDir, "RAYU.local.md"),
+      label: "RAYU.local.md",
+      scope: "project",
+    },
+    {
+      resolved: path.resolve(os.homedir(), "AGENTS.md"),
+      altResolved: path.resolve(realHomeDir, "AGENTS.md"),
+      label: "~/AGENTS.md",
+      scope: "global",
+    },
+    {
+      resolved: path.resolve(getRayuConfigDir(), "RAYU.md"),
+      altResolved: path.resolve(realRayuDir, "RAYU.md"),
+      label: "~/.rayu/RAYU.md",
+      scope: "global",
+    },
+  ]
+
+  const expanded =
+    trimmed === "~/AGENTS.md"
+      ? path.resolve(os.homedir(), "AGENTS.md")
+      : trimmed === "~/.rayu/RAYU.md"
+        ? path.resolve(getRayuConfigDir(), "RAYU.md")
+        : trimmed.startsWith("~/")
+          ? path.resolve(os.homedir(), trimmed.slice(2))
+          : path.isAbsolute(trimmed)
+            ? path.resolve(trimmed)
+            : path.resolve(workspaceDir, trimmed)
+
+  const realExpanded = (() => {
+    try {
+      return fs.realpathSync(expanded)
+    } catch {
+      return expanded
+    }
+  })()
+
+  const match = allowed.find(
+    (entry) =>
+      entry.label === trimmed ||
+      entry.resolved.toLowerCase() === expanded.toLowerCase() ||
+      entry.altResolved.toLowerCase() === expanded.toLowerCase() ||
+      entry.altResolved.toLowerCase() === realExpanded.toLowerCase()
+  )
+  if (!match) {
+    throw new Error(
+      `Unsupported instruction file target: "${trimmed}". Allowed: AGENTS.md, CLAUDE.md, RAYU.md, .rayu/RAYU.md, RAYU.local.md, ~/AGENTS.md, ~/.rayu/RAYU.md.`
+    )
+  }
+  return match
+}
+
+export function readInstructionFile(
+  workspaceDir: string,
+  targetPath: string
+): InstructionFilePayload {
+  const target = resolveAllowlistedInstructionTarget(workspaceDir, targetPath)
+  if (!fs.existsSync(target.resolved)) {
+    return {
+      path: target.resolved,
+      label: target.label,
+      scope: target.scope,
+      exists: false,
+      content: "",
+    }
+  }
+  const stat = fs.statSync(target.resolved)
+  if (!stat.isFile()) {
+    throw new Error(`Instruction path is not a regular file: ${target.label}`)
+  }
+  if (stat.size > 2 * 1024 * 1024) {
+    throw new Error(`Instruction file exceeds 2 MB limit: ${target.label}`)
+  }
+  const content = fs.readFileSync(target.resolved, "utf8")
+  return {
+    path: target.resolved,
+    label: target.label,
+    scope: target.scope,
+    exists: true,
+    content,
+    mtimeMs: stat.mtimeMs,
+  }
+}
+
+export function writeInstructionFile(
+  workspaceDir: string,
+  targetPath: string,
+  content: string
+): InstructionFilePayload & { saved: boolean } {
+  const target = resolveAllowlistedInstructionTarget(workspaceDir, targetPath)
+  fs.mkdirSync(path.dirname(target.resolved), { recursive: true })
+  const tmpPath = `${target.resolved}.${process.pid}.${Date.now()}.tmp`
+  fs.writeFileSync(tmpPath, content, "utf8")
+  fs.renameSync(tmpPath, target.resolved)
+  const stat = fs.statSync(target.resolved)
+  return {
+    path: target.resolved,
+    label: target.label,
+    scope: target.scope,
+    exists: true,
+    content,
+    mtimeMs: stat.mtimeMs,
+    saved: true,
+  }
 }
 
 function customTemplatesPath(): string {

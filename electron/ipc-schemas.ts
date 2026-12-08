@@ -222,6 +222,17 @@ export const GitCreateWorktreePayloadSchema = z.object({
   switchWorkspace: z.boolean().optional(),
 })
 
+export const GitCreateBranchPayloadSchema = z.object({
+  branch: z.string().trim().min(1).max(240),
+  checkout: z.boolean().optional(),
+})
+
+export const GitPushPayloadSchema = z
+  .object({
+    setUpstream: z.boolean().optional(),
+  })
+  .optional()
+
 export const HarnessSessionIdSchema = z.object({
   sessionId: z.string().min(1),
 })
@@ -535,6 +546,15 @@ export const ExtensionToggleSkillSchema = z.object({
   skillId: z.string().trim().min(1).max(160),
 })
 
+export const ExtensionReadInstructionSchema = z.object({
+  filePath: z.string().trim().min(1).max(2048),
+})
+
+export const ExtensionWriteInstructionSchema = z.object({
+  filePath: z.string().trim().min(1).max(2048),
+  content: z.string().max(2 * 1024 * 1024),
+})
+
 export const OfficeReadExcelPayloadSchema = z.object({
   filePath: z.string().trim().min(1).max(2048),
 })
@@ -661,6 +681,10 @@ export const OfficeReadPptxPayloadSchema = z.object({
 })
 
 export const OfficeReadWordPayloadSchema = z.object({
+  filePath: z.string().trim().min(1).max(2048),
+})
+
+export const OfficeReadMarkdownPayloadSchema = z.object({
   filePath: z.string().trim().min(1).max(2048),
 })
 

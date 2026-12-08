@@ -708,7 +708,7 @@ describe("TurnFileSummaryCard & file-change sync", () => {
     ).toHaveTextContent(/10 MiB snapshot limit/i)
   })
 
-  it("updates the file summary during streaming and enables review after completion", async () => {
+  it("collapses file summary while streaming, supports manual toggle, and auto-expands with review enabled after completion", async () => {
     const snap = createSnapshot()
     let listener: ((frame: Record<string, unknown>) => void) | null = null
     vi.spyOn(ipcClient.harness, "onEvent").mockImplementation((cb) => {
@@ -726,10 +726,9 @@ describe("TurnFileSummaryCard & file-change sync", () => {
       </QueryClientProvider>
     )
 
-    // Visible while idle after finished turn
-    expect(
-      await screen.findByTestId("turn-file-summary-card")
-    ).toBeInTheDocument()
+    // Visible and expanded while idle after finished turn
+    const initialCard = await screen.findByTestId("turn-file-summary-card")
+    expect(initialCard).toHaveAttribute("data-expanded", "true")
 
     // The engine publishes file changes before the turn finishes.
     act(() => {
@@ -748,10 +747,21 @@ describe("TurnFileSummaryCard & file-change sync", () => {
         }] },
       })
     })
-    expect(await screen.findByTestId("file-summary-row-src/new-edit.ts")).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByTestId("summary-file-count")).toHaveTextContent("1 file changed")
+    })
+    // Collapsed by default while working
+    expect(screen.getByTestId("turn-file-summary-card")).toHaveAttribute("data-expanded", "false")
+    expect(screen.queryByTestId("file-summary-row-src/new-edit.ts")).not.toBeInTheDocument()
     expect(screen.getByTestId("summary-undo-all-btn")).toBeDisabled()
 
-    // Review becomes available on the same summary once the turn finishes.
+    // User can manually expand and collapse while streaming
+    fireEvent.click(screen.getByTestId("file-summary-card-toggle"))
+    expect(screen.getByTestId("file-summary-row-src/new-edit.ts")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("file-summary-card-toggle"))
+    expect(screen.queryByTestId("file-summary-row-src/new-edit.ts")).not.toBeInTheDocument()
+
+    // Auto-expands and enables review once the turn finishes.
     act(() => {
       listener?.({
         ev: "turn_done",
@@ -759,8 +769,17 @@ describe("TurnFileSummaryCard & file-change sync", () => {
       })
     })
     await waitFor(() => {
+      expect(screen.getByTestId("turn-file-summary-card")).toHaveAttribute("data-expanded", "true")
+      expect(screen.getByTestId("file-summary-row-src/new-edit.ts")).toBeInTheDocument()
       expect(screen.getByTestId("summary-undo-all-btn")).toBeEnabled()
     })
+
+    // User can collapse and expand the finished card manually
+    fireEvent.click(screen.getByTestId("file-summary-card-toggle"))
+    expect(screen.getByTestId("turn-file-summary-card")).toHaveAttribute("data-expanded", "false")
+    expect(screen.queryByTestId("file-summary-row-src/new-edit.ts")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("file-summary-card-toggle"))
+    expect(screen.getByTestId("file-summary-row-src/new-edit.ts")).toBeInTheDocument()
   })
 
   it("shows only the 3 most recently changed files by default and expands/collapses all changed files on demand", () => {
@@ -828,5 +847,49 @@ describe("TurnFileSummaryCard & file-change sync", () => {
     fireEvent.click(screen.getByTestId("file-summary-collapse-list-btn"))
     expect(screen.queryByTestId("file-summary-row-src/older.ts")).not.toBeInTheDocument()
     expect(screen.queryByTestId("file-summary-row-src/oldest.ts")).not.toBeInTheDocument()
+  })
+
+  it("forwards isLive through the Desktop TurnFileSummaryCard wrapper", () => {
+    const snap = createSnapshot()
+    const queryClient = createQueryClient()
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider delayDuration={0}>
+          <TurnFileSummaryCard
+            sessionId={SESSION_ID}
+            snapshot={snap}
+            isLive={true}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>
+    )
+
+    expect(screen.getByTestId("turn-file-summary-card")).toHaveAttribute(
+      "data-expanded",
+      "false"
+    )
+    expect(
+      screen.queryByTestId("file-summary-row-src/session/lookup.rs")
+    ).not.toBeInTheDocument()
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider delayDuration={0}>
+          <TurnFileSummaryCard
+            sessionId={SESSION_ID}
+            snapshot={snap}
+            isLive={false}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>
+    )
+
+    expect(screen.getByTestId("turn-file-summary-card")).toHaveAttribute(
+      "data-expanded",
+      "true"
+    )
+    expect(
+      screen.getByTestId("file-summary-row-src/session/lookup.rs")
+    ).toBeInTheDocument()
   })
 })

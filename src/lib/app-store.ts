@@ -1372,29 +1372,54 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       notebook: "notebook",
     }
     const targetTab = tabMap[kind]
-    set((state) => ({
-      rightCollapsed: false,
-      rightMode: "document",
-      activeRightTab: targetTab,
-      activeDocPill: pillLabel,
-      activeCodeFile: kind === "code" ? (filePath ?? pillLabel) : state.activeCodeFile,
-      openDocTabs: state.openDocTabs.some(
+    set((state) => {
+      const existingTab = state.openDocTabs.find(
         (t) => t.pill === pillLabel && t.tab === targetTab
       )
-        ? state.openDocTabs.map((t) =>
-            t.pill === pillLabel && t.tab === targetTab && filePath
-              ? { ...t, filePath }
-              : t
-          )
-        : [
-            ...state.openDocTabs,
-            {
-              tab: targetTab,
-              pill: pillLabel,
-              ...(filePath ? { filePath } : {}),
-            },
-          ].slice(-5),
-    }))
+      const effectivePath = filePath?.trim() || existingTab?.filePath?.trim()
+      const pathPatch: Partial<AppStoreState> = {}
+      if (kind === "code") {
+        pathPatch.activeCodeFile = effectivePath || pillLabel
+      } else if (effectivePath) {
+        if (kind === "excel") pathPatch.activeExcelFilePath = effectivePath
+        else if (kind === "word") pathPatch.activeWordFilePath = effectivePath
+        else if (kind === "slide") pathPatch.activeSlideFilePath = effectivePath
+        else if (kind === "markdown")
+          pathPatch.activeMarkdownFilePath = effectivePath
+        else if (
+          kind === "video" ||
+          kind === "audio" ||
+          kind === "image" ||
+          kind === "pdf"
+        ) {
+          pathPatch.activeMediaFilePath = effectivePath
+          if (kind === "image") pathPatch.activeImageDataUrl = null
+        } else if (kind === "data") pathPatch.activeDataFilePath = effectivePath
+        else if (kind === "notebook")
+          pathPatch.activeNotebookFilePath = effectivePath
+      }
+      return {
+        ...pathPatch,
+        rightCollapsed: false,
+        rightMode: "document",
+        activeRightTab: targetTab,
+        activeDocPill: pillLabel,
+        openDocTabs: existingTab
+          ? state.openDocTabs.map((t) =>
+              t.pill === pillLabel && t.tab === targetTab && effectivePath
+                ? { ...t, filePath: effectivePath }
+                : t
+            )
+          : [
+              ...state.openDocTabs,
+              {
+                tab: targetTab,
+                pill: pillLabel,
+                ...(effectivePath ? { filePath: effectivePath } : {}),
+              },
+            ].slice(-5),
+      }
+    })
   },
 
   closeDocTab: (pill) => {

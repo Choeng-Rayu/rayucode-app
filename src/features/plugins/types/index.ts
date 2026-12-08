@@ -44,6 +44,8 @@ export interface SkillItem {
 export interface MemoryFileItem {
   id: string
   path: string
+  filePath?: string
+  scope?: "project" | "global"
   tokens: string
   updatedAt: string
   preview: string

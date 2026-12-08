@@ -49,6 +49,8 @@ export const automationScheduleSchema = z.object({
   nextRunAt: z.string().nullable().optional(),
   lastRunAt: z.string().nullable().optional(),
   lastStatus: z.string().nullable().optional(),
+  lastSessionId: z.string().nullable().optional(),
+  lastError: z.string().nullable().optional(),
 })
 
 export const ambientApprovalItemSchema = z.object({

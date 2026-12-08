@@ -14,6 +14,7 @@ import {
   FileSearch,
   FoldVertical,
   FolderTree,
+  GitBranch,
   GitCommitHorizontal,
   Info,
   Maximize2,
@@ -31,6 +32,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { MoreOptionsMenu } from "@/components/shell/TopBar"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -322,7 +324,9 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
   const setPendingStreamPrompt = useAppStore((s) => s.setPendingStreamPrompt)
   const fullView = useAppStore((s) => s.fullView)
   const setFullView = useAppStore((s) => s.setFullView)
+  const chatCollapsedByRight = useAppStore((s) => s.chatCollapsedByRight)
   const toggleRightSidebar = useAppStore((s) => s.toggleRightSidebar)
+  const [isInitializingRepo, setIsInitializingRepo] = React.useState(false)
 
   const [manualSelection, setManualSelection] = React.useState<{
     forStoreTarget: string | null
@@ -603,6 +607,113 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
     )
   }
 
+  if (changes.isGitRepo === false) {
+    const handleInitRepo = async () => {
+      setIsInitializingRepo(true)
+      try {
+        const res = await ipcClient.changes.initRepo()
+        if (!res.ok) {
+          toast.error(res.error ?? "Failed to initialize Git repository")
+          return
+        }
+        toast("Initialized Git repository")
+        await Promise.all([
+          refetch(),
+          queryClient.invalidateQueries({ queryKey: ["inspector", "changes"] }),
+          queryClient.invalidateQueries({ queryKey: changesQueryKeys.all }),
+          queryClient.invalidateQueries({ queryKey: ["changes", "commits"] }),
+          queryClient.invalidateQueries({ queryKey: ["inspector"] }),
+        ])
+      } catch (err) {
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : "Failed to initialize Git repository"
+        )
+      } finally {
+        setIsInitializingRepo(false)
+      }
+    }
+
+    return (
+      <div
+        data-testid="inspector-diff-not-git-repo"
+        className={cn("flex min-h-0 flex-1 flex-col bg-canvas", className)}
+      >
+        <div className="flex h-[46px] shrink-0 items-center gap-2 border-b border-hairline bg-canvas px-3 select-none">
+          <div className="inline-flex h-7 items-center gap-2 rounded-[8px] bg-active pr-1.5 pl-2.5 text-[13px] font-medium text-ink">
+            <FileDiff
+              className="size-3.5 text-muted-ink"
+              strokeWidth={1.65}
+              aria-hidden="true"
+            />
+            <span>Changes</span>
+            <button
+              type="button"
+              aria-label="Close diff panel"
+              onClick={toggleRightSidebar}
+              className="grid size-4 cursor-pointer place-items-center rounded text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+            >
+              <X className="size-3" strokeWidth={1.75} aria-hidden="true" />
+            </button>
+          </div>
+          <span className="flex-1" />
+          <div className="flex items-center gap-0.5">
+            {(fullView || chatCollapsedByRight) && <MoreOptionsMenu />}
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={fullView ? "Exit full view" : "Full view"}
+                  onClick={() => setFullView(!fullView)}
+                  className="grid size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+                >
+                  {fullView ? (
+                    <Minimize2 className="size-3.5" strokeWidth={1.65} />
+                  ) : (
+                    <Maximize2 className="size-3.5" strokeWidth={1.65} />
+                  )}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                {fullView ? "Exit full view" : "Full view"}
+              </TooltipContent>
+            </Tooltip>
+          </div>
+        </div>
+        <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+          <div className="grid size-10 place-items-center rounded-xl border border-hairline bg-raised text-muted-ink">
+            <GitBranch className="size-4" strokeWidth={1.7} aria-hidden="true" />
+          </div>
+          <div className="max-w-xs space-y-1">
+            <div className="text-[13.5px] font-medium text-ink">
+              Not a Git repository
+            </div>
+            <p className="text-xs leading-relaxed text-muted-ink">
+              Initialize Git in this folder to track diffs, stage files, switch
+              branches, and commit changes.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            disabled={isInitializingRepo}
+            data-testid="inspector-diff-init-git-btn"
+            onClick={() => void handleInitRepo()}
+          >
+            <GitBranch className="size-3.5" strokeWidth={1.7} aria-hidden="true" />
+            <span>
+              {isInitializingRepo
+                ? "Initializing..."
+                : "Initialize Git repository"}
+            </span>
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
   const commits = commitsQuery.data ?? []
   const stagedCount = mergedFiles.filter((f) => f.staged || f.accepted).length
 
@@ -710,7 +821,7 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
 
   const openFileInFullViewer = (path: string) => {
     if (path.endsWith(".md") || path.endsWith(".mdx")) {
-      openDocPreview("markdown", path.split("/").pop() ?? path)
+      openDocPreview("markdown", path.split("/").pop() ?? path, path)
     } else {
       openCodeFile(resolveCodeFileKey(path), 1)
     }
@@ -1217,6 +1328,7 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
         <span className="flex-1" />
 
         <div className="flex items-center gap-0.5">
+          {(fullView || chatCollapsedByRight) && <MoreOptionsMenu />}
           <Tooltip>
             <TooltipTrigger asChild>
               <button

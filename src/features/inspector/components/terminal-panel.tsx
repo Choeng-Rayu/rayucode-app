@@ -12,6 +12,7 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { MoreOptionsMenu } from "@/components/shell/TopBar"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -136,6 +137,7 @@ export function TerminalPanel({ className }: TerminalPanelProps) {
   const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
   const fullView = useAppStore((s) => s.fullView)
   const setFullView = useAppStore((s) => s.setFullView)
+  const chatCollapsedByRight = useAppStore((s) => s.chatCollapsedByRight)
   const toggleRightSidebar = useAppStore((s) => s.toggleRightSidebar)
 
   const resolvedProjectCwd =
@@ -408,6 +410,7 @@ export function TerminalPanel({ className }: TerminalPanelProps) {
         <span className="flex-1" />
 
         <div className="flex items-center gap-0.5">
+          {(fullView || chatCollapsedByRight) && <MoreOptionsMenu />}
           <DropdownMenu>
             <Tooltip>
               <TooltipTrigger asChild>

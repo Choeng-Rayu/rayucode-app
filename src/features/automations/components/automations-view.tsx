@@ -1,10 +1,14 @@
 import * as React from "react"
 import {
+  AlertCircle,
   CalendarClock,
   Check,
+  CheckCircle2,
   ChevronDown,
   Clock,
+  ExternalLink,
   FileText,
+  Loader2,
   Network,
   Pencil,
   Plus,
@@ -266,6 +270,78 @@ interface ScheduleRowProps {
   onRunNow: () => void
   onToggle: () => void
   onDelete: () => void
+  onOpenSession?: (sessionId: string) => void
+}
+
+function formatScheduleTimestamp(iso: string | null | undefined): string | null {
+  if (!iso) return null
+  const ms = Date.parse(iso)
+  if (Number.isNaN(ms)) return null
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(new Date(ms))
+  } catch {
+    return iso
+  }
+}
+
+function ScheduleStatusBadge({
+  schedule,
+  triggeredRecently,
+}: {
+  schedule: AutomationSchedule
+  triggeredRecently: boolean
+}) {
+  const status = schedule.lastStatus?.toLowerCase() ?? ""
+  if (triggeredRecently || status === "dispatched" || status === "running") {
+    return (
+      <span
+        data-testid={`schedule-status-${schedule.id}`}
+        className="inline-flex items-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 text-[10.5px] font-medium text-brand-text"
+      >
+        <Loader2 className="size-2.5 animate-spin" aria-hidden="true" />
+        {triggeredRecently ? "Queued now" : "Running"}
+      </span>
+    )
+  }
+  if (status === "failed") {
+    return (
+      <span
+        data-testid={`schedule-status-${schedule.id}`}
+        title={schedule.lastError ?? "Last scheduled run failed"}
+        className="inline-flex items-center gap-1 rounded-full bg-danger-soft px-2 py-0.5 text-[10.5px] font-medium text-danger"
+      >
+        <AlertCircle className="size-2.5" aria-hidden="true" />
+        Failed
+      </span>
+    )
+  }
+  if (status === "completed") {
+    return (
+      <span
+        data-testid={`schedule-status-${schedule.id}`}
+        className="inline-flex items-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 text-[10.5px] font-medium text-brand-text"
+      >
+        <CheckCircle2 className="size-2.5" aria-hidden="true" />
+        Completed
+      </span>
+    )
+  }
+  if (!schedule.enabled) {
+    return (
+      <span
+        data-testid={`schedule-status-${schedule.id}`}
+        className="inline-flex items-center gap-1 rounded-full border border-hairline bg-inset px-2 py-0.5 text-[10.5px] font-medium text-muted-ink"
+      >
+        Paused
+      </span>
+    )
+  }
+  return null
 }
 
 function ScheduleRow({
@@ -276,7 +352,13 @@ function ScheduleRow({
   onRunNow,
   onToggle,
   onDelete,
+  onOpenSession,
 }: ScheduleRowProps) {
+  const nextRunLabel = schedule.enabled
+    ? formatScheduleTimestamp(schedule.nextRunAt)
+    : null
+  const lastRunLabel = formatScheduleTimestamp(schedule.lastRunAt)
+
   return (
     <div
       data-testid={`schedule-row-${schedule.id}`}
@@ -286,12 +368,10 @@ function ScheduleRow({
         <div className="flex flex-wrap items-center gap-2 font-medium text-ink">
           <span>{schedule.title}</span>
           <PermissionModeBadge mode={schedule.modeBadge} />
-          {triggeredRecently ? (
-            <span className="inline-flex items-center gap-1 rounded-full bg-brand-soft px-2 py-0.5 text-[10.5px] font-medium text-brand-text">
-              <Clock className="size-2.5" aria-hidden="true" />
-              Queued now
-            </span>
-          ) : null}
+          <ScheduleStatusBadge
+            schedule={schedule}
+            triggeredRecently={triggeredRecently}
+          />
         </div>
         <div className="mt-1 text-xs text-muted-ink">
           <span className="tabular-nums">{schedule.cronSummary}</span> ·{" "}
@@ -300,9 +380,37 @@ function ScheduleRow({
           </code>{" "}
           · {schedule.description}
         </div>
+        {(nextRunLabel || lastRunLabel || schedule.lastError) && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-ink tabular-nums">
+            {nextRunLabel && (
+              <span className="inline-flex items-center gap-1">
+                <Clock className="size-3 text-faint" aria-hidden="true" />
+                <span>Next: {nextRunLabel}</span>
+              </span>
+            )}
+            {lastRunLabel && <span>Last run: {lastRunLabel}</span>}
+            {schedule.lastError && (
+              <span className="truncate text-danger" title={schedule.lastError}>
+                Error: {schedule.lastError}
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="flex items-center gap-2">
+        {schedule.lastSessionId && onOpenSession && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid={`open-schedule-run-${schedule.id}`}
+            onClick={() => onOpenSession(schedule.lastSessionId!)}
+          >
+            <ExternalLink className="size-3" aria-hidden="true" />
+            <span>Open run</span>
+          </Button>
+        )}
         <Button
           type="button"
           variant="ghost"
@@ -476,8 +584,19 @@ export function AutomationsView({ className }: AutomationsViewProps) {
     Record<string, string[]>
   >({})
   const [triggeredSchedules, setTriggeredSchedules] = React.useState<
-    Record<string, boolean>
+    Record<string, { baselineLastRunAt: string | null }>
   >({})
+  const pollIntervalsRef = React.useRef<Set<number>>(new Set())
+
+  React.useEffect(() => {
+    const intervals = pollIntervalsRef.current
+    return () => {
+      for (const id of intervals) {
+        window.clearInterval(id)
+      }
+      intervals.clear()
+    }
+  }, [])
 
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
 
@@ -557,8 +676,36 @@ export function AutomationsView({ className }: AutomationsViewProps) {
       toast.error(result.error)
       return
     }
-    setTriggeredSchedules((prev) => ({ ...prev, [schedule.id]: true }))
-    toast.success(`Queued ${schedule.title} to run now`)
+    const baselineLastRunAt = schedule.lastRunAt ?? null
+    setTriggeredSchedules((prev) => ({
+      ...prev,
+      [schedule.id]: { baselineLastRunAt },
+    }))
+    toast.success(`Running "${schedule.title}" now`)
+    if (import.meta.env?.MODE !== "test") {
+      let ticks = 0
+      const intervalId = window.setInterval(() => {
+        ticks += 1
+        void refetch().then((res) => {
+          const updated = res.data?.schedules.find((s) => s.id === schedule.id)
+          const finishedStatus = updated?.lastStatus?.toLowerCase()
+          const completedNewRun =
+            updated &&
+            (finishedStatus === "completed" || finishedStatus === "failed") &&
+            (updated.lastRunAt !== baselineLastRunAt || baselineLastRunAt === null)
+          if (completedNewRun || ticks >= 12) {
+            window.clearInterval(intervalId)
+            pollIntervalsRef.current.delete(intervalId)
+            setTriggeredSchedules((prev) => {
+              const next = { ...prev }
+              delete next[schedule.id]
+              return next
+            })
+          }
+        })
+      }, 2500)
+      pollIntervalsRef.current.add(intervalId)
+    }
   }
 
   const handleDeleteSchedule = async (schedule: AutomationSchedule) => {
@@ -830,11 +977,12 @@ export function AutomationsView({ className }: AutomationsViewProps) {
               className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-warn/35 bg-warn-soft px-3.5 py-2.5 text-xs text-warn"
             >
               <span>
-                Background ambient scheduler is paused (
+                Scheduled tasks run automatically in standalone sessions.
+                Autonomous background reflection (
                 <code className="font-mono text-[11px]">
                   ambient.enabled = false
                 </code>
-                ). Scheduled tasks won&apos;t fire automatically until enabled.
+                ) is currently off.
               </span>
               <Button
                 type="button"
@@ -861,27 +1009,42 @@ export function AutomationsView({ className }: AutomationsViewProps) {
                 a cron, interval, or one-shot task.
               </div>
             ) : (
-              schedules.map((schedule) => (
-                <ScheduleRow
-                  key={schedule.id}
-                  schedule={schedule}
-                  triggeredRecently={Boolean(triggeredSchedules[schedule.id])}
-                  isBusy={scheduleBusy}
-                  onEdit={() => {
-                    setEditingSchedule(schedule)
-                    setScheduleDialogOpen(true)
-                  }}
-                  onRunNow={() => {
-                    void handleTriggerScheduleNow(schedule)
-                  }}
-                  onToggle={() => {
-                    void handleToggleSchedule(schedule)
-                  }}
-                  onDelete={() => {
-                    void handleDeleteSchedule(schedule)
-                  }}
-                />
-              ))
+              schedules.map((schedule) => {
+                const triggerInfo = triggeredSchedules[schedule.id]
+                const statusLower = schedule.lastStatus?.toLowerCase() ?? ""
+                const stillQueued =
+                  Boolean(triggerInfo) &&
+                  !(
+                    (statusLower === "completed" || statusLower === "failed") &&
+                    (schedule.lastRunAt !== triggerInfo.baselineLastRunAt ||
+                      triggerInfo.baselineLastRunAt === null)
+                  )
+                return (
+                  <ScheduleRow
+                    key={schedule.id}
+                    schedule={schedule}
+                    triggeredRecently={stillQueued}
+                    isBusy={scheduleBusy}
+                    onEdit={() => {
+                      setEditingSchedule(schedule)
+                      setScheduleDialogOpen(true)
+                    }}
+                    onRunNow={() => {
+                      void handleTriggerScheduleNow(schedule)
+                    }}
+                    onToggle={() => {
+                      void handleToggleSchedule(schedule)
+                    }}
+                    onDelete={() => {
+                      void handleDeleteSchedule(schedule)
+                    }}
+                    onOpenSession={(sessionId) => {
+                      useAppStore.getState().setActiveSession(sessionId, schedule.title)
+                      setActiveRoute("workspace")
+                    }}
+                  />
+                )
+              })
             )}
           </div>
         </section>

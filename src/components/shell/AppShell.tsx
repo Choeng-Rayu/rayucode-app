@@ -88,7 +88,7 @@ export function AppShell({
           activeSlideIndex: 0,
           slides,
         })
-        store.openDocPreview("slide", artifact.title || "Slide")
+        store.openDocPreview("slide", artifact.title || "Slide", artifact.filePath)
         return
       }
       if (artifact.kind === "excel") {
@@ -99,13 +99,17 @@ export function AppShell({
           previewsKeys.state(),
           (prev) => (prev ? { ...prev, excel: nextExcel } : prev)
         )
-        store.openDocPreview("excel", workbook.fileName)
+        store.openDocPreview("excel", workbook.fileName, workbook.filePath)
         return
       }
       if (artifact.kind === "word") {
         const doc = artifact.document
         store.setLiveWordDocument(doc)
-        store.openDocPreview("word", doc.fileName || doc.title || "Document")
+        store.openDocPreview(
+          "word",
+          doc.fileName || doc.title || "Document",
+          doc.filePath
+        )
       }
     })
 

@@ -332,4 +332,146 @@ describe("RayuTelegramManager", () => {
     expect(runGlobalSpy).toHaveBeenCalledTimes(2)
     expect(anySessionSpy).not.toHaveBeenCalled()
   })
+
+  it("hydrates pending QR metadata from status across reloads and maps cross-product eligibleSessions when linked", async () => {
+    let linked = false
+    const adapter = createMockAdapter(async (_cmd, args) => {
+      const sub = args?.[0]
+      if (sub === "status") {
+        return {
+          command: "telegram",
+          message: linked ? "Linked" : "Waiting",
+          data: {
+            generation: "gen-hydrated",
+            linked,
+            configured: true,
+            status: linked ? "Linked" : "Waiting for pairing",
+            expired: false,
+            active_account: true,
+            username: "RayuCodeOfficialBot",
+            mode: "hosted",
+            owner_chat_id: linked ? 999001 : null,
+            selected_session: linked ? "session_cli_1" : null,
+            pending_until: linked ? null : Math.floor(Date.now() / 1000) + 500,
+            pairing_url: linked
+              ? null
+              : "https://t.me/RayuCodeOfficialBot?start=hydrated99",
+            pairing_code: linked ? null : "hydrated99",
+            qr_size: linked ? null : 33,
+            qr_path: linked ? null : "M2 2h7v1h-7z",
+            bridge_running: true,
+          },
+        }
+      }
+      if (sub === "sessions") {
+        return {
+          command: "telegram",
+          message: "2 eligible",
+          data: {
+            sessions: [
+              {
+                id: "session_cli_1",
+                title: "[CLI] Refactor auth",
+                cwd: "/repo/a",
+                attached: true,
+                status: "active",
+                product: "cli",
+                updated_at: 2000,
+              },
+              {
+                id: "session_vsc_2",
+                title: "[VS Code] UI polish",
+                cwd: "/repo/b",
+                attached: true,
+                status: "active",
+                product: "vscode",
+                updated_at: 1000,
+              },
+            ],
+          },
+        }
+      }
+      return {
+        command: "telegram",
+        message: "ok",
+        data: { approvals: [], count: 0 },
+      }
+    })
+
+    // Fresh manager (no in-memory pendingPairing cache) still hydrates QR from status.
+    const manager = new RayuTelegramManager(adapter, () => "/tmp/repo")
+    const pendingState = await manager.getState()
+    expect(pendingState.linked).toBe(false)
+    expect(pendingState.pairingLink).toBe(
+      "https://t.me/RayuCodeOfficialBot?start=hydrated99"
+    )
+    expect(pendingState.pairingCommand).toBe("/start hydrated99")
+    expect(pendingState.qrSize).toBe(33)
+    expect(pendingState.qrPath).toBe("M2 2h7v1h-7z")
+
+    // Once linked, eligibleSessions exposes CLI + VS Code sessions.
+    linked = true
+    const linkedState = await manager.getState()
+    expect(linkedState.linked).toBe(true)
+    expect(linkedState.eligibleSessions).toHaveLength(2)
+    expect(linkedState.eligibleSessions?.[0]).toMatchObject({
+      id: "session_cli_1",
+      product: "cli",
+      attached: true,
+    })
+    expect(linkedState.eligibleSessions?.[1]).toMatchObject({
+      id: "session_vsc_2",
+      product: "vscode",
+      attached: true,
+    })
+  })
+
+  it("surfaces bridgeRunning: false health warning and supports local-only disconnect", async () => {
+    const calls: Array<string[]> = []
+    const adapter = createMockAdapter(async (_cmd, args) => {
+      calls.push(args ?? [])
+      const sub = args?.[0]
+      if (sub === "status") {
+        return {
+          command: "telegram",
+          message: "Linked",
+          data: {
+            generation: "gen-inactive",
+            linked: true,
+            configured: true,
+            status: "Linked",
+            expired: false,
+            active_account: true,
+            username: "RayuCodeOfficialBot",
+            mode: "hosted",
+            owner_chat_id: 842910443,
+            selected_session: "session_cli_1",
+            bridge_running: false,
+            bridge_warning: "Telegram polling bridge is inactive on this daemon socket.",
+          },
+        }
+      }
+      if (sub === "disconnect") {
+        return {
+          command: "telegram",
+          message: "Cleared",
+          data: { disconnected: true, was_linked: true, local_only: true },
+        }
+      }
+      return {
+        command: "telegram",
+        message: "ok",
+        data: { approvals: [], sessions: [], count: 0 },
+      }
+    })
+
+    const manager = new RayuTelegramManager(adapter, () => "/tmp/repo")
+    const state = await manager.getState()
+    expect(state.linked).toBe(true)
+    expect(state.bridgeRunning).toBe(false)
+    expect(state.bridgeWarning).toContain("Telegram polling bridge is inactive")
+
+    await manager.disconnect(true)
+    expect(calls).toContainEqual(["disconnect", "local_only"])
+  })
 })

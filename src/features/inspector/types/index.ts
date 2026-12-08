@@ -75,6 +75,7 @@ export interface InspectorOutput {
   kind: InspectorOutputKind
   label: string
   pillLabel: string
+  filePath?: string
 }
 
 export interface InspectorChangesSummary {

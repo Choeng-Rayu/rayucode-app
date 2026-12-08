@@ -1,4 +1,19 @@
-import { Folder, ListTodo, MessagesSquare, Moon, Sun } from "lucide-react"
+import {
+  FileDiff,
+  FileSpreadsheet,
+  FileText,
+  Folder,
+  GitBranch,
+  Globe,
+  ListTodo,
+  MessagesSquare,
+  Moon,
+  MoreVertical,
+  PanelRight,
+  Presentation,
+  Sun,
+  Terminal,
+} from "lucide-react"
 import { toast } from "sonner"
 
 import { NotificationsBell } from "@/components/shell/NotificationsBell"
@@ -6,6 +21,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -125,7 +141,40 @@ export function MoreOptionsMenu({
   const setKeepAwake = useAppStore((s) => s.setKeepAwake)
   const toggleSideChat = useAppStore((s) => s.toggleSideChat)
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
+  const activeRoute = useAppStore((s) => s.activeRoute)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
+  const openDocPreview = useAppStore((s) => s.openDocPreview)
+  const openRightTab = useAppStore((s) => s.openRightTab)
+  const activeMarkdownFilePath = useAppStore((s) => s.activeMarkdownFilePath)
+  const activeSlideFilePath = useAppStore((s) => s.activeSlideFilePath)
+  const activeExcelFilePath = useAppStore((s) => s.activeExcelFilePath)
+  const activeWordFilePath = useAppStore((s) => s.activeWordFilePath)
+
+  const ensureInspectorRoute = () => {
+    const meta = ROUTES[activeRoute] ?? ROUTES.home
+    if (!meta.hasRightInspector) {
+      setActiveRoute(activeSessionId ? "workspace" : "home")
+    }
+  }
+
+  const openPreviewFromMenu = (
+    kind: "markdown" | "slide" | "excel" | "word",
+    fallbackPill: string,
+    existingPath: string | null
+  ) => {
+    ensureInspectorRoute()
+    const pill =
+      existingPath?.split(/[\\/]/).filter(Boolean).pop() || fallbackPill
+    openDocPreview(kind, pill, existingPath ?? undefined)
+  }
+
+  const openPanelFromMenu = (
+    tab: "overview" | "diff" | "files" | "terminal" | "browser",
+    pill?: string
+  ) => {
+    ensureInspectorRoute()
+    openRightTab(tab, pill)
+  }
 
   const handleEnterPlanMode = () => {
     if (!activeSessionId || activeSessionId.startsWith("ses_")) {
@@ -182,48 +231,182 @@ export function MoreOptionsMenu({
             <button
               type="button"
               aria-label="More actions"
+              data-testid="topbar-more-options-btn"
               className={cn(
                 "grid h-7 w-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink data-[state=open]:bg-active data-[state=open]:text-ink",
                 triggerClassName
               )}
             >
-              <svg className="size-4" viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="6" cy="12" r="1.25" fill="currentColor" />
-                <circle cx="12" cy="12" r="1.25" fill="currentColor" />
-                <circle cx="18" cy="12" r="1.25" fill="currentColor" />
-              </svg>
+              <MoreVertical
+                className="size-4"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
             </button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
-        <TooltipContent side="bottom">More</TooltipContent>
+        <TooltipContent side="bottom">More options</TooltipContent>
       </Tooltip>
 
       <DropdownMenuContent
         align="end"
         sideOffset={6}
-        className="w-[244px] rounded-[16px] border border-premium bg-popover-solid p-2 shadow-rayu-2"
+        className="w-[260px] rounded-[16px] border border-premium bg-popover-solid p-2 shadow-rayu-2"
       >
+        <DropdownMenuLabel className="px-2.5 py-1 text-[11px] font-medium text-muted-ink">
+          Previews
+        </DropdownMenuLabel>
+        <DropdownMenuItem
+          onClick={() =>
+            openPreviewFromMenu("markdown", "Markdown", activeMarkdownFilePath)
+          }
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+        >
+          <FileText
+            className="size-3.5 text-brand-text"
+            strokeWidth={1.65}
+            aria-hidden="true"
+          />
+          <span>Markdown preview (.md)</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() =>
+            openPreviewFromMenu("slide", "Slides", activeSlideFilePath)
+          }
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+        >
+          <Presentation
+            className="size-3.5 text-office-ppt"
+            strokeWidth={1.65}
+            aria-hidden="true"
+          />
+          <span>Slides studio (.pptx)</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() =>
+            openPreviewFromMenu("excel", "Excel", activeExcelFilePath)
+          }
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+        >
+          <FileSpreadsheet
+            className="size-3.5 text-office-excel"
+            strokeWidth={1.65}
+            aria-hidden="true"
+          />
+          <span>Excel workbook (.xlsx)</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() =>
+            openPreviewFromMenu("word", "Word", activeWordFilePath)
+          }
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+        >
+          <FileText
+            className="size-3.5 text-office-word"
+            strokeWidth={1.65}
+            aria-hidden="true"
+          />
+          <span>Word document (.docx)</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => openPanelFromMenu("browser", "Browser")}
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+        >
+          <Globe
+            className="size-3.5 text-info"
+            strokeWidth={1.65}
+            aria-hidden="true"
+          />
+          <span>Live browser</span>
+        </DropdownMenuItem>
+
+        <DropdownMenuSeparator className="my-1.5" />
+
+        <DropdownMenuLabel className="px-2.5 py-1 text-[11px] font-medium text-muted-ink">
+          Git &amp; Workspace
+        </DropdownMenuLabel>
+        <DropdownMenuItem
+          onClick={() => openPanelFromMenu("diff", "Changes")}
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+        >
+          <FileDiff
+            className="size-3.5 text-body"
+            strokeWidth={1.65}
+            aria-hidden="true"
+          />
+          <span>Git changes &amp; diff</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => setActiveRoute("changes")}
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+        >
+          <GitBranch
+            className="size-3.5 text-brand-text"
+            strokeWidth={1.65}
+            aria-hidden="true"
+          />
+          <span>Open full Git view</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => openPanelFromMenu("files", "Files")}
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+        >
+          <Folder
+            className="size-3.5 text-body"
+            strokeWidth={1.65}
+            aria-hidden="true"
+          />
+          <span>Workspace files</span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => openPanelFromMenu("terminal", "Terminal")}
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+        >
+          <Terminal
+            className="size-3.5 text-body"
+            strokeWidth={1.65}
+            aria-hidden="true"
+          />
+          <span>Terminal</span>
+          <span className="ml-auto font-mono text-[11px] text-muted-ink">
+            ⌘J
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onClick={() => openPanelFromMenu("overview")}
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+        >
+          <PanelRight
+            className="size-3.5 text-body"
+            strokeWidth={1.65}
+            aria-hidden="true"
+          />
+          <span>Context &amp; environment</span>
+        </DropdownMenuItem>
+
+        <DropdownMenuSeparator className="my-1.5" />
+
         <DropdownMenuItem
           onClick={() => toggleSideChat()}
-          className="rounded-lg px-2.5 py-2 text-[13.5px] text-ink"
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
         >
           <MessagesSquare
-            className="size-4 text-body"
+            className="size-3.5 text-body"
             strokeWidth={1.65}
             aria-hidden="true"
           />
           <span>Quick prompt</span>
-          <span className="ml-auto font-mono text-[11.5px] text-muted-ink">
+          <span className="ml-auto font-mono text-[11px] text-muted-ink">
             ⌘;
           </span>
         </DropdownMenuItem>
 
         <DropdownMenuItem
           onClick={() => setActiveRoute("automations")}
-          className="rounded-lg px-2.5 py-2 text-[13.5px] text-ink"
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
         >
           <svg
-            className="size-4 text-body"
+            className="size-3.5 text-body"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -240,17 +423,17 @@ export function MoreOptionsMenu({
 
         <DropdownMenuItem
           onClick={handleEnterPlanMode}
-          className="rounded-lg px-2.5 py-2 text-[13.5px] text-ink"
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
         >
           <ListTodo
-            className="size-4 text-body"
+            className="size-3.5 text-body"
             strokeWidth={1.65}
             aria-hidden="true"
           />
           <span>Plan mode</span>
         </DropdownMenuItem>
 
-        <DropdownMenuSeparator className="my-2" />
+        <DropdownMenuSeparator className="my-1.5" />
 
         <DropdownMenuItem onSelect={toggleTheme}>
           <ThemeIcon aria-hidden="true" />
@@ -601,6 +784,19 @@ export function TopBar() {
               <TooltipTrigger asChild>
                 <button
                   type="button"
+                  aria-label="Open git changes"
+                  onClick={() => openRightTab("diff", "Changes")}
+                  className="grid size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+                >
+                  <InspectorTabIcon icon="diff" />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">Git &amp; Changes</TooltipContent>
+            </Tooltip>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
                   aria-label="Open terminal"
                   onClick={() => openRightTab("terminal", "Terminal")}
                   className="grid size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
@@ -623,6 +819,7 @@ export function TopBar() {
               </TooltipTrigger>
               <TooltipContent side="bottom">Files</TooltipContent>
             </Tooltip>
+            <MoreOptionsMenu />
           </>
         )}
 
@@ -639,6 +836,7 @@ export function RightSidebarTopBar() {
   const activeDocPill = useAppStore((s) => s.activeDocPill)
   const openDocTabs = useAppStore((s) => s.openDocTabs)
   const fullView = useAppStore((s) => s.fullView)
+  const chatCollapsedByRight = useAppStore((s) => s.chatCollapsedByRight)
   const openRightTab = useAppStore((s) => s.openRightTab)
   const closeDocumentToContext = useAppStore((s) => s.closeDocumentToContext)
   const setFullView = useAppStore((s) => s.setFullView)
@@ -740,25 +938,29 @@ export function RightSidebarTopBar() {
           <span className="flex-1" />
 
           {fullView ? (
-            <button
-              type="button"
-              onClick={() => setFullView(false)}
-              className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-hairline bg-raised px-2.5 py-1 text-xs font-medium text-ink hover:bg-active"
-            >
-              <svg
-                className="size-3.5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.65"
-                aria-hidden="true"
+            <div className="inline-flex items-center gap-1">
+              <MoreOptionsMenu />
+              <button
+                type="button"
+                onClick={() => setFullView(false)}
+                className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-hairline bg-raised px-2.5 py-1 text-xs font-medium text-ink hover:bg-active"
               >
-                <path d="M4 14h6v6M20 10h-6V4M14 10l6-6M10 14l-6 6" />
-              </svg>
-              <span>Exit full view</span>
-            </button>
+                <svg
+                  className="size-3.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.65"
+                  aria-hidden="true"
+                >
+                  <path d="M4 14h6v6M20 10h-6V4M14 10l6-6M10 14l-6 6" />
+                </svg>
+                <span>Exit full view</span>
+              </button>
+            </div>
           ) : (
             <div className="inline-flex items-center gap-0.5">
+              {chatCollapsedByRight && <MoreOptionsMenu />}
               <Tooltip>
                 <TooltipTrigger asChild>
                   <button

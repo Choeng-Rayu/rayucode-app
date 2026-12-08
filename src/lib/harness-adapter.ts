@@ -1,4 +1,5 @@
 import {
+  extractActiveEditorSelectionFromPrompt,
   extractModelFallbackFromFrame,
   readToolDurationMs,
   splitBatchOutputSections,
@@ -724,6 +725,7 @@ const ENGINE_INTERNAL_RECOVERY_PREFIXES = [
   "Perform one final, independent policy check. Prefer a safe and useful constrained response when possible.",
   "[System reminder: your previous response ended ",
   "[Attached image associated with the preceding tool result:",
+  "[Older tool screenshot omitted from history to bound transcript size:",
 ] as const
 
 function isEngineInternalRecoveryPrompt(content: string): boolean {
@@ -970,6 +972,7 @@ export function mapHistoryMessagesToTurns(
   const turns: ExecutionTurn[] = []
   let userPromptOrdinal = 0
   let currentUserPrompt: string | null = null
+  let currentUserRefFiles: string | undefined
   let currentUserImages:
     | Array<{ name: string; mediaType: string; dataUrl: string }>
     | undefined
@@ -1105,6 +1108,7 @@ export function mapHistoryMessagesToTurns(
       id: `hist_${sessionId}_${turns.length + 1}`,
       sessionId,
       userPrompt: currentUserPrompt,
+      ...(currentUserRefFiles ? { userRefFiles: currentUserRefFiles } : {}),
       ...(currentUserImages && currentUserImages.length > 0
         ? { userImages: currentUserImages }
         : {}),
@@ -1147,6 +1151,7 @@ export function mapHistoryMessagesToTurns(
         : {}),
     })
     currentUserPrompt = null
+    currentUserRefFiles = undefined
     currentUserImages = undefined
     assistantChunks = []
     workNotes = []
@@ -1264,7 +1269,9 @@ export function mapHistoryMessagesToTurns(
         continue
       }
       flushTurn()
-      currentUserPrompt = msg.content
+      const extracted = extractActiveEditorSelectionFromPrompt(msg.content)
+      currentUserPrompt = extracted.prompt
+      currentUserRefFiles = extracted.refFiles
       currentUserImages = userImagesByOrdinal.get(userPromptOrdinal)
       userPromptOrdinal += 1
       recordTurnMessageBoundary(msgIdx, msg)
@@ -2231,18 +2238,22 @@ export function mapHarnessFrameToLiveEvents(
         return events
       }
 
-      // Map create_powerpoint into visual slide preview thumbnail card with real deck metadata
-      if (lower === "create_powerpoint" && !error) {
-        const deckTitle =
-          typeof args.title === "string" && args.title.trim()
-            ? args.title.trim()
-            : "Presentation"
+      // Map create_powerpoint / read_powerpoint into visual slide preview card with real deck path
+      if ((lower === "create_powerpoint" || lower === "read_powerpoint") && !error) {
         const rawPath =
           typeof args.file_path === "string"
             ? args.file_path
             : typeof args.filePath === "string"
               ? args.filePath
-              : ""
+              : typeof args.path === "string"
+                ? args.path
+                : ""
+        const deckTitle =
+          typeof args.title === "string" && args.title.trim()
+            ? args.title.trim()
+            : rawPath
+              ? basenameOf(rawPath)
+              : "Presentation"
         const slideCount = Array.isArray(args.slides)
           ? args.slides.length
           : undefined
@@ -2251,7 +2262,10 @@ export function mapHarnessFrameToLiveEvents(
           id: callId,
           ...timing,
           kind: "previews",
-          text: "",
+          text:
+            lower === "create_powerpoint"
+              ? `Updated ${rawPath ? basenameOf(rawPath) : deckTitle}`
+              : `Read ${rawPath ? basenameOf(rawPath) : deckTitle}`,
           previews: [
             {
               id: `slide_${callId}`,
@@ -2259,18 +2273,24 @@ export function mapHarnessFrameToLiveEvents(
               badge: ".pptx",
               label: deckTitle,
               pillLabel,
+              filePath: rawPath || undefined,
             },
           ],
         }
-        return [
+        const events: MappedLiveTraceEvent[] = [
           { type: "tool-status", label: null },
           {
             type: "step",
             groupId: `codex_slide_${epoch}`,
-            groupTitle: "Built presentation",
+            groupTitle:
+              lower === "create_powerpoint"
+                ? "Built presentation"
+                : "Read presentation",
             step: previewStep,
           },
-          {
+        ]
+        if (lower === "create_powerpoint") {
+          events.push({
             type: "artifact",
             artifact: {
               kind: "slide",
@@ -2281,9 +2301,11 @@ export function mapHarnessFrameToLiveEvents(
                   ? basenameOf(rawPath)
                   : "PowerPoint deck (.pptx)",
               pillLabel,
+              filePath: rawPath || undefined,
             },
-          },
-        ]
+          })
+        }
+        return events
       }
 
       // Map write_excel / read_excel into real Excel artifact step card

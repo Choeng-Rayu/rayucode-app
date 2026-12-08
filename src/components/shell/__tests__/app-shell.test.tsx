@@ -323,5 +323,36 @@ describe("AppShell & IconRail", () => {
       screen.queryByTestId("getting-started-card")
     ).not.toBeInTheDocument()
   })
+
+  it("keeps the vertical three-dot menu accessible on Home and in full-view self-headered panels", async () => {
+    useAppStore.setState({
+      activeRoute: "home",
+      rightCollapsed: true,
+      fullView: false,
+      chatCollapsedByRight: false,
+    })
+
+    await act(async () => {
+      render(<App />)
+    })
+
+    // Visible on clean Home header even when the right inspector is collapsed
+    expect(screen.getByTestId("topbar-more-options-btn")).toBeInTheDocument()
+
+    // Still visible when switching to a self-headered right tab in fullView mode
+    await act(async () => {
+      useAppStore.getState().openRightTab("diff", "Changes")
+      useAppStore.getState().setFullView(true)
+    })
+    expect(await screen.findByTestId("inspector-diff-panel")).toBeInTheDocument()
+    expect(screen.getByTestId("topbar-more-options-btn")).toBeInTheDocument()
+
+    // Opening empty Markdown preview via store/menu renders cleanly without treating "Markdown" as a file path error
+    await act(async () => {
+      useAppStore.getState().setFullView(false)
+      useAppStore.getState().openDocPreview("markdown", "Markdown", undefined)
+    })
+    expect(await screen.findByTestId("markdown-pane")).toBeInTheDocument()
+  })
 })
 

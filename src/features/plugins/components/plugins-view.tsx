@@ -13,13 +13,14 @@ import {
   FolderOpen,
   Info,
   MoreVertical,
+  Pencil,
   Plug,
   Plus,
   RefreshCw,
+  Save,
   Search,
   Settings,
   SlidersHorizontal,
-  Sparkles,
   Trash2,
   X,
 } from "lucide-react"
@@ -54,6 +55,7 @@ import {
 } from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
+import { SkillIconBadge } from "@/lib/skill-icons"
 import { cn } from "@/lib/utils"
 
 import {
@@ -135,7 +137,6 @@ export function PluginsView({
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
   const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
-  const openCodeFile = useAppStore((s) => s.openCodeFile)
   const [activeTab, setActiveTab] = React.useState<CustomizeTab>(initialTab)
   const [selectedDetailId, setSelectedDetailId] = React.useState<string | null>(
     null
@@ -165,6 +166,33 @@ export function PluginsView({
   const [skillName, setSkillName] = React.useState("")
   const [skillDesc, setSkillDesc] = React.useState("")
   const [savingSkill, setSavingSkill] = React.useState(false)
+
+  // Inline Instruction File Editor (works for project & global ~/AGENTS.md, ~/.rayu/RAYU.md)
+  const [instructionModalOpen, setInstructionModalOpen] = React.useState(false)
+  const [instructionTarget, setInstructionTarget] = React.useState<{
+    label: string
+    filePath: string
+    scope: "project" | "global"
+    exists: boolean
+  } | null>(null)
+  const [instructionContent, setInstructionContent] = React.useState("")
+  const [loadingInstruction, setLoadingInstruction] = React.useState(false)
+  const [savingInstruction, setSavingInstruction] = React.useState(false)
+  const [instructionError, setInstructionError] = React.useState<string | null>(
+    null
+  )
+
+  // Manual Memory Graph Entry modal
+  const [addMemoryOpen, setAddMemoryOpen] = React.useState(false)
+  const [newMemoryScope, setNewMemoryScope] = React.useState<"project" | "global">(
+    "project"
+  )
+  const [newMemoryCategory, setNewMemoryCategory] = React.useState("fact")
+  const [newMemoryContent, setNewMemoryContent] = React.useState("")
+  const [savingMemory, setSavingMemory] = React.useState(false)
+  const [deletingMemoryId, setDeletingMemoryId] = React.useState<string | null>(
+    null
+  )
 
   const searchInputRef = React.useRef<HTMLInputElement>(null)
 
@@ -246,7 +274,7 @@ export function PluginsView({
         return
       }
       const bp = findMcpBlueprint(plugin.mcpServerId ?? plugin.id)
-      if (bp?.requiredEnv && bp.requiredEnv.length > 0) {
+      if (!bp || (bp.requiredEnv && bp.requiredEnv.length > 0)) {
         openConfigurePluginDialog(plugin)
         return
       }
@@ -254,6 +282,111 @@ export function PluginsView({
     },
     [openConfigurePluginDialog, toggleInstallMutation]
   )
+
+  const openInstructionEditor = React.useCallback(
+    async (targetPath: string, displayLabel?: string) => {
+      setInstructionError(null)
+      setInstructionModalOpen(true)
+      setLoadingInstruction(true)
+      try {
+        const doc = await ipcClient.plugins.readInstruction(targetPath)
+        setInstructionTarget({
+          label: displayLabel ?? doc.label,
+          filePath: doc.path,
+          scope: doc.scope,
+          exists: doc.exists,
+        })
+        setInstructionContent(
+          doc.exists
+            ? doc.content
+            : `# ${displayLabel ?? doc.label}\n\n- Add project or personal instructions for RayuCode here.\n`
+        )
+      } catch (err) {
+        setInstructionTarget({
+          label: displayLabel ?? targetPath,
+          filePath: targetPath,
+          scope: targetPath.startsWith("~") ? "global" : "project",
+          exists: false,
+        })
+        setInstructionContent("")
+        setInstructionError(
+          err instanceof Error
+            ? err.message
+            : `Unable to read ${displayLabel ?? targetPath}`
+        )
+      } finally {
+        setLoadingInstruction(false)
+      }
+    },
+    []
+  )
+
+  const handleSaveInstruction = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!instructionTarget || savingInstruction) return
+    setSavingInstruction(true)
+    setInstructionError(null)
+    try {
+      await ipcClient.plugins.writeInstruction(
+        instructionTarget.filePath,
+        instructionContent
+      )
+      await queryClient.invalidateQueries({ queryKey: ["plugins"] })
+      await queryClient.invalidateQueries({ queryKey: ["inspector"] })
+      setInstructionModalOpen(false)
+      toast.success(`Saved ${instructionTarget.label}`)
+    } catch (err) {
+      setInstructionError(
+        err instanceof Error
+          ? err.message
+          : `Failed to save ${instructionTarget.label}`
+      )
+    } finally {
+      setSavingInstruction(false)
+    }
+  }
+
+  const handleAddMemorySubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const content = newMemoryContent.trim()
+    if (!content) {
+      toast.error("Enter a memory note to save.")
+      return
+    }
+    setSavingMemory(true)
+    try {
+      await ipcClient.plugins.addMemoryEntry({
+        scope: newMemoryScope,
+        category: newMemoryCategory,
+        content,
+      })
+      await queryClient.invalidateQueries({ queryKey: ["plugins"] })
+      setNewMemoryContent("")
+      setAddMemoryOpen(false)
+      toast.success(`Saved ${newMemoryScope} memory entry`)
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to add memory entry"
+      )
+    } finally {
+      setSavingMemory(false)
+    }
+  }
+
+  const handleDeleteMemoryEntry = async (id: string) => {
+    setDeletingMemoryId(id)
+    try {
+      await ipcClient.plugins.deleteMemoryEntry(id)
+      await queryClient.invalidateQueries({ queryKey: ["plugins"] })
+      toast("Removed memory entry")
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to delete memory entry"
+      )
+    } finally {
+      setDeletingMemoryId(null)
+    }
+  }
 
   const handleSaveMcp = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -1131,17 +1264,12 @@ export function PluginsView({
                     data-testid={`skill-card-${skill.id}`}
                     className="rayu-card-bevel flex items-start gap-3.5 rounded-xl bg-pane p-4"
                   >
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "grid size-10 shrink-0 place-items-center rounded-[10px] border border-premium",
-                        skill.enabled
-                          ? "bg-brand-soft text-brand-text"
-                          : "bg-inset text-muted-ink"
-                      )}
-                    >
-                      <Sparkles className="size-4" />
-                    </span>
+                    <SkillIconBadge
+                      name={skill.name}
+                      description={skill.description}
+                      enabled={skill.enabled}
+                      size="md"
+                    />
 
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
@@ -1288,6 +1416,71 @@ export function PluginsView({
                           : "Extract memory"}
                       </span>
                     </Button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          data-testid="create-instruction-menu-btn"
+                          className="rounded-full"
+                        >
+                          <Plus className="size-3.5" aria-hidden="true" />
+                          <span>New instruction</span>
+                          <ChevronDown className="size-3 text-muted-ink" aria-hidden="true" />
+                        </Button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-56">
+                        <DropdownMenuLabel>Workspace instructions</DropdownMenuLabel>
+                        <DropdownMenuItem
+                          onClick={() => void openInstructionEditor("AGENTS.md", "AGENTS.md")}
+                        >
+                          <FileText className="size-3.5 text-info" aria-hidden="true" />
+                          <span>AGENTS.md</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => void openInstructionEditor("RAYU.md", "RAYU.md")}
+                        >
+                          <FileText className="size-3.5 text-brand-text" aria-hidden="true" />
+                          <span>RAYU.md</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() => void openInstructionEditor("CLAUDE.md", "CLAUDE.md")}
+                        >
+                          <FileText className="size-3.5 text-body" aria-hidden="true" />
+                          <span>CLAUDE.md</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() =>
+                            void openInstructionEditor(".rayu/RAYU.md", ".rayu/RAYU.md")
+                          }
+                        >
+                          <FileText className="size-3.5 text-muted-ink" aria-hidden="true" />
+                          <span>.rayu/RAYU.md</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuLabel>Global instructions</DropdownMenuLabel>
+                        <DropdownMenuItem
+                          onClick={() =>
+                            void openInstructionEditor("~/AGENTS.md", "~/AGENTS.md")
+                          }
+                        >
+                          <FileText className="size-3.5 text-info" aria-hidden="true" />
+                          <span>~/AGENTS.md</span>
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                          onClick={() =>
+                            void openInstructionEditor(
+                              "~/.rayu/RAYU.md",
+                              "~/.rayu/RAYU.md"
+                            )
+                          }
+                        >
+                          <FileText className="size-3.5 text-brand-text" aria-hidden="true" />
+                          <span>~/.rayu/RAYU.md</span>
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                     <Button
                       type="button"
                       variant="outline"
@@ -1313,15 +1506,56 @@ export function PluginsView({
               </h2>
 
               {data.memories.length === 0 ? (
-                <div className="rounded-xl border border-hairline bg-pane px-5 py-8 text-center text-xs text-muted-ink">
-                  No <code className="font-mono">AGENTS.md</code>,{" "}
-                  <code className="font-mono">RAYU.md</code>, or{" "}
-                  <code className="font-mono">.rayu/RAYU.md</code> files found
-                  in{" "}
-                  <span className="font-medium text-ink">
-                    {workspaceDisplayName}
-                  </span>
-                  .
+                <div className="flex flex-col items-center gap-3 rounded-xl border border-hairline bg-pane px-5 py-8 text-center text-xs text-muted-ink">
+                  <p className="m-0">
+                    No <code className="font-mono">AGENTS.md</code>,{" "}
+                    <code className="font-mono">CLAUDE.md</code>,{" "}
+                    <code className="font-mono">RAYU.md</code>, or{" "}
+                    <code className="font-mono">.rayu/RAYU.md</code> files found
+                    in{" "}
+                    <span className="font-medium text-ink">
+                      {workspaceDisplayName}
+                    </span>
+                    .
+                  </p>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="xs"
+                      onClick={() =>
+                        void openInstructionEditor("AGENTS.md", "AGENTS.md")
+                      }
+                    >
+                      <Plus className="size-3" aria-hidden="true" />
+                      <span>Create AGENTS.md</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() =>
+                        void openInstructionEditor("RAYU.md", "RAYU.md")
+                      }
+                    >
+                      <Plus className="size-3" aria-hidden="true" />
+                      <span>Create RAYU.md</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      onClick={() =>
+                        void openInstructionEditor(
+                          "~/.rayu/RAYU.md",
+                          "~/.rayu/RAYU.md"
+                        )
+                      }
+                    >
+                      <Plus className="size-3" aria-hidden="true" />
+                      <span>Edit ~/.rayu/RAYU.md</span>
+                    </Button>
+                  </div>
                 </div>
               ) : (
                 <div className="flex flex-col gap-3.5">
@@ -1340,11 +1574,12 @@ export function PluginsView({
                         </span>
                         <button
                           type="button"
-                          onClick={() => {
-                            if (!memory.path.startsWith("~")) {
-                              openCodeFile(memory.path, 1)
-                            }
-                          }}
+                          onClick={() =>
+                            void openInstructionEditor(
+                              memory.filePath ?? memory.path,
+                              memory.path
+                            )
+                          }
                           className="min-w-0 flex-1 cursor-pointer truncate text-left font-mono text-[13px] font-medium text-ink hover:text-brand-text"
                         >
                           {memory.path}
@@ -1358,6 +1593,21 @@ export function PluginsView({
                         <span className="rounded-full bg-brand-soft px-2 py-0.5 text-[11px] font-medium text-brand-text">
                           Loaded
                         </span>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="xs"
+                          data-testid={`edit-memory-file-${memory.id}`}
+                          onClick={() =>
+                            void openInstructionEditor(
+                              memory.filePath ?? memory.path,
+                              memory.path
+                            )
+                          }
+                        >
+                          <Pencil className="size-3" aria-hidden="true" />
+                          <span>Edit</span>
+                        </Button>
                       </div>
 
                       <pre className="mt-3 overflow-x-auto rounded-lg border border-hairline bg-inset px-3 py-2.5 font-mono text-xs leading-relaxed whitespace-pre-wrap text-body">
@@ -1379,10 +1629,22 @@ export function PluginsView({
                     <span>Jev Memory Graph</span>
                     <ChevronRight className="size-3.5 text-muted-ink" />
                   </h2>
-                  <span className="font-mono text-[11px] text-muted-ink tabular-nums">
-                    {data.memoryGraph?.length ?? 0} active{" "}
-                    {(data.memoryGraph?.length ?? 0) === 1 ? "entry" : "entries"}
-                  </span>
+                  <div className="flex items-center gap-2.5">
+                    <span className="font-mono text-[11px] text-muted-ink tabular-nums">
+                      {data.memoryGraph?.length ?? 0} active{" "}
+                      {(data.memoryGraph?.length ?? 0) === 1 ? "entry" : "entries"}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      data-testid="add-memory-graph-btn"
+                      onClick={() => setAddMemoryOpen(true)}
+                    >
+                      <Plus className="size-3" aria-hidden="true" />
+                      <span>Add memory</span>
+                    </Button>
+                  </div>
                 </div>
 
                 {!data.memoryGraph || data.memoryGraph.length === 0 ? (
@@ -1416,6 +1678,16 @@ export function PluginsView({
                           <span className="ml-auto font-mono text-[11px] text-muted-ink tabular-nums">
                             {entry.tokens} · {entry.updatedAt}
                           </span>
+                          <button
+                            type="button"
+                            aria-label="Delete memory entry"
+                            disabled={deletingMemoryId === entry.id}
+                            data-testid={`delete-memory-graph-${entry.id}`}
+                            onClick={() => void handleDeleteMemoryEntry(entry.id)}
+                            className="grid size-6 cursor-pointer place-items-center rounded text-muted-ink transition-colors hover:bg-danger-soft hover:text-danger disabled:opacity-50"
+                          >
+                            <Trash2 className="size-3.5" aria-hidden="true" />
+                          </button>
                         </div>
                         <p className="mt-2.5 m-0 text-xs leading-relaxed text-body">
                           {entry.content}
@@ -1759,6 +2031,202 @@ export function PluginsView({
                 disabled={savingSkill}
               >
                 {savingSkill ? "Creating..." : "Create SKILL.md"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Inline Instruction File Editor Modal (Project & Global AGENTS.md / RAYU.md / CLAUDE.md) */}
+      <Dialog
+        open={instructionModalOpen}
+        onOpenChange={setInstructionModalOpen}
+      >
+        <DialogContent
+          data-testid="instruction-editor-dialog"
+          className="max-w-[680px] border-premium bg-pane text-ink"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-semibold text-ink">
+              <FileText className="size-4 text-brand-text" aria-hidden="true" />
+              <span className="font-mono">
+                {instructionTarget?.label ?? "Instruction File"}
+              </span>
+              {instructionTarget && (
+                <span className="rounded-full border border-hairline bg-inset px-2 py-0.5 font-sans text-[10.5px] font-medium text-muted-ink">
+                  {instructionTarget.scope === "global" ? "Global" : "Workspace"}
+                </span>
+              )}
+            </DialogTitle>
+            <DialogDescription className="truncate font-mono text-[11px] text-muted-ink">
+              {instructionTarget?.filePath ??
+                "Changes apply to new sessions automatically."}
+            </DialogDescription>
+          </DialogHeader>
+
+          <form
+            onSubmit={(e) => void handleSaveInstruction(e)}
+            className="flex flex-col gap-3"
+          >
+            {loadingInstruction ? (
+              <div className="h-[260px] animate-pulse rounded-lg bg-active" />
+            ) : (
+              <textarea
+                aria-label="Instruction file contents"
+                data-testid="instruction-editor-textarea"
+                rows={14}
+                value={instructionContent}
+                onChange={(e) => setInstructionContent(e.target.value)}
+                placeholder="# Project instructions for RayuCode..."
+                className="w-full resize-y rounded-lg border border-control-border bg-inset p-3 font-mono text-xs leading-relaxed text-ink placeholder:text-faint focus:border-brand focus:outline-none"
+              />
+            )}
+            {instructionError && (
+              <p className="m-0 text-xs text-danger">{instructionError}</p>
+            )}
+            <DialogFooter className="flex flex-wrap items-center justify-between gap-2 sm:justify-between">
+              {instructionTarget?.filePath ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    void ipcClient.native.openInVSCode(
+                      instructionTarget.filePath,
+                      1
+                    )
+                    toast(`Opened ${instructionTarget.label} in VS Code`)
+                  }}
+                >
+                  <ExternalLink className="size-3.5" aria-hidden="true" />
+                  <span>Open in VS Code</span>
+                </Button>
+              ) : (
+                <span />
+              )}
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setInstructionModalOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={loadingInstruction || savingInstruction}
+                  data-testid="save-instruction-btn"
+                >
+                  <Save className="size-3.5" aria-hidden="true" />
+                  <span>
+                    {savingInstruction ? "Saving..." : "Save instructions"}
+                  </span>
+                </Button>
+              </div>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add Memory Graph Entry Dialog */}
+      <Dialog open={addMemoryOpen} onOpenChange={setAddMemoryOpen}>
+        <DialogContent
+          data-testid="add-memory-dialog"
+          className="max-w-[480px] border-premium bg-pane text-ink"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-semibold text-ink">
+              <Brain className="size-4 text-brand-text" aria-hidden="true" />
+              <span>Add Memory Entry</span>
+            </DialogTitle>
+            <DialogDescription className="text-xs text-muted-ink">
+              Store a durable fact, preference, or correction in the Rayu Memory
+              Graph.
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(e) => void handleAddMemorySubmit(e)}
+            className="flex flex-col gap-3"
+          >
+            <div className="grid grid-cols-2 gap-2.5">
+              <div className="space-y-1">
+                <label
+                  htmlFor="memory-scope-select"
+                  className="text-xs font-medium text-muted-ink"
+                >
+                  Scope
+                </label>
+                <select
+                  id="memory-scope-select"
+                  value={newMemoryScope}
+                  onChange={(e) =>
+                    setNewMemoryScope(
+                      e.target.value === "global" ? "global" : "project"
+                    )
+                  }
+                  className="h-8 w-full rounded-md border border-control-border bg-inset px-2 text-xs text-ink focus:border-brand focus:outline-none"
+                >
+                  <option value="project">Workspace ({workspaceDisplayName})</option>
+                  <option value="global">Global (all projects)</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor="memory-category-select"
+                  className="text-xs font-medium text-muted-ink"
+                >
+                  Category
+                </label>
+                <select
+                  id="memory-category-select"
+                  value={newMemoryCategory}
+                  onChange={(e) => setNewMemoryCategory(e.target.value)}
+                  className="h-8 w-full rounded-md border border-control-border bg-inset px-2 text-xs text-ink focus:border-brand focus:outline-none"
+                >
+                  <option value="fact">Fact</option>
+                  <option value="preference">Preference</option>
+                  <option value="correction">Correction</option>
+                  <option value="entity">Entity</option>
+                </select>
+              </div>
+            </div>
+            <div className="space-y-1">
+              <label
+                htmlFor="memory-content-input"
+                className="text-xs font-medium text-muted-ink"
+              >
+                Memory note
+              </label>
+              <textarea
+                id="memory-content-input"
+                data-testid="add-memory-content-input"
+                rows={4}
+                value={newMemoryContent}
+                onChange={(e) => setNewMemoryContent(e.target.value)}
+                placeholder="e.g. Always run pnpm verify before merging to main..."
+                className="w-full resize-none rounded-md border border-control-border bg-inset px-2.5 py-2 text-xs text-ink placeholder:text-faint focus:border-brand focus:outline-none"
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setAddMemoryOpen(false)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                disabled={savingMemory || !newMemoryContent.trim()}
+                data-testid="submit-add-memory-btn"
+              >
+                {savingMemory ? "Saving..." : "Save memory"}
               </Button>
             </DialogFooter>
           </form>

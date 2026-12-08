@@ -362,6 +362,82 @@ export function applyTraceEvents(
   return next;
 }
 
+function hasAssistantOrWorkContent(turn: ChatTurnView): boolean {
+  return (
+    turn.answerIntro.trim().length > 0 ||
+    turn.answerBullets.length > 0 ||
+    turn.groups.length > 0 ||
+    turn.notes.length > 0 ||
+    (turn.timeline?.length ?? 0) > 0 ||
+    turn.diffCard.lines.length > 0 ||
+    (turn.artifacts?.length ?? 0) > 0 ||
+    Boolean(turn.swarmActivity) ||
+    Boolean(turn.modelFallbackNotice)
+  );
+}
+
+function computeNextBaseHistoryTurnCount(
+  queryClient: QueryClient | null,
+  sessionId: string,
+): number {
+  const history =
+    queryClient?.getQueryData<ChatTurnView[]>(chatHistoryQueryKey(sessionId)) ??
+    [];
+  const nonLiveCount = history.filter((t) => !t.isLive).length;
+  const settled =
+    useLiveTraceStore.getState().completedTurnsBySession[sessionId] ?? [];
+  const completedNextSlot = settled.reduce(
+    (count, turn) =>
+      Math.max(
+        count,
+        typeof turn.baseHistoryTurnCount === "number" &&
+          turn.baseHistoryTurnCount >= 0
+          ? turn.baseHistoryTurnCount + 1
+          : 0,
+      ),
+    settled.length,
+  );
+  return Math.max(nonLiveCount, completedNextSlot);
+}
+
+function resolveDaemonLiveTurnBase(
+  queryClient: QueryClient | null,
+  sessionId: string,
+): {
+  userPrompt: string;
+  userRefFiles?: string;
+  userImages?: Array<{ name: string; dataUrl: string }>;
+  baseHistoryTurnCount: number;
+} {
+  const existingTurns =
+    queryClient?.getQueryData<ChatTurnView[]>(chatHistoryQueryKey(sessionId)) ??
+    [];
+  const nonLiveTurns = existingTurns.filter((t) => !t.isLive);
+  const trailing = nonLiveTurns[nonLiveTurns.length - 1];
+  if (
+    trailing &&
+    (trailing.userPrompt.trim().length > 0 ||
+      (trailing.userImages?.length ?? 0) > 0) &&
+    !hasAssistantOrWorkContent(trailing)
+  ) {
+    return {
+      userPrompt: trailing.userPrompt,
+      ...(trailing.userRefFiles ? { userRefFiles: trailing.userRefFiles } : {}),
+      ...(trailing.userImages && trailing.userImages.length > 0
+        ? { userImages: trailing.userImages }
+        : {}),
+      baseHistoryTurnCount: Math.max(0, nonLiveTurns.length - 1),
+    };
+  }
+  return {
+    userPrompt: "",
+    baseHistoryTurnCount: computeNextBaseHistoryTurnCount(
+      queryClient,
+      sessionId,
+    ),
+  };
+}
+
 export function startSessionLiveTurn(
   input: StartSessionLiveTurnInput,
 ): ChatTurnView {
@@ -371,6 +447,16 @@ export function startSessionLiveTurn(
       : Date.now();
   startedAtBySession.set(input.sessionId, startedAt);
   abnormalStopBySession.delete(input.sessionId);
+  const hasImplicitCompletedTurns =
+    (useLiveTraceStore.getState().completedTurnsBySession[input.sessionId]
+      ?.length ?? 0) > 0;
+  const resolvedBaseHistoryTurnCount =
+    typeof input.baseHistoryTurnCount === "number" &&
+    input.baseHistoryTurnCount >= 0
+      ? input.baseHistoryTurnCount
+      : hasImplicitCompletedTurns
+        ? computeNextBaseHistoryTurnCount(null, input.sessionId)
+        : undefined;
   const tracker = getOrCreateTracker(input.sessionId);
   tracker.startedAtMs = startedAt;
   tracker.turnActive = true;
@@ -396,9 +482,8 @@ export function startSessionLiveTurn(
     userPrompt: input.userPrompt,
     userRefFiles: input.userRefFiles,
     userImages: input.userImages,
-    ...(typeof input.baseHistoryTurnCount === "number" &&
-    input.baseHistoryTurnCount >= 0
-      ? { baseHistoryTurnCount: input.baseHistoryTurnCount }
+    ...(resolvedBaseHistoryTurnCount !== undefined
+      ? { baseHistoryTurnCount: resolvedBaseHistoryTurnCount }
       : {}),
     workedDuration: formatDurationSeconds(
       Math.max(1, Math.floor((Date.now() - startedAt) / 1000)),
@@ -421,11 +506,10 @@ export function startSessionLiveTurn(
   if (input.awaitingAcceptance) awaitingAcceptance.set(input.sessionId, turn.id);
   useLiveTraceStore.setState((state) => {
     const nextBaseCounts = { ...state.baseHistoryTurnCountBySession };
-    if (
-      typeof input.baseHistoryTurnCount === "number" &&
-      input.baseHistoryTurnCount >= 0
-    ) {
-      nextBaseCounts[input.sessionId] = input.baseHistoryTurnCount;
+    if (resolvedBaseHistoryTurnCount !== undefined) {
+      nextBaseCounts[input.sessionId] = resolvedBaseHistoryTurnCount;
+    } else {
+      delete nextBaseCounts[input.sessionId];
     }
     return {
       liveTurnsBySession: {
@@ -640,34 +724,68 @@ function getOrCreateBatcher(
       const wasAbnormalStop = Boolean(abnormalStopBySession.get(sessionId));
       if (!completedTurnIds.has(updated.id)) {
         completedTurnIds.add(updated.id);
-        if (updated.workedDuration) {
-          const baseCount =
-            useLiveTraceStore.getState().baseHistoryTurnCountBySession[
-              sessionId
-            ];
+        let finalTurn = updated;
+        let baseCount =
+          typeof finalTurn.baseHistoryTurnCount === "number" &&
+          finalTurn.baseHistoryTurnCount >= 0
+            ? finalTurn.baseHistoryTurnCount
+            : useLiveTraceStore.getState().baseHistoryTurnCountBySession[
+                sessionId
+              ];
+        if (!finalTurn.userPrompt.trim()) {
+          const resolvedBase = resolveDaemonLiveTurnBase(
+            queryClient,
+            sessionId,
+          );
+          if (
+            resolvedBase.userPrompt.trim().length > 0 ||
+            (resolvedBase.userImages?.length ?? 0) > 0
+          ) {
+            finalTurn = {
+              ...finalTurn,
+              userPrompt: resolvedBase.userPrompt,
+              ...(finalTurn.userImages && finalTurn.userImages.length > 0
+                ? {}
+                : resolvedBase.userImages
+                  ? { userImages: resolvedBase.userImages }
+                  : {}),
+              userRefFiles:
+                finalTurn.userRefFiles ?? resolvedBase.userRefFiles,
+            };
+            baseCount = resolvedBase.baseHistoryTurnCount;
+          }
+        }
+        if (typeof baseCount === "number" && baseCount >= 0) {
+          finalTurn = {
+            ...finalTurn,
+            baseHistoryTurnCount: baseCount,
+          };
+        }
+        if (finalTurn.workedDuration) {
           const appStore = useAppStore.getState();
           if (typeof baseCount === "number") {
             appStore.recordTurnDuration(
               sessionId,
-              makeTurnDurationKey(baseCount, updated.userPrompt),
-              updated.workedDuration,
+              makeTurnDurationKey(baseCount, finalTurn.userPrompt),
+              finalTurn.workedDuration,
             );
-          } else if (updated.userPrompt.trim()) {
+          } else if (finalTurn.userPrompt.trim()) {
             appStore.recordTurnDuration(
               sessionId,
-              makeTurnDurationKey(-1, updated.userPrompt),
-              updated.workedDuration,
+              makeTurnDurationKey(-1, finalTurn.userPrompt),
+              finalTurn.workedDuration,
             );
           }
         }
         useLiveTraceStore.setState((state) => {
           const prevCompleted = state.completedTurnsBySession[sessionId] ?? [];
+          const nextCompleted = prevCompleted.some((t) => t.id === finalTurn.id)
+            ? prevCompleted.map((t) => (t.id === finalTurn.id ? finalTurn : t))
+            : [...prevCompleted, finalTurn].slice(-12);
           return {
             completedTurnsBySession: {
               ...state.completedTurnsBySession,
-              [sessionId]: prevCompleted.some((t) => t.id === updated.id)
-                ? prevCompleted
-                : [...prevCompleted, updated],
+              [sessionId]: nextCompleted,
             },
           };
         });
@@ -938,9 +1056,13 @@ export function processHarnessFrame(
       const existing =
         useLiveTraceStore.getState().liveTurnsBySession[targetSessionId];
       if (!existing) {
+        const base = resolveDaemonLiveTurnBase(queryClient, targetSessionId);
         startSessionLiveTurn({
           sessionId: targetSessionId,
-          userPrompt: "",
+          userPrompt: base.userPrompt,
+          ...(base.userRefFiles ? { userRefFiles: base.userRefFiles } : {}),
+          ...(base.userImages ? { userImages: base.userImages } : {}),
+          baseHistoryTurnCount: base.baseHistoryTurnCount,
           activeToolStatus:
             status === "tool_running" ? "Running tool..." : "Thinking...",
         });
@@ -1054,9 +1176,13 @@ export function processHarnessFrame(
   if (traceEvents.length === 0) return;
 
   if (!useLiveTraceStore.getState().liveTurnsBySession[targetSessionId]) {
+    const base = resolveDaemonLiveTurnBase(queryClient, targetSessionId);
     startSessionLiveTurn({
       sessionId: targetSessionId,
-      userPrompt: "",
+      userPrompt: base.userPrompt,
+      ...(base.userRefFiles ? { userRefFiles: base.userRefFiles } : {}),
+      ...(base.userImages ? { userImages: base.userImages } : {}),
+      baseHistoryTurnCount: base.baseHistoryTurnCount,
     });
   }
 

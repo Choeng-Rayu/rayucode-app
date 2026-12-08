@@ -1,12 +1,21 @@
 import * as React from "react"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
+  ChevronDown,
   ExternalLink,
   GitBranch,
   GitCommitHorizontal,
   GitPullRequest,
+  History,
+  Plus,
+  RefreshCw,
+  RotateCcw,
   ShieldAlert,
 } from "lucide-react"
+import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
 import {
@@ -17,6 +26,14 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { ErrorState } from "@/components/ui/error-state"
 import { ChangesSkeleton } from "@/components/ui/page-skeletons"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -27,6 +44,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from "@/components/ui/tooltip"
+import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
 import { useChanges } from "../hooks/use-changes"
@@ -47,6 +65,7 @@ function FlatChangedFileRow({
   isTogglingStage,
   onSelect,
   onToggleStage,
+  onDiscard,
   onHover,
 }: {
   file: ChangedFileDiff
@@ -54,6 +73,7 @@ function FlatChangedFileRow({
   isTogglingStage: boolean
   onSelect: () => void
   onToggleStage: () => void
+  onDiscard: () => void
   onHover: () => void
 }) {
   const decision = getFileReviewDecision(file)
@@ -65,7 +85,7 @@ function FlatChangedFileRow({
       data-selected={isSelected ? "true" : "false"}
       onMouseEnter={onHover}
       className={cn(
-        "flex items-start gap-2 rounded-[9px] border px-2.5 py-2 text-xs transition-colors",
+        "group flex items-start gap-2 rounded-[9px] border px-2.5 py-2 text-xs transition-colors",
         isSelected
           ? "border-premium bg-active text-ink shadow-bevel-surface"
           : "border-transparent text-body hover:bg-hover hover:text-ink"
@@ -139,6 +159,24 @@ function FlatChangedFileRow({
           )}
         </div>
       </button>
+
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <button
+            type="button"
+            aria-label={`Discard changes in ${file.path}`}
+            data-testid={`discard-file-${file.id}`}
+            onClick={(event) => {
+              event.stopPropagation()
+              onDiscard()
+            }}
+            className="mt-0.5 grid size-5 shrink-0 cursor-pointer place-items-center rounded text-faint opacity-0 transition-opacity group-hover:opacity-100 hover:bg-danger-soft hover:text-danger focus-visible:opacity-100"
+          >
+            <RotateCcw className="size-3" aria-hidden="true" />
+          </button>
+        </TooltipTrigger>
+        <TooltipContent side="right">Discard working tree changes</TooltipContent>
+      </Tooltip>
     </div>
   )
 }
@@ -173,8 +211,142 @@ export function ChangesView({ className }: ChangesViewProps) {
     openInVSCode,
   } = useChanges()
 
+  const queryClient = useQueryClient()
   const [commitMessage, setCommitMessage] = React.useState("")
   const [commitError, setCommitError] = React.useState<string | null>(null)
+  const [sidebarTab, setSidebarTab] = React.useState<"changes" | "commits">(
+    "changes"
+  )
+  const [gitBusy, setGitBusy] = React.useState<
+    null | "fetch" | "pull" | "push" | "branch" | "init"
+  >(null)
+  const [newBranchOpen, setNewBranchOpen] = React.useState(false)
+  const [newBranchName, setNewBranchName] = React.useState("")
+  const [newBranchError, setNewBranchError] = React.useState<string | null>(null)
+  const [discardTarget, setDiscardTarget] = React.useState<ChangedFileDiff | null>(
+    null
+  )
+
+  const branchesQuery = useQuery({
+    queryKey: ["changes", "branches"],
+    queryFn: () => ipcClient.workspace.listBranches(),
+    enabled: changes?.isGitRepo !== false,
+    staleTime: 15_000,
+  })
+
+  const commitsQuery = useQuery({
+    queryKey: ["changes", "commits"],
+    queryFn: () => ipcClient.changes.getCommits(),
+    enabled: changes?.isGitRepo !== false,
+    staleTime: 15_000,
+  })
+
+  const refreshGitQueries = React.useCallback(async () => {
+    await Promise.all([
+      refetch(),
+      queryClient.invalidateQueries({ queryKey: ["changes"] }),
+      queryClient.invalidateQueries({ queryKey: ["inspector"] }),
+    ])
+  }, [queryClient, refetch])
+
+  const handleCheckoutBranch = async (branch: string) => {
+    if (!branch || branch === changes?.branch) return
+    setGitBusy("branch")
+    try {
+      const res = await ipcClient.workspace.checkoutBranch(branch)
+      if (!res.ok) {
+        toast.error(res.error ?? `Could not switch to ${branch}`)
+        return
+      }
+      toast.success(`Switched to branch ${res.branch}`)
+      await refreshGitQueries()
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : `Could not switch to ${branch}`
+      )
+    } finally {
+      setGitBusy(null)
+    }
+  }
+
+  const handleCreateBranch = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const trimmed = newBranchName.trim()
+    if (!trimmed) {
+      setNewBranchError("Enter a branch name (e.g. feat/my-change).")
+      return
+    }
+    setGitBusy("branch")
+    setNewBranchError(null)
+    try {
+      const res = await ipcClient.changes.createBranch(trimmed, true)
+      if (!res.ok) {
+        setNewBranchError(res.error ?? `Could not create branch ${trimmed}`)
+        return
+      }
+      setNewBranchName("")
+      setNewBranchOpen(false)
+      toast.success(`Created and switched to ${res.branch}`)
+      await refreshGitQueries()
+    } catch (err) {
+      setNewBranchError(
+        err instanceof Error ? err.message : `Could not create branch ${trimmed}`
+      )
+    } finally {
+      setGitBusy(null)
+    }
+  }
+
+  const handleGitSync = async (action: "fetch" | "pull" | "push") => {
+    setGitBusy(action)
+    try {
+      const res =
+        action === "fetch"
+          ? await ipcClient.changes.fetch()
+          : action === "pull"
+            ? await ipcClient.changes.pull()
+            : await ipcClient.changes.push(true)
+      if (!res.ok) {
+        toast.error(res.error ?? `Git ${action} failed`)
+        return
+      }
+      toast.success(res.output || `Git ${action} completed`)
+      await refreshGitQueries()
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : `Git ${action} failed`)
+    } finally {
+      setGitBusy(null)
+    }
+  }
+
+  const handleInitGitRepo = async () => {
+    setGitBusy("init")
+    try {
+      const res = await ipcClient.changes.initRepo()
+      if (!res.ok) {
+        toast.error(res.error ?? "Failed to initialize git repository")
+        return
+      }
+      toast.success(res.output || "Initialized git repository")
+      await refreshGitQueries()
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to initialize git repository"
+      )
+    } finally {
+      setGitBusy(null)
+    }
+  }
+
+  const handleConfirmDiscardFile = async () => {
+    if (!discardTarget) return
+    const target = discardTarget
+    setDiscardTarget(null)
+    const result = await reviewFile(target.id, "rejected")
+    if (result.ok) {
+      await refreshGitQueries()
+    }
+  }
 
   const [prDialogOpen, setPrDialogOpen] = React.useState(false)
   const [prBaseBranch, setPrBaseBranch] = React.useState("main")
@@ -201,6 +373,7 @@ export function ChangesView({ className }: ChangesViewProps) {
       return
     }
     setCommitMessage("")
+    await queryClient.invalidateQueries({ queryKey: ["changes", "commits"] })
   }
 
   const handleOpenPrDialog = () => {
@@ -249,10 +422,58 @@ export function ChangesView({ className }: ChangesViewProps) {
     )
   }
 
+  if (changes.isGitRepo === false) {
+    return (
+      <div
+        data-slot="changes-view"
+        data-testid="changes-not-git-repo"
+        className={cn(
+          "flex min-h-0 flex-1 flex-col items-center justify-center bg-canvas p-8 text-center",
+          className
+        )}
+      >
+        <div className="rayu-card-bevel flex max-w-[440px] flex-col items-center gap-3 rounded-2xl border border-premium bg-pane p-7">
+          <div className="grid size-11 place-items-center rounded-xl border border-hairline bg-inset text-brand-text">
+            <GitBranch className="size-5" aria-hidden="true" />
+          </div>
+          <h1 className="m-0 text-base font-semibold tracking-tight text-ink">
+            Not a Git repository
+          </h1>
+          <p className="m-0 text-xs leading-relaxed text-muted-ink">
+            The active workspace folder does not have Git version control yet.
+            Initialize Git to track changes, switch branches, commit, push, and
+            open pull requests directly from RayuCode.
+          </p>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            disabled={gitBusy === "init"}
+            data-testid="init-git-repo-btn"
+            onClick={() => void handleInitGitRepo()}
+            className="mt-1"
+          >
+            <GitBranch className="size-3.5" aria-hidden="true" />
+            <span>
+              {gitBusy === "init"
+                ? "Initializing..."
+                : "Initialize Git repository"}
+            </span>
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
   const allStaged =
     summary.fileCount > 0 && summary.stagedCount === summary.fileCount
   const activePath = selectedFile?.path ?? changes.files[0]?.path ?? "."
-  const canCreatePr = summary.fileCount > 0 || (changes.aheadOfPullRequestBase ?? 0) > 0
+  const canCreatePr =
+    summary.fileCount > 0 || (changes.aheadOfPullRequestBase ?? 0) > 0
+  const branches = branchesQuery.data?.branches ?? (changes.branch ? [changes.branch] : [])
+  const commits = commitsQuery.data ?? []
+  const aheadCount = changes.ahead ?? 0
+  const behindCount = changes.behind ?? 0
 
   return (
     <TooltipProvider delayDuration={120}>
@@ -261,23 +482,62 @@ export function ChangesView({ className }: ChangesViewProps) {
         data-testid="changes-view"
         className={cn("flex min-h-0 flex-1 flex-col bg-canvas", className)}
       >
-        {/* Top Branch & Diff Summary Header */}
+        {/* Top Branch & Git Sync Header */}
         <header
           data-slot="changes-header"
-          className="flex shrink-0 flex-wrap items-center gap-3 border-b border-hairline bg-canvas px-5 py-2.5"
+          className="flex shrink-0 flex-wrap items-center gap-2.5 border-b border-hairline bg-canvas px-5 py-2.5"
         >
-          <div className="flex min-w-0 items-center gap-2">
-            <GitBranch
-              className="size-4 shrink-0 text-brand-text"
-              aria-hidden="true"
-            />
-            <h1
-              data-testid="changes-branch-name"
-              className="m-0 truncate font-mono text-sm font-semibold tracking-tight text-ink"
-            >
-              {changes.branch}
-            </h1>
-          </div>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                type="button"
+                disabled={gitBusy === "branch"}
+                data-testid="changes-branch-switcher"
+                className="inline-flex h-8 max-w-[240px] cursor-pointer items-center gap-1.5 rounded-lg border border-hairline bg-raised px-2.5 text-ink transition-colors hover:border-hairline-strong hover:bg-active"
+              >
+                <GitBranch
+                  className="size-3.5 shrink-0 text-brand-text"
+                  aria-hidden="true"
+                />
+                <h1
+                  data-testid="changes-branch-name"
+                  className="m-0 truncate font-mono text-xs font-semibold tracking-tight text-ink"
+                >
+                  {changes.branch}
+                </h1>
+                <ChevronDown
+                  className="size-3 shrink-0 text-muted-ink"
+                  aria-hidden="true"
+                />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="w-60">
+              <DropdownMenuLabel>Switch branch</DropdownMenuLabel>
+              {branches.map((branchName) => (
+                <DropdownMenuItem
+                  key={branchName}
+                  onClick={() => void handleCheckoutBranch(branchName)}
+                >
+                  <GitBranch className="size-3.5 text-muted-ink" aria-hidden="true" />
+                  <span className="truncate font-mono text-xs">{branchName}</span>
+                  {branchName === changes.branch && (
+                    <Check className="ml-auto size-3.5 text-brand-text" aria-hidden="true" />
+                  )}
+                </DropdownMenuItem>
+              ))}
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                onClick={() => {
+                  setNewBranchError(null)
+                  setNewBranchName("")
+                  setNewBranchOpen(true)
+                }}
+              >
+                <Plus className="size-3.5 text-brand-text" aria-hidden="true" />
+                <span>New branch...</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
 
           <span
             data-testid="changes-file-count"
@@ -294,7 +554,93 @@ export function ChangesView({ className }: ChangesViewProps) {
             <span className="text-danger">−{summary.totalDeletions}</span>
           </span>
 
+          {(aheadCount > 0 || behindCount > 0) && (
+            <span
+              data-testid="changes-sync-counts"
+              className="inline-flex items-center gap-1.5 rounded-full border border-hairline bg-inset px-2 py-0.5 font-mono text-[11px] text-body tabular-nums"
+            >
+              {aheadCount > 0 && (
+                <span className="inline-flex items-center gap-0.5 text-brand-text">
+                  <ArrowUp className="size-3" aria-hidden="true" />
+                  {aheadCount}
+                </span>
+              )}
+              {behindCount > 0 && (
+                <span className="inline-flex items-center gap-0.5 text-warn">
+                  <ArrowDown className="size-3" aria-hidden="true" />
+                  {behindCount}
+                </span>
+              )}
+            </span>
+          )}
+
           <span className="flex-1" />
+
+          {/* Git Remote Sync Controls */}
+          <div className="inline-flex items-center gap-1">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={gitBusy !== null}
+                  data-testid="git-fetch-btn"
+                  onClick={() => void handleGitSync("fetch")}
+                >
+                  <RefreshCw
+                    className={cn(
+                      "size-3.5",
+                      gitBusy === "fetch" && "animate-spin"
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span>Fetch</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                Fetch latest remote refs
+              </TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={gitBusy !== null}
+                  data-testid="git-pull-btn"
+                  onClick={() => void handleGitSync("pull")}
+                >
+                  <ArrowDown className="size-3.5" aria-hidden="true" />
+                  <span>Pull{behindCount > 0 ? ` (${behindCount})` : ""}</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                Fast-forward pull from upstream
+              </TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={gitBusy !== null}
+                  data-testid="git-push-btn"
+                  onClick={() => void handleGitSync("push")}
+                >
+                  <ArrowUp className="size-3.5" aria-hidden="true" />
+                  <span>Push{aheadCount > 0 ? ` (${aheadCount})` : ""}</span>
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">
+                Push {changes.branch} to {changes.remoteName ?? "origin"}
+              </TooltipContent>
+            </Tooltip>
+          </div>
 
           {/* Unified vs Split Diff Mode Toggle */}
           <Tabs
@@ -376,45 +722,125 @@ export function ChangesView({ className }: ChangesViewProps) {
           </Tooltip>
         </header>
 
-        {/* Two-Column Body: Flat Changed-Files List (Left) + Diff Review Canvas (Right) */}
+        {/* Compact 3-Step Git Workflow Hint */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline-soft bg-chrome/45 px-5 py-1.5 text-[11px] text-muted-ink">
+          <span>
+            <strong className="font-medium text-body">Git workflow:</strong>{" "}
+            1. Check files to stage · 2. Enter a message and Commit · 3. Push or
+            Create PR
+          </span>
+          {changes.upstream ? (
+            <span className="font-mono text-[10.5px] text-faint">
+              Tracking {changes.upstream}
+            </span>
+          ) : changes.hasRemote === false ? (
+            <span className="text-[10.5px] text-warn">
+              Local repo only (no remote configured)
+            </span>
+          ) : null}
+        </div>
+
+        {/* Two-Column Body: Flat Changed-Files / Commits List (Left) + Diff Review Canvas (Right) */}
         <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-          {/* Left Flat Changed-Files List Pane (Zero Folder Tree) */}
+          {/* Left Changed-Files & Commits Pane */}
           <aside
             aria-label="Changed files"
-            className="flex w-full shrink-0 flex-col border-b border-hairline bg-pane/50 lg:w-[300px] lg:border-r lg:border-b-0"
+            className="flex w-full shrink-0 flex-col border-b border-hairline bg-pane/50 lg:w-[310px] lg:border-r lg:border-b-0"
           >
-            <div className="flex items-center justify-between border-b border-hairline px-3.5 py-2.5 text-xs">
-              <span className="font-medium text-ink">Changed files</span>
+            <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-2 text-xs">
+              <div className="inline-flex items-center gap-1 rounded-md border border-hairline bg-inset p-0.5">
+                <button
+                  type="button"
+                  data-testid="changes-sidebar-tab-changes"
+                  onClick={() => setSidebarTab("changes")}
+                  className={cn(
+                    "cursor-pointer rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
+                    sidebarTab === "changes"
+                      ? "bg-active text-ink"
+                      : "text-muted-ink hover:text-ink"
+                  )}
+                >
+                  Changes ({summary.fileCount})
+                </button>
+                <button
+                  type="button"
+                  data-testid="changes-sidebar-tab-commits"
+                  onClick={() => setSidebarTab("commits")}
+                  className={cn(
+                    "inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
+                    sidebarTab === "commits"
+                      ? "bg-active text-ink"
+                      : "text-muted-ink hover:text-ink"
+                  )}
+                >
+                  <History className="size-3" aria-hidden="true" />
+                  <span>Commits ({commits.length})</span>
+                </button>
+              </div>
               <span className="font-mono text-[11px] text-muted-ink tabular-nums">
                 {summary.stagedCount}/{summary.fileCount} staged
               </span>
             </div>
 
             <ScrollArea className="min-h-0 flex-1">
-              <div
-                role="list"
-                aria-label="Flat changed files list"
-                data-testid="flat-changed-files-list"
-                className="flex flex-col gap-1 p-2"
-              >
-                {changes.files.length === 0 ? (
-                  <div className="px-3 py-8 text-center text-xs text-muted-ink">
-                    Working tree clean.
-                  </div>
-                ) : (
-                  changes.files.map((file) => (
-                    <FlatChangedFileRow
-                      key={file.id}
-                      file={file}
-                      isSelected={file.id === selectedFileId}
-                      isTogglingStage={isTogglingStage}
-                      onSelect={() => selectFile(file.id)}
-                      onToggleStage={() => void toggleStage(file.id)}
-                      onHover={prefetchChanges}
-                    />
-                  ))
-                )}
-              </div>
+              {sidebarTab === "commits" ? (
+                <div
+                  data-testid="git-commits-list"
+                  className="flex flex-col divide-y divide-hairline-soft p-2"
+                >
+                  {commits.length === 0 ? (
+                    <div className="px-3 py-8 text-center text-xs text-muted-ink">
+                      No commits on this branch yet.
+                    </div>
+                  ) : (
+                    commits.map((c) => (
+                      <div
+                        key={c.hash}
+                        className="flex flex-col gap-1 px-2 py-2 text-xs"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="shrink-0 rounded bg-inset px-1.5 py-0.5 font-mono text-[10.5px] text-brand-text">
+                            {c.hash}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate font-medium text-ink">
+                            {c.message}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-muted-ink">
+                          <span className="truncate">{c.author}</span>
+                          <span className="shrink-0">{c.relativeTime}</span>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              ) : (
+                <div
+                  role="list"
+                  aria-label="Flat changed files list"
+                  data-testid="flat-changed-files-list"
+                  className="flex flex-col gap-1 p-2"
+                >
+                  {changes.files.length === 0 ? (
+                    <div className="px-3 py-8 text-center text-xs text-muted-ink">
+                      Working tree clean.
+                    </div>
+                  ) : (
+                    changes.files.map((file) => (
+                      <FlatChangedFileRow
+                        key={file.id}
+                        file={file}
+                        isSelected={file.id === selectedFileId}
+                        isTogglingStage={isTogglingStage}
+                        onSelect={() => selectFile(file.id)}
+                        onToggleStage={() => void toggleStage(file.id)}
+                        onDiscard={() => setDiscardTarget(file)}
+                        onHover={prefetchChanges}
+                      />
+                    ))
+                  )}
+                </div>
+              )}
             </ScrollArea>
 
             {/* Commit Staged Form */}
@@ -655,6 +1081,109 @@ export function ChangesView({ className }: ChangesViewProps) {
                 </Button>
               </DialogFooter>
             </form>
+          </DialogContent>
+        </Dialog>
+
+        {/* Create Branch Dialog */}
+        <Dialog open={newBranchOpen} onOpenChange={setNewBranchOpen}>
+          <DialogContent
+            data-testid="create-branch-dialog"
+            className="max-w-[420px] border-premium bg-pane text-ink"
+          >
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2 text-base font-semibold text-ink">
+                <GitBranch className="size-4 text-brand-text" aria-hidden="true" />
+                <span>Create New Branch</span>
+              </DialogTitle>
+              <DialogDescription className="text-xs text-muted-ink">
+                Create and switch to a new branch based on{" "}
+                <code className="font-mono text-ink">{changes.branch}</code>.
+              </DialogDescription>
+            </DialogHeader>
+            <form
+              onSubmit={(event) => void handleCreateBranch(event)}
+              className="flex flex-col gap-3"
+            >
+              <input
+                type="text"
+                autoFocus
+                value={newBranchName}
+                onChange={(e) => {
+                  setNewBranchName(e.target.value)
+                  if (newBranchError) setNewBranchError(null)
+                }}
+                placeholder="feat/new-feature"
+                aria-label="New branch name"
+                data-testid="new-branch-name-input"
+                className="h-9 w-full rounded-lg border border-control-border bg-inset px-3 font-mono text-xs text-ink placeholder:text-faint focus-visible:border-brand focus-visible:outline-none"
+              />
+              {newBranchError && (
+                <p className="text-xs text-danger">{newBranchError}</p>
+              )}
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setNewBranchOpen(false)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={gitBusy === "branch" || !newBranchName.trim()}
+                >
+                  {gitBusy === "branch" ? "Creating..." : "Create & switch"}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
+        {/* Confirm Discard File Dialog */}
+        <Dialog
+          open={Boolean(discardTarget)}
+          onOpenChange={(open) => {
+            if (!open) setDiscardTarget(null)
+          }}
+        >
+          <DialogContent
+            data-testid="discard-file-dialog"
+            className="max-w-[420px] border-premium bg-pane text-ink"
+          >
+            <DialogHeader>
+              <DialogTitle className="flex items-center gap-2 text-base font-semibold text-ink">
+                <RotateCcw className="size-4 text-danger" aria-hidden="true" />
+                <span>Discard unstaged changes?</span>
+              </DialogTitle>
+              <DialogDescription className="text-xs text-muted-ink">
+                This will revert unstaged edits in{" "}
+                <code className="font-mono text-ink">
+                  {discardTarget?.path}
+                </code>
+                . This action cannot be undone.
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setDiscardTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                type="button"
+                variant="destructive"
+                size="sm"
+                data-testid="confirm-discard-file-btn"
+                onClick={() => void handleConfirmDiscardFile()}
+              >
+                Discard changes
+              </Button>
+            </DialogFooter>
           </DialogContent>
         </Dialog>
       </div>

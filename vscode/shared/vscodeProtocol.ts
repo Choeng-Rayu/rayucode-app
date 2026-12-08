@@ -1044,6 +1044,19 @@ export const TelegramApprovalViewSchema = z.object({
 });
 export type TelegramApprovalView = z.infer<typeof TelegramApprovalViewSchema>;
 
+export const TelegramEligibleSessionViewSchema = z.object({
+  id: z.string().min(1),
+  title: z.string(),
+  cwd: z.string(),
+  attached: z.boolean(),
+  status: z.string(),
+  product: z.enum(["cli", "desktop", "vscode"]).nullable().optional(),
+  updatedAt: z.number().optional(),
+});
+export type TelegramEligibleSessionView = z.infer<
+  typeof TelegramEligibleSessionViewSchema
+>;
+
 export const TelegramStatusViewSchema = z.object({
   linked: z.boolean(),
   configured: z.boolean().optional(),
@@ -1067,6 +1080,7 @@ export const TelegramStatusViewSchema = z.object({
   bridgeRunning: z.boolean().optional(),
   bridgeWarning: z.string().nullable().optional(),
   approvals: z.array(TelegramApprovalViewSchema),
+  eligibleSessions: z.array(TelegramEligibleSessionViewSchema).optional(),
 });
 export type TelegramStatusView = z.infer<typeof TelegramStatusViewSchema>;
 

@@ -466,6 +466,7 @@ export interface ExecutionTurn {
   userImages?: PromptImageAttachment[]
   userPrompt: string
   userMeta?: string
+  baseHistoryTurnCount?: number
   workedDuration: string
   startedAtMs?: number
   isLive?: boolean
@@ -546,6 +547,7 @@ export interface InspectorState {
     kind: "browser" | "markdown" | "excel" | "slide" | "word"
     label: string
     pillLabel: string
+    filePath?: string
   }>
   changesSummary: {
     additions: number
@@ -732,6 +734,32 @@ export interface OfficeWordDocumentStats {
   images?: number
 }
 
+export interface OfficeMarkdownPayload {
+  fileName: string
+  filePath: string
+  content: string
+  mtimeMs?: number
+  truncated?: boolean
+}
+
+export interface InstructionFilePayload {
+  path: string
+  label: string
+  scope: "project" | "global"
+  exists: boolean
+  content: string
+  mtimeMs?: number
+  saved?: boolean
+}
+
+export interface GitSyncActionResult {
+  ok: boolean
+  branch: string
+  remote?: string | null
+  output?: string
+  error?: string
+}
+
 export interface OfficeWordDocumentPayload {
   fileName: string
   filePath: string
@@ -835,7 +863,14 @@ export interface SwarmAgent {
   name: string
   role: string
   worktree: string
-  state: "coordinating" | "running" | "completed" | "paused" | "stopped"
+  state:
+    | "coordinating"
+    | "running"
+    | "completed"
+    | "paused"
+    | "stopped"
+    | "blocked"
+    | "failed"
   task: string
   model: string
   laneProgressLabel: string
@@ -934,6 +969,8 @@ export interface AutomationSchedule {
   nextRunAt?: string | null
   lastRunAt?: string | null
   lastStatus?: string | null
+  lastSessionId?: string | null
+  lastError?: string | null
 }
 
 export interface AmbientApprovalItem {
@@ -1030,6 +1067,8 @@ export interface SkillItem {
 export interface MemoryFileItem {
   id: string
   path: string
+  filePath?: string
+  scope?: "project" | "global"
   tokens: string
   updatedAt: string
   preview: string
@@ -1084,7 +1123,13 @@ export interface ChangedFileDiff {
 }
 
 export interface ChangesState {
+  isGitRepo?: boolean
   branch: string
+  upstream?: string | null
+  remoteName?: string | null
+  hasRemote?: boolean
+  ahead?: number
+  behind?: number
   pullRequestBase?: string
   aheadOfPullRequestBase?: number
   totalChangedFiles?: number
@@ -1178,6 +1223,16 @@ export interface TelegramApprovalItem {
   status: "pending" | "approved" | "denied"
 }
 
+export interface TelegramEligibleSession {
+  id: string
+  title: string
+  cwd: string
+  attached: boolean
+  status: string
+  product?: "cli" | "desktop" | "vscode" | null
+  updatedAt?: number
+}
+
 export interface TelegramState {
   mode: "connected" | "hosted" | "byo"
   connectedBotHandle: string
@@ -1201,6 +1256,7 @@ export interface TelegramState {
   qrPath?: string | null
   pendingUntil?: number | null
   daemonError?: string | null
+  eligibleSessions?: TelegramEligibleSession[]
 }
 
 export type AgentRoleId = "swarm" | "review" | "judge" | "memory" | "ambient"
@@ -3642,6 +3698,7 @@ export interface RayuBridgeApi {
     getHistory?: (sessionId: string) => Promise<{
       messages: HarnessHistoryMessageLike[]
       images?: unknown[]
+      superseded?: boolean
     }>
     sendMessage?: (
       sessionId: string,
@@ -3869,6 +3926,11 @@ export interface RayuBridgeApi {
       instructions?: string
     }) => Promise<ExtensionSnapshotBridgePayload>
     toggleSkill?: (skillId: string) => Promise<ExtensionSnapshotBridgePayload>
+    readInstruction?: (filePath: string) => Promise<InstructionFilePayload>
+    writeInstruction?: (
+      filePath: string,
+      content: string
+    ) => Promise<InstructionFilePayload>
   }
   git?: {
     getChanges?: () => Promise<ChangesState | null>
@@ -3878,6 +3940,14 @@ export interface RayuBridgeApi {
     checkoutBranch?: (
       branch: string
     ) => Promise<{ ok: boolean; branch: string; error?: string }>
+    createBranch?: (
+      branch: string,
+      checkout?: boolean
+    ) => Promise<{ ok: boolean; branch: string; error?: string }>
+    fetch?: () => Promise<GitSyncActionResult>
+    pull?: () => Promise<GitSyncActionResult>
+    push?: (setUpstream?: boolean) => Promise<GitSyncActionResult>
+    init?: () => Promise<GitSyncActionResult>
     createWorktree?: (
       baseBranch?: string,
       options?: { switchWorkspace?: boolean }
@@ -3992,7 +4062,10 @@ export interface RayuBridgeApi {
       conflict?: boolean
       savedAsCopy?: boolean
     }>
-    openInVSCode?: (targetPath: string, line?: number) => Promise<{ ok: boolean }>
+    openInVSCode?: (
+      targetPath: string,
+      line?: number
+    ) => Promise<{ ok: boolean; error?: string }>
     openExternal?: (url: string) => Promise<{ ok: boolean }>
     revealInFinder?: (targetPath: string) => Promise<{ ok: boolean }>
     openPath?: (
@@ -4036,6 +4109,8 @@ export interface RayuBridgeApi {
       conflict?: boolean
       patched?: boolean
     }>
+    pickMarkdownFile?: () => Promise<OfficeMarkdownPayload | null>
+    readMarkdown?: (filePath: string) => Promise<OfficeMarkdownPayload>
     createPowerPoint?: (input: {
       filePath?: string
       fileName?: string
@@ -4536,6 +4611,10 @@ function mapRustMemberState(
     normalized === "working" ||
     normalized === "busy" ||
     normalized === "streaming" ||
+    normalized === "thinking" ||
+    normalized === "reasoning" ||
+    normalized === "sending" ||
+    normalized === "running_tool" ||
     normalized === "active" ||
     normalized === "in_progress"
   ) {
@@ -4549,17 +4628,24 @@ function mapRustMemberState(
     return "completed"
   }
   if (
+    normalized === "failed" ||
+    normalized === "crashed" ||
+    normalized === "error"
+  ) {
+    return "failed"
+  }
+  if (
     normalized === "stopped" ||
     normalized === "closed" ||
     normalized === "disconnected" ||
     normalized === "cancelled" ||
     normalized === "canceled" ||
-    normalized === "failed" ||
-    normalized === "crashed" ||
-    normalized === "exited" ||
-    normalized === "error"
+    normalized === "exited"
   ) {
     return "stopped"
+  }
+  if (normalized === "blocked") {
+    return "blocked"
   }
   if (
     normalized === "paused" ||
@@ -4570,6 +4656,42 @@ function mapRustMemberState(
     return hasCompletionReport ? "completed" : "paused"
   }
   return "running"
+}
+
+function extractLiveStatusPhase(value: unknown): string | undefined {
+  if (typeof value === "string") {
+    const trimmed = value.trim()
+    return trimmed || undefined
+  }
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const obj = value as Record<string, unknown>
+    if (typeof obj.phase === "string" && obj.phase.trim()) {
+      return obj.phase.trim()
+    }
+    if (typeof obj.status_detail === "string" && obj.status_detail.trim()) {
+      return obj.status_detail.trim()
+    }
+  }
+  return undefined
+}
+
+const SWARM_TLDR_MARKER = "\u200b\u200b"
+const SWARM_TLDR_STATES = new Set(["swarm-tldr:collapsed", "swarm-tldr:expanded"])
+
+function unwrapSwarmTldrText(raw: string): string {
+  if (!raw || !raw.startsWith(SWARM_TLDR_MARKER)) return raw
+  const afterStart = raw.slice(SWARM_TLDR_MARKER.length)
+  const secondIdx = afterStart.indexOf(SWARM_TLDR_MARKER)
+  if (secondIdx <= 0) return raw
+  const state = afterStart.slice(0, secondIdx)
+  if (!SWARM_TLDR_STATES.has(state)) return raw
+  const rest = afterStart.slice(secondIdx + SWARM_TLDR_MARKER.length)
+  const nl = rest.indexOf("\n")
+  if (nl >= 0) {
+    const body = rest.slice(nl + 1).trim()
+    return body || rest.slice(0, nl).trim()
+  }
+  return rest.trim()
 }
 
 export function mapRustSwarmSnapshotToSwarmState(
@@ -4610,13 +4732,16 @@ export function mapRustSwarmSnapshotToSwarmState(
     const sid = typeof s.swarm_id === "string" ? s.swarm_id.trim() : ""
     if (!sid) continue
     const label =
+      (typeof s.label === "string" && s.label.trim()) ||
       (typeof s.title === "string" && s.title.trim()) ||
       (typeof s.name === "string" && s.name.trim()) ||
       sid
     const count =
       typeof s.member_count === "number"
         ? s.member_count
-        : allRawMembers.filter((m) => String(m.swarm_id ?? "").trim() === sid).length
+        : Array.isArray(s.members)
+          ? s.members.length
+          : allRawMembers.filter((m) => String(m.swarm_id ?? "").trim() === sid).length
     swarmSummaryMap.set(sid, {
       swarmId: sid,
       title: label,
@@ -4646,16 +4771,29 @@ export function mapRustSwarmSnapshotToSwarmState(
       ? obj.swarm_id.trim()
       : swarms[0]?.swarmId ?? "idle")
 
+  const selectedSwarmObj =
+    firstSwarmId !== "idle"
+      ? rawSwarms.find((s) => String(s.swarm_id ?? "").trim() === firstSwarmId)
+      : undefined
+  const selectedSwarmMembers =
+    selectedSwarmObj && Array.isArray(selectedSwarmObj.members)
+      ? (selectedSwarmObj.members as Array<Record<string, unknown>>)
+      : undefined
+
   const hasPerSwarmTags = allRawMembers.some(
     (m) => typeof m.swarm_id === "string" && m.swarm_id.trim().length > 0
   )
-  const rawMembers =
+  const filteredTopLevelMembers =
     firstSwarmId !== "idle" && hasPerSwarmTags
       ? allRawMembers.filter((m) => {
           const sid = typeof m.swarm_id === "string" ? m.swarm_id.trim() : ""
           return !sid || sid === firstSwarmId
         })
       : allRawMembers
+  const rawMembers =
+    selectedSwarmMembers && selectedSwarmMembers.length > 0
+      ? selectedSwarmMembers
+      : filteredTopLevelMembers
   const rawBoard =
     firstSwarmId !== "idle" &&
     allRawBoard.some((ev) => typeof ev.swarm_id === "string" && ev.swarm_id.trim().length > 0)
@@ -4664,14 +4802,26 @@ export function mapRustSwarmSnapshotToSwarmState(
           return !sid || sid === firstSwarmId
         })
       : allRawBoard
-  const rawPlans =
+  const filteredTopLevelPlans =
     firstSwarmId !== "idle" &&
     allRawPlans.some((p) => typeof p.swarm_id === "string" && p.swarm_id.trim().length > 0)
       ? allRawPlans.filter((p) => {
           const sid = typeof p.swarm_id === "string" ? p.swarm_id.trim() : ""
-          return !sid || sid === firstSwarmId
+          return sid === firstSwarmId
         })
       : allRawPlans
+  const selectedSwarmPlan =
+    selectedSwarmObj?.plan &&
+    typeof selectedSwarmObj.plan === "object" &&
+    !Array.isArray(selectedSwarmObj.plan)
+      ? (selectedSwarmObj.plan as Record<string, unknown>)
+      : undefined
+  const rawPlans =
+    filteredTopLevelPlans.length > 0
+      ? filteredTopLevelPlans
+      : selectedSwarmPlan
+        ? [selectedSwarmPlan]
+        : []
 
   const memberNameBySession = new Map<string, string>()
   for (const m of rawMembers) {
@@ -4719,8 +4869,32 @@ export function mapRustSwarmSnapshotToSwarmState(
       typeof m.detail === "string" && m.detail.trim()
         ? m.detail.trim()
         : undefined
+    const liveStatusPhase =
+      extractLiveStatusPhase(m.live_status) ??
+      extractLiveStatusPhase(runtime.live_status)
+    const explicitStatus =
+      typeof m.status === "string" && m.status.trim()
+        ? m.status.trim()
+        : typeof runtime.status === "string" && runtime.status.trim()
+          ? runtime.status.trim()
+          : undefined
+    const explicitStatusLower = explicitStatus?.toLowerCase() ?? ""
+    const isExplicitTerminalStatus =
+      explicitStatusLower === "stopped" ||
+      explicitStatusLower === "closed" ||
+      explicitStatusLower === "disconnected" ||
+      explicitStatusLower === "cancelled" ||
+      explicitStatusLower === "canceled" ||
+      explicitStatusLower === "exited" ||
+      explicitStatusLower === "failed" ||
+      explicitStatusLower === "crashed" ||
+      explicitStatusLower === "error" ||
+      explicitStatusLower === "completed" ||
+      explicitStatusLower === "done"
     const rawStatus = String(
-      m.live_status ?? runtime.live_status ?? m.status ?? "ready"
+      isExplicitTerminalStatus
+        ? explicitStatus
+        : (liveStatusPhase ?? explicitStatus ?? "ready")
     )
     const state = mapRustMemberState(
       rawStatus,
@@ -4761,14 +4935,22 @@ export function mapRustSwarmSnapshotToSwarmState(
       }
     })
     const doneTodos = todoLane.filter((t) => t.status === "done").length
+    const todoProgressTuple =
+      Array.isArray(m.todo_progress) &&
+      m.todo_progress.length === 2 &&
+      typeof m.todo_progress[0] === "number" &&
+      typeof m.todo_progress[1] === "number"
+        ? `${m.todo_progress[0]} / ${m.todo_progress[1]} lane items`
+        : undefined
     const laneProgressLabel =
-      typeof m.todo_progress === "string" && m.todo_progress.trim()
+      todoProgressTuple ??
+      (typeof m.todo_progress === "string" && m.todo_progress.trim()
         ? m.todo_progress.trim()
         : todoLane.length > 0
           ? `${doneTodos} / ${todoLane.length} lane items`
           : isCoordinator
             ? `${Math.max(1, rawPlans.length)} scope`
-            : state
+            : state)
     const elapsedSecs =
       typeof m.elapsed_secs === "number"
         ? m.elapsed_secs
@@ -4787,11 +4969,8 @@ export function mapRustSwarmSnapshotToSwarmState(
             command: `worker output (${friendlyName})`,
             displayCommand: "Live output tail",
             output: outputTail,
-            exitCode: state === "stopped" ? 1 : 0,
-            statusLabel:
-              typeof m.live_status === "string" && m.live_status.trim()
-                ? m.live_status.trim()
-                : state,
+            exitCode: state === "stopped" || state === "failed" ? 1 : 0,
+            statusLabel: liveStatusPhase ?? state,
             isMono: true,
           },
         ]
@@ -4924,7 +5103,7 @@ export function mapRustSwarmSnapshotToSwarmState(
         time,
         from,
         to,
-        text: text || "Swarm update",
+        text: unwrapSwarmTldrText(text || "Swarm update"),
         tag,
         ...(isOk !== undefined ? { isOk } : {}),
       }
@@ -4959,7 +5138,11 @@ export function mapRustSwarmSnapshotToSwarmState(
         String(item.content ?? item.description ?? item.title ?? "").trim() ||
         "Shared plan item",
       statusTag: status,
-      isOk: status === "completed" || status === "done" || status === "in_progress",
+      isOk:
+        status === "completed" ||
+        status === "done" ||
+        status === "in_progress" ||
+        status === "running",
     }
   })
 
@@ -4995,13 +5178,21 @@ export function mapRustSwarmSnapshotToSwarmState(
     })
   }
 
+  const selectedSwarmLabel =
+    selectedSwarmObj &&
+    typeof selectedSwarmObj.label === "string" &&
+    selectedSwarmObj.label.trim() &&
+    selectedSwarmObj.label.trim() !== firstSwarmId
+      ? selectedSwarmObj.label.trim()
+      : undefined
   const primaryWorker = agents.find((a) => a.state !== "coordinating") ?? agents[0]
   const title =
     agents.length === 0
       ? "No active swarm"
-      : primaryWorker?.task && primaryWorker.task.length > 56
-        ? `${primaryWorker.task.slice(0, 53)}...`
-        : primaryWorker?.task || "Active swarm"
+      : selectedSwarmLabel ??
+        (primaryWorker?.task && primaryWorker.task.length > 56
+          ? `${primaryWorker.task.slice(0, 53)}...`
+          : primaryWorker?.task || "Active swarm")
 
   return {
     swarmId: firstSwarmId,
@@ -5261,6 +5452,9 @@ export function mapRustAutomationsState(input: {
         nextRunAt: typeof s.next_run === "string" ? s.next_run : null,
         lastRunAt: typeof s.last_run_at === "string" ? s.last_run_at : null,
         lastStatus: typeof s.last_status === "string" ? s.last_status : null,
+        lastSessionId:
+          typeof s.last_session_id === "string" ? s.last_session_id : null,
+        lastError: typeof s.last_error === "string" ? s.last_error : null,
       }
     })
 
@@ -5317,6 +5511,19 @@ let runtimeTurns: ExecutionTurn[] = []
 let runtimeSessionsHydrated = false
 let runtimeHydrationPromise: Promise<void> | null = null
 const newlyCreatedEmptySessions = new Set<string>()
+
+export class HistorySupersededError extends Error {
+  constructor() {
+    super("History request superseded by a newer session switch")
+    this.name = "HistorySupersededError"
+  }
+}
+
+export function clearNewlyCreatedEmptySession(sessionId: string): void {
+  if (sessionId) {
+    newlyCreatedEmptySessions.delete(sessionId)
+  }
+}
 const runtimeSwarm: SwarmState = {
   swarmId: "idle",
   title: "No active swarm",
@@ -6246,6 +6453,15 @@ export const ipcClient = {
         try {
           lastActiveHarnessSessionId = sessionId
           const history = await bridge.harness.getHistory(sessionId)
+          if (history.superseded) {
+            const cachedOnSupersede = runtimeTurns.filter(
+              (t) => t.sessionId === sessionId && !isPhantomLiveDaemonTurn(t)
+            )
+            if (cachedOnSupersede.length > 0) {
+              return cachedOnSupersede
+            }
+            throw new HistorySupersededError()
+          }
           lastKnownDaemonLive = true
           const turns = mapHistoryMessagesToTurns(
             sessionId,
@@ -6269,7 +6485,10 @@ export const ipcClient = {
             return fallbackCached
           }
           return turns
-        } catch {
+        } catch (err) {
+          if (err instanceof HistorySupersededError) {
+            throw err
+          }
           // Fall back to cached local turns
         }
       }
@@ -6496,10 +6715,11 @@ export const ipcClient = {
       if (turn.sessionId) {
         newlyCreatedEmptySessions.delete(turn.sessionId)
       }
-      runtimeTurns = [
-        ...runtimeTurns.filter((t) => t.id !== turn.id),
-        turn,
-      ]
+      const existingTurnIdx = runtimeTurns.findIndex((t) => t.id === turn.id)
+      runtimeTurns =
+        existingTurnIdx >= 0
+          ? runtimeTurns.map((t, idx) => (idx === existingTurnIdx ? turn : t))
+          : [...runtimeTurns, turn]
       const nowMs = Date.now()
       const existingIdx = runtimeSessions.findIndex((s) => s.id === turn.sessionId)
       if (existingIdx >= 0) {
@@ -6819,8 +7039,9 @@ export const ipcClient = {
         const appState = useAppStore.getState()
         const activeSessionId = appState.activeSessionId
 
-        // Populate live outputs from active previews/artifacts in workspace
+        // Populate live outputs from active previews/artifacts and top workspace docs
         const liveOutputs: InspectorState["outputs"] = []
+        const seenOutputPaths = new Set<string>()
         if (appState.activeRightTab === "browser" && appState.activeDocPill) {
           liveOutputs.push({
             id: "out_live_browser",
@@ -6832,20 +7053,26 @@ export const ipcClient = {
         if (appState.liveExcelWorkbook) {
           const excelLabel =
             appState.liveExcelWorkbook.fileName || "Workbook.xlsx"
+          const fp = appState.liveExcelWorkbook.filePath
+          if (fp) seenOutputPaths.add(fp)
           liveOutputs.push({
             id: "out_live_excel",
             kind: "excel",
             label: excelLabel,
             pillLabel: excelLabel,
+            ...(fp ? { filePath: fp } : {}),
           })
         }
         if (appState.slideDeck) {
           const slideLabel = appState.slideDeck.title || "Presentation"
+          const fp = appState.slideDeck.filePath
+          if (fp) seenOutputPaths.add(fp)
           liveOutputs.push({
             id: "out_live_slides",
             kind: "slide",
             label: slideLabel,
             pillLabel: slideLabel,
+            ...(fp ? { filePath: fp } : {}),
           })
         }
         if (appState.liveWordDocument) {
@@ -6853,20 +7080,65 @@ export const ipcClient = {
             appState.liveWordDocument.fileName ||
             appState.liveWordDocument.title ||
             "Document.docx"
+          const fp = appState.liveWordDocument.filePath
+          if (fp) seenOutputPaths.add(fp)
           liveOutputs.push({
             id: "out_live_word",
             kind: "word",
             label: wordLabel,
             pillLabel: wordLabel,
+            ...(fp ? { filePath: fp } : {}),
           })
         }
-        if (appState.activeRightTab === "markdown" && appState.activeDocPill) {
+        if (appState.activeMarkdownFilePath) {
+          const fp = appState.activeMarkdownFilePath
+          const mdLabel = fp.split(/[\\/]/).pop() || appState.activeDocPill || "Markdown"
+          seenOutputPaths.add(fp)
+          liveOutputs.push({
+            id: "out_live_md",
+            kind: "markdown",
+            label: mdLabel,
+            pillLabel: mdLabel,
+            filePath: fp,
+          })
+        } else if (appState.activeRightTab === "markdown" && appState.activeDocPill) {
           liveOutputs.push({
             id: "out_live_md",
             kind: "markdown",
             label: appState.activeDocPill,
             pillLabel: appState.activeDocPill,
           })
+        }
+        if (bridge?.workspace?.listFiles && liveOutputs.length < 6) {
+          try {
+            const wsFiles = await bridge.workspace.listFiles()
+            for (const f of wsFiles) {
+              if (liveOutputs.length >= 6) break
+              if (seenOutputPaths.has(f.path)) continue
+              const lower = f.path.toLowerCase()
+              const kind: InspectorState["outputs"][number]["kind"] | null =
+                lower.endsWith(".xlsx") || lower.endsWith(".xlsm")
+                  ? "excel"
+                  : lower.endsWith(".pptx")
+                    ? "slide"
+                    : lower.endsWith(".docx")
+                      ? "word"
+                      : lower.endsWith(".md") || lower.endsWith(".mdx")
+                        ? "markdown"
+                        : null
+              if (!kind) continue
+              seenOutputPaths.add(f.path)
+              liveOutputs.push({
+                id: `out_ws_${kind}_${liveOutputs.length}`,
+                kind,
+                label: f.name || f.path.split(/[\\/]/).pop() || f.path,
+                pillLabel: f.name || f.path.split(/[\\/]/).pop() || f.path,
+                filePath: f.path,
+              })
+            }
+          } catch {
+            // ignore workspace file scan errors
+          }
         }
         state.outputs = liveOutputs
 
@@ -7559,12 +7831,25 @@ export const ipcClient = {
           ) {
             resolvedWorkingDir = resolvedWorkingDir || workspaceRoot
           } else {
-            resolvedWorkingDir = input.worktree.trim()
+            const customWorktree = input.worktree.trim()
+            if (
+              customWorktree.startsWith("-") ||
+              /[\r\n\0]/.test(customWorktree) ||
+              /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(customWorktree)
+            ) {
+              throw new Error(
+                `Invalid worktree path "${customWorktree}": path traversal and control characters are not allowed.`
+              )
+            }
+            resolvedWorkingDir = customWorktree
           }
 
           const payload: Record<string, unknown> = {
             name: input.name.trim(),
             task: input.task.trim(),
+          }
+          if (input.role?.trim()) {
+            payload.role = input.role.trim().toLowerCase().replace(/[\s-]+/g, "_")
           }
           if (resolvedWorkingDir) {
             payload.working_dir = resolvedWorkingDir
@@ -7716,10 +8001,10 @@ export const ipcClient = {
         const bridge = getBridge()
         if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
           const action = shouldResume ? "resume" : "stop"
-          const res = await bridge.harness.globalRuntimeCommand("swarm", [
-            action,
-            agentId,
-          ])
+          const args = targetSwarmId
+            ? [action, "--swarm", targetSwarmId, agentId]
+            : [action, agentId]
+          const res = await bridge.harness.globalRuntimeCommand("swarm", args)
           const mapped = mapRustSwarmSnapshotToSwarmState(
             res?.data,
             targetSwarmId
@@ -7749,10 +8034,10 @@ export const ipcClient = {
       if (!IS_TEST_ENV) {
         const bridge = getBridge()
         if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
-          const res = await bridge.harness.globalRuntimeCommand("swarm", [
-            "stop",
-            "all",
-          ])
+          const args = targetSwarmId
+            ? ["stop", "--swarm", targetSwarmId, "all"]
+            : ["stop", "all"]
+          const res = await bridge.harness.globalRuntimeCommand("swarm", args)
           const mapped = mapRustSwarmSnapshotToSwarmState(
             res?.data,
             targetSwarmId
@@ -7786,11 +8071,10 @@ export const ipcClient = {
       if (!IS_TEST_ENV) {
         const bridge = getBridge()
         if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
-          const res = await bridge.harness.globalRuntimeCommand("swarm", [
-            "dm",
-            input.agentId,
-            input.message,
-          ])
+          const args = targetSwarmId
+            ? ["dm", "--swarm", targetSwarmId, input.agentId, input.message]
+            : ["dm", input.agentId, input.message]
+          const res = await bridge.harness.globalRuntimeCommand("swarm", args)
           const mapped = mapRustSwarmSnapshotToSwarmState(
             res?.data,
             targetSwarmId
@@ -7827,10 +8111,10 @@ export const ipcClient = {
       if (!IS_TEST_ENV) {
         const bridge = getBridge()
         if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
-          const res = await bridge.harness.globalRuntimeCommand("swarm", [
-            "broadcast",
-            message,
-          ])
+          const args = targetSwarmId
+            ? ["broadcast", "--swarm", targetSwarmId, message]
+            : ["broadcast", message]
+          const res = await bridge.harness.globalRuntimeCommand("swarm", args)
           const mapped = mapRustSwarmSnapshotToSwarmState(
             res?.data,
             targetSwarmId
@@ -8595,9 +8879,20 @@ export const ipcClient = {
             ? rawFiles.map((f, idx) => {
                 const modMs =
                   typeof f.modified_ms === "number" ? f.modified_ms : null
+                const label = String(f.name ?? f.path ?? "AGENTS.md")
+                const realPath =
+                  typeof f.path === "string" && f.path.trim()
+                    ? f.path.trim()
+                    : label
+                const scope: "project" | "global" =
+                  f.scope === "global" || label.startsWith("~")
+                    ? "global"
+                    : "project"
                 return {
-                  id: `mem_${idx}_${String(f.name ?? "file")}`,
-                  path: String(f.name ?? f.path ?? "AGENTS.md"),
+                  id: `mem_${idx}_${label}`,
+                  path: label,
+                  filePath: realPath,
+                  scope,
                   tokens: formatTok(
                     typeof f.tokens === "number" ? f.tokens : 0
                   ),
@@ -8835,6 +9130,12 @@ export const ipcClient = {
               : {}),
           }
         }
+        throw new Error(
+          `No default MCP configuration for "${target?.name ?? pluginId}". Use Configure to enter its server command or URL.`
+        )
+      }
+      if (!IS_TEST_ENV) {
+        throw new Error("MCP extensions bridge is unavailable.")
       }
       mockPlugins = {
         ...mockPlugins,
@@ -8957,6 +9258,125 @@ export const ipcClient = {
       }
       return structuredClone(mockPlugins)
     },
+    async readInstruction(filePath: string): Promise<InstructionFilePayload> {
+      const bridge = getBridge()
+      if (!IS_TEST_ENV && bridge?.extensions?.readInstruction) {
+        return bridge.extensions.readInstruction(filePath)
+      }
+      const existing = mockPlugins.memories.find(
+        (m) => m.path === filePath || m.filePath === filePath
+      )
+      return {
+        path: filePath,
+        label: existing?.path ?? filePath,
+        scope: filePath.startsWith("~") ? "global" : "project",
+        exists: Boolean(existing),
+        content: existing?.preview ?? "",
+      }
+    },
+    async writeInstruction(
+      filePath: string,
+      content: string
+    ): Promise<InstructionFilePayload> {
+      const bridge = getBridge()
+      if (!IS_TEST_ENV && bridge?.extensions?.writeInstruction) {
+        return bridge.extensions.writeInstruction(filePath, content)
+      }
+      const nextItem: MemoryFileItem = {
+        id: `mem_${filePath}`,
+        path: filePath,
+        filePath,
+        scope: filePath.startsWith("~") ? "global" : "project",
+        tokens: `${Math.max(1, Math.round(content.length / 4))} tok`,
+        updatedAt: "Just now",
+        preview: content.slice(0, 180) || "Instruction file",
+      }
+      const exists = mockPlugins.memories.some(
+        (m) => m.path === filePath || m.filePath === filePath
+      )
+      mockPlugins = {
+        ...mockPlugins,
+        memories: exists
+          ? mockPlugins.memories.map((m) =>
+              m.path === filePath || m.filePath === filePath ? nextItem : m
+            )
+          : [nextItem, ...mockPlugins.memories],
+      }
+      return {
+        path: filePath,
+        label: filePath,
+        scope: filePath.startsWith("~") ? "global" : "project",
+        exists: true,
+        content,
+        saved: true,
+      }
+    },
+    async addMemoryEntry(input: {
+      scope: "project" | "global"
+      category: string
+      content: string
+    }): Promise<PluginsState> {
+      const bridge = getBridge()
+      if (
+        !IS_TEST_ENV &&
+        bridge?.harness?.globalRuntimeCommand &&
+        (await isHarnessLive())
+      ) {
+        const wsDir = useAppStore.getState().activeWorkspacePath?.trim()
+        const wdArgs = wsDir ? ["--working-dir", wsDir] : []
+        await bridge.harness.globalRuntimeCommand("memory", [
+          "add",
+          input.scope,
+          input.category || "fact",
+          input.content.trim(),
+          ...wdArgs,
+        ])
+        return this.getState()
+      }
+      if (!IS_TEST_ENV) {
+        throw new Error("Rayu daemon is not connected.")
+      }
+      const nextEntry: MemoryGraphItem = {
+        id: `mem_local_${Date.now()}`,
+        scope: input.scope,
+        category: input.category || "fact",
+        content: input.content.trim(),
+        tags: [],
+        confidence: 1,
+        updatedAt: "Just now",
+        tokens: `${Math.max(1, Math.round(input.content.length / 4))} tok`,
+      }
+      mockPlugins = {
+        ...mockPlugins,
+        memoryGraph: [nextEntry, ...(mockPlugins.memoryGraph ?? [])],
+      }
+      return structuredClone(mockPlugins)
+    },
+    async deleteMemoryEntry(id: string): Promise<PluginsState> {
+      const bridge = getBridge()
+      if (
+        !IS_TEST_ENV &&
+        bridge?.harness?.globalRuntimeCommand &&
+        (await isHarnessLive())
+      ) {
+        const wsDir = useAppStore.getState().activeWorkspacePath?.trim()
+        const wdArgs = wsDir ? ["--working-dir", wsDir] : []
+        await bridge.harness.globalRuntimeCommand("memory", [
+          "delete",
+          id,
+          ...wdArgs,
+        ])
+        return this.getState()
+      }
+      if (!IS_TEST_ENV) {
+        throw new Error("Rayu daemon is not connected.")
+      }
+      mockPlugins = {
+        ...mockPlugins,
+        memoryGraph: (mockPlugins.memoryGraph ?? []).filter((e) => e.id !== id),
+      }
+      return structuredClone(mockPlugins)
+    },
     async setFeatured(pluginId: string): Promise<PluginsState> {
       mockPlugins = {
         ...mockPlugins,
@@ -8987,7 +9407,8 @@ export const ipcClient = {
       }
       if (!IS_TEST_ENV) {
         return {
-          branch: "main",
+          isGitRepo: false,
+          branch: "",
           totalAdditions: 0,
           totalDeletions: 0,
           files: [],
@@ -9067,6 +9488,49 @@ export const ipcClient = {
         if (updated) return updated
       }
       return null
+    },
+    async createBranch(
+      branch: string,
+      checkout = true
+    ): Promise<{ ok: boolean; branch: string; error?: string }> {
+      const bridge = getBridge()
+      if (bridge?.git?.createBranch) {
+        return bridge.git.createBranch(branch, checkout)
+      }
+      return { ok: true, branch }
+    },
+    async fetch(): Promise<GitSyncActionResult> {
+      const bridge = getBridge()
+      if (bridge?.git?.fetch) {
+        return bridge.git.fetch()
+      }
+      return { ok: true, branch: mockChanges.branch, output: "Fetched origin." }
+    },
+    async pull(): Promise<GitSyncActionResult> {
+      const bridge = getBridge()
+      if (bridge?.git?.pull) {
+        return bridge.git.pull()
+      }
+      return { ok: true, branch: mockChanges.branch, output: "Already up to date." }
+    },
+    async push(setUpstream = true): Promise<GitSyncActionResult> {
+      const bridge = getBridge()
+      if (bridge?.git?.push) {
+        return bridge.git.push(setUpstream)
+      }
+      return {
+        ok: true,
+        branch: mockChanges.branch,
+        remote: "origin",
+        output: `Pushed ${mockChanges.branch} to origin.`,
+      }
+    },
+    async initRepo(): Promise<GitSyncActionResult> {
+      const bridge = getBridge()
+      if (bridge?.git?.init) {
+        return bridge.git.init()
+      }
+      return { ok: true, branch: "main", output: "Initialized git repository." }
     },
     async commitStaged(input: { message: string }) {
       const bridge = getBridge()
@@ -10075,7 +10539,7 @@ export const ipcClient = {
     async openInVSCode(
       targetPath: string,
       line?: number
-    ): Promise<{ ok: boolean }> {
+    ): Promise<{ ok: boolean; error?: string }> {
       const bridge = getBridge()
       if (bridge?.native?.openInVSCode) {
         return bridge.native.openInVSCode(targetPath, line)
@@ -10489,6 +10953,20 @@ export const ipcClient = {
           0
         ),
       }
+    },
+    async pickMarkdownFile(): Promise<OfficeMarkdownPayload | null> {
+      const bridge = getBridge()
+      if (bridge?.office?.pickMarkdownFile) {
+        return bridge.office.pickMarkdownFile()
+      }
+      return null
+    },
+    async readMarkdown(filePath: string): Promise<OfficeMarkdownPayload | null> {
+      const bridge = getBridge()
+      if (bridge?.office?.readMarkdown) {
+        return bridge.office.readMarkdown(filePath)
+      }
+      return null
     },
   },
 

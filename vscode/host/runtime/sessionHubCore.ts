@@ -1505,7 +1505,54 @@ export class SessionHubCore extends EventEmitter {
       case "swarm_status": {
         const raw = frame as Record<string, unknown>;
         const mapped = mapRawSwarmStatus(raw);
-        this.setActiveSwarm(mapped, raw);
+        if (
+          mapped &&
+          this.activeSwarm &&
+          mapped.swarmId === this.activeSwarm.swarmId
+        ) {
+          // Partial push frames only carry `members` / `subagents` and omit
+          // `board`, `plans`, `worktrees`, `pendingProposals`, and `conflicts`.
+          // Preserve existing ledger/plan state instead of wiping them on every push.
+          const hasBoard = Array.isArray(raw.board) || Array.isArray(raw.messages);
+          const hasPlans = Array.isArray(raw.plans) || Array.isArray(raw.plan_items);
+          const hasWorktrees =
+            Array.isArray(raw.worktrees) || mapped.worktrees.length > 0;
+          const hasProposals =
+            Array.isArray(raw.pending_proposals) ||
+            Array.isArray(raw.pendingProposals);
+          const hasConflicts = Array.isArray(raw.conflicts);
+          const merged: SwarmStatusView = {
+            ...this.activeSwarm,
+            ...mapped,
+            label:
+              mapped.label && mapped.label !== mapped.swarmId
+                ? mapped.label
+                : this.activeSwarm.label,
+            planVersion: hasPlans ? mapped.planVersion : this.activeSwarm.planVersion,
+            board: hasBoard ? mapped.board : this.activeSwarm.board,
+            planItems: hasPlans ? mapped.planItems : this.activeSwarm.planItems,
+            pendingProposals: hasProposals
+              ? mapped.pendingProposals
+              : this.activeSwarm.pendingProposals,
+            worktrees: hasWorktrees ? mapped.worktrees : this.activeSwarm.worktrees,
+            conflicts: hasConflicts ? mapped.conflicts : this.activeSwarm.conflicts,
+          };
+          const mergedRaw: Record<string, unknown> = {
+            ...(this.activeSwarmRaw ?? {}),
+            ...raw,
+            ...(hasBoard ? {} : this.activeSwarmRaw?.board ? { board: this.activeSwarmRaw.board } : {}),
+            ...(hasPlans ? {} : this.activeSwarmRaw?.plans ? { plans: this.activeSwarmRaw.plans } : {}),
+          };
+          this.setActiveSwarm(merged, mergedRaw);
+          if (!hasBoard || !hasPlans) {
+            this.triggerSwarmRefreshFromEvent();
+          }
+        } else {
+          this.setActiveSwarm(mapped, raw);
+          if (mapped && (!Array.isArray(raw.board) || !Array.isArray(raw.plans))) {
+            this.triggerSwarmRefreshFromEvent();
+          }
+        }
         break;
       }
       case "swarm_message": {
@@ -3427,12 +3474,16 @@ export class SessionHubCore extends EventEmitter {
 
   private syncSwarmPollTimer(): void {
     const hasActiveAgents = Boolean(
-      this.activeSwarm?.agents.some(
-        (a) =>
-          a.status === "running" ||
-          a.status === "spawned" ||
-          a.status === "blocked",
-      ),
+      this.activeSwarm?.agents.some((a) => {
+        const status = String(a.status ?? "").toLowerCase();
+        return (
+          status === "running" ||
+          status === "streaming" ||
+          status === "thinking" ||
+          status === "spawned" ||
+          status === "blocked"
+        );
+      }),
     );
     const shouldPoll = hasActiveAgents && this.surfaces.size > 0;
     if (shouldPoll && !this.swarmPollTimer) {

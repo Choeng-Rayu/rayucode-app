@@ -15,6 +15,7 @@ import {
   readCustomTemplates,
   readDesktopPreferences,
   readDesktopSessionStore,
+  readInstructionFile,
   readRecentWorkspaces,
   readSidebarState,
   recordRecentWorkspace,
@@ -24,6 +25,7 @@ import {
   upsertLocalMcpServer,
   writeDesktopPreferences,
   writeDesktopSessionStore,
+  writeInstructionFile,
   writeSidebarState,
 } from "../storage-bridge"
 
@@ -406,6 +408,42 @@ describe("storage-bridge persistence & local workspace scanning", () => {
       expect(fs.readFileSync(wsMcp, "utf8")).toBe(malformedBytes)
     } finally {
       fs.rmSync(ws, { recursive: true, force: true })
+    }
+  })
+
+  it("reads, writes, and lists allowlisted instruction files (including CLAUDE.md and symlinked workspaces) and rejects arbitrary paths", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-instr-test-"))
+    const realWs = path.join(root, "real-ws")
+    const linkWs = path.join(root, "link-ws")
+    fs.mkdirSync(realWs, { recursive: true })
+    fs.symlinkSync(realWs, linkWs, "dir")
+    try {
+      const claudeTarget = path.join(linkWs, "CLAUDE.md")
+      const wrote = writeInstructionFile(linkWs, claudeTarget, "# Team Rules\n- Always test\n")
+      expect(wrote.exists).toBe(true)
+      expect(wrote.content).toContain("Always test")
+      expect(wrote.scope).toBe("project")
+
+      const readBack = readInstructionFile(linkWs, claudeTarget)
+      expect(readBack.exists).toBe(true)
+      expect(readBack.content).toBe("# Team Rules\n- Always test\n")
+
+      const listed = listLocalExtensions(linkWs)
+      expect(listed.memories.some((m) => m.path === "CLAUDE.md")).toBe(true)
+
+      const missingAgents = readInstructionFile(linkWs, path.join(linkWs, "AGENTS.md"))
+      expect(missingAgents.exists).toBe(false)
+      expect(missingAgents.content).toBe("")
+
+      // Arbitrary non-allowlisted paths must be rejected
+      expect(() =>
+        readInstructionFile(linkWs, path.join(linkWs, ".env"))
+      ).toThrow(/Unsupported instruction file target/i)
+      expect(() =>
+        writeInstructionFile(linkWs, path.join(linkWs, "secret.txt"), "nope")
+      ).toThrow(/Unsupported instruction file target/i)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
     }
   })
 })

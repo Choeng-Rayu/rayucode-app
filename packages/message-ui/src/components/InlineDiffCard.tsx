@@ -1,5 +1,11 @@
 import * as React from "react";
-import { Check, ExternalLink, FileDiff, RotateCcw } from "lucide-react";
+import {
+  Check,
+  ChevronRight,
+  ExternalLink,
+  FileDiff,
+  RotateCcw,
+} from "lucide-react";
 
 import {
   useMessageHost,
@@ -20,6 +26,8 @@ import {
 export interface InlineDiffCardProps {
   diff: MessageInlineDiffCard;
   sessionId?: string;
+  isLive?: boolean;
+  defaultExpanded?: boolean;
   ownerBadge?: string;
   initialDecision?: MessageDiffDecision;
   onAccept?: (diffId: string, file: string) => void;
@@ -32,6 +40,8 @@ export interface InlineDiffCardProps {
 export function InlineDiffCard({
   diff,
   sessionId,
+  isLive = false,
+  defaultExpanded,
   ownerBadge,
   initialDecision,
   onAccept,
@@ -41,6 +51,7 @@ export function InlineDiffCard({
   className,
 }: InlineDiffCardProps) {
   const host = useMessageHost();
+  const bodyId = React.useId();
   const resolvedSessionId = useMessageSessionId(sessionId);
   const fileReview = host.fileReview;
   const allowLiveInlineReview =
@@ -66,6 +77,13 @@ export function InlineDiffCard({
   const [error, setError] = React.useState<string>();
   const [conflictPrompt, setConflictPrompt] =
     React.useState<ConflictDialogState | null>(null);
+  const [prevIsLive, setPrevIsLive] = React.useState(isLive);
+  const [userExpanded, setUserExpanded] = React.useState<boolean | null>(null);
+  if (prevIsLive !== isLive) {
+    setPrevIsLive(isLive);
+    setUserExpanded(null);
+  }
+  const isExpanded = userExpanded ?? defaultExpanded ?? !isLive;
 
   const decision: MessageDiffDecision = entry
     ? entry.status === "kept"
@@ -216,19 +234,48 @@ export function InlineDiffCard({
 
   const externalButtonLabel =
     host.capabilities?.diffOpenExternalLabel ?? "VS Code";
-  const canClickLiveActions = isDesktopProfile ? true : useLiveReview;
+  const canClickLiveActions = !isLive && (isDesktopProfile ? true : useLiveReview);
 
   return (
     <div
       data-slot="inline-diff-card"
       data-testid={`inline-diff-card-${diff.id}`}
       data-decision={decision}
+      data-expanded={isExpanded ? "true" : "false"}
+      data-live={isLive ? "true" : "false"}
       className={cn(
         "rayu-card-bevel overflow-hidden rounded-xl bg-pane shadow-diff-card",
         className,
       )}
     >
-      <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-3 py-2 text-xs">
+      <div
+        className={cn(
+          "flex flex-wrap items-center gap-2 px-2.5 py-2 text-xs",
+          (isExpanded || Boolean(error)) && "border-b border-hairline",
+        )}
+      >
+        <button
+          type="button"
+          data-testid={`toggle-diff-${diff.id}`}
+          aria-expanded={isExpanded}
+          aria-controls={bodyId}
+          aria-label={
+            isExpanded
+              ? `Collapse diff for ${diff.file}`
+              : `Expand diff for ${diff.file}`
+          }
+          title={isExpanded ? "Collapse diff" : "Expand diff"}
+          onClick={() => setUserExpanded(!isExpanded)}
+          className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-xs text-muted-ink transition-colors hover:bg-active hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <ChevronRight
+            className={cn(
+              "size-3.5 transition-transform duration-150",
+              isExpanded && "rotate-90 text-ink",
+            )}
+            aria-hidden="true"
+          />
+        </button>
         <FileDiff
           className="size-[13px] shrink-0 text-muted-ink"
           aria-hidden="true"
@@ -246,6 +293,27 @@ export function InlineDiffCard({
           <span className="text-brand-text">+{diff.additions}</span>{" "}
           <span className="text-danger">−{diff.deletions}</span>
         </span>
+        {isLive && (
+          <span className="inline-flex items-center gap-1.5 text-muted-ink">
+            <span
+              className="size-1.5 shrink-0 animate-pulse rounded-full bg-brand"
+              aria-hidden="true"
+            />
+            <span>Editing</span>
+          </span>
+        )}
+        {!isExpanded && decision !== "pending" && (
+          <span
+            className={cn(
+              "shrink-0 rounded-full px-1.5 py-px text-[10px] font-medium",
+              decision === "accepted"
+                ? "bg-brand-soft text-brand-text"
+                : "bg-danger-soft text-danger",
+            )}
+          >
+            {decision === "accepted" ? "Accepted" : "Reverted"}
+          </span>
+        )}
         {effectiveOwnerBadge && (
           <span className="rounded-full border border-hairline bg-raised px-2 py-0.5 font-mono text-[11px] text-body">
             {effectiveOwnerBadge}
@@ -266,7 +334,9 @@ export function InlineDiffCard({
         </UiButton>
       </div>
 
-      {diff.lines.length > 0 && (
+      {isExpanded && (
+        <div id={bodyId}>
+          {diff.lines.length > 0 && (
         <div
           data-slot="inline-diff-body"
           className="overflow-x-auto bg-inset p-1.5 font-mono text-xs leading-[1.6] tabular-nums"
@@ -324,7 +394,12 @@ export function InlineDiffCard({
         </div>
       )}
 
-      <div className="flex items-center gap-2 border-t border-hairline px-3 py-2">
+      <div
+        className={cn(
+          "flex items-center gap-2 px-3 py-2",
+          diff.lines.length > 0 && "border-t border-hairline",
+        )}
+      >
         <span
           data-slot="inline-diff-hint"
           className={cn(
@@ -395,7 +470,9 @@ export function InlineDiffCard({
             <span>Redo</span>
           </UiButton>
         ) : null}
-      </div>
+          </div>
+        </div>
+      )}
 
       {error && (
         <p role="alert" className="m-0 px-3 pb-2 text-xs text-danger">

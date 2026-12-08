@@ -696,13 +696,39 @@
   animation: rayuDotOrbit 960ms cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+/* Smooth panel slide-in / slide-out motion (DESIGN.md --dur / --ease) */
+@keyframes rayuPanelContentIn {
+  0% {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.rayu-panel-slide {
+  transition-property: width, max-width, min-width, transform, opacity;
+  transition-duration: 180ms;
+  transition-timing-function: var(--ease);
+}
+
+.rayu-panel-content-enter {
+  animation: rayuPanelContentIn var(--dur) var(--ease) both;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rayu-auth-logo-enter,
   .rayu-auth-text-enter,
   .rayu-auth-actions-enter,
   .rayu-auth-footer-enter,
-  .rayu-dot-orbit {
+  .rayu-dot-orbit,
+  .rayu-panel-content-enter {
     animation: none;
+  }
+  .rayu-panel-slide {
+    transition-duration: 0.01ms !important;
   }
 }
 

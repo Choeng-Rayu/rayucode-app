@@ -8,6 +8,8 @@ export const swarmAgentStateSchema = z.enum([
   "completed",
   "paused",
   "stopped",
+  "blocked",
+  "failed",
 ])
 
 export const swarmTodoItemSchema = z.object({

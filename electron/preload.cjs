@@ -237,6 +237,13 @@ const rayuApi = {
       ipcRenderer.invoke("rayu:extensions:create-skill", input),
     toggleSkill: (skillId) =>
       ipcRenderer.invoke("rayu:extensions:toggle-skill", { skillId }),
+    readInstruction: (filePath) =>
+      ipcRenderer.invoke("rayu:extensions:read-instruction", { filePath }),
+    writeInstruction: (filePath, content) =>
+      ipcRenderer.invoke("rayu:extensions:write-instruction", {
+        filePath,
+        content,
+      }),
   },
   git: {
     getChanges: () => ipcRenderer.invoke("rayu:git:changes"),
@@ -246,6 +253,13 @@ const rayuApi = {
     listBranches: () => ipcRenderer.invoke("rayu:git:branches"),
     checkoutBranch: (branch) =>
       ipcRenderer.invoke("rayu:git:checkout", { branch }),
+    createBranch: (branch, checkout) =>
+      ipcRenderer.invoke("rayu:git:create-branch", { branch, checkout }),
+    fetch: () => ipcRenderer.invoke("rayu:git:fetch"),
+    pull: () => ipcRenderer.invoke("rayu:git:pull"),
+    push: (setUpstream) =>
+      ipcRenderer.invoke("rayu:git:push", setUpstream === undefined ? undefined : { setUpstream }),
+    init: () => ipcRenderer.invoke("rayu:git:init"),
     createWorktree: (baseBranch, options) =>
       ipcRenderer.invoke("rayu:git:create-worktree", {
         baseBranch,
@@ -354,6 +368,9 @@ const rayuApi = {
     readWord: (filePath) =>
       ipcRenderer.invoke("rayu:office:read-word", { filePath }),
     writeWord: (input) => ipcRenderer.invoke("rayu:office:write-word", input),
+    pickMarkdownFile: () => ipcRenderer.invoke("rayu:office:pick-markdown"),
+    readMarkdown: (filePath) =>
+      ipcRenderer.invoke("rayu:office:read-markdown", { filePath }),
   },
   media: {
     inspect: (filePath) =>

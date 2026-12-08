@@ -4,7 +4,10 @@ import type { DaemonConnectionStatus } from "./daemon-client.js"
 import {
   TELEGRAM_CHAT_COMMANDS as SHARED_TELEGRAM_CHAT_COMMANDS,
   deriveTelegramHealthWarning,
+  type TelegramEligibleSession,
 } from "./shared/telegram-constants.js"
+
+export type { TelegramEligibleSession }
 
 export interface TelegramApprovalItem {
   id: string
@@ -43,6 +46,7 @@ export interface TelegramState {
   daemonError?: string | null
   bridgeRunning?: boolean
   bridgeWarning?: string | null
+  eligibleSessions?: TelegramEligibleSession[]
 }
 
 export interface TelegramDaemonAdapter {
@@ -82,10 +86,51 @@ interface RustTelegramStatusData {
   owner_chat_id?: number | string | null
   selected_session?: string | null
   pending_until?: number | null
+  pairing_url?: string | null
+  pairing_code?: string | null
+  qr_size?: number | null
+  qr_path?: string | null
   auth_path?: string | null
   uninstall_enabled?: boolean
   bridge_running?: boolean
   bridge_warning?: string | null
+}
+
+interface RustTelegramSessionRaw {
+  id?: string
+  title?: string
+  cwd?: string
+  attached?: boolean
+  status?: string
+  product?: string | null
+  updated_at?: number
+}
+
+function mapEligibleSessions(rawList: unknown): TelegramEligibleSession[] {
+  if (!Array.isArray(rawList)) return []
+  const mapped: TelegramEligibleSession[] = []
+  for (const item of rawList) {
+    if (!item || typeof item !== "object") continue
+    const raw = item as RustTelegramSessionRaw
+    const id = typeof raw.id === "string" ? raw.id.trim() : ""
+    if (!id) continue
+    const product =
+      raw.product === "cli" ||
+      raw.product === "desktop" ||
+      raw.product === "vscode"
+        ? raw.product
+        : null
+    mapped.push({
+      id,
+      title: typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : id,
+      cwd: typeof raw.cwd === "string" ? raw.cwd : "",
+      attached: Boolean(raw.attached),
+      status: typeof raw.status === "string" ? raw.status : "idle",
+      product,
+      updatedAt: typeof raw.updated_at === "number" ? raw.updated_at : undefined,
+    })
+  }
+  return mapped
 }
 
 interface RustTelegramApprovalRaw {
@@ -172,6 +217,44 @@ export class RayuTelegramManager {
       }
 
       const activePairing = this.pendingPairing
+      const hydratedPairingUrl =
+        !linked && !expired && typeof status.pairing_url === "string"
+          ? status.pairing_url
+          : activePairing?.pairingUrl ?? ""
+      const hydratedPairingCode =
+        !linked && !expired && typeof status.pairing_code === "string"
+          ? status.pairing_code
+          : activePairing?.pairingCode ?? ""
+      const hydratedQrSize =
+        !linked && !expired && typeof status.qr_size === "number"
+          ? status.qr_size
+          : activePairing?.qrSize ?? null
+      const hydratedQrPath =
+        !linked && !expired && typeof status.qr_path === "string"
+          ? status.qr_path
+          : activePairing?.qrPath ?? null
+
+      // Fetch cross-product eligible sessions (CLI + Desktop + VS Code) only
+      // when linked so unlinked polls stay lean and legacy daemons degrade cleanly.
+      let eligibleSessions: TelegramEligibleSession[] | undefined
+      if (linked) {
+        try {
+          const sessionsRes = await this.runGlobalTelegramCommand(
+            ["sessions"],
+            workingDir
+          )
+          const sessionsPayload = (sessionsRes.data ?? {}) as {
+            sessions?: unknown
+          }
+          const mapped = mapEligibleSessions(sessionsPayload.sessions)
+          if (mapped.length > 0) {
+            eligibleSessions = mapped
+          }
+        } catch {
+          // Older daemons without `telegram sessions` fall back to the local list.
+        }
+      }
+
       const mode: TelegramState["mode"] = linked
         ? "connected"
         : status.mode === "botfather"
@@ -221,12 +304,12 @@ export class RayuTelegramManager {
         drivingSession: status.selected_session?.trim() || "None",
         mediaDelivery,
         authPath: status.auth_path?.trim() || "~/.rayu/telegram-remote.json",
-        pairingCommand: activePairing?.pairingCode
-          ? `/start ${activePairing.pairingCode}`
+        pairingCommand: hydratedPairingCode
+          ? `/start ${hydratedPairingCode}`
           : "rayu telegram link",
-        pairingLink: activePairing?.pairingUrl ?? "",
-        qrSize: activePairing?.qrSize ?? null,
-        qrPath: activePairing?.qrPath ?? null,
+        pairingLink: hydratedPairingUrl,
+        qrSize: hydratedQrSize,
+        qrPath: hydratedQrPath,
         pendingUntil: activePairing?.pendingUntil ?? status.pending_until ?? null,
         remoteUninstallEnabled: Boolean(status.uninstall_enabled),
         approvals,
@@ -247,6 +330,7 @@ export class RayuTelegramManager {
           drivingSession: status.selected_session?.trim() || null,
           statusLabel: status.status ?? null,
         }),
+        ...(eligibleSessions ? { eligibleSessions } : {}),
       }
     } catch (error) {
       this.pendingPairing = null

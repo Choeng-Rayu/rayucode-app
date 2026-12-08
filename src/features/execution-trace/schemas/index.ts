@@ -112,9 +112,10 @@ export const executionTurnSchema = z.object({
   id: z.string().min(1),
   sessionId: z.string().min(1),
   compactedNotice: z.string().optional(),
+  modelFallbackNotice: z.string().optional(),
   userRefFiles: z.string().optional(),
-  userImages: z
-    .array(
+  userImages:
+    z.array(
       z.object({
         name: z.string(),
         mediaType: z.string(),
@@ -124,7 +125,9 @@ export const executionTurnSchema = z.object({
     .optional(),
   userPrompt: z.string(),
   userMeta: z.string().optional(),
+  baseHistoryTurnCount: z.number().int().nonnegative().optional(),
   workedDuration: z.string(),
+  startedAtMs: z.number().optional(),
   isLive: z.boolean().optional(),
   notes: z.array(z.string()),
   groups: z.array(traceGroupSchema),
@@ -146,7 +149,9 @@ export const executionTurnSchema = z.object({
   diffCard: inlineDiffCardDataSchema,
   timestamp: z.string(),
   credits: z.string(),
+  creditsExact: z.string().optional(),
   kvCachePct: z.number(),
+  kvCacheMissReason: z.string().optional(),
   pinned: z.boolean().optional(),
   outcome: z
     .enum([

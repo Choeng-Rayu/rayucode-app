@@ -326,4 +326,55 @@ describe("InlineDiffCard", () => {
       ).toBe("pending");
     });
   });
+
+  it("collapses InlineDiffCard by default while isLive is true, allows manual toggle, and auto-expands on finish", () => {
+    useAppStore
+      .getState()
+      .setFileChangesSnapshot("ses_inline_1", makeSnapshot({ status: "pending" }));
+
+    const { rerender } = renderWithQuery(
+      <InlineDiffCard diff={makeDiff()} sessionId="ses_inline_1" isLive={true} />,
+    );
+
+    const card = screen.getByTestId("inline-diff-card-diff_inline_1");
+    const toggle = screen.getByTestId("toggle-diff-diff_inline_1");
+    expect(card.getAttribute("data-expanded")).toBe("false");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(card.querySelector('[data-slot="inline-diff-body"]')).toBeNull();
+
+    // Expand manually while live
+    fireEvent.click(toggle);
+    expect(card.getAttribute("data-expanded")).toBe("true");
+    expect(card.querySelector('[data-slot="inline-diff-body"]')).not.toBeNull();
+    expect(
+      (screen.getByTestId("accept-diff-diff_inline_1") as HTMLButtonElement)
+        .disabled,
+    ).toBe(true);
+
+    // Collapse back while live
+    fireEvent.click(toggle);
+    expect(card.getAttribute("data-expanded")).toBe("false");
+
+    // Auto-expand when finished
+    rerender(
+      <QueryClientProvider client={createQueryClient()}>
+        <InlineDiffCard
+          diff={makeDiff()}
+          sessionId="ses_inline_1"
+          isLive={false}
+        />
+      </QueryClientProvider>,
+    );
+    expect(card.getAttribute("data-expanded")).toBe("true");
+    expect(card.querySelector('[data-slot="inline-diff-body"]')).not.toBeNull();
+    expect(
+      (screen.getByTestId("accept-diff-diff_inline_1") as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+
+    // Collapse manually after finished
+    fireEvent.click(toggle);
+    expect(card.getAttribute("data-expanded")).toBe("false");
+    expect(card.querySelector('[data-slot="inline-diff-body"]')).toBeNull();
+  });
 });

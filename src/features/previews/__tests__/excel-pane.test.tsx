@@ -379,9 +379,9 @@ describe("Previews feature (ExcelPane, BrowserPane, FloatingAskChat, MarkdownPan
     fireEvent.click(renderedTab)
     await screen.findByTestId("markdown-rendered-view")
 
-    // Open in VS Code native bridge
+    // Open in VS Code native bridge (passes full workspace path, not just basename)
     fireEvent.click(screen.getByRole("button", { name: /Open in VS Code/i }))
-    expect(openVSCodeSpy).toHaveBeenCalledWith("MIGRATION_PLAN.md", 1)
+    expect(openVSCodeSpy).toHaveBeenCalledWith("docs/MIGRATION_PLAN.md", 1)
   })
 
   it("renders the matching preview pane via PreviewsHost based on activeRightTab", async () => {
