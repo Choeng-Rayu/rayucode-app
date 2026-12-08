@@ -1,7 +1,8 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
-import { Readable } from "node:stream";
+import { Readable, type Transform } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import zlib from "node:zlib";
 import { isInsideDir, isTrustedDownloadUrl } from "./path-and-git-guards.js";
@@ -12,15 +13,80 @@ const LOCK_STALE_MS = 10 * 60 * 1000;
 const LOCK_WAIT_TIMEOUT_MS = 120 * 1000;
 const METADATA_TIMEOUT_MS = 15 * 1000;
 const DOWNLOAD_TIMEOUT_MS = 5 * 60 * 1000;
+const DOWNLOAD_MAX_STALLS = 4;
+const PARTIAL_DOWNLOAD_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+/** Matches Rust updater window cap (2^29 = 512 MiB, above CI's --long=28 = 256 MiB). */
+const DELTA_ZSTD_WINDOW_LOG_MAX = 29;
+/** 20-byte zstd --patch-from frame ("rayu-delta-capability-probe-v1" -> "...-v1!"). */
+const ZSTD_DELTA_PROBE_BASE = Buffer.from("rayu-delta-capability-probe-v1");
+const ZSTD_DELTA_PROBE_TARGET = Buffer.from("rayu-delta-capability-probe-v1!");
+const ZSTD_DELTA_PROBE_FRAME = Buffer.from("KLUv/SQfPQAACCEBAEFUQHYvFrs=", "base64");
+
+interface ZstdZlibLike {
+  createZstdDecompress?: (options?: {
+    dictionary?: Uint8Array;
+    params?: Record<number, number>;
+  }) => Transform;
+  zstdDecompressSync?: (
+    buf: Uint8Array,
+    options?: {
+      dictionary?: Uint8Array;
+      params?: Record<number, number>;
+    },
+  ) => Buffer;
+  constants?: {
+    ZSTD_d_windowLogMax?: number;
+  };
+}
+
+let cachedZstdDeltaSupport: boolean | null = null;
+
+/** Whether this Node/Electron runtime natively supports streaming zstd decompression. */
+export function supportsZstdDecompress(): boolean {
+  const z = zlib as unknown as ZstdZlibLike;
+  return typeof z.createZstdDecompress === "function";
+}
+
+/**
+ * Whether this Node/Electron runtime natively supports zstd `--patch-from`
+ * raw-prefix (`dictionary`) decompression (added in Node 24.6 / Electron 45).
+ * Verified empirically once per process rather than assuming version numbers.
+ */
+export function supportsZstdDeltaDecompress(): boolean {
+  if (cachedZstdDeltaSupport !== null) return cachedZstdDeltaSupport;
+  const z = zlib as unknown as ZstdZlibLike;
+  if (
+    typeof z.createZstdDecompress !== "function" ||
+    typeof z.zstdDecompressSync !== "function"
+  ) {
+    cachedZstdDeltaSupport = false;
+    return false;
+  }
+  try {
+    const out = z.zstdDecompressSync(ZSTD_DELTA_PROBE_FRAME, {
+      dictionary: ZSTD_DELTA_PROBE_BASE,
+    });
+    cachedZstdDeltaSupport = Buffer.isBuffer(out) && out.equals(ZSTD_DELTA_PROBE_TARGET);
+  } catch {
+    cachedZstdDeltaSupport = false;
+  }
+  return cachedZstdDeltaSupport;
+}
 
 export interface ReleaseTarget {
   platform: NodeJS.Platform;
   arch: string;
+  platformStem: string;
   assetName: string;
   binaryName: string;
   archiveFormat: "tar.gz" | "exe";
   fallbackAssetName?: string;
   fallbackArchiveFormat?: "tar.gz" | "exe";
+}
+
+export interface DeltaAssetMeta {
+  fromVersion: string;
+  baseShaPrefix: string;
 }
 
 export interface ManagedBinaryInfo {
@@ -71,6 +137,8 @@ export interface InstallerOptions {
   checkIntervalMs?: number;
   /** Optional User-Agent header value for GitHub metadata and release requests. */
   userAgent?: string;
+  /** Optional additional local `versions/` directories to search for verified delta base binaries (used in tests or custom CLI homes). */
+  sharedVersionsDirs?: string[];
   fetchImpl?: FetchLike;
   onProgress?: (event: InstallProgressEvent) => void;
 }
@@ -93,26 +161,31 @@ export interface UpdateCheckResult {
 
 const TARGET_MAP: Record<string, Omit<ReleaseTarget, "platform" | "arch">> = {
   "linux:x64": {
+    platformStem: "linux-x86_64",
     assetName: "rayu-linux-x86_64.tar.gz",
     binaryName: "rayu-linux-x86_64",
     archiveFormat: "tar.gz",
   },
   "linux:arm64": {
+    platformStem: "linux-aarch64",
     assetName: "rayu-linux-aarch64.tar.gz",
     binaryName: "rayu-linux-aarch64",
     archiveFormat: "tar.gz",
   },
   "darwin:arm64": {
+    platformStem: "macos-aarch64",
     assetName: "rayu-macos-aarch64.tar.gz",
     binaryName: "rayu-macos-aarch64",
     archiveFormat: "tar.gz",
   },
   "darwin:x64": {
+    platformStem: "macos-x86_64",
     assetName: "rayu-macos-x86_64.tar.gz",
     binaryName: "rayu-macos-x86_64",
     archiveFormat: "tar.gz",
   },
   "win32:x64": {
+    platformStem: "windows-x86_64",
     assetName: "rayu-windows-x86_64.tar.gz",
     binaryName: "rayu-windows-x86_64.exe",
     archiveFormat: "tar.gz",
@@ -120,6 +193,7 @@ const TARGET_MAP: Record<string, Omit<ReleaseTarget, "platform" | "arch">> = {
     fallbackArchiveFormat: "exe",
   },
   "win32:arm64": {
+    platformStem: "windows-aarch64",
     assetName: "rayu-windows-aarch64.tar.gz",
     binaryName: "rayu-windows-aarch64.exe",
     archiveFormat: "tar.gz",
@@ -135,6 +209,46 @@ export function resolveReleaseTarget(
   const entry = TARGET_MAP[`${platform}:${arch}`];
   if (!entry) return null;
   return { platform, arch, ...entry };
+}
+
+/**
+ * Parse an incremental delta release asset name:
+ * `rayu-delta-<platformStem>-from-<fromVersion>-<baseShaPrefix>.tar.zst`
+ */
+export function parseDeltaAssetName(
+  assetName: string,
+  platformStem: string,
+): DeltaAssetMeta | null {
+  const prefix = `rayu-delta-${platformStem}-from-`;
+  const suffix = ".tar.zst";
+  if (!assetName.startsWith(prefix) || !assetName.endsWith(suffix)) {
+    return null;
+  }
+  const body = assetName.slice(prefix.length, assetName.length - suffix.length);
+  const splitIdx = body.lastIndexOf("-");
+  if (splitIdx <= 0) return null;
+  const fromVersion = body.slice(0, splitIdx);
+  const baseShaPrefix = body.slice(splitIdx + 1);
+  if (
+    !fromVersion ||
+    fromVersion.includes("/") ||
+    fromVersion.includes("\\") ||
+    fromVersion.includes("..") ||
+    !/^[A-Za-z0-9.+_-]+$/.test(fromVersion)
+  ) {
+    return null;
+  }
+  if (
+    baseShaPrefix.length < 16 ||
+    baseShaPrefix.length > 64 ||
+    !/^[0-9a-fA-F]+$/.test(baseShaPrefix)
+  ) {
+    return null;
+  }
+  return {
+    fromVersion,
+    baseShaPrefix: baseShaPrefix.toLowerCase(),
+  };
 }
 
 const RELEASE_TAG_RE = /^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
@@ -310,27 +424,55 @@ function isCompanionRuntimeFile(entryPath: string, targetBinaryName: string): bo
   return false;
 }
 
+type TarDecompressorKind =
+  | { format: "tar.gz" }
+  | { format: "tar.zst" }
+  | { format: "delta.tar.zst"; baseBinaryPath: string };
+
+function createTarDecompressor(kind: TarDecompressorKind): Transform {
+  if (kind.format === "tar.gz") {
+    return zlib.createGunzip();
+  }
+  const z = zlib as unknown as ZstdZlibLike;
+  if (typeof z.createZstdDecompress !== "function") {
+    throw new Error("This Node/Electron runtime does not support zstd decompression");
+  }
+  const windowParamKey = z.constants?.ZSTD_d_windowLogMax;
+  const params =
+    typeof windowParamKey === "number"
+      ? { [windowParamKey]: DELTA_ZSTD_WINDOW_LOG_MAX }
+      : undefined;
+  if (kind.format === "delta.tar.zst") {
+    const baseBytes = fs.readFileSync(kind.baseBinaryPath);
+    return z.createZstdDecompress({ dictionary: baseBytes, params });
+  }
+  return z.createZstdDecompress(params ? { params } : undefined);
+}
+
 /**
- * Pure-Node streaming extractor for `.tar.gz` archives containing the Rayu binary
- * and any required runtime companions (e.g. portable wrapper `.bin`, OpenSSL `.so` libs).
+ * Pure-Node streaming extractor shared by `.tar.gz`, `.tar.zst`, and
+ * `zstd --patch-from` delta archives containing the Rayu binary and any
+ * required runtime companions (e.g. portable wrapper `.bin`, OpenSSL `.so` libs).
  * Handles ustar `prefix`, GNU LongName (`L`), and PAX extended (`x`) headers.
  */
-export async function extractBinaryFromTarGz(
+async function extractBinaryFromTarArchive(
   archivePath: string,
   targetBinaryName: string,
   destPath: string,
+  kind: TarDecompressorKind,
 ): Promise<void> {
   const destDir = path.dirname(destPath);
   const stageDir = `${destPath}.stage.${process.pid}.${Date.now()}`;
   fs.mkdirSync(destDir, { recursive: true });
   fs.mkdirSync(stageDir, { recursive: true });
 
+  const decompressor = createTarDecompressor(kind);
   const source = fs.createReadStream(archivePath);
-  const gunzip = zlib.createGunzip();
-  source.on("error", (err) => gunzip.destroy(err));
-  source.pipe(gunzip);
+  source.on("error", (err) => decompressor.destroy(err));
+  source.pipe(decompressor);
 
   let mode: "header" | "payload" | "padding" = "header";
+  let eofReached = false;
   let buf = Buffer.alloc(0);
   let pendingLongName: string | undefined;
   let pendingPaxPath: string | undefined;
@@ -352,7 +494,12 @@ export async function extractBinaryFromTarGz(
   };
 
   try {
-    for await (const rawChunk of gunzip) {
+    for await (const rawChunk of decompressor) {
+      if (eofReached) {
+        // Keep draining the decompressor to EOF so gzip CRC32 / zstd xxHash64
+        // trailer checksums are always verified on the full reconstructed stream.
+        continue;
+      }
       const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
       buf = buf.length === 0 ? chunk : Buffer.concat([buf, chunk]);
 
@@ -362,6 +509,7 @@ export async function extractBinaryFromTarGz(
           if (!header) break;
           if (header.every((b) => b === 0)) {
             buf = Buffer.alloc(0);
+            eofReached = true;
             break;
           }
 
@@ -493,13 +641,39 @@ export async function extractBinaryFromTarGz(
       }
     }
     source.destroy();
-    gunzip.destroy();
+    decompressor.destroy();
     try {
       fs.rmSync(stageDir, { recursive: true, force: true });
     } catch {
       // ignore staging cleanup failure
     }
   }
+}
+
+export function extractBinaryFromTarGz(
+  archivePath: string,
+  targetBinaryName: string,
+  destPath: string,
+): Promise<void> {
+  return extractBinaryFromTarArchive(archivePath, targetBinaryName, destPath, {
+    format: "tar.gz",
+  });
+}
+
+export function extractBinaryFromTarZst(
+  archivePath: string,
+  targetBinaryName: string,
+  destPath: string,
+  baseBinaryPath?: string,
+): Promise<void> {
+  return extractBinaryFromTarArchive(
+    archivePath,
+    targetBinaryName,
+    destPath,
+    baseBinaryPath
+      ? { format: "delta.tar.zst", baseBinaryPath }
+      : { format: "tar.zst" },
+  );
 }
 
 function atomicRenameSync(src: string, dst: string): void {
@@ -803,87 +977,315 @@ function formatMegabytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-async function downloadFileWithProgress(
-  fetchImpl: FetchLike,
-  url: string,
-  destPath: string,
-  version: string,
-  onProgress?: (event: InstallProgressEvent) => void,
-  userAgent?: string,
-): Promise<void> {
-  const res = await fetchWithTimeout(
-    fetchImpl,
-    url,
-    { redirect: "follow" },
-    DOWNLOAD_TIMEOUT_MS,
-    userAgent,
-  );
-  if (!res.ok || !res.body) {
-    throw new Error(`HTTP ${res.status} ${res.statusText} downloading ${url}`);
-  }
-  const totalBytesHeader = res.headers.get("content-length");
-  const totalBytes = totalBytesHeader ? Number.parseInt(totalBytesHeader, 10) : 0;
-  let downloadedBytes = 0;
-  let lastReportedOverall = -1;
-  let lastReportedUnboundedBytes = 0;
+function sanitizeFilePart(raw: string): string {
+  return raw.replace(/[^A-Za-z0-9._-]/g, "_");
+}
 
-  fs.mkdirSync(path.dirname(destPath), { recursive: true });
-  const tempPath = `${destPath}.part.${process.pid}`;
-  const out = fs.createWriteStream(tempPath);
-
+function pruneStalePartialDownloads(dir: string): void {
   try {
-    const reader = Readable.fromWeb(res.body as unknown as WebReadableStream);
-    for await (const rawChunk of reader) {
-      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
-      downloadedBytes += chunk.length;
-      if (!out.write(chunk)) {
-        await new Promise<void>((resolve) => out.once("drain", resolve));
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(".part")) continue;
+      const full = path.join(dir, entry.name);
+      try {
+        const stat = fs.statSync(full);
+        if (Date.now() - stat.mtimeMs >= PARTIAL_DOWNLOAD_MAX_AGE_MS) {
+          fs.rmSync(full, { force: true });
+        }
+      } catch {
+        // best-effort cleanup
       }
-      if (onProgress) {
-        if (totalBytes > 0) {
-          const overallPct = Math.min(
-            85,
-            Math.floor((downloadedBytes / totalBytes) * 85),
-          );
-          if (
-            overallPct >= lastReportedOverall + 2 ||
-            downloadedBytes >= totalBytes
-          ) {
-            lastReportedOverall = overallPct;
-            onProgress({
-              phase: "downloading",
-              version,
-              percent: overallPct,
-              downloadedBytes,
-              totalBytes,
-              message: `Downloading Rayu engine ${version} (${overallPct}%, ${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)}) — please wait...`,
-            });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function parseContentRangeTotal(headerValue: string | null): number | null {
+  if (!headerValue) return null;
+  const slashIdx = headerValue.lastIndexOf("/");
+  if (slashIdx === -1) return null;
+  const totalRaw = headerValue.slice(slashIdx + 1).trim();
+  if (!/^\d+$/.test(totalRaw)) return null;
+  const parsed = Number.parseInt(totalRaw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
+function defaultSharedCliVersionsDirs(target: ReleaseTarget): string[] {
+  if (target.platform !== process.platform || target.arch !== process.arch) {
+    return [];
+  }
+  const rayuHome = process.env.RAYU_HOME?.trim() || path.join(os.homedir(), ".rayu");
+  return [path.join(rayuHome, "builds", "versions")];
+}
+
+function candidateBaseBinariesInVersionDir(
+  versionDir: string,
+  target: ReleaseTarget,
+): string[] {
+  const candidates: string[] = [];
+  if (target.platformStem === "linux-x86_64") {
+    candidates.push(path.join(versionDir, "rayu-linux-x86_64.bin"));
+  }
+  candidates.push(path.join(versionDir, target.binaryName));
+  candidates.push(
+    path.join(versionDir, target.platform === "win32" ? "rayu.exe" : "rayu"),
+  );
+  return candidates;
+}
+
+interface DownloadCandidate {
+  assetName: string;
+  archiveFormat: "tar.gz" | "tar.zst" | "delta.tar.zst" | "exe";
+  expectedSha: string;
+  baseBinaryPath?: string;
+}
+
+async function findMatchingDeltaCandidates(options: {
+  sums: Map<string, string>;
+  target: ReleaseTarget;
+  storageDir: string;
+  previousVersion?: string;
+  sharedVersionsDirs?: string[];
+}): Promise<DownloadCandidate[]> {
+  const { sums, target, storageDir, previousVersion, sharedVersionsDirs } = options;
+  const parsedDeltas: Array<{
+    assetName: string;
+    expectedSha: string;
+    meta: DeltaAssetMeta;
+  }> = [];
+  const seenAssets = new Set<string>();
+
+  for (const [assetName, expectedSha] of sums.entries()) {
+    if (seenAssets.has(assetName)) continue;
+    const meta = parseDeltaAssetName(assetName, target.platformStem);
+    if (!meta) continue;
+    seenAssets.add(assetName);
+    parsedDeltas.push({ assetName, expectedSha, meta });
+  }
+  if (parsedDeltas.length === 0) return [];
+
+  const prevNormalized = previousVersion?.trim().replace(/^v/i, "");
+  parsedDeltas.sort((a, b) => {
+    const aMatchesPrev = prevNormalized && a.meta.fromVersion === prevNormalized ? 1 : 0;
+    const bMatchesPrev = prevNormalized && b.meta.fromVersion === prevNormalized ? 1 : 0;
+    if (aMatchesPrev !== bMatchesPrev) return bMatchesPrev - aMatchesPrev;
+    return compareReleaseVersions(b.meta.fromVersion, a.meta.fromVersion);
+  });
+
+  const roots = [
+    path.join(storageDir, "versions"),
+    ...(sharedVersionsDirs ?? defaultSharedCliVersionsDirs(target)),
+  ];
+  const shaCache = new Map<string, string | null>();
+  const hashOf = async (filePath: string): Promise<string | null> => {
+    if (shaCache.has(filePath)) return shaCache.get(filePath) ?? null;
+    try {
+      const stat = fs.statSync(filePath);
+      if (!stat.isFile() || stat.size === 0) {
+        shaCache.set(filePath, null);
+        return null;
+      }
+      const digest = await computeSha256(filePath);
+      shaCache.set(filePath, digest);
+      return digest;
+    } catch {
+      shaCache.set(filePath, null);
+      return null;
+    }
+  };
+
+  const matched: DownloadCandidate[] = [];
+  for (const entry of parsedDeltas) {
+    const verVariants = [entry.meta.fromVersion, `v${entry.meta.fromVersion}`];
+    let foundBase: string | undefined;
+    outer: for (const root of roots) {
+      for (const verName of verVariants) {
+        const vdir = path.join(root, verName);
+        for (const candidatePath of candidateBaseBinariesInVersionDir(vdir, target)) {
+          const actualSha = await hashOf(candidatePath);
+          if (actualSha && actualSha.startsWith(entry.meta.baseShaPrefix)) {
+            foundBase = candidatePath;
+            break outer;
           }
-        } else if (downloadedBytes - lastReportedUnboundedBytes >= 256 * 1024) {
-          lastReportedUnboundedBytes = downloadedBytes;
-          onProgress({
-            phase: "downloading",
-            version,
-            downloadedBytes,
-            message: `Downloading Rayu engine ${version} (${formatMegabytes(downloadedBytes)}) — please wait...`,
-          });
         }
       }
     }
-    await new Promise<void>((resolve, reject) => {
-      out.on("error", reject);
-      out.end(resolve);
-    });
-    atomicRenameSync(tempPath, destPath);
-  } catch (err) {
-    out.destroy();
-    try {
-      fs.rmSync(tempPath, { force: true });
-    } catch {
-      // ignore
+    if (foundBase) {
+      matched.push({
+        assetName: entry.assetName,
+        archiveFormat: "delta.tar.zst",
+        expectedSha: entry.expectedSha,
+        baseBinaryPath: foundBase,
+      });
     }
-    throw err;
   }
+  return matched;
+}
+
+async function downloadFileWithProgress(
+  fetchImpl: FetchLike,
+  url: string,
+  partPath: string,
+  version: string,
+  onProgress?: (event: InstallProgressEvent) => void,
+  userAgent?: string,
+  label = "Rayu engine",
+): Promise<void> {
+  fs.mkdirSync(path.dirname(partPath), { recursive: true });
+  let downloadedBytes = 0;
+  try {
+    const stat = fs.statSync(partPath);
+    if (stat.isFile() && stat.size > 0) {
+      downloadedBytes = stat.size;
+    }
+  } catch {
+    downloadedBytes = 0;
+  }
+
+  let totalBytes = 0;
+  let lastReportedOverall = -1;
+  let lastReportedUnboundedBytes = downloadedBytes;
+  let stalls = 0;
+  let lastError: unknown;
+
+  while (stalls < DOWNLOAD_MAX_STALLS) {
+    const resumeFrom = downloadedBytes;
+    const headers: Record<string, string> = {};
+    if (resumeFrom > 0) {
+      headers.Range = `bytes=${resumeFrom}-`;
+    }
+
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(
+        fetchImpl,
+        url,
+        { redirect: "follow", headers },
+        DOWNLOAD_TIMEOUT_MS,
+        userAgent,
+      );
+    } catch (err) {
+      lastError = err;
+      stalls += 1;
+      continue;
+    }
+
+    if (resumeFrom > 0 && res.status === 416) {
+      const rangeTotal = parseContentRangeTotal(res.headers.get("content-range"));
+      if (rangeTotal !== null && resumeFrom === rangeTotal) {
+        return;
+      }
+      try {
+        fs.rmSync(partPath, { force: true });
+      } catch {
+        // ignore
+      }
+      downloadedBytes = 0;
+      totalBytes = 0;
+      lastReportedOverall = -1;
+      lastReportedUnboundedBytes = 0;
+      stalls += 1;
+      continue;
+    }
+
+    if (resumeFrom > 0 && res.status === 200) {
+      // Server ignored Range and is resending from byte 0.
+      downloadedBytes = 0;
+      lastReportedOverall = -1;
+      lastReportedUnboundedBytes = 0;
+    } else if (resumeFrom > 0 && res.status !== 206) {
+      if (res.status === 401 || res.status === 403 || res.status === 404) {
+        throw new Error(`HTTP ${res.status} ${res.statusText} resuming ${url}`);
+      }
+      lastError = new Error(`HTTP ${res.status} ${res.statusText} resuming ${url}`);
+      stalls += 1;
+      continue;
+    } else if (!res.ok || !res.body) {
+      throw new Error(`HTTP ${res.status} ${res.statusText} downloading ${url}`);
+    }
+
+    if (!res.body) {
+      throw new Error(`Empty response body downloading ${url}`);
+    }
+
+    const contentLengthRaw = res.headers.get("content-length");
+    const contentLength = contentLengthRaw ? Number.parseInt(contentLengthRaw, 10) : 0;
+    if (totalBytes <= 0) {
+      const rangeTotal = parseContentRangeTotal(res.headers.get("content-range"));
+      if (rangeTotal !== null) {
+        totalBytes = rangeTotal;
+      } else if (Number.isFinite(contentLength) && contentLength > 0) {
+        totalBytes =
+          res.status === 206 ? downloadedBytes + contentLength : contentLength;
+      }
+    }
+
+    const writeMode = res.status === 206 && downloadedBytes > 0 ? "a" : "w";
+    const out = fs.createWriteStream(partPath, { flags: writeMode });
+    const bytesBefore = downloadedBytes;
+
+    try {
+      const reader = Readable.fromWeb(res.body as unknown as WebReadableStream);
+      for await (const rawChunk of reader) {
+        const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+        downloadedBytes += chunk.length;
+        if (!out.write(chunk)) {
+          await new Promise<void>((resolve) => out.once("drain", resolve));
+        }
+        if (onProgress) {
+          if (totalBytes > 0) {
+            const overallPct = Math.min(
+              85,
+              Math.floor((downloadedBytes / totalBytes) * 85),
+            );
+            if (
+              overallPct >= lastReportedOverall + 2 ||
+              downloadedBytes >= totalBytes
+            ) {
+              lastReportedOverall = overallPct;
+              onProgress({
+                phase: "downloading",
+                version,
+                percent: overallPct,
+                downloadedBytes,
+                totalBytes,
+                message: `Downloading ${label} ${version} (${overallPct}%, ${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)}) — please wait...`,
+              });
+            }
+          } else if (downloadedBytes - lastReportedUnboundedBytes >= 256 * 1024) {
+            lastReportedUnboundedBytes = downloadedBytes;
+            onProgress({
+              phase: "downloading",
+              version,
+              downloadedBytes,
+              message: `Downloading ${label} ${version} (${formatMegabytes(downloadedBytes)}) — please wait...`,
+            });
+          }
+        }
+      }
+      await new Promise<void>((resolve, reject) => {
+        out.on("error", reject);
+        out.end(resolve);
+      });
+
+      if (totalBytes > 0 && downloadedBytes < totalBytes) {
+        lastError = new Error(
+          `Download ended early (${downloadedBytes} of ${totalBytes} bytes)`,
+        );
+        stalls = downloadedBytes > bytesBefore ? 0 : stalls + 1;
+        continue;
+      }
+      return;
+    } catch (err) {
+      out.destroy();
+      lastError = err;
+      stalls = downloadedBytes > bytesBefore ? 0 : stalls + 1;
+    }
+  }
+
+  throw lastError instanceof Error
+    ? lastError
+    : new Error(`Failed downloading ${url} after ${DOWNLOAD_MAX_STALLS} stalled attempts`);
 }
 
 function cleanupOldVersions(storageDir: string, keepVersions: string[]): void {
@@ -913,6 +1315,7 @@ async function installVersionLocked(options: {
   repo: string;
   extensionVersion?: string;
   previousVersion?: string;
+  sharedVersionsDirs?: string[];
   userAgent?: string;
   fetchImpl: FetchLike;
   onProgress?: (event: InstallProgressEvent) => void;
@@ -924,6 +1327,7 @@ async function installVersionLocked(options: {
     repo,
     extensionVersion,
     previousVersion,
+    sharedVersionsDirs,
     userAgent,
     fetchImpl,
     onProgress,
@@ -937,11 +1341,30 @@ async function installVersionLocked(options: {
   const finalBinaryPath = path.join(versionDir, target.binaryName);
 
   const sums = await fetchSha256Sums(repo, version, fetchImpl, userAgent);
-  const candidates: Array<{
-    assetName: string;
-    archiveFormat: "tar.gz" | "exe";
-    expectedSha: string;
-  }> = [];
+  const candidates: DownloadCandidate[] = [];
+
+  if (supportsZstdDeltaDecompress()) {
+    const deltaCandidates = await findMatchingDeltaCandidates({
+      sums,
+      target,
+      storageDir,
+      previousVersion,
+      sharedVersionsDirs,
+    });
+    candidates.push(...deltaCandidates);
+  }
+
+  if (supportsZstdDecompress()) {
+    const zstAssetName = `rayu-zst-${target.platformStem}.tar.zst`;
+    const zstSha = sums.get(zstAssetName);
+    if (zstSha) {
+      candidates.push({
+        assetName: zstAssetName,
+        archiveFormat: "tar.zst",
+        expectedSha: zstSha,
+      });
+    }
+  }
 
   const primarySha = sums.get(target.assetName);
   if (primarySha) {
@@ -971,51 +1394,62 @@ async function installVersionLocked(options: {
   const bases = await fetchDownloadBases(repo, version, fetchImpl, userAgent);
   const tempDownloadDir = path.join(storageDir, "tmp");
   fs.mkdirSync(tempDownloadDir, { recursive: true, mode: 0o700 });
+  pruneStalePartialDownloads(tempDownloadDir);
 
   let installedAssetName: string | undefined;
   let installedSha: string | undefined;
   let lastError: unknown;
 
   for (const candidate of candidates) {
-    const downloadPath = path.join(
+    const partPath = path.join(
       tempDownloadDir,
-      `${candidate.assetName}.${process.pid}.${Date.now()}`,
+      `${sanitizeFilePart(version)}-${sanitizeFilePart(candidate.assetName)}.part`,
     );
-    let downloadedOk = false;
+    const downloadLabel =
+      candidate.archiveFormat === "delta.tar.zst"
+        ? "Rayu engine delta"
+        : "Rayu engine";
 
-    for (const base of bases) {
-      const url = `${base}/${encodeURIComponent(candidate.assetName)}`;
-      try {
-        onProgress?.({
-          phase: "downloading",
-          version,
-          percent: 0,
-          message: `Downloading Rayu engine ${version} — please wait...`,
-        });
-        await downloadFileWithProgress(
-          fetchImpl,
-          url,
-          downloadPath,
-          version,
-          onProgress,
-          userAgent,
-        );
-        downloadedOk = true;
-        break;
-      } catch (err) {
-        lastError = err;
+    const downloadFromBases = async (): Promise<boolean> => {
+      for (const base of bases) {
+        const url = `${base}/${encodeURIComponent(candidate.assetName)}`;
+        try {
+          onProgress?.({
+            phase: "downloading",
+            version,
+            percent: 0,
+            message: `Downloading ${downloadLabel} ${version} — please wait...`,
+          });
+          await downloadFileWithProgress(
+            fetchImpl,
+            url,
+            partPath,
+            version,
+            onProgress,
+            userAgent,
+            downloadLabel,
+          );
+          return true;
+        } catch (err) {
+          lastError = err;
+        }
       }
-    }
+      return false;
+    };
 
-    if (!downloadedOk) {
+    const hadExistingPart = (() => {
       try {
-        fs.rmSync(downloadPath, { force: true });
+        return fs.statSync(partPath).size > 0;
       } catch {
-        // ignore
+        return false;
       }
+    })();
+
+    if (!(await downloadFromBases())) {
       continue;
     }
 
+    let removePartOnExit = false;
     try {
       onProgress?.({
         phase: "verifying",
@@ -1023,34 +1457,58 @@ async function installVersionLocked(options: {
         percent: 90,
         message: `Verifying Rayu engine ${version} SHA-256 checksum — please wait...`,
       });
-      const actualSha = await computeSha256(downloadPath);
+      let actualSha = await computeSha256(partPath);
+      if (actualSha !== candidate.expectedSha && hadExistingPart) {
+        // A previously interrupted `.part` file may be stale or corrupted;
+        // discard it and retry once cleanly from byte 0 before failing closed.
+        try {
+          fs.rmSync(partPath, { force: true });
+        } catch {
+          // ignore
+        }
+        if (await downloadFromBases()) {
+          actualSha = await computeSha256(partPath);
+        }
+      }
       if (actualSha !== candidate.expectedSha) {
+        removePartOnExit = true;
         throw new Error(
           `Checksum mismatch for ${candidate.assetName}: expected ${candidate.expectedSha}, got ${actualSha}`,
         );
       }
 
       fs.mkdirSync(versionDir, { recursive: true });
-      if (candidate.archiveFormat === "tar.gz") {
-        onProgress?.({
-          phase: "extracting",
-          version,
-          percent: 95,
-          message: `Extracting Rayu engine ${version} — please wait...`,
-        });
-        await extractBinaryFromTarGz(
-          downloadPath,
-          target.binaryName,
-          finalBinaryPath,
-        );
-      } else {
+      if (candidate.archiveFormat === "exe") {
         onProgress?.({
           phase: "installing",
           version,
           percent: 98,
           message: `Installing Rayu engine ${version} — please wait...`,
         });
-        atomicRenameSync(downloadPath, finalBinaryPath);
+        atomicRenameSync(partPath, finalBinaryPath);
+      } else {
+        onProgress?.({
+          phase: "extracting",
+          version,
+          percent: 95,
+          message:
+            candidate.archiveFormat === "delta.tar.zst"
+              ? `Applying Rayu engine delta ${version} — please wait...`
+              : `Extracting Rayu engine ${version} — please wait...`,
+        });
+        const tarKind: TarDecompressorKind =
+          candidate.archiveFormat === "delta.tar.zst" && candidate.baseBinaryPath
+            ? { format: "delta.tar.zst", baseBinaryPath: candidate.baseBinaryPath }
+            : candidate.archiveFormat === "tar.zst"
+              ? { format: "tar.zst" }
+              : { format: "tar.gz" };
+        await extractBinaryFromTarArchive(
+          partPath,
+          target.binaryName,
+          finalBinaryPath,
+          tarKind,
+        );
+        removePartOnExit = true;
       }
 
       if (process.platform !== "win32") {
@@ -1060,12 +1518,15 @@ async function installVersionLocked(options: {
       installedSha = candidate.expectedSha;
       break;
     } catch (err) {
+      removePartOnExit = true;
       lastError = err;
     } finally {
-      try {
-        fs.rmSync(downloadPath, { force: true });
-      } catch {
-        // ignore cleanup failure
+      if (removePartOnExit) {
+        try {
+          fs.rmSync(partPath, { force: true });
+        } catch {
+          // ignore cleanup failure
+        }
       }
     }
   }
@@ -1184,6 +1645,7 @@ export async function ensureManagedBinary(
       repo,
       extensionVersion: options.extensionVersion,
       previousVersion: insideLockExisting?.version,
+      sharedVersionsDirs: options.sharedVersionsDirs,
       userAgent: options.userAgent,
       fetchImpl,
       onProgress: options.onProgress,
@@ -1302,6 +1764,7 @@ export async function checkAndUpdateManagedBinary(
         repo,
         extensionVersion: options.extensionVersion,
         previousVersion: latestCurrent?.version,
+        sharedVersionsDirs: options.sharedVersionsDirs,
         userAgent: options.userAgent,
         fetchImpl,
         onProgress: options.onProgress,
