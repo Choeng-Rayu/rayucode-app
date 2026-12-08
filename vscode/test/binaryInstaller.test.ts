@@ -10,12 +10,16 @@ import {
   compareReleaseVersions,
   ensureManagedBinary,
   extractBinaryFromTarGz,
+  extractBinaryFromTarZst,
   fetchLatestReleaseVersion,
   isValidReleaseTag,
+  parseDeltaAssetName,
   parseSha256Sums,
   readInstallerState,
   readManagedBinaryInfo,
   resolveReleaseTarget,
+  supportsZstdDecompress,
+  supportsZstdDeltaDecompress,
 } from "../host/runtime/binaryInstaller.js";
 
 function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
@@ -58,7 +62,7 @@ function buildUstarHeader(name: string, size: number, typeflag = "0"): Buffer {
   return header;
 }
 
-function buildTarGzBuffer(
+function buildTarBuffer(
   entries: Array<{ name: string; content: Buffer; type?: string }>,
 ): Buffer {
   const blocks: Buffer[] = [];
@@ -79,7 +83,13 @@ function buildTarGzBuffer(
     }
   }
   blocks.push(Buffer.alloc(1024, 0));
-  return zlib.gzipSync(Buffer.concat(blocks));
+  return Buffer.concat(blocks);
+}
+
+function buildTarGzBuffer(
+  entries: Array<{ name: string; content: Buffer; type?: string }>,
+): Buffer {
+  return zlib.gzipSync(buildTarBuffer(entries));
 }
 
 function sha256Hex(buf: Buffer): string {
@@ -580,5 +590,304 @@ test("checkAndUpdateManagedBinary uses installedVersionHint to skip up-to-date l
     assert.equal(upgraded.updated, true);
     assert.equal(upgraded.currentVersion, "v3.0.14");
     assert.equal(downloads, 1);
+  });
+});
+
+test("parseDeltaAssetName validates platform, version characters, and hex SHA prefix", () => {
+  const parsed = parseDeltaAssetName(
+    "rayu-delta-linux-x86_64-from-3.0.59-0123456789ABCDEF.tar.zst",
+    "linux-x86_64",
+  );
+  assert.deepEqual(parsed, {
+    fromVersion: "3.0.59",
+    baseShaPrefix: "0123456789abcdef",
+  });
+
+  const pre = parseDeltaAssetName(
+    "rayu-delta-macos-aarch64-from-3.0.59-preview.2-abcdef0123456789abcdef0123456789.tar.zst",
+    "macos-aarch64",
+  );
+  assert.deepEqual(pre, {
+    fromVersion: "3.0.59-preview.2",
+    baseShaPrefix: "abcdef0123456789abcdef0123456789",
+  });
+
+  for (const bad of [
+    "rayu-delta-macos-aarch64-from-3.0.59-0123456789abcdef.tar.zst",
+    "rayu-delta-linux-x86_64-from-3.0.59-0123456789abcdef.tar.gz",
+    "rayu-delta-linux-x86_64-from-3.0.59-0123456789abcd.tar.zst",
+    "rayu-delta-linux-x86_64-from-3.0.59-0123456789abcdeg.tar.zst",
+    "rayu-delta-linux-x86_64-from-../3.0.59-0123456789abcdef.tar.zst",
+    "rayu-delta-linux-x86_64-from-3.0:59-0123456789abcdef.tar.zst",
+    "rayu-delta-linux-x86_64-from-3.0?59-0123456789abcdef.tar.zst",
+    "rayu-delta-linux-x86_64-from--0123456789abcdef.tar.zst",
+  ]) {
+    assert.equal(parseDeltaAssetName(bad, "linux-x86_64"), null, `expected rejection for ${bad}`);
+  }
+});
+
+test(
+  "ensureManagedBinary uses zstd delta from shared CLI base, skips full archives, and falls back to full .tar.zst on corrupt delta",
+  { skip: !supportsZstdDeltaDecompress() },
+  async () => {
+    const { execFileSync } = await import("node:child_process");
+    try {
+      execFileSync("zstd", ["--version"], { stdio: "ignore" });
+    } catch {
+      return;
+    }
+
+    await withTempDir(async (dir) => {
+      const storageDir = path.join(dir, "managed");
+      const sharedCliVersions = path.join(dir, "cli-versions");
+      const prevCliDir = path.join(sharedCliVersions, "3.0.59");
+      fs.mkdirSync(prevCliDir, { recursive: true });
+
+      // Deterministic pseudo-random 256 KiB payload with small patch in the middle.
+      const oldPayload = Buffer.alloc(256 * 1024);
+      for (let i = 0; i < oldPayload.length; i += 1) {
+        oldPayload[i] = (i * 131 + (i >> 8) * 37) & 0xff;
+      }
+      const newPayload = Buffer.from(oldPayload);
+      for (let i = 4096; i < 4160; i += 1) {
+        newPayload[i] ^= 0x5a;
+      }
+      const wrapper = Buffer.from(
+        '#!/usr/bin/env sh\nexec "$(dirname "$0")/rayu-linux-x86_64.bin" "$@"\n',
+      );
+      fs.writeFileSync(path.join(prevCliDir, "rayu"), wrapper, { mode: 0o755 });
+      fs.writeFileSync(path.join(prevCliDir, "rayu-linux-x86_64.bin"), oldPayload, {
+        mode: 0o755,
+      });
+
+      const tarBytes = buildTarBuffer([
+        { name: "rayu-linux-x86_64", content: wrapper },
+        { name: "rayu-linux-x86_64.bin", content: newPayload },
+      ]);
+      const tarPath = path.join(dir, "new.tar");
+      const fullZstPath = path.join(dir, "full.tar.zst");
+      const deltaZstPath = path.join(dir, "delta.tar.zst");
+      fs.writeFileSync(tarPath, tarBytes);
+      execFileSync("zstd", ["-q", "-f", "--check", "-6", tarPath, "-o", fullZstPath]);
+      execFileSync("zstd", [
+        "-q",
+        "-f",
+        "--check",
+        "--long=22",
+        "--patch-from",
+        path.join(prevCliDir, "rayu-linux-x86_64.bin"),
+        "-6",
+        tarPath,
+        "-o",
+        deltaZstPath,
+      ]);
+      const fullZst = fs.readFileSync(fullZstPath);
+      const deltaZst = fs.readFileSync(deltaZstPath);
+      const fullTgz = zlib.gzipSync(tarBytes);
+
+      const baseSha16 = sha256Hex(oldPayload).slice(0, 16);
+      const deltaName = `rayu-delta-linux-x86_64-from-3.0.59-${baseSha16}.tar.zst`;
+      const zstName = "rayu-zst-linux-x86_64.tar.zst";
+      const tgzName = "rayu-linux-x86_64.tar.gz";
+
+      const requestedAssets: string[] = [];
+      const sumsText = [
+        `${sha256Hex(deltaZst)}  ${deltaName}`,
+        `${sha256Hex(fullZst)}  ${zstName}`,
+        `${sha256Hex(fullTgz)}  ${tgzName}`,
+      ].join("\n");
+
+      const fakeFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url.endsWith("/releases/latest/version")) {
+          return new Response("v3.0.60\n", { status: 200 });
+        }
+        if (url.endsWith("/v3.0.60/SHA256SUMS")) {
+          return new Response(`${sumsText}\n`, { status: 200 });
+        }
+        if (url.endsWith("/download-bases")) return new Response("", { status: 404 });
+        if (url.endsWith(`/${deltaName}`)) {
+          requestedAssets.push(deltaName);
+          return new Response(new Uint8Array(deltaZst), {
+            status: 200,
+            headers: { "content-length": String(deltaZst.length) },
+          });
+        }
+        if (url.endsWith(`/${zstName}`)) {
+          requestedAssets.push(zstName);
+          return new Response(new Uint8Array(fullZst), {
+            status: 200,
+            headers: { "content-length": String(fullZst.length) },
+          });
+        }
+        if (url.endsWith(`/${tgzName}`)) {
+          requestedAssets.push(tgzName);
+          return new Response(new Uint8Array(fullTgz), { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const res = await ensureManagedBinary({
+        storageDir,
+        platform: "linux",
+        arch: "x64",
+        sharedVersionsDirs: [sharedCliVersions],
+        fetchImpl: fakeFetch,
+      });
+
+      assert.equal(res.version, "v3.0.60");
+      assert.deepEqual(requestedAssets, [deltaName]);
+      assert.deepEqual(
+        fs.readFileSync(path.join(path.dirname(res.binaryPath), "rayu-linux-x86_64.bin")),
+        newPayload,
+      );
+
+      // Corrupt delta (passes SHA-256, fails zstd decode) must automatically
+      // fall back to full `rayu-zst-linux-x86_64.tar.zst`.
+      const fallbackStorage = path.join(dir, "managed-fallback");
+      const corruptDelta = Buffer.from("not a valid zstd delta");
+      const fallbackRequests: string[] = [];
+      const fallbackSums = [
+        `${sha256Hex(corruptDelta)}  ${deltaName}`,
+        `${sha256Hex(fullZst)}  ${zstName}`,
+        `${sha256Hex(fullTgz)}  ${tgzName}`,
+      ].join("\n");
+
+      const fallbackFetch: typeof fetch = async (input) => {
+        const url = String(input);
+        if (url.endsWith("/releases/latest/version")) {
+          return new Response("v3.0.60\n", { status: 200 });
+        }
+        if (url.endsWith("/v3.0.60/SHA256SUMS")) {
+          return new Response(`${fallbackSums}\n`, { status: 200 });
+        }
+        if (url.endsWith("/download-bases")) return new Response("", { status: 404 });
+        if (url.endsWith(`/${deltaName}`)) {
+          fallbackRequests.push(deltaName);
+          return new Response(new Uint8Array(corruptDelta), { status: 200 });
+        }
+        if (url.endsWith(`/${zstName}`)) {
+          fallbackRequests.push(zstName);
+          return new Response(new Uint8Array(fullZst), { status: 200 });
+        }
+        return new Response("not found", { status: 404 });
+      };
+
+      const fallbackRes = await ensureManagedBinary({
+        storageDir: fallbackStorage,
+        platform: "linux",
+        arch: "x64",
+        sharedVersionsDirs: [sharedCliVersions],
+        fetchImpl: fallbackFetch,
+      });
+      assert.deepEqual(fallbackRequests, [deltaName, zstName]);
+      assert.deepEqual(
+        fs.readFileSync(
+          path.join(path.dirname(fallbackRes.binaryPath), "rayu-linux-x86_64.bin"),
+        ),
+        newPayload,
+      );
+    });
+  },
+);
+
+test(
+  "extractBinaryFromTarZst extracts full .tar.zst archives via shared tar parser",
+  { skip: !supportsZstdDecompress() },
+  async () => {
+    const zstdCompress = (
+      zlib as unknown as { zstdCompressSync?: (buf: Buffer) => Buffer }
+    ).zstdCompressSync;
+    if (typeof zstdCompress !== "function") return;
+
+    await withTempDir(async (dir) => {
+      const payload = Buffer.from("#!/bin/sh\necho zst-ok\n");
+      const zstArchive = zstdCompress(
+        buildTarBuffer([{ name: "./rayu-macos-aarch64", content: payload }]),
+      );
+      const archivePath = path.join(dir, "rayu.tar.zst");
+      const destPath = path.join(dir, "out", "rayu-macos-aarch64");
+      fs.writeFileSync(archivePath, zstArchive);
+
+      await extractBinaryFromTarZst(archivePath, "rayu-macos-aarch64", destPath);
+      assert.deepEqual(fs.readFileSync(destPath), payload);
+    });
+  },
+);
+
+test("ensureManagedBinary resumes existing .part via HTTP Range and retries corrupt .part cleanly", async () => {
+  await withTempDir(async (dir) => {
+    const bin = Buffer.from("#!/bin/sh\necho resumed-3.4.0\n");
+    const tgz = buildTarGzBuffer([{ name: "rayu-linux-x86_64", content: bin }]);
+    const tgzSha = sha256Hex(tgz);
+    const split = Math.floor(tgz.length / 2);
+
+    const tmpDir = path.join(dir, "tmp");
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const partPath = path.join(tmpDir, "3.4.0-rayu-linux-x86_64.tar.gz.part");
+    fs.writeFileSync(partPath, tgz.subarray(0, split));
+
+    const seenRanges: Array<string | null> = [];
+    const rangeFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/releases/latest/version")) return new Response("3.4.0\n", { status: 200 });
+      if (url.endsWith("/3.4.0/SHA256SUMS")) {
+        return new Response(`${tgzSha}  rayu-linux-x86_64.tar.gz\n`, { status: 200 });
+      }
+      if (url.endsWith("/download-bases")) return new Response("", { status: 404 });
+      if (url.endsWith("/3.4.0/rayu-linux-x86_64.tar.gz")) {
+        const rangeHeader =
+          (init?.headers as Record<string, string> | undefined)?.Range ?? null;
+        seenRanges.push(rangeHeader);
+        if (rangeHeader) {
+          const m = /^bytes=(\d+)-$/.exec(rangeHeader);
+          const start = m ? Number.parseInt(m[1], 10) : 0;
+          const tail = tgz.subarray(start);
+          return new Response(new Uint8Array(tail), {
+            status: 206,
+            headers: {
+              "content-length": String(tail.length),
+              "content-range": `bytes ${start}-${tgz.length - 1}/${tgz.length}`,
+            },
+          });
+        }
+        return new Response(new Uint8Array(tgz), {
+          status: 200,
+          headers: { "content-length": String(tgz.length) },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const resumed = await ensureManagedBinary({
+      storageDir: dir,
+      platform: "linux",
+      arch: "x64",
+      sharedVersionsDirs: [],
+      fetchImpl: rangeFetch,
+    });
+    assert.deepEqual(seenRanges, [`bytes=${split}-`]);
+    assert.deepEqual(fs.readFileSync(resumed.binaryPath), bin);
+    assert.equal(fs.existsSync(partPath), false);
+
+    // Corrupt `.part` of full size must be discarded and retried once from byte 0.
+    const dir2 = path.join(dir, "corrupt-case");
+    const tmpDir2 = path.join(dir2, "tmp");
+    fs.mkdirSync(tmpDir2, { recursive: true });
+    const partPath2 = path.join(tmpDir2, "3.4.0-rayu-linux-x86_64.tar.gz.part");
+    fs.writeFileSync(partPath2, Buffer.alloc(tgz.length, 0xff));
+    seenRanges.length = 0;
+
+    const recovered = await ensureManagedBinary({
+      storageDir: dir2,
+      platform: "linux",
+      arch: "x64",
+      sharedVersionsDirs: [],
+      fetchImpl: rangeFetch,
+    });
+    assert.equal(seenRanges.length, 2);
+    assert.equal(seenRanges[0], `bytes=${tgz.length}-`);
+    assert.equal(seenRanges[1], null);
+    assert.deepEqual(fs.readFileSync(recovered.binaryPath), bin);
   });
 });
