@@ -2356,4 +2356,172 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       await daemon.shutdown()
     }
   })
+
+  it("reports an error instead of falsely succeeding when restart reconnects to an older engine version", async () => {
+    const engineStorageDir = path.join(tmpDir, "engine-storage-stale-restart")
+    const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+    const v52Dir = path.join(engineStorageDir, "versions", "v3.0.52")
+    const v53Dir = path.join(engineStorageDir, "versions", "v3.0.53")
+    fs.mkdirSync(v52Dir, { recursive: true })
+    fs.mkdirSync(v53Dir, { recursive: true })
+    const v52Bin = path.join(v52Dir, binName)
+    const v53Bin = path.join(v53Dir, binName)
+    fs.writeFileSync(v52Bin, "v52", { mode: 0o755 })
+    fs.writeFileSync(v53Bin, "v53", { mode: 0o755 })
+
+    const oldClient = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-api-bridge/3.0.52",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+    const staleReconnectedClient = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-api-bridge/3.0.52",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+
+    vi.spyOn(RayucodeClient, "launch")
+      .mockResolvedValueOnce(oldClient)
+      .mockResolvedValueOnce(staleReconnectedClient)
+
+    const daemon = new RayuDaemonClient({
+      socketPath: path.join(tmpDir, "stale-restart.sock"),
+      resolveBinary: () => v52Bin,
+      engineStorageDir,
+      autoUpdateEngine: false,
+      checkAndUpdateManagedBinaryImpl: vi.fn().mockResolvedValue({
+        checked: true,
+        updated: true,
+        currentVersion: "v3.0.53",
+        latestVersion: "v3.0.53",
+        binaryPath: v53Bin,
+      }),
+    })
+
+    vi.spyOn(
+      daemon as unknown as {
+        stopExternalDesktopInstanceBridgeAndDaemonBestEffort: (
+          binaryPath: string | undefined,
+          instanceHome: string
+        ) => Promise<void>
+      },
+      "stopExternalDesktopInstanceBridgeAndDaemonBestEffort"
+    ).mockResolvedValue(undefined)
+
+    try {
+      await daemon.launchAndConnect("/tmp")
+      const res = await daemon.checkAndUpdateEngine({
+        force: true,
+        background: false,
+      })
+      expect(res.restarted).toBe(false)
+      expect(res.error).toMatch(/stayed on v3\.0\.52/i)
+      expect(daemon.getStatus().engineUpdate?.state).toBe("error")
+    } finally {
+      await daemon.shutdown()
+    }
+  })
+
+  it("shutdown({ stopExternalDesktopInstance: true }) stops lingering desktop-instance engine before app update", async () => {
+    const daemon = new RayuDaemonClient({
+      socketPath: path.join(tmpDir, "update-shutdown.sock"),
+      resolveBinary: () => "/tmp/fake-rayu",
+      autoUpdateEngine: false,
+    })
+
+    const stopExternalSpy = vi
+      .spyOn(
+        daemon as unknown as {
+          stopExternalDesktopInstanceBridgeAndDaemonBestEffort: (
+            binaryPath: string | undefined,
+            instanceHome: string
+          ) => Promise<void>
+        },
+        "stopExternalDesktopInstanceBridgeAndDaemonBestEffort"
+      )
+      .mockResolvedValue(undefined)
+
+    await daemon.shutdown({ stopExternalDesktopInstance: true })
+    expect(stopExternalSpy).toHaveBeenCalledTimes(1)
+    expect(stopExternalSpy).toHaveBeenCalledWith(
+      "/tmp/fake-rayu",
+      expect.stringContaining("desktop-instance")
+    )
+  })
+
+  it("replaces a stale adopted desktop-instance bridge when a newer managed engine is installed locally", async () => {
+    const engineStorageDir = path.join(tmpDir, "engine-storage-stale-adopt")
+    const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+    const v63Dir = path.join(engineStorageDir, "versions", "v3.0.63")
+    fs.mkdirSync(v63Dir, { recursive: true })
+    const v63Bin = path.join(v63Dir, binName)
+    fs.writeFileSync(v63Bin, "v63", { mode: 0o755 })
+    fs.writeFileSync(
+      path.join(engineStorageDir, "current.json"),
+      JSON.stringify({
+        version: "v3.0.63",
+        binaryPath: v63Bin,
+        installedAt: new Date().toISOString(),
+        assetName: "rayu.tar.gz",
+        sha256: "0".repeat(64),
+      })
+    )
+
+    const staleAdopted = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-api-bridge/3.0.59",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+    const freshLaunched = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-api-bridge/3.0.63",
+      capabilities: ["external_sessions"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+
+    const instanceSocket = path.join(
+      process.env.RAYU_HOME ?? path.join(os.homedir(), ".rayu"),
+      "desktop-instance",
+      "run",
+      "rayu-api.sock"
+    )
+
+    vi.spyOn(RayucodeClient, "connect").mockResolvedValueOnce(staleAdopted)
+    vi.spyOn(RayucodeClient, "launch").mockResolvedValueOnce(freshLaunched)
+
+    const daemon = new RayuDaemonClient({
+      socketPath: instanceSocket,
+      isPackaged: true,
+      engineStorageDir,
+      autoUpdateEngine: false,
+    })
+
+    const stopExternalSpy = vi
+      .spyOn(
+        daemon as unknown as {
+          stopExternalDesktopInstanceBridgeAndDaemonBestEffort: (
+            binaryPath: string | undefined,
+            instanceHome: string
+          ) => Promise<void>
+        },
+        "stopExternalDesktopInstanceBridgeAndDaemonBestEffort"
+      )
+      .mockResolvedValue(undefined)
+
+    try {
+      const client = await daemon.connect("/tmp")
+      expect(client).toBe(freshLaunched)
+      expect(staleAdopted.close).toHaveBeenCalledTimes(1)
+      expect(stopExternalSpy).toHaveBeenCalledWith(
+        fs.realpathSync(v63Bin),
+        expect.stringContaining("desktop-instance")
+      )
+      expect(daemon.getStatus().version).toBe("rayu-harness-api-bridge/3.0.63")
+    } finally {
+      await daemon.shutdown()
+    }
+  })
 })

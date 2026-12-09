@@ -2276,9 +2276,10 @@ app.on("before-quit", (event) => {
   notificationsBridge.stop()
   authManager.dispose()
   browserCdp.detachAll()
+  const updatingDesktopApp = desktopUpdater.willApplyUpdateOnQuit()
   void Promise.race([
-    daemonClient.shutdown(),
-    new Promise<void>((resolve) => setTimeout(resolve, 4500)),
+    daemonClient.shutdown({ stopExternalDesktopInstance: updatingDesktopApp }),
+    new Promise<void>((resolve) => setTimeout(resolve, updatingDesktopApp ? 6500 : 4500)),
   ])
     .catch(() => {})
     .finally(() => {

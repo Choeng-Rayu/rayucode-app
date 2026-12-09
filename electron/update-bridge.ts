@@ -1370,9 +1370,11 @@ export class RayuDesktopUpdater extends EventEmitter {
     return this.getState()
   }
 
-  public applyReadyUpdateOnQuitIfEligible(): boolean {
+  public willApplyUpdateOnQuit(): boolean {
+    if (this.installDispatched) {
+      return true
+    }
     if (
-      this.installDispatched ||
       !this.state.autoUpdateEnabled ||
       this.state.status !== "ready" ||
       !this.target.canSelfInstall
@@ -1385,13 +1387,17 @@ export class RayuDesktopUpdater extends EventEmitter {
     ) {
       return false
     }
-    if (
-      this.target.installMode !== "mac-app" &&
-      this.target.installMode !== "linux-appimage" &&
-      this.target.installMode !== "linux-targz" &&
-      this.target.installMode !== "win-nsis" &&
-      this.target.installMode !== "win-portable"
-    ) {
+    return (
+      this.target.installMode === "mac-app" ||
+      this.target.installMode === "linux-appimage" ||
+      this.target.installMode === "linux-targz" ||
+      this.target.installMode === "win-nsis" ||
+      this.target.installMode === "win-portable"
+    )
+  }
+
+  public applyReadyUpdateOnQuitIfEligible(): boolean {
+    if (this.installDispatched || !this.willApplyUpdateOnQuit()) {
       return false
     }
 
@@ -1565,6 +1571,7 @@ fi
 
     if (mode === "win-nsis") {
       const scriptPath = path.join(this.updatesDir, "apply-update.ps1")
+      const logPath = path.join(this.updatesDir, "last-update.log")
       const exePath = this.options.execPath ?? process.execPath
       fs.writeFileSync(
         scriptPath,
@@ -1572,14 +1579,63 @@ fi
   [int]$ParentPid,
   [string]$SetupExe,
   [string]$ExePath,
-  [string]$Relaunch
+  [string]$TargetDir,
+  [string]$Relaunch,
+  [string]$LogPath
 )
 $ErrorActionPreference = 'Stop'
-Wait-Process -Id $ParentPid -Timeout 30 -ErrorAction SilentlyContinue
-Start-Sleep -Milliseconds 300
-$proc = Start-Process -FilePath $SetupExe -ArgumentList '/S' -Wait -PassThru
-if ($proc.ExitCode -eq 0 -and $Relaunch -eq '1' -and (Test-Path $ExePath)) {
-  Start-Process -FilePath $ExePath
+function Write-UpdateLog([string]$Message) {
+  if (-not $LogPath) { return }
+  try {
+    $ts = (Get-Date).ToString('o')
+    Add-Content -LiteralPath $LogPath -Value "[$ts] $Message" -Encoding UTF8
+  } catch {}
+}
+function Stop-RayuTargetProcesses([string]$Dir) {
+  if (-not $Dir) { return }
+  $prefix = $Dir.TrimEnd('\\', '/') + '\\'
+  $deadline = (Get-Date).AddSeconds(10)
+  while ((Get-Date) -lt $deadline) {
+    $matches = @(Get-CimInstance Win32_Process -Filter "Name = 'RayuCode.exe' OR Name = 'rayu.exe' OR Name = 'rayucode.exe'" -ErrorAction SilentlyContinue |
+      Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) })
+    if ($matches.Count -eq 0) { return }
+    Start-Sleep -Milliseconds 250
+  }
+  $remaining = @(Get-CimInstance Win32_Process -Filter "Name = 'RayuCode.exe' OR Name = 'rayu.exe' OR Name = 'rayucode.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) })
+  foreach ($p in $remaining) {
+    try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
+  }
+  if ($remaining.Count -gt 0) { Start-Sleep -Milliseconds 400 }
+}
+try {
+  Wait-Process -Id $ParentPid -Timeout 30 -ErrorAction SilentlyContinue
+  Stop-RayuTargetProcesses $TargetDir
+  Start-Sleep -Milliseconds 300
+  Unblock-File -LiteralPath $SetupExe -ErrorAction SilentlyContinue
+  $cleanTarget = if ($TargetDir) { $TargetDir.TrimEnd('\\', '/') } else { '' }
+  # NSIS requires /S uppercase and /D= as the final, unquoted argument.
+  $nsisArgs = if ($cleanTarget) { "/S /D=$cleanTarget" } else { '/S' }
+  Write-UpdateLog "Starting NSIS updater: $SetupExe $nsisArgs"
+  $proc = Start-Process -FilePath $SetupExe -ArgumentList $nsisArgs -PassThru
+  # Cache Handle before WaitForExit so Windows PowerShell 5.1 populates ExitCode reliably.
+  try { $null = $proc.Handle } catch {}
+  $proc.WaitForExit()
+  $exitCode = if ($null -ne $proc.ExitCode) { [int]$proc.ExitCode } else { 0 }
+  Write-UpdateLog "NSIS updater exited with code $exitCode"
+  $launchExe = if ($ExePath -and (Test-Path -LiteralPath $ExePath)) {
+    $ExePath
+  } elseif ($cleanTarget) {
+    Join-Path $cleanTarget 'RayuCode.exe'
+  } else {
+    $ExePath
+  }
+  if ($exitCode -eq 0 -and $Relaunch -eq '1' -and $launchExe -and (Test-Path -LiteralPath $launchExe)) {
+    Start-Process -FilePath $launchExe
+  }
+} catch {
+  Write-UpdateLog "Windows NSIS update failed: $($_.Exception.Message)"
+  exit 1
 }
 `,
         "utf8"
@@ -1598,24 +1654,55 @@ if ($proc.ExitCode -eq 0 -and $Relaunch -eq '1' -and (Test-Path $ExePath)) {
         artifactPath,
         "-ExePath",
         exePath,
+        "-TargetDir",
+        targetPath,
         "-Relaunch",
         relaunchFlag,
+        "-LogPath",
+        logPath,
       ])
       return
     }
 
     if (mode === "win-portable") {
       const scriptPath = path.join(this.updatesDir, "apply-update.ps1")
+      const logPath = path.join(this.updatesDir, "last-update.log")
       fs.writeFileSync(
         scriptPath,
         `param(
   [int]$ParentPid,
   [string]$ZipPath,
   [string]$TargetDir,
-  [string]$Relaunch
+  [string]$Relaunch,
+  [string]$LogPath
 )
 $ErrorActionPreference = 'Stop'
+function Write-UpdateLog([string]$Message) {
+  if (-not $LogPath) { return }
+  try {
+    $ts = (Get-Date).ToString('o')
+    Add-Content -LiteralPath $LogPath -Value "[$ts] $Message" -Encoding UTF8
+  } catch {}
+}
+function Stop-RayuTargetProcesses([string]$Dir) {
+  if (-not $Dir) { return }
+  $prefix = $Dir.TrimEnd('\\', '/') + '\\'
+  $deadline = (Get-Date).AddSeconds(10)
+  while ((Get-Date) -lt $deadline) {
+    $matches = @(Get-CimInstance Win32_Process -Filter "Name = 'RayuCode.exe' OR Name = 'rayu.exe' OR Name = 'rayucode.exe'" -ErrorAction SilentlyContinue |
+      Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) })
+    if ($matches.Count -eq 0) { return }
+    Start-Sleep -Milliseconds 250
+  }
+  $remaining = @(Get-CimInstance Win32_Process -Filter "Name = 'RayuCode.exe' OR Name = 'rayu.exe' OR Name = 'rayucode.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) })
+  foreach ($p in $remaining) {
+    try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
+  }
+  if ($remaining.Count -gt 0) { Start-Sleep -Milliseconds 400 }
+}
 Wait-Process -Id $ParentPid -Timeout 30 -ErrorAction SilentlyContinue
+Stop-RayuTargetProcesses $TargetDir
 Start-Sleep -Milliseconds 400
 $ExtractDir = Join-Path ([System.IO.Path]::GetTempPath()) ("rayucode-upd-" + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $ExtractDir -Force | Out-Null
@@ -1631,6 +1718,9 @@ try {
   if ($Relaunch -eq '1' -and (Test-Path $InstalledExe)) {
     Start-Process -FilePath $InstalledExe
   }
+} catch {
+  Write-UpdateLog "Windows portable update failed: $($_.Exception.Message)"
+  exit 1
 } finally {
   if (Test-Path $ExtractDir) { Remove-Item -Path $ExtractDir -Recurse -Force -ErrorAction SilentlyContinue }
 }
@@ -1653,6 +1743,8 @@ try {
         targetPath,
         "-Relaunch",
         relaunchFlag,
+        "-LogPath",
+        logPath,
       ])
     }
   }
