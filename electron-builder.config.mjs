@@ -22,10 +22,22 @@ const hasMacNotarize =
       (process.env.APPLE_KEYCHAIN && process.env.APPLE_KEYCHAIN_PROFILE)
   )
 
-const hasWinCert = Boolean(
-  (process.env.WIN_CSC_LINK && process.env.WIN_CSC_KEY_PASSWORD) ||
-    (process.env.CSC_LINK && process.env.CSC_KEY_PASSWORD)
+const hasWinAzureSigning = Boolean(
+  process.env.AZURE_TENANT_ID &&
+    process.env.AZURE_CLIENT_ID &&
+    process.env.AZURE_CLIENT_SECRET &&
+    process.env.AZURE_SIGNING_ENDPOINT &&
+    process.env.AZURE_SIGNING_ACCOUNT &&
+    process.env.AZURE_SIGNING_PROFILE &&
+    process.env.AZURE_SIGNING_PUBLISHER_NAME
 )
+
+const hasWinCert =
+  hasWinAzureSigning ||
+  Boolean(
+    (process.env.WIN_CSC_LINK && process.env.WIN_CSC_KEY_PASSWORD) ||
+      (process.env.CSC_LINK && process.env.CSC_KEY_PASSWORD)
+  )
 
 /** @type {import("electron-builder").Configuration} */
 const config = {
@@ -109,6 +121,19 @@ const config = {
     icon: "build/icon.ico",
     artifactName: "RayuCode-${version}-win-${arch}.${ext}",
     signExecutable: hasWinCert,
+    ...(hasWinAzureSigning
+      ? {
+          azureSignOptions: {
+            publisherName: process.env.AZURE_SIGNING_PUBLISHER_NAME,
+            endpoint: process.env.AZURE_SIGNING_ENDPOINT,
+            codeSigningAccountName: process.env.AZURE_SIGNING_ACCOUNT,
+            certificateProfileName: process.env.AZURE_SIGNING_PROFILE,
+            fileDigest: "SHA256",
+            timestampRfc3161: "http://timestamp.acs.microsoft.com",
+            timestampDigest: "SHA256",
+          },
+        }
+      : {}),
     target: [
       { target: "nsis", arch: ["x64", "arm64"] },
       { target: "appx", arch: ["x64", "arm64"] },

@@ -884,10 +884,28 @@ try {
     }
 
     Write-Step -Index 5 -Total $TotalSteps -Message "Installing RayuCode Desktop ($Version)..."
-    if ($InstallArgs.Count -gt 0) {
-        $proc = Start-Process -FilePath $InstallerPath -ArgumentList $InstallArgs -PassThru
-    } else {
-        $proc = Start-Process -FilePath $InstallerPath -PassThru
+    try {
+        if ($InstallArgs.Count -gt 0) {
+            $proc = Start-Process -FilePath $InstallerPath -ArgumentList $InstallArgs -PassThru
+        } else {
+            $proc = Start-Process -FilePath $InstallerPath -PassThru
+        }
+    } catch {
+        $isAppControlBlocked = $false
+        $walkEx = $_.Exception
+        while ($walkEx) {
+            if (($walkEx.PSObject.Properties['NativeErrorCode'] -and [int]$walkEx.NativeErrorCode -eq 4551) -or
+                ($walkEx.PSObject.Properties['HResult'] -and [int]$walkEx.HResult -eq -2147020345) -or
+                ($walkEx.Message -match '(?i)Application Control policy|0x800711C7|ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION|\b4551\b')) {
+                $isAppControlBlocked = $true
+                break
+            }
+            $walkEx = $walkEx.InnerException
+        }
+        if ($isAppControlBlocked) {
+            throw "Windows Smart App Control (or an enterprise Application Control / WDAC policy) blocked '$InstallerName' because this release installer is not Authenticode-signed yet. Unblock-File cannot bypass Smart App Control. On a personal Windows 11 PC, check Windows Security -> App & browser control -> Smart App Control; on a managed work PC, ask IT to allow RayuCode."
+        }
+        throw
     }
     # Cache process handle before WaitForExit so PowerShell 5.1 populates ExitCode reliably.
     try { $null = $proc.Handle } catch {}

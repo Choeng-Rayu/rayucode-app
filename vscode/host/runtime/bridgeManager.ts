@@ -11,6 +11,14 @@ import {
   apiSocketPath as defaultSdkApiSocketPath,
   bundledRayuBinary,
 } from "@rayu-dev/rayucode-sdk";
+import {
+  findBridgePidsForSocket,
+  formatWindowsApplicationControlMessage,
+  isWindowsApplicationControlError,
+  removeStaleWindowsBridgeLockIfClosed,
+  terminatePidsBestEffort,
+  waitForEndpointClosed,
+} from "../../../electron/shared/bridge-process-cleanup.js";
 import { inspectEngineCapabilities } from "../../../electron/shared/engine-compat.js";
 import { ReconnectLoop, reconnectMessage } from "../../../electron/shared/reconnect.js";
 import type { DaemonStatusView } from "../../shared/vscodeProtocol.js";
@@ -1032,9 +1040,10 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
           });
           child.once("error", (err) => {
             this.log(`Bridge spawn error: ${err.message}`);
-            childExitedError = new FatalBridgeSpawnError(
-              `Failed to start Rayu api-bridge (${binary}): ${err.message}`,
-            );
+            const message = isWindowsApplicationControlError(err)
+              ? formatWindowsApplicationControlMessage("the RayuCode Rust engine (rayu.exe)")
+              : `Failed to start Rayu api-bridge (${binary}): ${err.message}`;
+            childExitedError = new FatalBridgeSpawnError(message);
           });
 
           try {
@@ -1243,35 +1252,20 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
   }
 
   private async stopDetachedManagedBridge(socketPath: string): Promise<void> {
-    if (!this.storageDir) return;
-    const pidFile = path.join(this.storageDir, "api-bridge.pid");
+    const pidFile = this.storageDir
+      ? path.join(this.storageDir, "api-bridge.pid")
+      : undefined;
     try {
-      if (!fs.existsSync(pidFile)) return;
-      const raw = JSON.parse(fs.readFileSync(pidFile, "utf8")) as {
-        pid?: number;
-        socketPath?: string;
-      };
-      const pid = raw?.pid;
-      if (
-        typeof pid === "number" &&
-        Number.isInteger(pid) &&
-        pid > 0 &&
-        pid !== process.pid &&
-        raw.socketPath === socketPath &&
-        isProcessAlive(pid)
-      ) {
-        this.log(`Stopping previous managed api-bridge PID ${pid} before upgrade`);
-        try {
-          process.kill(pid, "SIGTERM");
-        } catch {
-          // ignore
-        }
-        const deadline = Date.now() + 2_000;
-        while (Date.now() < deadline && isProcessAlive(pid)) {
-          await new Promise((resolve) => setTimeout(resolve, 100));
-        }
+      const pids = findBridgePidsForSocket(socketPath, { pidFilePath: pidFile });
+      if (pids.length > 0) {
+        this.log(
+          `Stopping previous managed api-bridge PID(s) ${pids.join(", ")} before upgrade`,
+        );
+        await terminatePidsBestEffort(pids, { graceMs: 2_000, hardMs: 1_000 });
       }
-      fs.rmSync(pidFile, { force: true });
+      if (pidFile) {
+        fs.rmSync(pidFile, { force: true });
+      }
     } catch {
       // best-effort cleanup
     }
@@ -1314,6 +1308,7 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
   private async restartForEngineUpgrade(
     newBinaryPath?: string,
   ): Promise<DaemonStatusView> {
+    const socketPath = this.getConfiguredSocketPath();
     if (newBinaryPath) {
       await this.triggerDaemonReloadBestEffort(newBinaryPath);
     }
@@ -1327,8 +1322,10 @@ export class BridgeManager extends EventEmitter implements vscode.Disposable {
       const child = this.bridgeProcess;
       this.bridgeProcess = null;
       await this.terminateProcess(child, 3_000);
-    } else {
-      await this.stopDetachedManagedBridge(this.getConfiguredSocketPath());
+    }
+    await this.stopDetachedManagedBridge(socketPath);
+    if (await waitForEndpointClosed(socketPath, 2_000)) {
+      removeStaleWindowsBridgeLockIfClosed(socketPath);
     }
     return this.restart();
   }

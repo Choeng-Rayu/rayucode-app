@@ -414,9 +414,25 @@ describe("RayuDesktopUpdater check, SHA-256 download & install flow", () => {
     })
 
     expect(updater.getState().latestVersion).toBe("v0.1.2")
+    expect(updater.willApplyUpdateOnQuit()).toBe(true)
     // Verify win-nsis is eligible to auto-apply on quit
     expect(updater.applyReadyUpdateOnQuitIfEligible()).toBe(true)
     expect(spawnMock).toHaveBeenCalledTimes(1)
+
+    const [spawnCmd, spawnArgs] = spawnMock.mock.calls[0] as [string, string[]]
+    expect(spawnCmd).toBe("powershell.exe")
+    expect(spawnArgs).toContain("-TargetDir")
+    expect(spawnArgs).toContain("C:\\Users\\u\\AppData\\Local\\Programs\\RayuCode")
+    expect(spawnArgs).toContain("-LogPath")
+    const psScriptPath = spawnArgs[spawnArgs.indexOf("-File") + 1]
+    const psScript = fs.readFileSync(psScriptPath, "utf8")
+    expect(psScript).toContain("Stop-RayuTargetProcesses")
+    expect(psScript).toContain("Unblock-File")
+    expect(psScript).toContain('"/S /D=$cleanTarget"')
+    expect(psScript).toContain("$proc.Handle")
+    expect(psScript).toContain("$proc.WaitForExit()")
+    expect(psScript).not.toContain("-Wait -PassThru")
+    expect(psScript).toContain("Write-UpdateLog")
     updater.dispose()
   })
 })

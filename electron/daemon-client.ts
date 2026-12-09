@@ -1,5 +1,15 @@
-import { execFile, execFileSync } from "node:child_process"
+import { execFile } from "node:child_process"
 import { EventEmitter } from "node:events"
+import {
+  findBridgePidsForSocket,
+  formatWindowsApplicationControlMessage,
+  isSameSocketPath,
+  isWindowsApplicationControlError,
+  readDaemonPidsFromRegistries,
+  removeStaleWindowsBridgeLockIfClosed,
+  terminatePidsBestEffort,
+  waitForEndpointClosed,
+} from "./shared/bridge-process-cleanup.js"
 import { clearAttachedSession, type SessionSlashRequest } from "./shared/session-slash-requests.js"
 import {
   checkAndUpdateManagedBinary,
@@ -1054,174 +1064,77 @@ export class RayuDaemonClient extends EventEmitter {
     }
   }
 
-  private findExternalDesktopBridgePids(socketPath: string): number[] {
-    const found = new Set<number>()
-    const resolvedTarget = path.resolve(socketPath)
-    const lockPath = socketPath.endsWith(".sock")
-      ? `${socketPath.slice(0, -".sock".length)}.lock`
-      : `${socketPath}.lock`
-
-    const isAlive = (pid: number): boolean => {
-      if (!Number.isInteger(pid) || pid <= 1 || pid === process.pid) return false
-      try {
-        process.kill(pid, 0)
-        return true
-      } catch {
-        return false
-      }
-    }
-
-    try {
-      const rawPid = fs.readFileSync(lockPath, "utf8").trim()
-      const lockPid = Number.parseInt(rawPid, 10)
-      if (isAlive(lockPid)) {
-        found.add(lockPid)
-      }
-    } catch {
-      // Lock file absent or legacy 0-byte v3.0.38 lock
-    }
-
-    const matchesSocketArgs = (argv: string[]): boolean => {
-      if (!argv.includes("api-bridge")) return false
-      for (let i = 0; i < argv.length; i += 1) {
-        const arg = argv[i]
-        if (arg === "--api-socket" && i + 1 < argv.length) {
-          const candidate = argv[i + 1]
-          if (
-            candidate === socketPath ||
-            path.resolve(candidate) === resolvedTarget
-          ) {
-            return true
-          }
-        } else if (arg?.startsWith("--api-socket=")) {
-          const candidate = arg.slice("--api-socket=".length)
-          if (
-            candidate === socketPath ||
-            path.resolve(candidate) === resolvedTarget
-          ) {
-            return true
-          }
-        }
-      }
-      return false
-    }
-
-    if (process.platform === "linux") {
-      const myUid =
-        typeof process.getuid === "function" ? process.getuid() : undefined
-      try {
-        for (const entry of fs.readdirSync("/proc")) {
-          if (!/^\d+$/.test(entry)) continue
-          const pid = Number.parseInt(entry, 10)
-          if (!isAlive(pid)) continue
-          if (myUid !== undefined) {
-            try {
-              if (fs.statSync(`/proc/${pid}`).uid !== myUid) continue
-            } catch {
-              continue
-            }
-          }
-          try {
-            const raw = fs.readFileSync(`/proc/${pid}/cmdline`)
-            const argv = raw
-              .toString("utf8")
-              .split("\0")
-              .filter((part) => part.length > 0)
-            if (matchesSocketArgs(argv)) {
-              found.add(pid)
-            }
-          } catch {
-            // process exited
-          }
-        }
-      } catch {
-        // /proc unavailable
-      }
-    } else if (process.platform === "darwin") {
-      try {
-        const out = execFileSync("ps", ["-eo", "pid=,args="], {
-          encoding: "utf8",
-          timeout: 2_000,
-        })
-        for (const line of out.split(/\r?\n/)) {
-          const match = /^\s*(\d+)\s+(.*)$/.exec(line)
-          if (!match) continue
-          const pid = Number.parseInt(match[1] ?? "", 10)
-          const args = match[2] ?? ""
-          if (!isAlive(pid)) continue
-          if (
-            /\bapi-bridge\b/.test(args) &&
-            (args.includes(`--api-socket ${socketPath}`) ||
-              args.includes(`--api-socket=${socketPath}`) ||
-              args.includes(`--api-socket ${resolvedTarget}`) ||
-              args.includes(`--api-socket=${resolvedTarget}`))
-          ) {
-            found.add(pid)
-          }
-        }
-      } catch {
-        // ps unavailable
-      }
-    }
-
-    return Array.from(found)
-  }
-
   private async stopExternalDesktopInstanceBridgeAndDaemonBestEffort(
-    binaryPath: string,
+    binaryPath: string | undefined,
     instanceHome: string
   ): Promise<void> {
     const runtimeDir = path.join(instanceHome, "run")
     const apiSocket = path.join(runtimeDir, "rayu-api.sock")
     const daemonSocket = path.join(runtimeDir, "rayu.sock")
+    const registryHomes = [getRayuConfigDir(), instanceHome]
 
-    // Stop any previously adopted desktop-instance api-bridge first so
-    // `RayucodeClient.launch()` does not silently re-adopt the old binary.
-    const bridgePids = this.findExternalDesktopBridgePids(apiSocket)
-    for (const pid of bridgePids) {
-      try {
-        process.kill(pid, "SIGTERM")
-      } catch {
-        // already exited
-      }
-    }
-    if (bridgePids.length > 0) {
-      const deadline = Date.now() + 1_500
-      while (Date.now() < deadline) {
-        const stillAlive = bridgePids.some((pid) => {
-          try {
-            process.kill(pid, 0)
-            return true
-          } catch {
-            return false
-          }
-        })
-        if (!stillAlive) break
-        await new Promise((resolve) => setTimeout(resolve, 50))
-      }
-    }
+    // 1. Stop any previously adopted desktop-instance api-bridge first (across
+    //    Linux, macOS, and Windows) so `RayucodeClient.launch()` never silently
+    //    re-adopts the old binary over a still-open socket/named pipe.
+    const bridgePids = findBridgePidsForSocket(apiSocket)
+    await terminatePidsBestEffort(bridgePids, { graceMs: 1_500, hardMs: 1_000 })
 
-    await new Promise<void>((resolve) => {
-      try {
-        execFile(
-          binaryPath,
-          ["--no-update", "server", "stop"],
-          {
-            timeout: 3_000,
-            windowsHide: true,
-            env: {
-              ...process.env,
-              RAYU_RUNTIME_DIR: runtimeDir,
-              RAYU_SOCKET: daemonSocket,
-              RAYU_NO_AUTO_UPDATE: "1",
+    // 2. Ask the desktop-instance daemon to stop with `--force` (`rayu server
+    //    stop` without `--force` is a deliberate safety no-op).
+    if (binaryPath) {
+      await new Promise<void>((resolve) => {
+        try {
+          execFile(
+            binaryPath,
+            ["--no-update", "server", "stop", "--force"],
+            {
+              timeout: 4_000,
+              windowsHide: true,
+              env: {
+                ...process.env,
+                RAYU_RUNTIME_DIR: runtimeDir,
+                RAYU_SOCKET: daemonSocket,
+                RAYU_NO_AUTO_UPDATE: "1",
+              },
             },
-          },
-          () => resolve()
-        )
-      } catch {
-        resolve()
-      }
-    })
+            () => resolve()
+          )
+        } catch {
+          resolve()
+        }
+      })
+    }
+
+    // 3. Fallback: if the daemon PID is still alive in `servers.json` (e.g.
+    //    `binaryPath` failed to execute or `RAYU_HOME` differed), terminate it
+    //    directly and wait for both sockets/pipes to finish closing.
+    const daemonPids = readDaemonPidsFromRegistries(registryHomes, daemonSocket)
+    if (daemonPids.length > 0) {
+      await terminatePidsBestEffort(daemonPids, { graceMs: 1_500, hardMs: 1_000 })
+    }
+
+    const [apiClosed] = await Promise.all([
+      waitForEndpointClosed(apiSocket, 2_000),
+      waitForEndpointClosed(daemonSocket, 2_000),
+    ])
+    if (apiClosed) {
+      removeStaleWindowsBridgeLockIfClosed(apiSocket)
+    }
+  }
+
+  private getStaleRestartedEngineError(
+    nextStatus: DaemonConnectionStatus,
+    expectedVersion: string
+  ): string | null {
+    const restartedSemver = extractEngineSemver(nextStatus.version)
+    if (
+      restartedSemver &&
+      isValidReleaseTag(expectedVersion) &&
+      compareReleaseVersions(restartedSemver, expectedVersion) < 0
+    ) {
+      return `Downloaded Rust engine ${expectedVersion}, but the daemon stayed on ${restartedSemver}. Close RayuCode completely and reopen it to finish switching engines.`
+    }
+    return null
   }
 
   private async restartForEngineUpgrade(
@@ -1239,7 +1152,7 @@ export class RayuDaemonClient extends EventEmitter {
 
     const previousClient = this.client
     const previousLauncher = this.ownsLaunchedDaemon ? this.launchedClient : null
-    const wasOnDesktopInstance = this.socketPath === instanceSocket
+    const wasOnDesktopInstance = isSameSocketPath(this.socketPath, instanceSocket)
 
     this.client = null
     this.launchedClient = null
@@ -1254,13 +1167,13 @@ export class RayuDaemonClient extends EventEmitter {
     if (previousLauncher) {
       await previousLauncher.close().catch(() => {})
     }
-    // Always stop the desktop-instance daemon on an explicit engine upgrade:
-    // `previousLauncher.close()` intentionally preserves the daemon when an
-    // active Telegram link or overnight run exists (for normal app quit), so
-    // an upgrade must explicitly stop the old binary before relaunching.
-    if (wasOnDesktopInstance && newBinaryPath) {
+    // Always stop the desktop-instance bridge and daemon on an explicit engine
+    // upgrade: `previousLauncher.close()` intentionally preserves the daemon
+    // when an active Telegram link or overnight run exists (for normal app
+    // quit), and an adopted Windows bridge has `previousLauncher === null`.
+    if (wasOnDesktopInstance || Boolean(previousLauncher)) {
       await this.stopExternalDesktopInstanceBridgeAndDaemonBestEffort(
-        newBinaryPath,
+        newBinaryPath ?? this.resolveBinaryWithSource()?.path,
         instanceHome
       )
     }
@@ -1291,7 +1204,10 @@ export class RayuDaemonClient extends EventEmitter {
     })
     void this.restartForEngineUpgrade(binaryPath)
       .then((nextStatus) => {
-        if (nextStatus.connected) {
+        const staleErr = nextStatus.connected
+          ? this.getStaleRestartedEngineError(nextStatus, version)
+          : null
+        if (nextStatus.connected && !staleErr) {
           this.emitEngineUpdateStatus({
             state: "updated",
             currentVersion: version,
@@ -1302,11 +1218,13 @@ export class RayuDaemonClient extends EventEmitter {
           })
         } else {
           const errMsg =
+            staleErr ??
             nextStatus.lastError ??
             `Installed Rust engine ${version}, but failed to restart daemon.`
           this.emitEngineUpdateStatus({
             state: "error",
-            currentVersion: version,
+            currentVersion:
+              extractEngineSemver(nextStatus.version) ?? version,
             latestVersion: version,
             message: errMsg,
             error: errMsg,
@@ -1587,13 +1505,18 @@ export class RayuDaemonClient extends EventEmitter {
             message: `Switching to Rust engine ${res.currentVersion}...`,
           })
           const nextStatus = await this.restartForEngineUpgrade(res.binaryPath)
-          if (!nextStatus.connected) {
+          const staleErr = nextStatus.connected
+            ? this.getStaleRestartedEngineError(nextStatus, res.currentVersion)
+            : null
+          if (!nextStatus.connected || staleErr) {
             const errMsg =
+              staleErr ??
               nextStatus.lastError ??
               `Installed Rust engine ${res.currentVersion}, but failed to start daemon.`
             this.emitEngineUpdateStatus({
               state: "error",
-              currentVersion: res.currentVersion,
+              currentVersion:
+                extractEngineSemver(nextStatus.version) ?? res.currentVersion,
               latestVersion: res.latestVersion ?? res.currentVersion,
               message: errMsg,
               error: errMsg,
@@ -1604,7 +1527,8 @@ export class RayuDaemonClient extends EventEmitter {
               updated: res.updated,
               restarted: false,
               deferred: false,
-              currentVersion: res.currentVersion,
+              currentVersion:
+                extractEngineSemver(nextStatus.version) ?? res.currentVersion,
               latestVersion: res.latestVersion ?? res.currentVersion,
               error: errMsg,
               message: errMsg,
@@ -2003,28 +1927,77 @@ export class RayuDaemonClient extends EventEmitter {
         "run",
         "rayu-api.sock"
       )
+      const tryAdoptInstanceSocket = async (): Promise<RayucodeClient | null> => {
+        const adopted = await this.dialSocket(instanceSocket)
+        // If Desktop was updated (or has a newer managed/bundled engine on disk)
+        // while an older desktop-instance rayu.exe survived in the background,
+        // replace the stale adopted daemon immediately instead of staying stuck
+        // on the old Rust engine.
+        if (allowAutoLaunch) {
+          const adoptedSemver = extractEngineSemver(adopted.server)
+          const localBinary = this.resolveBinaryWithSource()
+          if (
+            adoptedSemver &&
+            localBinary &&
+            (localBinary.source === "managed" || localBinary.source === "bundled") &&
+            localBinary.version &&
+            isValidReleaseTag(localBinary.version) &&
+            compareReleaseVersions(localBinary.version, adoptedSemver) > 0
+          ) {
+            this.client = null
+            this.attachedSessionId = null
+            this.configuredToolSessions.clear()
+            await adopted.close().catch(() => {})
+            await this.stopExternalDesktopInstanceBridgeAndDaemonBestEffort(
+              localBinary.path,
+              getDesktopInstanceHome()
+            )
+            return null
+          }
+        }
+        return adopted
+      }
+
       // Fast-path: if the Desktop daemon socket is already alive and the default
       // socket path is absent, dial the live instance socket immediately.
       if (
         allowFallback &&
-        this.socketPath !== instanceSocket &&
+        !isSameSocketPath(this.socketPath, instanceSocket) &&
         !isUnixSocketPath(this.socketPath) &&
         isUnixSocketPath(instanceSocket)
       ) {
         try {
-          return await this.dialSocket(instanceSocket)
+          const adopted = await tryAdoptInstanceSocket()
+          if (adopted) return adopted
         } catch {
           // Fall through to standard probe/launch flow
         }
       }
       try {
+        if (isSameSocketPath(this.socketPath, instanceSocket)) {
+          const adopted = await tryAdoptInstanceSocket()
+          if (adopted) return adopted
+          if (allowAutoLaunch && (this.resolveBinary() || this.canAutoDownloadEngine())) {
+            const launchedStatus = await this.launchAndConnect(workingDir)
+            if (this.client) return this.client
+            throw new Error(
+              launchedStatus.lastError ?? "Failed to restart stale Rayu daemon."
+            )
+          }
+          return await this.dialSocket(this.socketPath)
+        }
         return await this.dialSocket(this.socketPath)
       } catch (firstErr) {
         const instanceCanExist =
           process.platform === "win32" || fs.existsSync(instanceSocket)
-        if (allowFallback && this.socketPath !== instanceSocket && instanceCanExist) {
+        if (
+          allowFallback &&
+          !isSameSocketPath(this.socketPath, instanceSocket) &&
+          instanceCanExist
+        ) {
           try {
-            return await this.dialSocket(instanceSocket)
+            const adopted = await tryAdoptInstanceSocket()
+            if (adopted) return adopted
           } catch {
             // Fall through to launch
           }
@@ -2203,8 +2176,11 @@ export class RayuDaemonClient extends EventEmitter {
         this.attachClient(launched, latencyMs, instanceSocket)
         return this.getStatus()
       } catch (error) {
-        const reason =
+        const rawReason =
           error instanceof Error ? error.message : String(error)
+        const reason = isWindowsApplicationControlError(error)
+          ? formatWindowsApplicationControlMessage("the RayuCode Rust engine (rayu.exe)")
+          : rawReason
         const compactReason = reason.replace(/\s+/g, " ").trim()
         if (
           downloadedDuringLaunch ||
@@ -3921,7 +3897,7 @@ export class RayuDaemonClient extends EventEmitter {
     }
   }
 
-  async shutdown(): Promise<void> {
+  async shutdown(options?: { stopExternalDesktopInstance?: boolean }): Promise<void> {
     this.shuttingDown = true
     this.stopEngineAutoUpdater()
     this.reconnectLoop.reset()
@@ -3959,6 +3935,16 @@ export class RayuDaemonClient extends EventEmitter {
         await ownedLauncher.close()
       } catch {
         // ignore owned launcher close errors during shutdown
+      }
+    }
+    if (options?.stopExternalDesktopInstance) {
+      try {
+        await this.stopExternalDesktopInstanceBridgeAndDaemonBestEffort(
+          this.resolveBinaryWithSource()?.path,
+          getDesktopInstanceHome()
+        )
+      } catch {
+        // best-effort cleanup before Desktop app update overwrites binaries
       }
     }
     this.updateStatus({
