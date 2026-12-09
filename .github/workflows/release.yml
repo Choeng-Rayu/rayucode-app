@@ -170,6 +170,13 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
           WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
+          AZURE_SIGNING_PUBLISHER_NAME: ${{ secrets.AZURE_SIGNING_PUBLISHER_NAME }}
         run: |
           set -euo pipefail
           mkdir -p release
@@ -214,7 +221,20 @@ jobs:
               mode="unsigned-adhoc"
             fi
           elif [ "$TARGET_OS" = "win" ]; then
-            if [ -n "${WIN_CSC_LINK:-}" ] && [ -n "${WIN_CSC_KEY_PASSWORD:-}" ]; then
+            if [ -n "${AZURE_TENANT_ID:-}" ] && [ -n "${AZURE_CLIENT_ID:-}" ] && [ -n "${AZURE_CLIENT_SECRET:-}" ] && [ -n "${AZURE_SIGNING_ENDPOINT:-}" ] && [ -n "${AZURE_SIGNING_ACCOUNT:-}" ] && [ -n "${AZURE_SIGNING_PROFILE:-}" ] && [ -n "${AZURE_SIGNING_PUBLISHER_NAME:-}" ]; then
+              {
+                echo "AZURE_TENANT_ID=${AZURE_TENANT_ID}"
+                echo "AZURE_CLIENT_ID=${AZURE_CLIENT_ID}"
+                echo "AZURE_CLIENT_SECRET<<__RAYU_AZ_SECRET_EOF__"
+                printf '%s\n' "${AZURE_CLIENT_SECRET}"
+                echo "__RAYU_AZ_SECRET_EOF__"
+                echo "AZURE_SIGNING_ENDPOINT=${AZURE_SIGNING_ENDPOINT}"
+                echo "AZURE_SIGNING_ACCOUNT=${AZURE_SIGNING_ACCOUNT}"
+                echo "AZURE_SIGNING_PROFILE=${AZURE_SIGNING_PROFILE}"
+                echo "AZURE_SIGNING_PUBLISHER_NAME=${AZURE_SIGNING_PUBLISHER_NAME}"
+              } >> "$GITHUB_ENV"
+              mode="signed-azure"
+            elif [ -n "${WIN_CSC_LINK:-}" ] && [ -n "${WIN_CSC_KEY_PASSWORD:-}" ]; then
               echo "WIN_CSC_LINK=${WIN_CSC_LINK}" >> "$GITHUB_ENV"
               {
                 echo "WIN_CSC_KEY_PASSWORD<<__RAYU_WIN_PW_EOF__"
