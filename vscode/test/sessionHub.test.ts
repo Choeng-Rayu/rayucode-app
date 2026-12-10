@@ -3175,3 +3175,171 @@ test("SessionHubCore setSessionArchivedLedger syncs archive/restore with daemon 
     "ses_sync_target",
   ]);
 });
+
+test("SessionHubCore emits filesChanged on notebook_edit tool_done events", async (t) => {
+  const tmpDir = createTempDir("rayu-vscode-hub-notebook-");
+  const registry = new WorkspaceRegistry({
+    filePath: path.join(tmpDir, "workspaces.json"),
+    enableWatch: false,
+  });
+
+  const sessionsById = new Map<string, SessionInfo>([
+    [
+      "sess_nb",
+      {
+        session_id: "sess_nb",
+        title: "Notebook Session",
+        working_dir: "/workspace",
+        status: "idle",
+        updated_at_ms: Date.now(),
+      },
+    ],
+  ]);
+
+  const client = new FakeRayucodeClient({
+    capabilities: ["file_changes"],
+  });
+  const bridge = new FakeBridgeManager({ sessionsById, sharedClient: client });
+
+  const { adapter } = createHostAdapter({
+    folders: [{ name: "workspace", fsPath: "/workspace" }],
+  });
+
+  const hub = new SessionHubCore(adapter, bridge, {
+    workspaceRegistry: registry,
+  });
+  t.after(() => {
+    hub.dispose();
+    registry.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const changedSessions: string[] = [];
+  hub.on("filesChanged", (sid: string) => {
+    changedSessions.push(sid);
+  });
+
+  await hub.attachSession("sess_nb");
+  client.emitFrame({
+    v: 1,
+    ev: "tool_done",
+    session_id: "sess_nb",
+    call_id: "call_nb_1",
+    name: "notebook_edit",
+    input: {
+      notebook_path: "analysis.ipynb",
+      cell_id: "cell-0",
+      new_source: "x = 1",
+    },
+    output: "Edited analysis.ipynb: replaced code cell cell-0",
+  });
+  client.emitFrame({
+    v: 1,
+    ev: "tool_done",
+    session_id: "sess_nb",
+    call_id: "call_nb_2",
+    name: "NotebookEdit",
+    output: "Edited analysis.ipynb: replaced code cell cell-1",
+  });
+  client.emitFrame({
+    v: 1,
+    ev: "tool_done",
+    session_id: "sess_nb",
+    call_id: "call_nb_batch",
+    name: "batch",
+    input: {
+      tool_calls: [{ tool: "notebook_edit", notebook_path: "analysis.ipynb" }],
+    },
+    output: "--- [1] notebook_edit ---\nEdited analysis.ipynb",
+  });
+  // Failed tool_done must NOT emit filesChanged
+  client.emitFrame({
+    v: 1,
+    ev: "tool_done",
+    session_id: "sess_nb",
+    call_id: "call_nb_err",
+    name: "notebook_edit",
+    error: "Cell not found",
+  });
+  await flushMicrotasks();
+
+  assert.deepEqual(changedSessions, ["sess_nb", "sess_nb", "sess_nb"]);
+});
+
+test("SessionHubCore maps active_products onto SessionSummaryView and streams peer_user_message live", async (t) => {
+  const tmpDir = createTempDir("rayu-vscode-hub-mirror-");
+  const registry = new WorkspaceRegistry({
+    filePath: path.join(tmpDir, "workspaces.json"),
+    enableWatch: false,
+  });
+  const sessionsById = new Map<string, SessionInfo>([
+    [
+      "sess_shared_mirror",
+      {
+        session_id: "sess_shared_mirror",
+        title: "Mirrored Session",
+        working_dir: "/workspace",
+        status: "idle",
+        active_products: ["desktop", "cli", "vscode"],
+        updated_at_ms: Date.now(),
+      },
+    ],
+  ]);
+
+  const client = new FakeRayucodeClient({
+    sessionsById,
+    capabilities: ["shared_daemon_v1", "multi_product_sessions"],
+  });
+  const bridge = new FakeBridgeManager({ sessionsById, sharedClient: client });
+  const { adapter } = createHostAdapter({
+    folders: [{ name: "workspace", fsPath: "/workspace" }],
+  });
+
+  const hub = new SessionHubCore(adapter, bridge, {
+    workspaceRegistry: registry,
+  });
+  t.after(() => {
+    hub.dispose();
+    registry.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const broadcasted: Array<Record<string, unknown>> = [];
+  hub.registerSurface("webview-mirror-test", "sidebar", (msg) => {
+    broadcasted.push(msg as unknown as Record<string, unknown>);
+  });
+
+  const listed = await hub.listSessions();
+  assert.equal(listed.sessions.length, 1);
+  assert.deepEqual(listed.sessions[0]?.activeProducts, [
+    "cli",
+    "desktop",
+    "vscode",
+  ]);
+
+  await hub.attachSession("sess_shared_mirror");
+  assert.equal(hub.getIsTurnStreaming(), false);
+
+  client.emitFrame({
+    v: 1,
+    ev: "peer_user_message",
+    session_id: "sess_shared_mirror",
+    content: "Prompt typed in Desktop",
+    product: "desktop",
+  });
+  await flushMicrotasks();
+
+  assert.equal(hub.getIsTurnStreaming(), true);
+  assert.ok(
+    broadcasted.some(
+      (msg) =>
+        msg.type === "rayucode.harness.frame" &&
+        (msg.frame as Record<string, unknown> | undefined)?.ev ===
+          "peer_user_message" &&
+        (msg.frame as Record<string, unknown> | undefined)?.content ===
+          "Prompt typed in Desktop" &&
+        (msg.frame as Record<string, unknown> | undefined)?.product ===
+          "desktop",
+    ),
+  );
+});

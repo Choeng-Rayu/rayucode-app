@@ -41,6 +41,14 @@ interface SkillIconRule {
 
 const SKILL_ICON_RULES: ReadonlyArray<SkillIconRule> = [
   {
+    category: "obsidian",
+    pattern:
+      /\b(obsidian|vault|second[- ]?brain|json[- ]?canvas|obsidian[- ]?bases|defuddle|knap|wikilinks)\b/i,
+    Icon: BookOpen,
+    badgeClass: "bg-info-soft text-info",
+    iconClass: "text-info",
+  },
+  {
     category: "git",
     pattern:
       /\b(git|branch|commit|merge|pr|pull[- ]?request|rebase|changelog|versioning|release[- ]?tag)\b/i,

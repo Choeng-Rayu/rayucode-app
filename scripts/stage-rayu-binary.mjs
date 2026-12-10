@@ -126,10 +126,20 @@ function stageFromLocal(targetOs, targetArch, binName, explicitPath) {
   if (targetOs !== "win") {
     fs.chmodSync(destPath, 0o755)
   }
-  const sha256 = crypto.createHash("sha256").update(fs.readFileSync(destPath)).digest("hex")
+  const sha256 = crypto.createHash("sha256").update(fs.readFileSync(destPath)).digest("hex").toLowerCase()
   fs.writeFileSync(
     path.join(destDir, "engine-manifest.json"),
-    JSON.stringify({ source: "local", path: sourcePath, target: `${targetOs}-${targetArch}`, sha256 }, null, 2)
+    JSON.stringify(
+      {
+        source: "local",
+        path: sourcePath,
+        target: `${targetOs}-${targetArch}`,
+        sha256,
+        binarySha256: sha256,
+      },
+      null,
+      2
+    )
   )
   const sizeMb = (fs.statSync(destPath).size / (1024 * 1024)).toFixed(2)
   console.log(`Staged local ${binName} (${sizeMb} MB, sha256:${sha256.slice(0, 12)}) -> ${path.relative(appRoot, destPath)}`)
@@ -250,6 +260,11 @@ async function main() {
   const companionPath = path.join(destDir, `${targetSpec.entryName}.bin`)
   const binarySizeSource = fs.existsSync(companionPath) ? companionPath : destPath
   const sizeMb = (fs.statSync(binarySizeSource).size / (1024 * 1024)).toFixed(2)
+  const binarySha256 = crypto
+    .createHash("sha256")
+    .update(fs.readFileSync(destPath))
+    .digest("hex")
+    .toLowerCase()
   fs.writeFileSync(
     path.join(destDir, "engine-manifest.json"),
     JSON.stringify(
@@ -260,6 +275,7 @@ async function main() {
         resolved: resolveLatest ? "latest" : "pinned",
         assetName: targetSpec.assetName,
         sha256: actualSha,
+        binarySha256,
         target: targetKey,
       },
       null,

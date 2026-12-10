@@ -6,6 +6,10 @@ import {
   findWorkspaceFolders,
 } from "./shared/workspace-folders.js"
 import { matchWorkspaceMentions } from "./shared/composer-context.js"
+import {
+  installSkillsFromSource,
+  isUnsupportedSkillsInstallError,
+} from "./shared/skill-installer.js"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
@@ -75,6 +79,7 @@ import {
   DaemonInvokePayloadSchema,
   DaemonUpdateEnginePayloadSchema,
   ExtensionCreateSkillSchema,
+  ExtensionInstallSkillSchema,
   ExtensionReadInstructionSchema,
   ExtensionRemoveMcpSchema,
   ExtensionToggleSkillSchema,
@@ -1078,6 +1083,78 @@ function registerIpcHandlers(): void {
   )
 
   handleTrusted(
+    "rayu:extensions:install-skill",
+    async (_event, rawPayload: unknown) => {
+      const parsed = ExtensionInstallSkillSchema.parse(rawPayload)
+      const scope = parsed.scope === "project" ? "project" : "global"
+      const engineArgs = ["install", parsed.source]
+      if (parsed.skills) {
+        for (const sk of parsed.skills) {
+          engineArgs.push("--skill", sk)
+        }
+      }
+      if (scope === "project") {
+        engineArgs.push("--scope", "project")
+      }
+
+      try {
+        const res = await daemonClient.runGlobalRuntimeCommand(
+          "skills",
+          engineArgs,
+          activeWorkspaceDir
+        )
+        const dataObj =
+          res.data && typeof res.data === "object"
+            ? (res.data as Record<string, unknown>)
+            : {}
+        const installed = Array.isArray(dataObj.installed_skills)
+          ? dataObj.installed_skills
+          : []
+        return {
+          ok: true,
+          source:
+            typeof dataObj.install_source === "string"
+              ? dataObj.install_source
+              : parsed.source,
+          installedCount: installed.length,
+          message:
+            res.message ||
+            `Installed ${installed.length} skill${installed.length === 1 ? "" : "s"}.`,
+          snapshot: listLocalExtensions(activeWorkspaceDir),
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        const fallbackAllowed =
+          isUnsupportedSkillsInstallError(msg) ||
+          msg.toLowerCase().includes("not connected") ||
+          msg.toLowerCase().includes("unavailable") ||
+          msg.toLowerCase().includes("enoent") ||
+          msg.toLowerCase().includes("econnrefused")
+        if (!fallbackAllowed) {
+          throw err
+        }
+      }
+
+      const outcome = await installSkillsFromSource({
+        source: parsed.source,
+        skills: parsed.skills,
+        scope,
+        workspaceDir: activeWorkspaceDir,
+      })
+      await daemonClient
+        .runGlobalRuntimeCommand("skills", ["reload"], activeWorkspaceDir)
+        .catch(() => {})
+      return {
+        ok: true,
+        source: outcome.source,
+        installedCount: outcome.installed.length,
+        message: `Installed ${outcome.installed.length} skill${outcome.installed.length === 1 ? "" : "s"} from ${outcome.source}.`,
+        snapshot: listLocalExtensions(activeWorkspaceDir),
+      }
+    }
+  )
+
+  handleTrusted(
     "rayu:extensions:toggle-skill",
     async (_event, rawPayload: unknown) => {
       const parsed = ExtensionToggleSkillSchema.parse(rawPayload)
@@ -1312,7 +1389,7 @@ function registerIpcHandlers(): void {
 
   handleTrusted("rayu:auth:sign-in-browser", async () => {
     const state = await authManager.signInWithBrowser()
-    await daemonClient.notifyAuthChanged("rayu")
+    await daemonClient.notifyAuthChanged("rayu").catch(() => {})
     return state
   })
 
@@ -1336,7 +1413,7 @@ function registerIpcHandlers(): void {
     async (_event, rawPayload: unknown) => {
       const parsed = AuthCallbackUrlPayloadSchema.parse(rawPayload)
       const state = await authManager.completeManualCallback(parsed.callbackUrl)
-      await daemonClient.notifyAuthChanged("rayu")
+      await daemonClient.notifyAuthChanged("rayu").catch(() => {})
       return state
     }
   )
@@ -1877,11 +1954,18 @@ function registerIpcHandlers(): void {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("rayu:daemon:status-changed", status)
     }
+    let isolationChanged: boolean
     syncingIsolation = true
     try {
-      syncDesktopAuthFromDaemonStatus(authManager, status)
+      isolationChanged = syncDesktopAuthFromDaemonStatus(authManager, status)
     } finally {
       syncingIsolation = false
+    }
+    if (isolationChanged && authManager.getState().signedIn) {
+      // Mirror any freshly promoted auth/desktop.json into desktop-instance
+      // (copy fallback on Windows) and instruct the newly connected daemon to
+      // reload credentials immediately without stealing window focus.
+      void daemonClient.notifyAuthChanged("rayu").catch(() => {})
     }
     if (status?.connected && status.mode === "live") {
       void migrateLegacyEngineSettingsOnce({

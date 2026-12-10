@@ -3,6 +3,8 @@ import * as React from "react";
 import {
   Box,
   Check,
+  Download,
+  ExternalLink,
   FileCode2,
   Play,
   Plus,
@@ -11,7 +13,7 @@ import {
   X,
 } from "lucide-react";
 
-import { Badge, Button, Switch } from "@/components/ui";
+import { Badge, BrandLogo, Button, Switch } from "@/components/ui";
 import { cn, postToHost, useAppStore } from "@/lib";
 
 import { useSkillActions, useSkills } from "../hooks/usePlugins";
@@ -36,6 +38,12 @@ export function SkillsTab() {
 
   const skills = data?.skills ?? [];
   const endorsed = data?.endorsed ?? [];
+  const obsidianEndorsed = endorsed.filter(
+    (item) => item.category === "Obsidian Connectors",
+  );
+  const obsidianInstalledCount = obsidianEndorsed.filter(
+    (item) => item.installed,
+  ).length;
   const q = searchQuery.trim().toLowerCase();
 
   const filteredSkills = skills.filter((skill) => {
@@ -294,6 +302,83 @@ export function SkillsTab() {
         </div>
       </section>
 
+      {/* Obsidian Connectors Featured Skill Pack */}
+      {obsidianEndorsed.length > 0 && (
+        <section
+          aria-label="Obsidian Connectors"
+          data-testid="obsidian-connectors-card"
+          className="rayu-card-bevel flex flex-wrap items-center justify-between gap-4 rounded-[14px] border border-premium bg-pane p-4"
+        >
+          <div className="flex min-w-0 flex-1 items-start gap-3.5">
+            <BrandLogo name="Obsidian" size="md" />
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="m-0 text-sm font-semibold tracking-tight text-ink">
+                  Obsidian Connectors
+                </h2>
+                <Badge
+                  variant={
+                    obsidianInstalledCount === obsidianEndorsed.length
+                      ? "brand"
+                      : "outline"
+                  }
+                  className="font-mono text-[10px] tabular-nums"
+                >
+                  {obsidianInstalledCount}/{obsidianEndorsed.length} installed
+                </Badge>
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-muted-ink">
+                Official Agent Skills from{" "}
+                <code className="rounded bg-inset px-1 py-0.5 font-mono text-[11px] text-body">
+                  obsidianmd/obsidian-skills
+                </code>{" "}
+                for Markdown, Bases, Canvas, Obsidian CLI, Headless Sync,
+                Defuddle, and Knap.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              onClick={() =>
+                postToHost({
+                  type: "rayucode.editor.openExternal",
+                  url: "https://obsidian.md/help/connectors",
+                })
+              }
+            >
+              <ExternalLink className="size-3" aria-hidden="true" />
+              <span>Docs</span>
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="xs"
+              data-testid="install-obsidian-connectors-btn"
+              disabled={!canInstallEndorsed || installSkillMutation.isPending}
+              onClick={() =>
+                installSkillMutation.mutate({
+                  name: "obsidian",
+                  scope: "global",
+                })
+              }
+            >
+              <Download className="size-3" aria-hidden="true" />
+              <span>
+                {installSkillMutation.isPending
+                  ? "Installing..."
+                  : obsidianInstalledCount === obsidianEndorsed.length
+                    ? "Update All 7 Skills"
+                    : "Install All 7 Skills"}
+              </span>
+            </Button>
+          </div>
+        </section>
+      )}
+
       {/* Endorsed Skills Catalog (only shown when returned by engine) */}
       {endorsed.length > 0 && (
         <section aria-label="Endorsed skills catalog">
@@ -347,7 +432,7 @@ export function SkillsTab() {
                       variant="default"
                       size="xs"
                       data-testid={`install-endorsed-skill-${item.name}`}
-                      disabled={!canInstallEndorsed}
+                      disabled={!canInstallEndorsed || installSkillMutation.isPending}
                       onClick={() => installSkillMutation.mutate(item)}
                     >
                       <Plus className="size-3" aria-hidden="true" />

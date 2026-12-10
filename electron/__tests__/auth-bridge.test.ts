@@ -1199,4 +1199,204 @@ describe("Desktop per-product Rayu sign-in isolation", () => {
       fs.rmSync(tmpHome, { recursive: true, force: true })
     }
   })
+
+  it("keeps an in-flight browser sign-in alive when setProductIsolation(true) arrives mid-login and persists into auth/desktop.json", async () => {
+    const mock = await startMockRayuServer()
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-midflight-iso-"))
+    const manager = new RayuAuthManager()
+    try {
+      process.env.RAYU_HOME = tmpHome
+      process.env.RAYU_AUTH_CONFIG_DIR = tmpHome
+      process.env.XDG_CONFIG_HOME = path.join(tmpHome, "xdg")
+      process.env.RAYU_API_URL = `${mock.baseUrl}/api`
+      process.env.RAYU_WEB_URL = mock.baseUrl
+      process.env.RAYU_GATEWAY_URL = mock.baseUrl
+      delete process.env.RAYU_API_KEY
+
+      // Seed a pre-existing CLI login that must NOT be overwritten
+      const cliSessionPath = path.join(tmpHome, "rayu-auth.json")
+      const cliContent = JSON.stringify({
+        accessToken: "existing_cli_access",
+        refreshToken: "existing_cli_refresh",
+        expiresAt: Date.now() + 3_600_000,
+        user: {
+          id: 7,
+          email: "cli@example.com",
+          displayName: "CLI",
+          avatarUrl: null,
+          role: "user",
+        },
+      })
+      fs.writeFileSync(cliSessionPath, cliContent, { mode: 0o600 })
+
+      // 1. User clicks Sign In BEFORE daemon connects (productIsolation === false)
+      manager.setProductIsolation(false)
+      let pendingUrl = ""
+      manager.on("auth-changed", (s) => {
+        if (s.pendingAuthUrl) pendingUrl = s.pendingAuthUrl
+      })
+      const signInPromise = manager.signInWithBrowser()
+      await vi.waitFor(() => expect(pendingUrl).toBeTruthy())
+
+      const loginUrl = new URL(pendingUrl)
+      expect(loginUrl.searchParams.get("client")).toBeNull()
+      const port = Number(loginUrl.searchParams.get("port"))
+      const state = loginUrl.searchParams.get("state")!
+
+      // 2. Daemon connects WHILE the user is in the browser and enables product isolation
+      syncDesktopAuthFromDaemonStatus(manager, {
+        connected: true,
+        capabilities: ["product_isolation", "product:desktop"],
+      })
+      expect(isRayuProductIsolation()).toBe(true)
+      expect(manager.getState().signingIn).toBe(true)
+      expect(manager.getActiveLoopbackPorts()).toEqual([port])
+
+      // 3. Browser finishes Google sign-in and hits the original loopback callback
+      const cbRes = await fetch(
+        `http://127.0.0.1:${port}/callback?code=midflight_code_1&state=${state}`
+      )
+      expect(cbRes.status).toBe(200)
+      const signedIn = await signInPromise
+      expect(signedIn.signedIn).toBe(true)
+      expect(signedIn.method).toBe("oauth")
+
+      // Must redeem at /cli/token (matching start URL) and write to auth/desktop.json
+      expect(mock.requests.some((r) => r.path === "/api/cli/token")).toBe(true)
+      const desktopSessionPath = path.join(tmpHome, "auth", "desktop.json")
+      expect(fs.existsSync(desktopSessionPath)).toBe(true)
+      expect(fs.readFileSync(cliSessionPath, "utf8")).toBe(cliContent)
+    } finally {
+      manager.setProductIsolation(false)
+      manager.dispose()
+      await mock.close()
+      fs.rmSync(tmpHome, { recursive: true, force: true })
+    }
+  })
+
+  it("promotes a freshly completed pre-isolation Desktop sign-in into auth/desktop.json when daemon connects afterward", async () => {
+    const mock = await startMockRayuServer()
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-preiso-promote-"))
+    const manager = new RayuAuthManager()
+    try {
+      process.env.RAYU_HOME = tmpHome
+      process.env.RAYU_AUTH_CONFIG_DIR = tmpHome
+      process.env.XDG_CONFIG_HOME = path.join(tmpHome, "xdg")
+      process.env.RAYU_API_URL = `${mock.baseUrl}/api`
+      process.env.RAYU_WEB_URL = mock.baseUrl
+      process.env.RAYU_GATEWAY_URL = mock.baseUrl
+      delete process.env.RAYU_API_KEY
+
+      manager.setProductIsolation(false)
+      let pendingUrl = ""
+      manager.on("auth-changed", (s) => {
+        if (s.pendingAuthUrl) pendingUrl = s.pendingAuthUrl
+      })
+      const signInPromise = manager.signInWithBrowser()
+      await vi.waitFor(() => expect(pendingUrl).toBeTruthy())
+      const loginUrl = new URL(pendingUrl)
+      const port = Number(loginUrl.searchParams.get("port"))
+      const state = loginUrl.searchParams.get("state")!
+
+      const cbRes = await fetch(
+        `http://127.0.0.1:${port}/callback?code=preiso_code&state=${state}`
+      )
+      expect(cbRes.status).toBe(200)
+      await signInPromise
+
+      // Daemon connects AFTER sign-in finished
+      syncDesktopAuthFromDaemonStatus(manager, {
+        connected: true,
+        capabilities: ["product_isolation", "product:desktop"],
+      })
+      expect(isRayuProductIsolation()).toBe(true)
+      expect(manager.getState().signedIn).toBe(true)
+      expect(manager.getState().method).toBe("oauth")
+      expect(fs.existsSync(path.join(tmpHome, "auth", "desktop.json"))).toBe(true)
+      // Temp rayu-auth.json created before isolation is cleaned up when no prior CLI login existed
+      expect(fs.existsSync(path.join(tmpHome, "rayu-auth.json"))).toBe(false)
+    } finally {
+      manager.setProductIsolation(false)
+      manager.dispose()
+      await mock.close()
+      fs.rmSync(tmpHome, { recursive: true, force: true })
+    }
+  })
+
+  it("retries transient HTTP 429/503 during /desktop/token redemption so first sign-in succeeds", async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-retry-token-"))
+    let tokenCalls = 0
+    const server = http.createServer((req, res) => {
+      const reqPath = (req.url ?? "/").split("?")[0]
+      if (reqPath === "/api/desktop/token") {
+        tokenCalls += 1
+        if (tokenCalls === 1) {
+          res.writeHead(429, {
+            "Content-Type": "application/json",
+            "Retry-After": "0.25",
+          })
+          res.end(JSON.stringify({ message: "Please retry shortly" }))
+          return
+        }
+        res.writeHead(200, { "Content-Type": "application/json" })
+        res.end(
+          JSON.stringify({
+            accessToken: "desktop_after_retry",
+            refreshToken: "desktop_refresh_retry",
+            expiresAt: Date.now() + 3_600_000,
+            user: {
+              id: 55,
+              email: "retry@example.com",
+              displayName: "Retry User",
+              avatarUrl: null,
+              role: "user",
+            },
+          })
+        )
+        return
+      }
+      res.writeHead(200, { "Content-Type": "application/json" })
+      res.end(JSON.stringify({}))
+    })
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+    const addr = server.address() as { port: number }
+    const baseUrl = `http://127.0.0.1:${addr.port}`
+    const manager = new RayuAuthManager()
+    try {
+      process.env.RAYU_HOME = tmpHome
+      process.env.RAYU_AUTH_CONFIG_DIR = tmpHome
+      process.env.RAYU_API_URL = `${baseUrl}/api`
+      process.env.RAYU_WEB_URL = baseUrl
+      process.env.RAYU_GATEWAY_URL = baseUrl
+      delete process.env.RAYU_API_KEY
+
+      manager.setProductIsolation(true)
+      let pendingUrl = ""
+      manager.on("auth-changed", (s) => {
+        if (s.pendingAuthUrl) pendingUrl = s.pendingAuthUrl
+      })
+      const signInPromise = manager.signInWithBrowser()
+      await vi.waitFor(() => expect(pendingUrl).toBeTruthy())
+      const loginUrl = new URL(pendingUrl)
+      const port = Number(loginUrl.searchParams.get("port"))
+      const state = loginUrl.searchParams.get("state")!
+
+      const cbRes = await fetch(
+        `http://127.0.0.1:${port}/callback?code=retry_code_1&state=${state}`
+      )
+      expect(cbRes.status).toBe(200)
+      const signedIn = await signInPromise
+      expect(signedIn.signedIn).toBe(true)
+      expect(signedIn.user?.email).toBe("retry@example.com")
+      expect(tokenCalls).toBe(2)
+    } finally {
+      manager.setProductIsolation(false)
+      manager.dispose()
+      await new Promise<void>((resolve) => {
+        server.closeAllConnections?.()
+        server.close(() => resolve())
+      })
+      fs.rmSync(tmpHome, { recursive: true, force: true })
+    }
+  })
 })

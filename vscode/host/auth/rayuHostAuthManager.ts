@@ -33,12 +33,16 @@ import {
   RAYU_REFRESH_SKEW_MS,
   buildCliLoginUrl,
   clearApiKeyFromEnvFiles as clearApiKeyFromEnvFilePaths,
+  clearPendingProductSignIn,
+  consumePendingProductSignIn,
+  exchangeRayuAuthCode,
   getRayuApiBase,
   getRayuGatewayBase,
   getRayuWebBase,
   hardenOwnerOnlyDir,
   isSafeRayuBaseUrl,
   loopbackTokenEndpoint as resolveLoopbackTokenEndpoint,
+  migratePreIsolationSession,
   ownsProductSignIn,
   purgeRayuAccountCaches as purgeAccountCachesInDir,
   readConfiguredApiKey as readConfiguredApiKeyFromPaths,
@@ -50,6 +54,7 @@ import {
   resolveRayuAuthDir,
   resolveRayuSessionFilePath,
   saveApiKeyToEnvFile as saveApiKeyInConfigDir,
+  writePendingProductSignIn,
   writeRayuSessionFile,
 } from "../../../electron/shared/rayu-product-auth.js";
 import type {
@@ -142,6 +147,12 @@ export interface RayuHostAuthManagerOptions {
   watch?: boolean;
   /** Override sign-in timeout in milliseconds (useful in tests). */
   loginTimeoutMs?: number;
+  /**
+   * Whether the host editor handles the `vscode://rayucode.rayucode/auth`
+   * protocol scheme (true for standard VS Code; false for Cursor, Windsurf,
+   * VS Code Insiders, VSCodium, etc. so sign-in uses loopback automatically).
+   */
+  deepLinkSupported?: boolean;
 }
 
 interface PendingSignInState {
@@ -149,6 +160,8 @@ interface PendingSignInState {
   state: string;
   authUrl: string;
   createdAt: number;
+  tokenEndpoint: "/vscode/token" | "/cli/token";
+  signInGeneration: number;
   server?: http.Server;
 }
 
@@ -629,10 +642,16 @@ function purgeRayuAccountCaches(keepApiKeyState = false): void {
 export class RayuHostAuthManager extends EventEmitter {
   private readonly daemonBridge?: RayuHostAuthDaemonBridge;
   private readonly loginTimeoutMs: number;
+  private readonly deepLinkSupported: boolean;
   private pendingSignIn: PendingSignInState | null = null;
   private loginTimer: ReturnType<typeof setTimeout> | null = null;
   private refreshInFlight: Promise<string | null> | null = null;
   private authGeneration = 0;
+  private signInGeneration = 0;
+  private preIsolationSignIn: {
+    session: StoredRayuSession;
+    cliHadPriorSession: boolean;
+  } | null = null;
   private cachedCredits: RayuCloudCreditsSnapshot | null = null;
   private hostedCatalog: { key: string; models: RayuCloudModelEntry[]; fetchedAt: number; stale: boolean } | undefined;
   private hostedCatalogRequest = 0;
@@ -653,6 +672,7 @@ export class RayuHostAuthManager extends EventEmitter {
     super();
     this.daemonBridge = options.daemonBridge;
     this.loginTimeoutMs = options.loginTimeoutMs ?? LOGIN_TIMEOUT_MS;
+    this.deepLinkSupported = options.deepLinkSupported ?? true;
     if (options.watch) {
       this.startWatching();
     }
@@ -668,9 +688,25 @@ export class RayuHostAuthManager extends EventEmitter {
     this.authGeneration += 1;
     this.refreshInFlight = null;
     this.lastError = null;
-    this.cleanupPendingSignIn();
     this.cachedCredits = null;
     this.resetHostedCatalogState();
+    if (enabled && this.preIsolationSignIn) {
+      const pending = this.preIsolationSignIn;
+      this.preIsolationSignIn = null;
+      migratePreIsolationSession({
+        authDir: resolveRayuAuthDir(),
+        product: "vscode",
+        session: pending.session,
+        cliHadPriorSession: pending.cliHadPriorSession,
+        fallbackUser: DEFAULT_SESSION_USER,
+        onBeforeWrite: () => this.markSelfWrite(),
+      });
+    } else if (!enabled) {
+      this.preIsolationSignIn = null;
+    }
+    // Keep any active browser sign-in session (deep-link state or loopback
+    // server) alive across daemon startup isolation transitions so the callback
+    // never fails with "No active Rayu sign-in session" or connection refused.
     if (this.watchers.length > 0) {
       this.stopWatching();
       this.startWatching();
@@ -1062,13 +1098,18 @@ export class RayuHostAuthManager extends EventEmitter {
   // Browser OAuth Sign-In (VS Code Deep-Link + Loopback Fallback)
   // -------------------------------------------------------------------------
 
-  private cleanupPendingSignIn(): void {
+  private cleanupPendingSignIn(options?: { keepSharedPendingFile?: boolean }): void {
+    this.signInGeneration += 1;
     if (this.loginTimer) {
       clearTimeout(this.loginTimer);
       this.loginTimer = null;
     }
-    const server = this.pendingSignIn?.server;
+    const prev = this.pendingSignIn;
+    const server = prev?.server;
     this.pendingSignIn = null;
+    if (prev?.mode === "vscode" && !options?.keepSharedPendingFile) {
+      clearPendingProductSignIn(resolveRayuAuthDir(), "vscode", prev.state);
+    }
     if (server) {
       try {
         server.close();
@@ -1099,26 +1140,38 @@ export class RayuHostAuthManager extends EventEmitter {
   }> {
     this.cleanupPendingSignIn();
     this.lastError = null;
+    const effectiveMode: RayuSignInMode =
+      mode === "vscode" && !this.deepLinkSupported ? "loopback" : mode;
     const expectedState = randomBytes(16).toString("hex");
+    const signInGen = ++this.signInGeneration;
 
-    if (mode === "vscode") {
+    if (effectiveMode === "vscode") {
       const authUrl = buildVscodeLoginUrl(getRayuWebBase(), expectedState);
+      const createdAt = Date.now();
       this.pendingSignIn = {
         mode: "vscode",
         state: expectedState,
         authUrl,
-        createdAt: Date.now(),
+        createdAt,
+        tokenEndpoint: "/vscode/token",
+        signInGeneration: signInGen,
       };
+      // Persist pending state (0600) so if the OS delivers `vscode://` to
+      // another open VS Code window, that window can still validate and finish
+      // the sign-in instead of failing with "No active Rayu sign-in session".
+      writePendingProductSignIn(resolveRayuAuthDir(), "vscode", {
+        state: expectedState,
+        createdAt,
+        expiresAt: createdAt + this.loginTimeoutMs,
+      });
       this.armLoginTimer();
       const snapshot = this.emitAuthChanged();
       return { ok: true, authUrl, state: snapshot };
     }
 
     // Loopback fallback (`127.0.0.1:0` -> `/cli-login?port=...&state=...` -> `POST /cli/token`)
-    const gen = this.authGeneration;
     const isolatedAtStart = productIsolation;
     const tokenEndpoint = resolveLoopbackTokenEndpoint("vscode", isolatedAtStart);
-    const targetPath = getSessionFilePath();
     let callbackHandled = false;
     const server = http.createServer((req, res) => {
       const reqPath = req.url ?? "/";
@@ -1143,9 +1196,6 @@ export class RayuHostAuthManager extends EventEmitter {
       const dashboardUrl = `${getRayuWebBase()}/dashboard`;
 
       if (state !== expectedState) {
-        this.lastError = "OAuth state mismatch. Please try signing in again.";
-        this.cleanupPendingSignIn();
-        this.emitAuthChanged();
         res.writeHead(400, {
           "Content-Type": "text/html; charset=utf-8",
           Connection: "close",
@@ -1156,43 +1206,80 @@ export class RayuHostAuthManager extends EventEmitter {
             "Invalid OAuth state parameter. Return to VS Code and start a fresh sign-in.",
             dashboardUrl,
           ),
+          () => {
+            this.lastError = "OAuth state mismatch. Please try signing in again.";
+            this.cleanupPendingSignIn();
+            this.emitAuthChanged();
+          },
         );
         return;
       }
 
       callbackHandled = true;
       void this.exchangeCode(tokenEndpoint, code, state, {
-        isolated: isolatedAtStart,
-        targetPath,
-        generation: gen,
+        signInGeneration: signInGen,
       })
         .then(async () => {
+          // Mark sign-in complete immediately before flushing HTTP 200, but
+          // close the loopback server only AFTER res.end() finishes flushing
+          // so Windows browsers never hit WSAECONNRESET or hang waiting on
+          // background /me and /v1/credits fetches.
+          const serverToClose = this.pendingSignIn?.server;
+          if (this.pendingSignIn) {
+            this.pendingSignIn = { ...this.pendingSignIn, server: undefined };
+          }
           this.cleanupPendingSignIn();
+          this.emitAuthChanged();
+          await new Promise<void>((flushResolve) => {
+            res.writeHead(200, {
+              "Content-Type": "text/html; charset=utf-8",
+              Connection: "close",
+            });
+            res.end(
+              renderLoopbackAuthHtml(
+                true,
+                "You can close this tab and return to RayuCode in VS Code.",
+                dashboardUrl,
+              ),
+              () => {
+                try {
+                  serverToClose?.close();
+                  serverToClose?.closeIdleConnections?.();
+                } catch {
+                  // ignore
+                }
+                flushResolve();
+              },
+            );
+          });
           await this.notifyDaemonAuthChangedBestEffort();
           await this.refreshAccountDetails();
-          res.writeHead(200, {
-            "Content-Type": "text/html; charset=utf-8",
-            Connection: "close",
-          });
-          res.end(
-            renderLoopbackAuthHtml(
-              true,
-              "You can close this tab and return to RayuCode in VS Code.",
-              dashboardUrl,
-            ),
-          );
         })
-        .catch((err: unknown) => {
+        .catch(async (err: unknown) => {
           const message =
             err instanceof Error ? err.message : "Rayu Cloud sign-in failed.";
+          const serverToClose = this.pendingSignIn?.server;
+          if (this.pendingSignIn) {
+            this.pendingSignIn = { ...this.pendingSignIn, server: undefined };
+          }
           this.lastError = message;
           this.cleanupPendingSignIn();
           this.emitAuthChanged();
-          res.writeHead(500, {
-            "Content-Type": "text/html; charset=utf-8",
-            Connection: "close",
+          await new Promise<void>((flushResolve) => {
+            res.writeHead(500, {
+              "Content-Type": "text/html; charset=utf-8",
+              Connection: "close",
+            });
+            res.end(renderLoopbackAuthHtml(false, message, dashboardUrl), () => {
+              try {
+                serverToClose?.close();
+                serverToClose?.closeIdleConnections?.();
+              } catch {
+                // ignore
+              }
+              flushResolve();
+            });
           });
-          res.end(renderLoopbackAuthHtml(false, message, dashboardUrl));
         });
     });
 
@@ -1223,6 +1310,8 @@ export class RayuHostAuthManager extends EventEmitter {
       state: expectedState,
       authUrl,
       createdAt: Date.now(),
+      tokenEndpoint,
+      signInGeneration: signInGen,
       server,
     };
     this.armLoginTimer();
@@ -1253,7 +1342,25 @@ export class RayuHostAuthManager extends EventEmitter {
 
     const { code, state } = parseAuthCallbackUrl(rawUri);
 
-    if (!this.pendingSignIn) {
+    let signInGen: number;
+    if (this.pendingSignIn) {
+      if (state !== this.pendingSignIn.state) {
+        // Reject stale/forged callback WITHOUT wiping the active newer sign-in
+        // so an old browser tab redirecting late cannot abort the fresh attempt.
+        const errMsg = "OAuth state mismatch. Please try signing in again.";
+        this.lastError = errMsg;
+        this.emitAuthChanged();
+        throw new Error(errMsg);
+      }
+      signInGen = this.pendingSignIn.signInGeneration;
+      clearPendingProductSignIn(resolveRayuAuthDir(), "vscode", state);
+    } else if (
+      consumePendingProductSignIn(resolveRayuAuthDir(), "vscode", state)
+    ) {
+      // Another VS Code window initiated this sign-in and the OS routed the
+      // deep-link URI to this window.
+      signInGen = ++this.signInGeneration;
+    } else {
       const errMsg =
         "No active Rayu sign-in session. Start a new sign-in from RayuCode.";
       this.lastError = errMsg;
@@ -1261,16 +1368,10 @@ export class RayuHostAuthManager extends EventEmitter {
       throw new Error(errMsg);
     }
 
-    if (state !== this.pendingSignIn.state) {
-      const errMsg = "OAuth state mismatch. Please try signing in again.";
-      this.lastError = errMsg;
-      this.cleanupPendingSignIn();
-      this.emitAuthChanged();
-      throw new Error(errMsg);
-    }
-
     try {
-      await this.exchangeCode("/vscode/token", code, state);
+      await this.exchangeCode("/vscode/token", code, state, {
+        signInGeneration: signInGen,
+      });
       this.cleanupPendingSignIn();
       await this.notifyDaemonAuthChangedBestEffort();
       return await this.refreshAccountDetails();
@@ -1302,10 +1403,18 @@ export class RayuHostAuthManager extends EventEmitter {
     const effectiveMode: RayuSignInMode =
       mode ?? this.pendingSignIn?.mode ?? "vscode";
     const endpoint =
-      effectiveMode === "loopback" ? loopbackTokenEndpoint() : "/vscode/token";
+      effectiveMode === "loopback"
+        ? (this.pendingSignIn?.mode === "loopback"
+            ? this.pendingSignIn.tokenEndpoint
+            : loopbackTokenEndpoint())
+        : "/vscode/token";
+    const signInGen =
+      this.pendingSignIn?.signInGeneration ?? this.signInGeneration;
 
     try {
-      await this.exchangeCode(endpoint, code, state);
+      await this.exchangeCode(endpoint, code, state, {
+        signInGeneration: signInGen,
+      });
       this.cleanupPendingSignIn();
       await this.notifyDaemonAuthChangedBestEffort();
       return await this.refreshAccountDetails();
@@ -1327,51 +1436,31 @@ export class RayuHostAuthManager extends EventEmitter {
     code: string,
     state: string,
     options?: {
-      isolated?: boolean;
-      targetPath?: string;
-      generation?: number;
+      signInGeneration?: number;
     },
   ): Promise<StoredRayuSession> {
-    const isolated = options?.isolated ?? productIsolation;
-    const targetPath = options?.targetPath ?? getSessionFilePath();
-    const gen = options?.generation ?? this.authGeneration;
-    const res = await fetch(`${getRayuApiBase()}${endpoint}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code, state }),
-      redirect: "manual",
+    const signInGen = options?.signInGeneration ?? this.signInGeneration;
+    const session = await exchangeRayuAuthCode<RayuSessionUser>({
+      apiBase: getRayuApiBase(),
+      endpoint,
+      code,
+      state,
+      fallbackUser: { ...DEFAULT_SESSION_USER },
     });
-    if (!res.ok) {
-      let detail = "";
-      try {
-        const errBody = (await res.json()) as { message?: string; error?: string };
-        detail = errBody.message || errBody.error || "";
-      } catch {
-        // ignore parse failure
-      }
-      throw new Error(
-        `Rayu Cloud token exchange failed (HTTP ${res.status})${detail ? `: ${detail}` : "."}`,
-      );
-    }
-    const payload = (await res.json()) as Partial<StoredRayuSession>;
-    if (typeof payload.accessToken !== "string" || !payload.accessToken) {
-      throw new Error("Rayu Cloud returned an empty access token.");
-    }
-    const session: StoredRayuSession = {
-      accessToken: payload.accessToken,
-      refreshToken:
-        typeof payload.refreshToken === "string" ? payload.refreshToken : "",
-      expiresAt:
-        typeof payload.expiresAt === "number"
-          ? payload.expiresAt
-          : Date.now() + 3_600_000,
-      user: payload.user ?? { ...DEFAULT_SESSION_USER },
-    };
-    if (this.authGeneration !== gen) {
+    if (this.signInGeneration !== signInGen) {
       throw new Error("Sign-in session was superseded before completion.");
     }
+    const currentIsolated = productIsolation;
+    const currentTargetPath = getSessionFilePath();
     this.markSelfWrite();
-    writeRayuSessionFile(targetPath, session, isolated);
+    if (!currentIsolated) {
+      const cliHadPriorSession = fs.existsSync(currentTargetPath);
+      writeRayuSessionFile(currentTargetPath, session, false);
+      this.preIsolationSignIn = { session, cliHadPriorSession };
+    } else {
+      this.preIsolationSignIn = null;
+      writeRayuSessionFile(currentTargetPath, session, true);
+    }
     this.resetHostedCatalogState();
     return session;
   }
@@ -1414,6 +1503,7 @@ export class RayuHostAuthManager extends EventEmitter {
     }
 
     this.authGeneration += 1;
+    this.preIsolationSignIn = null;
     this.refreshInFlight = null;
     this.cleanupPendingSignIn();
     this.markSelfWrite();
@@ -1505,6 +1595,7 @@ export class RayuHostAuthManager extends EventEmitter {
 
   async signOut(): Promise<AccountStatusView> {
     this.authGeneration += 1;
+    this.preIsolationSignIn = null;
     this.refreshInFlight = null;
     this.cleanupPendingSignIn();
     this.markSelfWrite();
@@ -1568,8 +1659,12 @@ export class RayuHostAuthManager extends EventEmitter {
           if (Date.now() - this.lastSelfWriteAt < SELF_WRITE_SUPPRESS_MS) {
             return;
           }
-          const name = filename ? String(filename) : "";
-          if (name && name !== sessionName && name !== ENV_FILE) {
+          const name = filename ? String(filename).toLowerCase() : "";
+          if (
+            name &&
+            name !== sessionName.toLowerCase() &&
+            name !== ENV_FILE.toLowerCase()
+          ) {
             return;
           }
           this.scheduleExternalSync();
@@ -1592,6 +1687,10 @@ export class RayuHostAuthManager extends EventEmitter {
     this.watchDebounceTimer = setTimeout(() => {
       this.watchDebounceTimer = null;
       if (this.disposed) return;
+      if (this.pendingSignIn && this.resolveCurrentAuth().method !== "none") {
+        // Another VS Code window (or CLI/Desktop when sharing) completed sign-in.
+        this.cleanupPendingSignIn({ keepSharedPendingFile: true });
+      }
       void this.refreshAccountDetails().catch(() => {
         this.emitAuthChanged();
       });

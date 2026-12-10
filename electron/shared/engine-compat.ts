@@ -8,6 +8,9 @@ export type ClientProduct = "desktop" | "vscode"
 
 export interface EngineCompatReport {
   productIsolated: boolean
+  sharedDaemon: boolean
+  supportsMultiProductSessions: boolean
+  supportsUpgradeRuntime: boolean
   supportsGlobalRuntimeCommands: boolean
   supportsSwarmLiveEvents: boolean
   supportsAntigravitySessions: boolean
@@ -28,6 +31,9 @@ export function inspectEngineCapabilities(
   const productTag = `product:${expectedProduct}`
   const productIsolated =
     caps.has("product_isolation") && (caps.has(productTag) || !hasAnyProductTag(caps))
+  const sharedDaemon = caps.has("shared_daemon_v1")
+  const supportsMultiProductSessions = caps.has("multi_product_sessions")
+  const supportsUpgradeRuntime = caps.has("upgrade_runtime_v1")
   const supportsGlobalRuntimeCommands = caps.has("global_runtime_commands")
   const supportsSwarmLiveEvents =
     caps.has("swarm_live_events") || caps.has("swarm_control")
@@ -53,6 +59,9 @@ export function inspectEngineCapabilities(
 
   return {
     productIsolated,
+    sharedDaemon,
+    supportsMultiProductSessions,
+    supportsUpgradeRuntime,
     supportsGlobalRuntimeCommands,
     supportsSwarmLiveEvents,
     supportsAntigravitySessions,

@@ -1,6 +1,7 @@
 import * as React from "react";
 import {
   deriveSidebarTree,
+  formatActiveProductLabel,
   formatSessionSourceLabel,
   pathComparisonKey,
   sessionSourceToFilterGroup,
@@ -381,6 +382,9 @@ export function SidebarProjectsPane({
         status: session.status,
         archived: session.archived,
         isLive: Boolean(liveSessionIds[session.sessionId]),
+        ...(session.activeProducts && session.activeProducts.length > 0
+          ? { activeProducts: session.activeProducts }
+          : {}),
         source: session.source ?? session.sourceTool ?? "rayu",
         externalSessionId: session.externalSessionId,
         externalPath: session.externalPath,
@@ -804,6 +808,22 @@ export function SidebarProjectsPane({
               <RunStatusPulse status={tone} />
               <AgentSourceBadge source={session.source ?? session.sourceTool} />
               <span className="min-w-0 flex-1 truncate">{session.title}</span>
+              {session.activeProducts && session.activeProducts.length > 0 && (
+                <span
+                  data-testid={`session-row-products-${session.sessionId}`}
+                  className="inline-flex shrink-0 items-center gap-0.5 group-hover/session:hidden"
+                  title={`Open in ${session.activeProducts.map(formatActiveProductLabel).join(", ")}`}
+                >
+                  {session.activeProducts.map((product) => (
+                    <span
+                      key={product}
+                      className="rounded border border-hairline bg-control px-1 py-px font-mono text-[9.5px] font-medium leading-tight text-muted-ink"
+                    >
+                      {formatActiveProductLabel(product)}
+                    </span>
+                  ))}
+                </span>
+              )}
               {isOpening && (
                 <Loader2
                   data-testid={`session-row-loading-${session.sessionId}`}

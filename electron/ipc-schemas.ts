@@ -542,6 +542,12 @@ export const ExtensionCreateSkillSchema = z.object({
   instructions: z.string().max(16_000).optional(),
 })
 
+export const ExtensionInstallSkillSchema = z.object({
+  source: z.string().trim().min(1).max(512),
+  skills: z.array(z.string().trim().min(1).max(120)).max(50).optional(),
+  scope: z.enum(["global", "project"]).optional(),
+})
+
 export const ExtensionToggleSkillSchema = z.object({
   skillId: z.string().trim().min(1).max(160),
 })

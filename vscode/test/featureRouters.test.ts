@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import zlib from "node:zlib";
 import { HarnessError, type RuntimeCommand } from "@rayu-dev/rayucode-sdk";
 import {
   HistoryMessageViewSchema,
@@ -33,6 +34,7 @@ import {
 interface TestRouterOptions {
   composerTestRoot?: string;
   authManager?: FeatureRouterAuthManager;
+  skillFetchImpl?: typeof fetch;
   runtimeHandler?: (
     command: RuntimeCommand,
     args: string[],
@@ -360,6 +362,7 @@ function createTestFeatureRouter(options: TestRouterOptions = {}) {
       findWorkspaceFiles: async () => ["src/fallback.ts"],
     },
     composerDropDir: options.composerTestRoot ? path.join(options.composerTestRoot, "imports") : undefined,
+    skillFetchImpl: options.skillFetchImpl,
     getWorkspaceFolders: async () => [
       { name: "rayucode-v2", path: options.composerTestRoot ?? "/workspace", branch: "main", isPrimary: true },
     ],
@@ -5731,5 +5734,94 @@ test("swarm security confinement, wired label/salvage/planDecide mutations, and 
   } finally {
     fs.rmSync(workspaceDir, { recursive: true, force: true });
     fs.rmSync(outsideDir, { recursive: true, force: true });
+  }
+});
+
+test("plugins.skills.list surfaces Obsidian Connectors and plugins.skills.install writes real files to disk and reloads", async () => {
+  const rayuHome = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-vscode-skills-home-"));
+  const prevRayuHome = process.env.RAYU_HOME;
+  process.env.RAYU_HOME = rayuHome;
+
+  const buildTarGz = (entries: Array<{ path: string; content: string }>): Buffer => {
+    const chunks: Buffer[] = [];
+    for (const entry of entries) {
+      const data = Buffer.from(entry.content, "utf8");
+      const header = Buffer.alloc(512, 0);
+      header.write(entry.path, 0, Math.min(entry.path.length, 100), "utf8");
+      header.write("0000644\0", 100, 8, "ascii");
+      header.write("0000000\0", 108, 8, "ascii");
+      header.write("0000000\0", 116, 8, "ascii");
+      header.write(`${data.length.toString(8).padStart(11, "0")}\0`, 124, 12, "ascii");
+      header.write("00000000000\0", 136, 12, "ascii");
+      header.fill(0x20, 148, 156);
+      header.write("0", 156, 1, "ascii");
+      header.write("ustar\0", 257, 6, "ascii");
+      header.write("00", 263, 2, "ascii");
+      let sum = 0;
+      for (let i = 0; i < 512; i++) sum += header[i];
+      header.write(`${sum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+      chunks.push(header, data);
+      const pad = (512 - (data.length % 512)) % 512;
+      if (pad > 0) chunks.push(Buffer.alloc(pad, 0));
+    }
+    chunks.push(Buffer.alloc(1024, 0));
+    return zlib.gzipSync(Buffer.concat(chunks));
+  };
+
+  const archive = buildTarGz([
+    {
+      path: "obsidian-skills-main/plugins/obsidian/skills/obsidian-markdown/SKILL.md",
+      content: "---\nname: obsidian-markdown\ndescription: Obsidian Flavored Markdown\n---\n\n# Markdown\n",
+    },
+    {
+      path: "obsidian-skills-main/plugins/obsidian/skills/obsidian-markdown/references/CALLOUTS.md",
+      content: "# Callouts\n",
+    },
+  ]);
+
+  const reloadedCalls: string[][] = [];
+  const { router } = createTestFeatureRouter({
+    runtimeHandler: async (command, args = []) => {
+      if (command === "skills" && args[0] === "reload") {
+        reloadedCalls.push(args);
+      }
+      return {
+        message: "ok",
+        data: { skills: [], endorsed: [] },
+      };
+    },
+    skillFetchImpl: async () => new Response(new Uint8Array(archive), { status: 200 }),
+  });
+
+  try {
+    const listed = await router.call("plugins.skills.list", undefined);
+    assert.ok(
+      listed.endorsed.some((s) => s.name === "obsidian-markdown" && s.category === "Obsidian Connectors"),
+      "Obsidian Connectors should be merged into endorsed list even on older daemons",
+    );
+
+    const installed = await router.call("plugins.skills.install", {
+      name: "https://obsidian.md/help/connectors",
+      skills: ["obsidian-markdown"],
+      scope: "global",
+    });
+    assert.equal(installed.ok, true);
+    assert.equal(installed.skill?.name, "obsidian-markdown");
+    assert.equal(
+      fs.existsSync(path.join(rayuHome, "skills", "obsidian-markdown", "SKILL.md")),
+      true,
+    );
+    assert.equal(
+      fs.existsSync(path.join(rayuHome, "skills", "obsidian-markdown", "references", "CALLOUTS.md")),
+      true,
+    );
+    assert.equal(reloadedCalls.length, 1, "engine skills reload should be called after install");
+  } finally {
+    if (prevRayuHome === undefined) {
+      delete process.env.RAYU_HOME;
+    } else {
+      process.env.RAYU_HOME = prevRayuHome;
+    }
+    fs.rmSync(rayuHome, { recursive: true, force: true });
   }
 });

@@ -55,7 +55,7 @@ describe("Electron Main <-> Preload <-> Matrix contract coverage", () => {
 
     expect(missingInPreload).toEqual([])
     expect(missingInMain).toEqual([])
-    expect(mainChannels.size).toBe(146)
+    expect(mainChannels.size).toBe(147)
 
     const undocumentedChannels = [...mainChannels].filter(
       (channel) => !matrixSrc.includes(`\`${channel}\``)

@@ -2465,4 +2465,33 @@ describe("RayuCode VS Code Active Chat & Quiet 3-Depth Trace (Wave 3B, Spec 02)"
     expect(toolStep).toBeTruthy();
     expect(toolStep?.className).not.toContain("text-[14px]");
   });
+
+  it("mirrors peer_user_message frames live before assistant text_delta arrives", async () => {
+    renderWithQuery(<ChatWorkspaceView sessionId="ses_peer_mirror" />);
+
+    act(() => {
+      __dispatchHostMessageForTest({
+        type: "rayucode.harness.frame",
+        frame: {
+          ev: "peer_user_message",
+          session_id: "ses_peer_mirror",
+          content: "Prompt sent from Desktop app",
+          product: "desktop",
+        },
+      });
+      __dispatchHostMessageForTest({
+        type: "rayucode.harness.frame",
+        frame: {
+          ev: "text_delta",
+          session_id: "ses_peer_mirror",
+          text: "Mirrored response chunk.",
+        },
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/Prompt sent from Desktop app/)).toBeTruthy();
+      expect(screen.getByText(/Mirrored response chunk\./)).toBeTruthy();
+    });
+  });
 });

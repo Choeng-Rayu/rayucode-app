@@ -319,4 +319,82 @@ describe("vscode harness-adapter", () => {
     expect(nextComplete).toBeDefined();
     expect("modelFallbackNotice" in (nextComplete ?? {})).toBe(false);
   });
+
+  it("maps notebook_edit live events and history steps with notebook_path and cell_id", () => {
+    const tracker = createHarnessStreamTracker();
+    const execEvents = mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_exec",
+        call_id: "nb-vsc-1",
+        name: "notebook_edit",
+        input: {
+          notebook_path: "notebooks/explore.ipynb",
+          cell_id: "cell-0",
+          edit_mode: "delete",
+          new_source: "",
+        },
+      },
+      tracker,
+    );
+    expect(execEvents).toContainEqual({
+      type: "tool-status",
+      label: "Deleting cell from explore.ipynb...",
+    });
+
+    const doneEvents = mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_done",
+        call_id: "nb-vsc-1",
+        name: "NotebookEdit",
+        input: {
+          notebook_path: "notebooks/explore.ipynb",
+          cell_id: "cell-0",
+          new_source: "print('updated')",
+        },
+        output: "Edited notebooks/explore.ipynb: replaced code cell cell-0",
+        duration_ms: 14,
+      },
+      tracker,
+    );
+    expect(doneEvents).toContainEqual(
+      expect.objectContaining({
+        type: "step",
+        step: expect.objectContaining({
+          id: "nb-vsc-1",
+          kind: "read",
+          label: "Edited",
+          durationMs: 14,
+          files: [
+            expect.objectContaining({
+              file: "explore.ipynb",
+              path: "notebooks/explore.ipynb",
+              rangeLabel: "notebooks/explore.ipynb@cell-0",
+            }),
+          ],
+        }),
+      }),
+    );
+
+    const historyTurns = mapHistoryMessagesToTurns("ses_nb_hist", [
+      { role: "user", content: "Edit notebook cell" },
+      {
+        role: "tool",
+        content: "Edited notebooks/explore.ipynb",
+        tool: {
+          id: "nb-vsc-hist",
+          name: "notebook_edit",
+          input: {
+            notebook_path: "notebooks/explore.ipynb",
+            cell_id: "cell-3",
+            new_source: "z = 1",
+          },
+        },
+      },
+      { role: "assistant", content: "Done." },
+    ]);
+    expect(historyTurns[0]?.groups[0]?.steps[0]).toMatchObject({
+      kind: "command",
+      displayCommand: "Edited explore.ipynb@cell-3",
+    });
+  });
 });

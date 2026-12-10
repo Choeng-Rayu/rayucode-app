@@ -127,6 +127,24 @@ const BINARY_VIEWER_EXTENSIONS = new Set([
   ".otf",
 ]);
 
+/**
+ * Whether `openFile` should delegate to `vscode.open` (custom/notebook/binary
+ * editors) instead of `window.showTextDocument` (plain text editor).
+ * Jupyter notebooks (`.ipynb`) open in VS Code's native Notebook Editor unless
+ * the caller explicitly requested a raw-JSON line jump (> 1).
+ */
+export function shouldOpenWithVscodeOpen(
+  filePath: string,
+  effectiveLine?: number,
+): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  if (BINARY_VIEWER_EXTENSIONS.has(ext)) return true;
+  if (ext === ".ipynb") {
+    return !effectiveLine || effectiveLine <= 1;
+  }
+  return false;
+}
+
 const FIND_FILES_EXCLUDE_GLOB =
   "**/{node_modules,.git,dist,target,.next,build,coverage,.turbo}/**";
 
@@ -729,9 +747,8 @@ export class EditorBridge implements vscode.Disposable {
 
     const viewColumn = this.resolveCodeViewColumn();
     const preview = options.preview ?? false;
-    const ext = path.extname(uri.fsPath).toLowerCase();
 
-    if (BINARY_VIEWER_EXTENSIONS.has(ext)) {
+    if (shouldOpenWithVscodeOpen(uri.fsPath, effectiveLine)) {
       await vscodeApi.commands.executeCommand("vscode.open", uri, {
         viewColumn,
         preview,

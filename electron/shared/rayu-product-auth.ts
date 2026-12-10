@@ -13,6 +13,10 @@ export const RAYU_ENV_FILE = "rayu.env"
 export const RAYU_KEY_PREFIX = "rayu_sk_live_"
 export const RAYU_REFRESH_SKEW_MS = 60_000
 export const RAYU_LOGIN_TIMEOUT_MS = 5 * 60 * 1000
+export const RAYU_TOKEN_EXCHANGE_TIMEOUT_MS = 15_000
+export const RAYU_TOKEN_EXCHANGE_MAX_ATTEMPTS = 3
+const RAYU_TRANSIENT_RETRY_STATUSES = new Set([429, 502, 503, 504])
+const RAYU_MAX_RETRY_AFTER_MS = 5_000
 
 export const RAYU_API_KEY_STATE_FILE = "rayu-apikey-state.json"
 export const RAYU_ACCOUNT_CACHE_FILES = [
@@ -210,6 +214,32 @@ export function readRayuSessionFile<TUser>(
   }
 }
 
+function writeOwnerOnlyFileAtomic(filePath: string, content: string): void {
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random()
+    .toString(16)
+    .slice(2, 8)}`
+  try {
+    fs.writeFileSync(tmpPath, content, { mode: 0o600 })
+    hardenOwnerOnlyFile(tmpPath)
+    try {
+      fs.renameSync(tmpPath, filePath)
+    } catch {
+      // On Windows, AV scanners or concurrent readers can transiently block
+      // renameSync with EPERM/EBUSY; fall back to direct overwrite.
+      fs.writeFileSync(filePath, content, { mode: 0o600 })
+    }
+    hardenOwnerOnlyFile(filePath)
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath)
+      }
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
+}
+
 export function writeRayuSessionFile(
   filePath: string,
   session: unknown,
@@ -220,8 +250,7 @@ export function writeRayuSessionFile(
   if (isolated) hardenOwnerOnlyDir(dir)
   // Match Rust / rayu-cli JSON.stringify(session, null, 2)
   const content = JSON.stringify(session, null, 2)
-  fs.writeFileSync(filePath, content, { mode: 0o600 })
-  hardenOwnerOnlyFile(filePath)
+  writeOwnerOnlyFileAtomic(filePath, content)
 }
 
 export function readApiKeyFromEnvFile(envPath: string): string | null {
@@ -453,5 +482,256 @@ export async function refreshRayuSessionToken<TUser>(
     return updated.accessToken
   } catch {
     return null
+  }
+}
+
+export interface ExchangeRayuAuthCodeOptions<TUser> {
+  apiBase: string
+  endpoint: RayuLoopbackTokenEndpoint
+  code: string
+  state: string
+  fallbackUser: TUser
+  maxAttempts?: number
+  timeoutMs?: number
+  sleep?: (ms: number) => Promise<void>
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms)
+    timer.unref?.()
+  })
+}
+
+function parseRetryDelayMs(res: Response, attempt: number): number {
+  const raw = res.headers?.get?.("retry-after")?.trim()
+  if (raw) {
+    const seconds = Number(raw)
+    if (Number.isFinite(seconds) && seconds > 0) {
+      return Math.min(RAYU_MAX_RETRY_AFTER_MS, Math.max(250, Math.round(seconds * 1000)))
+    }
+  }
+  return attempt === 1 ? 400 : 1_200
+}
+
+/**
+ * Redeem a one-time OAuth handoff code at `POST {apiBase}{endpoint}` with
+ * per-attempt timeout and bounded retries on transient upstream/network errors
+ * (`429`, `502`, `503`, `504`, or thrown fetch/timeout errors).
+ *
+ * Never retries `400`, `401`, `403`, `404`, or `500` because non-transient
+ * responses either already rejected/consumed the code or represent a hard
+ * server error.
+ */
+export async function exchangeRayuAuthCode<TUser>(
+  options: ExchangeRayuAuthCodeOptions<TUser>
+): Promise<StoredRayuSessionRecord<TUser>> {
+  const {
+    apiBase,
+    endpoint,
+    code,
+    state,
+    fallbackUser,
+    maxAttempts = RAYU_TOKEN_EXCHANGE_MAX_ATTEMPTS,
+    timeoutMs = RAYU_TOKEN_EXCHANGE_TIMEOUT_MS,
+    sleep = defaultSleep,
+  } = options
+
+  const attempts = Math.max(1, maxAttempts)
+  const url = `${apiBase}${endpoint}`
+  let lastError: Error | null = null
+
+  for (let attempt = 1; attempt <= attempts; attempt += 1) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    timer.unref?.()
+
+    let res: Response
+    try {
+      res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code, state }),
+        redirect: "manual",
+        signal: controller.signal,
+      })
+    } catch (err) {
+      clearTimeout(timer)
+      const isAbort =
+        err instanceof Error &&
+        (err.name === "AbortError" || controller.signal.aborted)
+      lastError = new Error(
+        isAbort
+          ? "Rayu Cloud token exchange timed out. Check your connection and try again."
+          : `Rayu Cloud token exchange network error: ${err instanceof Error ? err.message : String(err)}`
+      )
+      if (attempt < attempts) {
+        await sleep(attempt === 1 ? 400 : 1_200)
+        continue
+      }
+      throw lastError
+    } finally {
+      clearTimeout(timer)
+    }
+
+    if (!res.ok) {
+      let detail = ""
+      try {
+        const errBody = (await res.json()) as { message?: string; error?: string }
+        detail = errBody.message || errBody.error || ""
+      } catch {
+        // ignore parse failure
+      }
+      lastError = new Error(
+        `Rayu Cloud token exchange failed (HTTP ${res.status})${detail ? `: ${detail}` : "."}`
+      )
+      if (RAYU_TRANSIENT_RETRY_STATUSES.has(res.status) && attempt < attempts) {
+        await sleep(parseRetryDelayMs(res, attempt))
+        continue
+      }
+      throw lastError
+    }
+
+    const payload = (await res.json()) as Partial<StoredRayuSessionRecord<TUser>>
+    if (typeof payload.accessToken !== "string" || !payload.accessToken) {
+      throw new Error("Rayu Cloud returned an empty access token.")
+    }
+
+    return {
+      accessToken: payload.accessToken,
+      refreshToken:
+        typeof payload.refreshToken === "string" ? payload.refreshToken : "",
+      expiresAt:
+        typeof payload.expiresAt === "number"
+          ? payload.expiresAt
+          : Date.now() + 3_600_000,
+      user: payload.user ?? fallbackUser,
+    }
+  }
+
+  throw lastError ?? new Error("Rayu Cloud token exchange failed.")
+}
+
+export interface MigratePreIsolationSessionOptions<TUser> {
+  authDir: string
+  product: RayuIsolatedProduct
+  session: StoredRayuSessionRecord<TUser>
+  cliHadPriorSession: boolean
+  fallbackUser: TUser
+  onBeforeWrite?: () => void
+}
+
+/**
+ * Promote a fresh sign-in completed by this product process right before the
+ * engine connected and enabled `product_isolation` into `auth/<product>.json`.
+ * Never touches a pre-existing CLI sign-in file.
+ */
+export function migratePreIsolationSession<TUser>(
+  options: MigratePreIsolationSessionOptions<TUser>
+): void {
+  const {
+    authDir,
+    product,
+    session,
+    cliHadPriorSession,
+    fallbackUser,
+    onBeforeWrite,
+  } = options
+
+  const isolatedPath = resolveRayuSessionFilePath(authDir, product, true)
+  onBeforeWrite?.()
+  writeRayuSessionFile(isolatedPath, session, true)
+
+  if (!cliHadPriorSession) {
+    const sharedPath = resolveRayuSessionFilePath(authDir, product, false)
+    const currentShared = readRayuSessionFile(sharedPath, fallbackUser)
+    if (currentShared?.accessToken === session.accessToken) {
+      onBeforeWrite?.()
+      try {
+        fs.unlinkSync(sharedPath)
+      } catch {
+        // ignore if already removed
+      }
+    }
+  }
+}
+
+export interface PendingProductSignInRecord {
+  state: string
+  createdAt: number
+  expiresAt: number
+}
+
+export function pendingProductSignInFilePath(
+  authDir: string,
+  product: RayuIsolatedProduct
+): string {
+  return path.join(authDir, RAYU_PRODUCT_AUTH_DIR, `.pending-${product}-signin.json`)
+}
+
+export function writePendingProductSignIn(
+  authDir: string,
+  product: RayuIsolatedProduct,
+  record: PendingProductSignInRecord
+): void {
+  try {
+    const filePath = pendingProductSignInFilePath(authDir, product)
+    const dir = path.dirname(filePath)
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    hardenOwnerOnlyDir(dir)
+    writeOwnerOnlyFileAtomic(filePath, JSON.stringify(record))
+  } catch {
+    // best-effort cross-window state sync
+  }
+}
+
+export function consumePendingProductSignIn(
+  authDir: string,
+  product: RayuIsolatedProduct,
+  expectedState: string,
+  now = Date.now()
+): boolean {
+  const filePath = pendingProductSignInFilePath(authDir, product)
+  try {
+    const raw = fs.readFileSync(filePath, "utf8")
+    const parsed = JSON.parse(raw) as Partial<PendingProductSignInRecord>
+    if (
+      typeof parsed.state !== "string" ||
+      typeof parsed.expiresAt !== "number"
+    ) {
+      fs.unlinkSync(filePath)
+      return false
+    }
+    if (parsed.expiresAt <= now) {
+      fs.unlinkSync(filePath)
+      return false
+    }
+    if (parsed.state !== expectedState) {
+      return false
+    }
+    fs.unlinkSync(filePath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function clearPendingProductSignIn(
+  authDir: string,
+  product: RayuIsolatedProduct,
+  expectedState?: string
+): void {
+  const filePath = pendingProductSignInFilePath(authDir, product)
+  try {
+    if (expectedState) {
+      const raw = fs.readFileSync(filePath, "utf8")
+      const parsed = JSON.parse(raw) as Partial<PendingProductSignInRecord>
+      if (parsed.state && parsed.state !== expectedState) {
+        return
+      }
+    }
+    fs.unlinkSync(filePath)
+  } catch {
+    // absent or unreadable
   }
 }

@@ -12,13 +12,22 @@ import {
 } from "./shared/bridge-process-cleanup.js"
 import { clearAttachedSession, type SessionSlashRequest } from "./shared/session-slash-requests.js"
 import {
+  BundledBinaryIntegrityError,
   checkAndUpdateManagedBinary,
   compareReleaseVersions,
   ensureManagedBinary,
+  isValidRustEngineBinary,
   isValidReleaseTag,
   readManagedBinaryInfo,
+  resolveSharedEngineStoreDir,
+  seedBundledBinaryToSharedStore,
   type InstallProgressEvent,
 } from "./shared/engine-binary-installer.js"
+import {
+  SharedBridgeLegacyCliError,
+  sharedEngineSpawnEnv,
+  spawnSharedApiBridge,
+} from "./shared/shared-bridge-spawn.js"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -26,7 +35,9 @@ import { fileURLToPath } from "node:url"
 import {
   HarnessError,
   RayucodeClient,
-  apiSocketPath,
+  SHARED_DAEMON_CAPABILITY,
+  UPGRADE_RUNTIME_CAPABILITY,
+  sharedApiSocketPath,
   unixSocketTransport,
   type ApiRequest,
   type CapabilitiesPayload,
@@ -83,9 +94,11 @@ import { evictPooledSession } from "./shared/session-pool-compat.js"
 import { SessionOperationQueue } from "./shared/session-lock.js"
 
 /**
- * Desktop's product id. Passed to `RayucodeClient.launch({ product })` and
- * `apiSocketPath()` so Desktop gets its own Rayu sign-in, daemon, and sockets.
- * Older engines (< protocol 1.17) ignore `RAYU_PRODUCT`.
+ * Desktop's product id. Sent in `Hello.product` when connecting to the unified
+ * shared Rust engine (`shared_daemon_v1`) so Desktop keeps its own Rayu sign-in,
+ * active-product badge, and attribution inside the single shared daemon.
+ * Also passed to legacy `RayucodeClient.launch({ product })` fallback when an
+ * older `< v1.21` daemon occupies the shared socket.
  */
 export const DESKTOP_PRODUCT = "desktop" as const
 
@@ -175,21 +188,53 @@ function safeSymlinkFile(source: string, destination: string): void {
   try {
     if (!fs.existsSync(source)) return
     fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 })
-    try {
-      fs.unlinkSync(destination)
-    } catch {
-      // absent
+    if (process.platform !== "win32") {
+      try {
+        fs.unlinkSync(destination)
+      } catch {
+        // absent
+      }
+      fs.symlinkSync(source, destination)
+      return
     }
-    fs.symlinkSync(source, destination)
-  } catch {
-    // Fallback to copy if symlinks are restricted (e.g. Windows without Developer Mode)
+    // On Windows without Developer Mode, symlinkSync throws EPERM; try symlink
+    // only when destination doesn't exist, and fall back to atomic temp+rename
+    // copy so the Rust daemon never observes a missing or truncated auth file.
     try {
-      fs.copyFileSync(source, destination)
+      if (!fs.existsSync(destination)) {
+        fs.symlinkSync(source, destination)
+        return
+      }
+      if (fs.lstatSync(destination).isSymbolicLink()) {
+        fs.unlinkSync(destination)
+        fs.symlinkSync(source, destination)
+        return
+      }
+    } catch {
+      // fall through to atomic copy fallback
+    }
+    throw new Error("fallback-to-copy")
+  } catch {
+    // Fallback to atomic copy if symlinks are restricted (e.g. Windows without Developer Mode)
+    const tmpDest = `${destination}.tmp-${process.pid}-${Date.now()}`
+    try {
+      fs.copyFileSync(source, tmpDest)
+      try {
+        fs.renameSync(tmpDest, destination)
+      } catch {
+        fs.copyFileSync(source, destination)
+      }
       if (process.platform !== "win32") {
         fs.chmodSync(destination, 0o600)
       }
     } catch {
       // non-fatal
+    } finally {
+      try {
+        if (fs.existsSync(tmpDest)) fs.unlinkSync(tmpDest)
+      } catch {
+        // ignore
+      }
     }
   }
 }
@@ -341,7 +386,7 @@ export interface ResolveDesktopBinaryOptions {
 }
 
 export function getDesktopManagedEngineDir(): string {
-  return path.join(getRayuAppConfigDir(), "engine")
+  return resolveSharedEngineStoreDir()
 }
 
 export function extractEngineSemver(raw?: string): string | undefined {
@@ -489,7 +534,25 @@ export function resolveLocalRayuBinaryWithMeta(
     `/usr/local/bin/${binName}`,
   ]
   const localFound = localCandidates.find((candidate) => fs.existsSync(candidate))
-  return localFound ? { path: localFound, source: "local" } : undefined
+  if (localFound) {
+    return { path: localFound, source: "local" }
+  }
+
+  const rawPath = env.PATH ?? ""
+  for (const dir of rawPath.split(path.delimiter)) {
+    const trimmedDir = dir.trim()
+    // SEC-4: never resolve relative or CWD entries from PATH.
+    if (!trimmedDir || !path.isAbsolute(trimmedDir)) continue
+    const candidate = path.join(trimmedDir, binName)
+    try {
+      if (fs.statSync(candidate).isFile()) {
+        return { path: candidate, source: "local" }
+      }
+    } catch {
+      // absent
+    }
+  }
+  return undefined
 }
 
 export function resolveLocalRayuBinary(): string | undefined {
@@ -573,6 +636,9 @@ export interface RayuDaemonClientOptions {
   readAutoUpdateEnginePreference?: () => boolean
   ensureManagedBinaryImpl?: typeof ensureManagedBinary
   checkAndUpdateManagedBinaryImpl?: typeof checkAndUpdateManagedBinary
+  spawnSharedBridgeImpl?: typeof spawnSharedApiBridge
+  validateRustBinaryImpl?: typeof isValidRustEngineBinary
+  seedBundledBinaryImpl?: typeof seedBundledBinaryToSharedStore
 }
 
 function readClientCapabilities(client: RayucodeClient): string[] {
@@ -689,6 +755,12 @@ export class RayuDaemonClient extends EventEmitter {
   private readonly readAutoUpdateEnginePreference?: () => boolean
   private readonly ensureManagedBinaryImpl: typeof ensureManagedBinary
   private readonly checkAndUpdateManagedBinaryImpl: typeof checkAndUpdateManagedBinary
+  private readonly spawnSharedBridgeImpl: typeof spawnSharedApiBridge
+  private readonly validateRustBinaryImpl: typeof isValidRustEngineBinary
+  private readonly hasCustomValidateRustBinary: boolean
+  private readonly seedBundledBinaryImpl: typeof seedBundledBinaryToSharedStore
+  private readonly hasCustomSocketPath: boolean
+  private connectedToSharedDaemon = false
   private activeBinarySource?: DesktopBinarySource
   private managedEngineVersion?: string
   private engineUpdateStatus?: DaemonEngineUpdateStatus
@@ -697,6 +769,7 @@ export class RayuDaemonClient extends EventEmitter {
   private engineUpdatePromise: Promise<DesktopEngineUpdateResult> | null = null
   private pendingEngineUpgradeVersion?: string
   private pendingEngineUpgradeBinaryPath?: string
+  private pendingUpgradeRetryTimer: ReturnType<typeof setInterval> | null = null
   private initialEngineUpdateTimer: ReturnType<typeof setTimeout> | null = null
   private periodicEngineUpdateTimer: ReturnType<typeof setInterval> | null = null
 
@@ -737,6 +810,14 @@ export class RayuDaemonClient extends EventEmitter {
       mergedOptions.ensureManagedBinaryImpl ?? ensureManagedBinary
     this.checkAndUpdateManagedBinaryImpl =
       mergedOptions.checkAndUpdateManagedBinaryImpl ?? checkAndUpdateManagedBinary
+    this.spawnSharedBridgeImpl =
+      mergedOptions.spawnSharedBridgeImpl ?? spawnSharedApiBridge
+    this.validateRustBinaryImpl =
+      mergedOptions.validateRustBinaryImpl ?? isValidRustEngineBinary
+    this.hasCustomValidateRustBinary = Boolean(mergedOptions.validateRustBinaryImpl)
+    this.seedBundledBinaryImpl =
+      mergedOptions.seedBundledBinaryImpl ?? seedBundledBinaryToSharedStore
+    this.hasCustomSocketPath = Boolean(customSocketPath)
 
     const existingManaged = this.engineStorageDir
       ? readManagedBinaryInfo(this.engineStorageDir)
@@ -748,7 +829,7 @@ export class RayuDaemonClient extends EventEmitter {
       mergedOptions.appVersion ??
       process.env.npm_package_version ??
       "dev"
-    this.socketPath = customSocketPath ?? apiSocketPath(DESKTOP_PRODUCT)
+    this.socketPath = customSocketPath ?? sharedApiSocketPath()
     this.status = {
       connected: false,
       reconnecting: false,
@@ -1007,6 +1088,9 @@ export class RayuDaemonClient extends EventEmitter {
       downloadedBytes: event.downloadedBytes,
       totalBytes: event.totalBytes,
       message: event.message,
+      ...(event.phase === "error"
+        ? { error: event.message, checkedAt: Date.now() }
+        : {}),
     }
   }
 
@@ -1137,14 +1221,179 @@ export class RayuDaemonClient extends EventEmitter {
     return null
   }
 
+  private stopPendingUpgradeRetryTimer(): void {
+    if (this.pendingUpgradeRetryTimer !== null) {
+      clearInterval(this.pendingUpgradeRetryTimer)
+      this.pendingUpgradeRetryTimer = null
+    }
+  }
+
+  private startPendingUpgradeRetryTimer(): void {
+    if (this.shuttingDown || this.pendingUpgradeRetryTimer !== null) return
+    this.pendingUpgradeRetryTimer = setInterval(() => {
+      if (this.shuttingDown || !this.pendingEngineUpgradeVersion) {
+        this.stopPendingUpgradeRetryTimer()
+        return
+      }
+      this.applyPendingEngineUpgradeIfIdle()
+    }, 15_000)
+    this.pendingUpgradeRetryTimer.unref?.()
+  }
+
+  private async waitForSharedBridgeReconnect(
+    targetSocket: string,
+    expectedVersion?: string,
+    timeoutMs = 12_000
+  ): Promise<RayucodeClient> {
+    const deadline = Date.now() + timeoutMs
+    let lastError: unknown
+    while (Date.now() < deadline) {
+      if (this.shuttingDown) {
+        throw new Error("RayuCode is shutting down.")
+      }
+      try {
+        const startedAt = Date.now()
+        const client = await this.connectRawSocket(targetSocket)
+        const liveSemver = extractEngineSemver(client.server)
+        const stillOldVersion =
+          Boolean(
+            expectedVersion &&
+              isValidReleaseTag(expectedVersion) &&
+              liveSemver &&
+              compareReleaseVersions(liveSemver, expectedVersion) < 0
+          ) && Date.now() + 500 < deadline
+        if (stillOldVersion) {
+          await client.close().catch(() => {})
+          await new Promise((resolve) => setTimeout(resolve, 150))
+          continue
+        }
+        const latencyMs = Math.max(1, Date.now() - startedAt)
+        this.attachClient(client, latencyMs, targetSocket)
+        return client
+      } catch (err) {
+        lastError = err
+      }
+      await new Promise((resolve) => setTimeout(resolve, 150))
+    }
+    throw lastError instanceof Error
+      ? lastError
+      : new Error(`Timed out waiting for upgraded shared Rayu engine at ${targetSocket}`)
+  }
+
   private async restartForEngineUpgrade(
-    newBinaryPath?: string
-  ): Promise<DaemonConnectionStatus> {
-    if (this.shuttingDown) return this.getStatus()
+    newBinaryPath?: string,
+    expectedVersion?: string
+  ): Promise<{
+    status: DaemonConnectionStatus
+    deferred: boolean
+    error?: string
+  }> {
+    if (this.shuttingDown) {
+      return { status: this.getStatus(), deferred: false }
+    }
     if (this.launching) {
       await this.launching.catch(() => {})
-      if (this.shuttingDown) return this.getStatus()
+      if (this.shuttingDown) {
+        return { status: this.getStatus(), deferred: false }
+      }
     }
+
+    const activeClient = this.client
+    const activeCaps = activeClient ? readClientCapabilities(activeClient) : []
+    const canUseIdleSharedUpgrade =
+      this.connectedToSharedDaemon &&
+      Boolean(activeClient) &&
+      activeCaps.includes(UPGRADE_RUNTIME_CAPABILITY) &&
+      typeof activeClient?.upgradeRuntime === "function"
+
+    if (canUseIdleSharedUpgrade && activeClient) {
+      const candidatePath =
+        newBinaryPath ?? this.resolveBinaryWithSource()?.path
+      if (!candidatePath) {
+        return {
+          status: this.getStatus(),
+          deferred: false,
+          error: "Upgraded Rust engine binary path is unavailable.",
+        }
+      }
+      const upgradeRes = await activeClient.upgradeRuntime(candidatePath)
+      if (upgradeRes.status === "busy") {
+        // NEVER force-kill the shared daemon while VS Code, CLI, or Desktop has an active turn.
+        this.pendingEngineUpgradeVersion =
+          expectedVersion ?? this.managedEngineVersion
+        this.pendingEngineUpgradeBinaryPath = candidatePath
+        this.startPendingUpgradeRetryTimer()
+        const msg =
+          upgradeRes.message ||
+          `Rust engine ${expectedVersion ?? "update"} downloaded; waiting for active sessions to finish.`
+        this.emitEngineUpdateStatus({
+          state: "pending_restart",
+          currentVersion: expectedVersion ?? this.managedEngineVersion,
+          latestVersion: expectedVersion ?? this.managedEngineVersion,
+          percent: 100,
+          message: msg,
+          checkedAt: Date.now(),
+        })
+        return { status: this.getStatus(), deferred: true }
+      }
+
+      if (upgradeRes.status === "unchanged") {
+        this.stopPendingUpgradeRetryTimer()
+        this.pendingEngineUpgradeVersion = undefined
+        this.pendingEngineUpgradeBinaryPath = undefined
+        return { status: this.getStatus(), deferred: false }
+      }
+
+      if (upgradeRes.status !== "upgrading") {
+        const errMsg =
+          upgradeRes.message ||
+          `Shared engine upgrade rejected (${upgradeRes.status}).`
+        return { status: this.getStatus(), deferred: false, error: errMsg }
+      }
+
+      // Daemon + bridge accepted atomic idle self-upgrade. Close only our local
+      // sockets and reconnect cleanly once the upgraded bridge binds.
+      this.stopPendingUpgradeRetryTimer()
+      this.pendingEngineUpgradeVersion = undefined
+      this.pendingEngineUpgradeBinaryPath = undefined
+      this.recoverySessionId = this.attachedSessionId ?? this.recoverySessionId
+      this.reconnectLoop.reset()
+
+      const previousClient = this.client
+      this.client = null
+      this.attachedSessionId = null
+      this.configuredToolSessions.clear()
+      this.pool.closeAll()
+      if (previousClient) {
+        await previousClient.close().catch(() => {})
+      }
+
+      this.preferManagedBinary = true
+      try {
+        await this.waitForSharedBridgeReconnect(
+          this.socketPath,
+          expectedVersion,
+          12_000
+        )
+        return { status: this.getStatus(), deferred: false }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err)
+        return {
+          status: this.updateStatus({
+            connected: false,
+            reconnecting: false,
+            socketPath: this.socketPath,
+            version: "offline",
+            latencyMs: 0,
+            mode: "demo",
+            lastError: errMsg,
+          }),
+          deferred: false,
+          error: errMsg,
+        }
+      }
+    }
+
     const instanceHome = getDesktopInstanceHome()
     const instanceSocket = path.join(instanceHome, "run", "rayu-api.sock")
     this.recoverySessionId = this.attachedSessionId ?? this.recoverySessionId
@@ -1167,10 +1416,8 @@ export class RayuDaemonClient extends EventEmitter {
     if (previousLauncher) {
       await previousLauncher.close().catch(() => {})
     }
-    // Always stop the desktop-instance bridge and daemon on an explicit engine
-    // upgrade: `previousLauncher.close()` intentionally preserves the daemon
-    // when an active Telegram link or overnight run exists (for normal app
-    // quit), and an adopted Windows bridge has `previousLauncher === null`.
+    // Stop legacy desktop-instance bridge/daemon ONLY when upgrading an isolated
+    // desktop-instance (never touch the shared engine socket).
     if (wasOnDesktopInstance || Boolean(previousLauncher)) {
       await this.stopExternalDesktopInstanceBridgeAndDaemonBestEffort(
         newBinaryPath ?? this.resolveBinaryWithSource()?.path,
@@ -1179,7 +1426,10 @@ export class RayuDaemonClient extends EventEmitter {
     }
 
     this.preferManagedBinary = true
-    return this.launchAndConnect(this.activeWorkingDir ?? undefined)
+    const nextStatus = await this.launchAndConnect(
+      this.activeWorkingDir ?? undefined
+    )
+    return { status: nextStatus, deferred: false }
   }
 
   private applyPendingEngineUpgradeIfIdle(): void {
@@ -1195,6 +1445,7 @@ export class RayuDaemonClient extends EventEmitter {
     const binaryPath = this.pendingEngineUpgradeBinaryPath
     this.pendingEngineUpgradeVersion = undefined
     this.pendingEngineUpgradeBinaryPath = undefined
+    this.stopPendingUpgradeRetryTimer()
     this.emitEngineUpdateStatus({
       state: "restarting",
       currentVersion: version,
@@ -1202,12 +1453,15 @@ export class RayuDaemonClient extends EventEmitter {
       percent: 100,
       message: `Applying Rust engine ${version}...`,
     })
-    void this.restartForEngineUpgrade(binaryPath)
-      .then((nextStatus) => {
+    void this.restartForEngineUpgrade(binaryPath, version)
+      .then(({ status: nextStatus, deferred, error: upgradeError }) => {
+        if (deferred) {
+          return
+        }
         const staleErr = nextStatus.connected
           ? this.getStaleRestartedEngineError(nextStatus, version)
           : null
-        if (nextStatus.connected && !staleErr) {
+        if (nextStatus.connected && !staleErr && !upgradeError) {
           this.emitEngineUpdateStatus({
             state: "updated",
             currentVersion: version,
@@ -1218,6 +1472,7 @@ export class RayuDaemonClient extends EventEmitter {
           })
         } else {
           const errMsg =
+            upgradeError ??
             staleErr ??
             nextStatus.lastError ??
             `Installed Rust engine ${version}, but failed to restart daemon.`
@@ -1403,6 +1658,7 @@ export class RayuDaemonClient extends EventEmitter {
           })
         }
 
+        let emittedTransferProgress = false
         const res = await this.checkAndUpdateManagedBinaryImpl({
           storageDir: this.engineStorageDir,
           extensionVersion: this.appVersion,
@@ -1417,7 +1673,14 @@ export class RayuDaemonClient extends EventEmitter {
               event.phase === "extracting" ||
               event.phase === "installing" ||
               event.phase === "ready"
-            if (force || isActiveTransfer) {
+            if (isActiveTransfer) {
+              emittedTransferProgress = true
+            }
+            if (
+              force ||
+              isActiveTransfer ||
+              (event.phase === "error" && emittedTransferProgress)
+            ) {
               this.emitEngineUpdateStatus(this.mapInstallProgress(event))
             }
           },
@@ -1504,12 +1767,34 @@ export class RayuDaemonClient extends EventEmitter {
             percent: 100,
             message: `Switching to Rust engine ${res.currentVersion}...`,
           })
-          const nextStatus = await this.restartForEngineUpgrade(res.binaryPath)
+          const {
+            status: nextStatus,
+            deferred: upgradeDeferred,
+            error: upgradeError,
+          } = await this.restartForEngineUpgrade(
+            res.binaryPath,
+            res.currentVersion
+          )
+          if (upgradeDeferred) {
+            return {
+              checked: res.checked,
+              updated: res.updated,
+              restarted: false,
+              deferred: true,
+              currentVersion: res.currentVersion,
+              latestVersion: res.latestVersion ?? res.currentVersion,
+              message:
+                this.engineUpdateStatus?.message ??
+                `Rust engine ${res.currentVersion} downloaded; waiting for active sessions to finish.`,
+              status: this.getStatus(),
+            }
+          }
           const staleErr = nextStatus.connected
             ? this.getStaleRestartedEngineError(nextStatus, res.currentVersion)
             : null
-          if (!nextStatus.connected || staleErr) {
+          if (!nextStatus.connected || staleErr || upgradeError) {
             const errMsg =
+              upgradeError ??
               staleErr ??
               nextStatus.lastError ??
               `Installed Rust engine ${res.currentVersion}, but failed to start daemon.`
@@ -1818,6 +2103,7 @@ export class RayuDaemonClient extends EventEmitter {
     this.bindPrimaryCloseFallback(client)
 
     const capabilities = readClientCapabilities(client)
+    this.connectedToSharedDaemon = capabilities.includes(SHARED_DAEMON_CAPABILITY)
     const compat = inspectEngineCapabilities(capabilities, DESKTOP_PRODUCT)
     if (compat.warning) {
       console.warn(`[RayuCode Desktop] ${compat.warning}`)
@@ -1825,7 +2111,8 @@ export class RayuDaemonClient extends EventEmitter {
     const instanceHome = getDesktopInstanceHome()
     const instanceSocket = path.join(instanceHome, "run", "rayu-api.sock")
     if (
-      (this.ownsLaunchedDaemon || this.socketPath === instanceSocket) &&
+      !this.connectedToSharedDaemon &&
+      (this.ownsLaunchedDaemon || isSameSocketPath(this.socketPath, instanceSocket)) &&
       ownsDesktopSignIn(capabilities)
     ) {
       syncRayuCredentialsToInstanceHome(instanceHome, { isolated: true })
@@ -1869,6 +2156,7 @@ export class RayuDaemonClient extends EventEmitter {
       socketPath: targetSocket,
       ...(transport ? { transport } : {}),
       clientName: `rayucode-desktop/${this.appVersion}`,
+      product: DESKTOP_PRODUCT,
       supportsUserResponse: true,
       supportsUserQuestions: true,
       supportsPermissions: true,
@@ -1893,6 +2181,221 @@ export class RayuDaemonClient extends EventEmitter {
     return this.pool.dialFreshClient()
   }
 
+  private buildSharedSpawnEnv(socketPath: string): NodeJS.ProcessEnv {
+    const canonicalHome = getRayuConfigDir()
+    const defaultRayuHome = path.join(os.homedir(), ".rayu")
+    const explicitRayuHome = process.env.RAYU_HOME?.trim()
+    const forwardRayuHome =
+      Boolean(explicitRayuHome) ||
+      path.resolve(canonicalHome) !== path.resolve(defaultRayuHome)
+    return sharedEngineSpawnEnv({
+      RAYU_API_SOCKET: socketPath,
+      RAYU_HOME: forwardRayuHome ? canonicalHome : undefined,
+      RAYU_AUTH_CONFIG_DIR: canonicalHome,
+      RAYU_ENABLE_MERMAID: process.env.RAYU_ENABLE_MERMAID ?? "false",
+    })
+  }
+
+  private async retireLeftoverLegacyDesktopInstanceBestEffort(): Promise<void> {
+    const instanceHome = getDesktopInstanceHome()
+    const instanceSocket = path.join(instanceHome, "run", "rayu-api.sock")
+    const instanceExists =
+      process.platform !== "win32" && fs.existsSync(instanceSocket)
+    if (!instanceExists) return
+    try {
+      await this.stopExternalDesktopInstanceBridgeAndDaemonBestEffort(
+        this.resolveBinaryWithSource()?.path,
+        instanceHome
+      )
+    } catch {
+      // best-effort cleanup of pre-migration desktop-instance daemon
+    }
+  }
+
+  private async resolveVerifiedBinaryForLaunch(): Promise<{
+    resolved: ResolvedDesktopBinary
+    downloadedVersion?: string
+    usedFreshManaged: boolean
+  }> {
+    let resolved = this.resolveBinaryWithSource()
+    let downloadedVersion: string | undefined
+    let usedFreshManaged = false
+
+    // SEC-4: validate unmanaged system/PATH binaries via `version --json` +
+    // owner/mode checks so legacy Node.js `rayu-cli` or world-writable binaries
+    // cleanly fall through to verified Rust engine auto-install.
+    // Skip validation only when a caller injected a synthetic `resolveBinary`
+    // stub without also supplying `validateRustBinaryImpl`.
+    if (
+      resolved &&
+      resolved.source === "local" &&
+      (!this.customResolveBinary || this.hasCustomValidateRustBinary)
+    ) {
+      const check = await this.validateRustBinaryImpl(resolved.path)
+      if (!check.valid) {
+        resolved = undefined
+      } else if (check.version && !resolved.version) {
+        resolved = { ...resolved, version: check.version }
+      }
+    }
+
+    // Seed Desktop's bundled sidecar into the unified shared store so VS Code
+    // reuses it with zero download and `SEC-1` `.sha256` verification succeeds.
+    if (resolved && resolved.source === "bundled" && this.engineStorageDir) {
+      const versionToSeed =
+        resolved.version ?? (await probeBinarySemver(resolved.path))
+      if (versionToSeed && isValidReleaseTag(versionToSeed)) {
+        try {
+          const seeded = await this.seedBundledBinaryImpl(
+            resolved.path,
+            versionToSeed,
+            this.engineStorageDir,
+            { extensionVersion: this.appVersion }
+          )
+          resolved = {
+            path: seeded.binaryPath,
+            source: "managed",
+            version: seeded.version,
+          }
+          this.managedEngineVersion = seeded.version
+        } catch (err) {
+          if (err instanceof BundledBinaryIntegrityError) {
+            // Fail closed on tampered/corrupted bundled binary so Desktop never
+            // executes it; fall through to verified auto-download instead.
+            resolved = undefined
+          }
+          // Otherwise keep bundled binary path if seeding fails (e.g. read-only store).
+        }
+      }
+    }
+
+    if (!resolved && this.canAutoDownloadEngine()) {
+      const downloaded = await this.ensureManagedEngineBinaryLocked({
+        force: false,
+      })
+      resolved = {
+        path: downloaded.binaryPath,
+        source: "managed",
+        version: downloaded.version,
+      }
+      downloadedVersion = downloaded.version
+      usedFreshManaged = downloaded.updated
+    }
+
+    if (!resolved) {
+      throw new Error("Local rayu binary not found.")
+    }
+
+    return { resolved, downloadedVersion, usedFreshManaged }
+  }
+
+  private async launchLegacyDesktopInstance(
+    resolved: ResolvedDesktopBinary,
+    workingDir: string | undefined,
+    startedAt: number,
+    options?: {
+      downloadedDuringLaunch?: string
+      usedFreshManaged?: boolean
+    }
+  ): Promise<DaemonConnectionStatus> {
+    const instanceHome = getDesktopInstanceHome()
+    const canonicalHome = getRayuConfigDir()
+    const instanceSocket = path.join(instanceHome, "run", "rayu-api.sock")
+    let currentResolved = resolved
+    let downloadedDuringLaunch = options?.downloadedDuringLaunch
+    const usedFreshManaged = Boolean(options?.usedFreshManaged)
+
+    const previousLauncher = this.launchedClient
+    if (previousLauncher && this.ownsLaunchedDaemon) {
+      this.launchedClient = null
+      await previousLauncher.close()
+      if (this.shuttingDown) return this.getStatus()
+    }
+    syncRayuCredentialsToInstanceHome(instanceHome, { isolated: true })
+
+    const defaultRayuHome = path.join(os.homedir(), ".rayu")
+    const explicitRayuHome = process.env.RAYU_HOME?.trim()
+    const forwardRayuHome =
+      Boolean(explicitRayuHome) ||
+      path.resolve(canonicalHome) !== path.resolve(defaultRayuHome)
+
+    const spawnLaunch = (binaryPath: string) =>
+      RayucodeClient.launch({
+        binary: binaryPath,
+        workingDir,
+        product: DESKTOP_PRODUCT,
+        rayuHome: instanceHome,
+        env: {
+          RAYU_HOME: forwardRayuHome ? canonicalHome : undefined,
+          RAYU_AUTH_CONFIG_DIR: canonicalHome,
+          RAYU_ENABLE_MERMAID: process.env.RAYU_ENABLE_MERMAID ?? "false",
+        },
+        inheritLogins: true,
+        allowSignedOut: true,
+        clientName: `rayucode-desktop/${this.appVersion}`,
+        supportsUserResponse: true,
+        supportsUserQuestions: true,
+        supportsPermissions: true,
+        requestTimeoutMs: 45_000,
+      } as Parameters<typeof RayucodeClient.launch>[0] & {
+        supportsPermissions?: boolean
+      })
+
+    let launched: RayucodeClient
+    try {
+      launched = await spawnLaunch(currentResolved.path)
+    } catch (initialLaunchErr) {
+      const canRecoverWithLatest =
+        !this.shuttingDown &&
+        this.canAutoDownloadEngine() &&
+        !usedFreshManaged &&
+        currentResolved.source !== "env" &&
+        currentResolved.source !== "dev"
+      if (!canRecoverWithLatest) {
+        throw initialLaunchErr
+      }
+      const downloaded = await this.ensureManagedEngineBinaryLocked({
+        force: true,
+      })
+      if (this.shuttingDown) return this.getStatus()
+      if (downloaded.binaryPath === currentResolved.path && !downloaded.updated) {
+        throw initialLaunchErr
+      }
+      currentResolved = {
+        path: downloaded.binaryPath,
+        source: "managed",
+        version: downloaded.version,
+      }
+      downloadedDuringLaunch = downloaded.version
+      launched = await spawnLaunch(currentResolved.path)
+    }
+
+    if (this.shuttingDown) {
+      await launched.close()
+      return this.getStatus()
+    }
+    this.activeBinarySource = currentResolved.source
+    if (currentResolved.source === "managed" && currentResolved.version) {
+      this.managedEngineVersion = currentResolved.version
+    }
+    if (downloadedDuringLaunch) {
+      this.engineUpdateStatus = {
+        state: "updated",
+        currentVersion: downloadedDuringLaunch,
+        latestVersion: downloadedDuringLaunch,
+        percent: 100,
+        message: `Rust engine ${downloadedDuringLaunch} installed and running.`,
+        checkedAt: Date.now(),
+      }
+    }
+    this.launchedClient = launched
+    this.ownsLaunchedDaemon = true
+    this.pool.pinClient(launched)
+    const latencyMs = Math.max(1, Date.now() - startedAt)
+    this.attachClient(launched, latencyMs, instanceSocket)
+    return this.getStatus()
+  }
+
   async connect(
     workingDir?: string,
     options?: { autoLaunch?: boolean; recoveryAttempt?: boolean }
@@ -1909,8 +2412,6 @@ export class RayuDaemonClient extends EventEmitter {
     }
 
     if (this.shuttingDown) throw new Error("RayuCode is shutting down.")
-    // A lost external connection must recover on its original socket. A
-    // private fallback could appear online while serving a different session store.
     const allowFallback = !options?.recoveryAttempt || this.ownsLaunchedDaemon
     const allowAutoLaunch = allowFallback && (options?.autoLaunch ?? true)
 
@@ -1927,12 +2428,10 @@ export class RayuDaemonClient extends EventEmitter {
         "run",
         "rayu-api.sock"
       )
+      const sharedSocket = sharedApiSocketPath()
+
       const tryAdoptInstanceSocket = async (): Promise<RayucodeClient | null> => {
         const adopted = await this.dialSocket(instanceSocket)
-        // If Desktop was updated (or has a newer managed/bundled engine on disk)
-        // while an older desktop-instance rayu.exe survived in the background,
-        // replace the stale adopted daemon immediately instead of staying stuck
-        // on the old Rust engine.
         if (allowAutoLaunch) {
           const adoptedSemver = extractEngineSemver(adopted.server)
           const localBinary = this.resolveBinaryWithSource()
@@ -1958,21 +2457,6 @@ export class RayuDaemonClient extends EventEmitter {
         return adopted
       }
 
-      // Fast-path: if the Desktop daemon socket is already alive and the default
-      // socket path is absent, dial the live instance socket immediately.
-      if (
-        allowFallback &&
-        !isSameSocketPath(this.socketPath, instanceSocket) &&
-        !isUnixSocketPath(this.socketPath) &&
-        isUnixSocketPath(instanceSocket)
-      ) {
-        try {
-          const adopted = await tryAdoptInstanceSocket()
-          if (adopted) return adopted
-        } catch {
-          // Fall through to standard probe/launch flow
-        }
-      }
       try {
         if (isSameSocketPath(this.socketPath, instanceSocket)) {
           const adopted = await tryAdoptInstanceSocket()
@@ -1986,22 +2470,89 @@ export class RayuDaemonClient extends EventEmitter {
           }
           return await this.dialSocket(this.socketPath)
         }
-        return await this.dialSocket(this.socketPath)
-      } catch (firstErr) {
-        const instanceCanExist =
-          process.platform === "win32" || fs.existsSync(instanceSocket)
-        if (
-          allowFallback &&
-          !isSameSocketPath(this.socketPath, instanceSocket) &&
-          instanceCanExist
-        ) {
-          try {
-            const adopted = await tryAdoptInstanceSocket()
-            if (adopted) return adopted
-          } catch {
-            // Fall through to launch
+
+        const connected = await this.dialSocket(this.socketPath)
+        const caps = readClientCapabilities(connected)
+
+        // Adopted unified v1.21+ shared daemon! Best-effort retire any idle
+        // leftover pre-migration desktop-instance daemon so no orphan lingers.
+        if (caps.includes(SHARED_DAEMON_CAPABILITY)) {
+          if (!this.hasCustomSocketPath && allowAutoLaunch) {
+            void this.retireLeftoverLegacyDesktopInstanceBestEffort()
           }
+          return connected
         }
+
+        // Legacy < v1.21 CLI daemon occupying the default shared socket without
+        // `shared_daemon_v1`: attempt idle upgrade if supported, otherwise fall
+        // back cleanly to Desktop's legacy isolated `desktop-instance` so Desktop
+        // preserves independent product sign-in.
+        const hitLegacySharedDaemon =
+          !this.hasCustomSocketPath &&
+          isSameSocketPath(this.socketPath, sharedSocket) &&
+          allowAutoLaunch &&
+          caps.length > 0 &&
+          !caps.includes(SHARED_DAEMON_CAPABILITY) &&
+          !caps.includes(`product:${DESKTOP_PRODUCT}`)
+
+        if (hitLegacySharedDaemon) {
+          if (
+            caps.includes(UPGRADE_RUNTIME_CAPABILITY) &&
+            typeof connected.upgradeRuntime === "function"
+          ) {
+            try {
+              const { resolved } = await this.resolveVerifiedBinaryForLaunch()
+              const upgradeRes = await connected.upgradeRuntime(resolved.path)
+              if (upgradeRes.status === "upgrading") {
+                this.client = null
+                this.attachedSessionId = null
+                this.configuredToolSessions.clear()
+                await connected.close().catch(() => {})
+                const upgraded = await this.waitForSharedBridgeReconnect(
+                  sharedSocket,
+                  resolved.version,
+                  10_000
+                )
+                if (readClientCapabilities(upgraded).includes(SHARED_DAEMON_CAPABILITY)) {
+                  void this.retireLeftoverLegacyDesktopInstanceBestEffort()
+                  return upgraded
+                }
+              }
+            } catch {
+              // Fall through to legacy isolated fallback
+            }
+          }
+
+          this.client = null
+          this.attachedSessionId = null
+          this.configuredToolSessions.clear()
+          await connected.close().catch(() => {})
+
+          if (process.platform === "win32" || fs.existsSync(instanceSocket)) {
+            try {
+              const adopted = await tryAdoptInstanceSocket()
+              if (adopted) return adopted
+            } catch {
+              // Fall through to legacy isolated launch
+            }
+          }
+
+          const startedAt = Date.now()
+          const { resolved, downloadedVersion, usedFreshManaged } =
+            await this.resolveVerifiedBinaryForLaunch()
+          await this.launchLegacyDesktopInstance(resolved, workingDir, startedAt, {
+            downloadedDuringLaunch: downloadedVersion,
+            usedFreshManaged,
+          })
+          if (this.client) return this.client
+          throw new Error(
+            this.status.lastError ??
+              "Failed to start isolated Desktop fallback daemon."
+          )
+        }
+
+        return connected
+      } catch (firstErr) {
         if (allowAutoLaunch && (this.resolveBinary() || this.canAutoDownloadEngine())) {
           const launchedStatus = await this.launchAndConnect(workingDir)
           if (this.client) return this.client
@@ -2039,14 +2590,16 @@ export class RayuDaemonClient extends EventEmitter {
 
     const startedAt = Date.now()
     const instanceHome = getDesktopInstanceHome()
-    const canonicalHome = getRayuConfigDir()
     const instanceSocket = path.join(instanceHome, "run", "rayu-api.sock")
+    const targetSocket = this.hasCustomSocketPath
+      ? this.socketPath
+      : sharedApiSocketPath()
 
     if (this.hasConnectedOnce) {
       this.updateStatus({
         ...this.status,
         reconnecting: true,
-        socketPath: instanceSocket,
+        socketPath: targetSocket,
         lastError: null,
       })
     }
@@ -2054,93 +2607,64 @@ export class RayuDaemonClient extends EventEmitter {
     const launch = (async () => {
       let downloadedDuringLaunch: string | undefined
       try {
-        let resolved = this.resolveBinaryWithSource()
-        let usedFreshManaged = false
-        if (!resolved && this.canAutoDownloadEngine()) {
-          const downloaded = await this.ensureManagedEngineBinaryLocked({
-            force: false,
-          })
-          if (this.shuttingDown) return this.getStatus()
-          resolved = {
-            path: downloaded.binaryPath,
-            source: "managed",
-            version: downloaded.version,
-          }
-          downloadedDuringLaunch = downloaded.version
-          usedFreshManaged = downloaded.updated
-        }
-        if (!resolved) {
-          throw new Error("Local rayu binary not found.")
-        }
-        const previousLauncher = this.launchedClient
-        if (previousLauncher && this.ownsLaunchedDaemon) {
-          this.launchedClient = null
-          await previousLauncher.close()
-          if (this.shuttingDown) return this.getStatus()
-        }
-        // Always pass isolated: true on launch — RAYU_HOME and
-        // RAYU_AUTH_CONFIG_DIR both point at canonicalHome (~/.rayu), so older
-        // engines read ~/.rayu/rayu-auth.json directly while newer engines read
-        // ~/.rayu/auth/desktop.json without ever creating a stale CLI symlink.
-        syncRayuCredentialsToInstanceHome(instanceHome, { isolated: true })
+        const verified = await this.resolveVerifiedBinaryForLaunch()
+        if (this.shuttingDown) return this.getStatus()
+        let resolved = verified.resolved
+        downloadedDuringLaunch = verified.downloadedVersion
+        const usedFreshManaged = verified.usedFreshManaged
 
-        const defaultRayuHome = path.join(os.homedir(), ".rayu")
-        const explicitRayuHome = process.env.RAYU_HOME?.trim()
-        // When using the canonical ~/.rayu home without an explicit RAYU_HOME
-        // override, omit RAYU_HOME from the spawned env so older <= v3.0.38
-        // engines do not enter test-sandbox mode (`~/.rayu/external/...`) and
-        // discover real ~/.codex, ~/.claude, and ~/.gemini/antigravity-cli
-        // stores alongside ~/.rayu/sessions.
-        const forwardRayuHome =
-          Boolean(explicitRayuHome) ||
-          path.resolve(canonicalHome) !== path.resolve(defaultRayuHome)
-
-        const spawnLaunch = (binaryPath: string) =>
-          RayucodeClient.launch({
-            binary: binaryPath,
+        // Explicit legacy `desktop-instance` target -> use legacy isolated launcher.
+        if (isSameSocketPath(targetSocket, instanceSocket)) {
+          return await this.launchLegacyDesktopInstance(
+            resolved,
             workingDir,
-            product: DESKTOP_PRODUCT,
-            rayuHome: instanceHome,
-            // Keep the private runtime socket in desktop-instance/run while
-            // sharing the canonical ~/.rayu home + RAYU_AUTH_CONFIG_DIR so CLI,
-            // VS Code, and Desktop share sessions, config, skills, MCP, and
-            // provider credentials while protocol 1.17+ engines keep Desktop's
-            // own Rayu sign-in under auth/desktop.json.
-            env: {
-              RAYU_HOME: forwardRayuHome ? canonicalHome : undefined,
-              RAYU_AUTH_CONFIG_DIR: canonicalHome,
-              RAYU_ENABLE_MERMAID: process.env.RAYU_ENABLE_MERMAID ?? "false",
-            },
-            inheritLogins: true,
-            allowSignedOut: true,
-            clientName: `rayucode-desktop/${this.appVersion}`,
-            supportsUserResponse: true,
-            supportsUserQuestions: true,
-            supportsPermissions: true,
-            requestTimeoutMs: 45_000,
-          } as Parameters<typeof RayucodeClient.launch>[0] & {
-            supportsPermissions?: boolean
-          })
+            startedAt,
+            {
+              downloadedDuringLaunch,
+              usedFreshManaged,
+            }
+          )
+        }
 
-        let launched: RayucodeClient
+        // Primary v1.21+ path: spawn the unified shared `api-bridge` (and its
+        // auto-started shared `rayu serve`) on `targetSocket` WITHOUT
+        // `RAYU_PRODUCT`, serialized by the cross-product spawn lock, then dial
+        // with `Hello.product = "desktop"`.
+        const spawnShared = async (binaryPath: string, version?: string) => {
+          await this.spawnSharedBridgeImpl({
+            binary: binaryPath,
+            socketPath: targetSocket,
+            cwd: workingDir ?? this.activeWorkingDir ?? os.homedir(),
+            env: this.buildSharedSpawnEnv(targetSocket),
+            logDir: getRayuAppConfigDir(),
+            fallbackLockDir: this.engineStorageDir ?? getRayuAppConfigDir(),
+            managedVersion: version,
+            dialProbe: async (sock) => {
+              const probe = await this.connectRawSocket(sock)
+              await probe.close().catch(() => {})
+            },
+          })
+        }
+
         try {
-          launched = await spawnLaunch(resolved.path)
-        } catch (initialLaunchErr) {
+          await spawnShared(resolved.path, resolved.version)
+        } catch (initialSpawnErr) {
           const canRecoverWithLatest =
             !this.shuttingDown &&
             this.canAutoDownloadEngine() &&
             !usedFreshManaged &&
             resolved.source !== "env" &&
-            resolved.source !== "dev"
+            resolved.source !== "dev" &&
+            (initialSpawnErr instanceof SharedBridgeLegacyCliError || true)
           if (!canRecoverWithLatest) {
-            throw initialLaunchErr
+            throw initialSpawnErr
           }
           const downloaded = await this.ensureManagedEngineBinaryLocked({
             force: true,
           })
           if (this.shuttingDown) return this.getStatus()
           if (downloaded.binaryPath === resolved.path && !downloaded.updated) {
-            throw initialLaunchErr
+            throw initialSpawnErr
           }
           resolved = {
             path: downloaded.binaryPath,
@@ -2148,13 +2672,37 @@ export class RayuDaemonClient extends EventEmitter {
             version: downloaded.version,
           }
           downloadedDuringLaunch = downloaded.version
-          launched = await spawnLaunch(resolved.path)
+          await spawnShared(resolved.path, resolved.version)
         }
 
-        if (this.shuttingDown) {
-          await launched.close()
-          return this.getStatus()
+        if (this.shuttingDown) return this.getStatus()
+
+        const connected = await this.dialSocket(targetSocket)
+        const caps = readClientCapabilities(connected)
+
+        // If the spawned binary was an older < v1.21 release without
+        // `shared_daemon_v1` (and not already isolating Desktop), fall back
+        // cleanly to the legacy `desktop-instance` so Desktop keeps isolated auth.
+        if (
+          caps.length > 0 &&
+          !caps.includes(SHARED_DAEMON_CAPABILITY) &&
+          !caps.includes(`product:${DESKTOP_PRODUCT}`)
+        ) {
+          this.client = null
+          this.attachedSessionId = null
+          this.configuredToolSessions.clear()
+          await connected.close().catch(() => {})
+          return await this.launchLegacyDesktopInstance(
+            resolved,
+            workingDir,
+            startedAt,
+            {
+              downloadedDuringLaunch,
+              usedFreshManaged,
+            }
+          )
         }
+
         this.activeBinarySource = resolved.source
         if (resolved.source === "managed" && resolved.version) {
           this.managedEngineVersion = resolved.version
@@ -2169,11 +2717,11 @@ export class RayuDaemonClient extends EventEmitter {
             checkedAt: Date.now(),
           }
         }
-        this.launchedClient = launched
-        this.ownsLaunchedDaemon = true
-        this.pool.pinClient(launched)
-        const latencyMs = Math.max(1, Date.now() - startedAt)
-        this.attachClient(launched, latencyMs, instanceSocket)
+        this.launchedClient = null
+        this.ownsLaunchedDaemon = false
+        if (caps.includes(SHARED_DAEMON_CAPABILITY) && !this.hasCustomSocketPath) {
+          void this.retireLeftoverLegacyDesktopInstanceBestEffort()
+        }
         return this.getStatus()
       } catch (error) {
         const rawReason =
@@ -2198,7 +2746,7 @@ export class RayuDaemonClient extends EventEmitter {
         return this.updateStatus({
           connected: false,
           reconnecting: false,
-          socketPath: instanceSocket,
+          socketPath: targetSocket,
           version: `offline (${compactReason.slice(0, 240)})`,
           latencyMs: 0,
           mode: "demo",
@@ -3736,7 +4284,9 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   async notifyAuthChanged(provider = "rayu"): Promise<void> {
-    syncRayuCredentialsToInstanceHome(getDesktopInstanceHome())
+    if (!this.connectedToSharedDaemon) {
+      syncRayuCredentialsToInstanceHome(getDesktopInstanceHome())
+    }
     if (!this.client) return
     await Promise.allSettled([
       this.client.notifyAuthChanged(provider),
@@ -3747,7 +4297,9 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   async setApiKey(provider: string, apiKey: string): Promise<void> {
-    syncRayuCredentialsToInstanceHome(getDesktopInstanceHome())
+    if (!this.connectedToSharedDaemon) {
+      syncRayuCredentialsToInstanceHome(getDesktopInstanceHome())
+    }
     if (!this.client) return
     await this.client.setApiKey(provider, apiKey)
     if (typeof this.client.invalidateUsage === "function") {
@@ -3756,7 +4308,9 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   async clearApiKey(provider: string): Promise<void> {
-    syncRayuCredentialsToInstanceHome(getDesktopInstanceHome())
+    if (!this.connectedToSharedDaemon) {
+      syncRayuCredentialsToInstanceHome(getDesktopInstanceHome())
+    }
     if (!this.client) return
     await this.client.clearApiKey(provider)
     if (typeof this.client.invalidateUsage === "function") {
@@ -3900,12 +4454,15 @@ export class RayuDaemonClient extends EventEmitter {
   async shutdown(options?: { stopExternalDesktopInstance?: boolean }): Promise<void> {
     this.shuttingDown = true
     this.stopEngineAutoUpdater()
+    this.stopPendingUpgradeRetryTimer()
     this.reconnectLoop.reset()
+    const wasOnSharedDaemon = this.connectedToSharedDaemon
     const extraClients = new Set<RayucodeClient>()
     if (this.client && !this.pool.isClientBound(this.client)) {
       extraClients.add(this.client)
     }
-    const ownedLauncher = this.ownsLaunchedDaemon ? this.launchedClient : null
+    const ownedLauncher =
+      !wasOnSharedDaemon && this.ownsLaunchedDaemon ? this.launchedClient : null
     if (
       this.launchedClient &&
       !this.pool.isClientBound(this.launchedClient) &&
@@ -3916,6 +4473,7 @@ export class RayuDaemonClient extends EventEmitter {
     this.client = null
     this.launchedClient = null
     this.ownsLaunchedDaemon = false
+    this.connectedToSharedDaemon = false
     this.attachedSessionId = null
     this.knownSessionIds.clear()
     this.configuredToolSessions.clear()
@@ -3937,7 +4495,9 @@ export class RayuDaemonClient extends EventEmitter {
         // ignore owned launcher close errors during shutdown
       }
     }
-    if (options?.stopExternalDesktopInstance) {
+    // Never terminate the shared daemon/bridge on Desktop shutdown; only stop a
+    // legacy isolated desktop-instance daemon if explicitly requested.
+    if (options?.stopExternalDesktopInstance && !wasOnSharedDaemon) {
       try {
         await this.stopExternalDesktopInstanceBridgeAndDaemonBestEffort(
           this.resolveBinaryWithSource()?.path,

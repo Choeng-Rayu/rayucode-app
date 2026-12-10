@@ -3,6 +3,7 @@ import { toast } from "sonner"
 
 import {
   extractSessionMemory,
+  installSkillPack,
   pluginsQueryKeys,
   pluginsQueryOptions,
   prefetchPluginsState,
@@ -109,6 +110,29 @@ export function useToggleSkill() {
             : `Disabled skill ${updated.name}`
         )
       }
+    },
+  })
+}
+
+export function useInstallSkill() {
+  const queryClient = useQueryClient()
+
+  return useMutation({
+    mutationFn: (input: {
+      source: string
+      skills?: string[]
+      scope?: "global" | "project"
+    }) => installSkillPack(input),
+    onSuccess: (result) => {
+      if (!result.ok) {
+        toast.error(result.error)
+        return
+      }
+      queryClient.setQueryData<PluginsState>(
+        pluginsQueryKeys.state(),
+        result.data.state
+      )
+      toast.success(result.data.message)
     },
   })
 }

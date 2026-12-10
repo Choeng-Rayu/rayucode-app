@@ -374,6 +374,14 @@ describe("@rayu-dev/rayucode-message-ui", () => {
   it("supports all 45 Rust tools in ToolStepCard and coalesces read groups in WorkTrace", () => {
     expect(ALL_45_RUST_TOOLS.length).toBe(45);
     expect(classifyRustTool("read_file").group).toBe("files_edit_patch_grep");
+    expect(classifyRustTool("notebook_edit")).toMatchObject({
+      group: "files_edit_patch_grep",
+      actionLabel: "Open Diff",
+    });
+    expect(classifyRustTool("NotebookEdit")).toMatchObject({
+      group: "files_edit_patch_grep",
+      actionLabel: "Open Diff",
+    });
     expect(classifyRustTool("bash").group).toBe("bash_bg");
     expect(classifyRustTool("swarm_spawn").group).toBe("swarm_overnight_codemode_mcp");
 

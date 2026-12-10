@@ -73,6 +73,7 @@ describe("Electron 45 sandboxed preload script", () => {
     expect(typeof rayu.extensions?.upsertMcp).toBe("function")
     expect(typeof rayu.extensions?.removeMcp).toBe("function")
     expect(typeof rayu.extensions?.createSkill).toBe("function")
+    expect(typeof rayu.extensions?.installSkill).toBe("function")
     expect(typeof rayu.extensions?.toggleSkill).toBe("function")
     expect(typeof rayu.git?.getChanges).toBe("function")
     expect(typeof rayu.git?.getFileDiff).toBe("function")

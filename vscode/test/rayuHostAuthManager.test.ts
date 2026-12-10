@@ -1447,3 +1447,219 @@ test("signInWithApiKey clears prior VS Code OAuth session and pending browser si
     await mock.close();
   }
 });
+
+test("setProductIsolation(true) mid-flight preserves active VS Code deep-link sign-in and writes directly to auth/vscode.json", async () => {
+  const mock = await startMockRayuServer();
+  try {
+    await withIsolatedAuthEnv(mock.baseUrl, async ({ rayuHome }) => {
+      const cliPath = path.join(rayuHome, "rayu-auth.json");
+      const cliContent = JSON.stringify({
+        accessToken: "cli_keep",
+        refreshToken: "cli_refresh",
+        expiresAt: Date.now() + 3_600_000,
+        user: { id: 7, email: "cli@example.com", displayName: "CLI", avatarUrl: null, role: "user" },
+      });
+      fs.writeFileSync(cliPath, cliContent, { mode: 0o600 });
+
+      const manager = new RayuHostAuthManager();
+      try {
+        manager.setProductIsolation(false);
+        const started = await manager.startBrowserSignIn("vscode");
+        const state = new URL(started.authUrl).searchParams.get("state")!;
+        assert.equal(started.state.signingIn, true);
+
+        // Daemon connects while user is in the browser and enables product isolation
+        manager.setProductIsolation(true);
+        assert.equal(manager.getAccountStatusSnapshot().signingIn, true);
+
+        // Stale tab with wrong state rejects WITHOUT destroying the active pending sign-in
+        await assert.rejects(
+          manager.handleUriCallback(
+            `vscode://rayucode.rayucode/auth?code=stale_code&state=stale_state_0000`,
+          ),
+          /OAuth state mismatch/,
+        );
+        assert.equal(manager.getAccountStatusSnapshot().signingIn, true);
+
+        // Real deep-link callback still completes seamlessly into auth/vscode.json
+        const signedIn = await manager.handleUriCallback(
+          `vscode://rayucode.rayucode/auth?code=vscode_midflight&state=${state}`,
+        );
+        assert.equal(signedIn.signedIn, true);
+        assert.equal(signedIn.authMethod, "oauth");
+        assert.equal(signedIn.signingIn, false);
+        assert.equal(fs.existsSync(path.join(rayuHome, "auth", "vscode.json")), true);
+        assert.equal(fs.readFileSync(cliPath, "utf8"), cliContent);
+      } finally {
+        manager.setProductIsolation(false);
+        manager.dispose();
+      }
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+test("multi-window VS Code URI callback routed to another window validates shared pending state and completes sign-in", async () => {
+  const mock = await startMockRayuServer();
+  try {
+    await withIsolatedAuthEnv(mock.baseUrl, async ({ rayuHome }) => {
+      const windowA = new RayuHostAuthManager();
+      const windowB = new RayuHostAuthManager();
+      try {
+        windowA.setProductIsolation(true);
+        // Window A starts sign-in, OS routes vscode:// callback to Window B
+        const started = await windowA.startBrowserSignIn("vscode");
+        const state = new URL(started.authUrl).searchParams.get("state")!;
+        assert.equal(windowB.getAccountStatusSnapshot().signingIn, false);
+
+        const signedIn = await windowB.handleUriCallback(
+          `vscode://rayucode.rayucode/auth?code=cross_win_code&state=${state}`,
+        );
+        assert.equal(signedIn.signedIn, true);
+        assert.equal(signedIn.authMethod, "oauth");
+        assert.equal(fs.existsSync(path.join(rayuHome, "auth", "vscode.json")), true);
+
+        // Replay of the same state in Window B is rejected once consumed
+        await assert.rejects(
+          windowB.handleUriCallback(
+            `vscode://rayucode.rayucode/auth?code=cross_win_code&state=${state}`,
+          ),
+          /No active Rayu sign-in session/,
+        );
+      } finally {
+        windowA.setProductIsolation(false);
+        windowA.dispose();
+        windowB.dispose();
+      }
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+test("VS Code promotes a freshly completed pre-isolation sign-in into auth/vscode.json when daemon connects afterward", async () => {
+  const mock = await startMockRayuServer();
+  try {
+    await withIsolatedAuthEnv(mock.baseUrl, async ({ rayuHome }) => {
+      const manager = new RayuHostAuthManager();
+      try {
+        manager.setProductIsolation(false);
+        const started = await manager.startBrowserSignIn("vscode");
+        const state = new URL(started.authUrl).searchParams.get("state")!;
+        const beforeIso = await manager.handleUriCallback(
+          `vscode://rayucode.rayucode/auth?code=preiso_vscode&state=${state}`,
+        );
+        assert.equal(beforeIso.signedIn, true);
+
+        // Daemon connects afterward and enables product isolation
+        manager.setProductIsolation(true);
+        const afterIso = manager.getAccountStatusSnapshot();
+        assert.equal(afterIso.signedIn, true);
+        assert.equal(afterIso.authMethod, "oauth");
+        assert.equal(fs.existsSync(path.join(rayuHome, "auth", "vscode.json")), true);
+        assert.equal(fs.existsSync(path.join(rayuHome, "rayu-auth.json")), false);
+      } finally {
+        manager.setProductIsolation(false);
+        manager.dispose();
+      }
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+test("VS Code retries transient HTTP 503 during /vscode/token redemption so first sign-in succeeds", async () => {
+  let tokenAttempts = 0;
+  const server = http.createServer((req, res) => {
+    const reqPath = (req.url ?? "/").split("?")[0];
+    if (reqPath === "/api/vscode/token") {
+      tokenAttempts += 1;
+      if (tokenAttempts === 1) {
+        res.writeHead(503, {
+          "Content-Type": "application/json",
+          "Retry-After": "0.25",
+        });
+        res.end(JSON.stringify({ message: "Please retry shortly" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          accessToken: "vscode_retry_tok",
+          refreshToken: "vscode_retry_ref",
+          expiresAt: Date.now() + 3_600_000,
+          user: {
+            id: 77,
+            email: "vscode-retry@example.com",
+            displayName: "Retry VS Code",
+            avatarUrl: null,
+            role: "user",
+          },
+        }),
+      );
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({}));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  try {
+    await withIsolatedAuthEnv(baseUrl, async () => {
+      const manager = new RayuHostAuthManager();
+      try {
+        manager.setProductIsolation(true);
+        const started = await manager.startBrowserSignIn("vscode");
+        const state = new URL(started.authUrl).searchParams.get("state")!;
+        const status = await manager.handleUriCallback(
+          `vscode://rayucode.rayucode/auth?code=vs_retry_1&state=${state}`,
+        );
+        assert.equal(status.signedIn, true);
+        assert.equal(status.email, "vscode-retry@example.com");
+        assert.equal(tokenAttempts, 2);
+      } finally {
+        manager.setProductIsolation(false);
+        manager.dispose();
+      }
+    });
+  } finally {
+    await new Promise<void>((resolve) => {
+      server.closeAllConnections?.();
+      server.close(() => resolve());
+    });
+  }
+});
+
+test("deepLinkSupported=false (Cursor/Windsurf/Insiders) automatically uses loopback instead of vscode:// deep-link", async () => {
+  const mock = await startMockRayuServer();
+  try {
+    await withIsolatedAuthEnv(mock.baseUrl, async ({ rayuHome }) => {
+      const manager = new RayuHostAuthManager({ deepLinkSupported: false });
+      try {
+        manager.setProductIsolation(true);
+        const started = await manager.startBrowserSignIn("vscode");
+        assert.equal(started.state.pendingMode, "loopback");
+        const loginUrl = new URL(started.authUrl);
+        assert.equal(loginUrl.pathname, "/cli-login");
+        assert.equal(loginUrl.searchParams.get("client"), "vscode");
+        const port = Number(loginUrl.searchParams.get("port"));
+        const state = loginUrl.searchParams.get("state")!;
+
+        const cbRes = await fetch(
+          `http://127.0.0.1:${port}/callback?code=cursor_loopback_1&state=${state}`,
+        );
+        assert.equal(cbRes.status, 200);
+        assert.equal(manager.getAccountStatusSnapshot().signedIn, true);
+        assert.equal(manager.getAccountStatusSnapshot().signingIn, false);
+        assert.equal(fs.existsSync(path.join(rayuHome, "auth", "vscode.json")), true);
+      } finally {
+        manager.setProductIsolation(false);
+        manager.dispose();
+      }
+    });
+  } finally {
+    await mock.close();
+  }
+});

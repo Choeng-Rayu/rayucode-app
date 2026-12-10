@@ -6,20 +6,29 @@ import path from "node:path";
 import test from "node:test";
 import zlib from "node:zlib";
 import {
+  BundledBinaryIntegrityError,
+  MANAGED_BINARY_METADATA_FILENAME,
+  VERSION_SHA256_FILENAME,
+  canonicalEngineBinaryName,
   checkAndUpdateManagedBinary,
+  cleanupOldVersions,
   compareReleaseVersions,
   ensureManagedBinary,
   extractBinaryFromTarGz,
   extractBinaryFromTarZst,
   fetchLatestReleaseVersion,
   isValidReleaseTag,
+  isValidRustEngineBinary,
   parseDeltaAssetName,
   parseSha256Sums,
   readInstallerState,
   readManagedBinaryInfo,
   resolveReleaseTarget,
+  resolveSharedEngineStoreDir,
+  seedBundledBinaryToSharedStore,
   supportsZstdDecompress,
   supportsZstdDeltaDecompress,
+  type InstallProgressEvent,
 } from "../host/runtime/binaryInstaller.js";
 
 function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
@@ -134,21 +143,47 @@ test("parseSha256Sums parses both standard and binary/dot-slash checksum lines",
   assert.equal(parsed.get("rayu-windows-x86_64.exe"), hashB);
 });
 
-test("extractBinaryFromTarGz extracts target binary cleanly and ignores license/traversal entries", async () => {
+test("extractBinaryFromTarGz extracts target binary cleanly and rejects traversal entries (SEC-4)", async () => {
   await withTempDir(async (dir) => {
     const archivePath = path.join(dir, "rayu.tar.gz");
-    const destPath = path.join(dir, "out", "rayu-linux-x86_64");
+    const destPath = path.join(dir, "out", "rayu");
     const expectedBytes = Buffer.from("#!/bin/sh\necho rayu\n");
 
-    const tgz = buildTarGzBuffer([
+    const cleanTgz = buildTarGzBuffer([
       { name: "./THIRD_PARTY_NOTICES", content: Buffer.from("MIT license") },
-      { name: "../../evil-binary", content: Buffer.from("bad") },
       { name: "./rayu-linux-x86_64", content: expectedBytes },
     ]);
-    fs.writeFileSync(archivePath, tgz);
+    fs.writeFileSync(archivePath, cleanTgz);
 
     await extractBinaryFromTarGz(archivePath, "rayu-linux-x86_64", destPath);
     assert.equal(fs.readFileSync(destPath, "utf8"), expectedBytes.toString("utf8"));
+
+    // SEC-4: tar-slip (`..`), absolute paths, symlinks, and hardlinks must fail closed.
+    const evilSlip = path.join(dir, "evil-slip.tar.gz");
+    fs.writeFileSync(
+      evilSlip,
+      buildTarGzBuffer([
+        { name: "../../evil-binary", content: Buffer.from("bad") },
+        { name: "./rayu-linux-x86_64", content: expectedBytes },
+      ]),
+    );
+    await assert.rejects(
+      extractBinaryFromTarGz(evilSlip, "rayu-linux-x86_64", path.join(dir, "out2", "rayu")),
+      /unsafe tar path/i,
+    );
+
+    const evilSymlink = path.join(dir, "evil-symlink.tar.gz");
+    fs.writeFileSync(
+      evilSymlink,
+      buildTarGzBuffer([
+        { name: "rayu-link", content: Buffer.alloc(0), type: "2" },
+        { name: "./rayu-linux-x86_64", content: expectedBytes },
+      ]),
+    );
+    await assert.rejects(
+      extractBinaryFromTarGz(evilSymlink, "rayu-linux-x86_64", path.join(dir, "out3", "rayu")),
+      /unsafe tar entry type/i,
+    );
   });
 });
 
@@ -522,7 +557,7 @@ test("ensureManagedBinary supports Windows .exe fallback when .tar.gz is absent"
       fetchImpl: fakeFetch,
     });
     assert.equal(res.version, "3.1.0");
-    assert.ok(res.binaryPath.endsWith("rayu-windows-x86_64.exe"));
+    assert.ok(res.binaryPath.endsWith("rayu.exe"));
     assert.deepEqual(fs.readFileSync(res.binaryPath), exeStub);
   });
 });
@@ -889,5 +924,370 @@ test("ensureManagedBinary resumes existing .part via HTTP Range and retries corr
     assert.equal(seenRanges[0], `bytes=${tgz.length}-`);
     assert.equal(seenRanges[1], null);
     assert.deepEqual(fs.readFileSync(recovered.binaryPath), bin);
+  });
+});
+
+test("resolveSharedEngineStoreDir matches Rust rayucode-build-support::resolve_builds_dir parity", () => {
+  assert.equal(
+    resolveSharedEngineStoreDir({
+      env: { RAYU_HOME: "/custom/rayu-home" },
+      platform: "linux",
+      homedir: "/home/alice",
+    }),
+    path.join("/custom/rayu-home", "builds"),
+  );
+  assert.equal(
+    resolveSharedEngineStoreDir({
+      env: {},
+      platform: "linux",
+      homedir: "/home/alice",
+    }),
+    path.join("/home/alice", ".rayu", "builds"),
+  );
+  assert.equal(
+    resolveSharedEngineStoreDir({
+      env: { LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local" },
+      platform: "win32",
+      homedir: "C:\\Users\\Alice",
+    }),
+    path.join("C:\\Users\\Alice\\AppData\\Local", "rayu", "builds"),
+  );
+  assert.equal(
+    resolveSharedEngineStoreDir({
+      env: {},
+      platform: "win32",
+      homedir: "C:\\Users\\Alice",
+    }),
+    path.join("C:\\Users\\Alice", ".rayu", "builds"),
+  );
+});
+
+test("shared store reuses CLI-installed version with zero downloads and writes .sha256 + managed-binary.json", async () => {
+  await withTempDir(async (dir) => {
+    const store = path.join(dir, "builds");
+    const verDir = path.join(store, "versions", "3.5.0");
+    fs.mkdirSync(verDir, { recursive: true, mode: 0o700 });
+    const binPath = path.join(verDir, canonicalEngineBinaryName("linux"));
+    fs.writeFileSync(binPath, Buffer.from("\x7fELFcli-installed-3.5.0"), { mode: 0o755 });
+
+    // readManagedBinaryInfo immediately discovers CLI-installed binary without current.json.
+    const found = readManagedBinaryInfo(store, { platform: "linux", arch: "x64" });
+    assert.equal(found?.version, "3.5.0");
+    assert.equal(found?.binaryPath, fs.realpathSync(binPath));
+
+    // ensureManagedBinary skips download completely when shared store already has it.
+    const ensured = await ensureManagedBinary({
+      storageDir: store,
+      platform: "linux",
+      arch: "x64",
+      fetchImpl: async () => {
+        throw new Error("must not hit network when shared store already has binary");
+      },
+    });
+    assert.equal(ensured.source, "managed-cached");
+    assert.equal(ensured.version, "3.5.0");
+    assert.equal(ensured.binaryPath, fs.realpathSync(binPath));
+
+    // seedBundledBinaryToSharedStore writes .sha256 (0600) + managed-binary.json and no-ops for older version.
+    const bundled = path.join(dir, "bundled-rayu");
+    const bundledBytes = Buffer.from("\x7fELFbundled-3.6.0");
+    fs.writeFileSync(bundled, bundledBytes, { mode: 0o755 });
+
+    const seeded = await seedBundledBinaryToSharedStore(bundled, "3.6.0", store, {
+      platform: "linux",
+      arch: "x64",
+    });
+    assert.equal(seeded.seeded, true);
+    assert.equal(seeded.version, "3.6.0");
+    const shaFile = path.join(store, "versions", "3.6.0", VERSION_SHA256_FILENAME);
+    assert.equal(fs.existsSync(shaFile), true);
+    if (process.platform !== "win32") {
+      assert.equal(fs.statSync(shaFile).mode & 0o077, 0);
+    }
+    assert.ok(fs.readFileSync(shaFile, "utf8").startsWith(sha256Hex(bundledBytes)));
+    assert.equal(fs.existsSync(path.join(store, MANAGED_BINARY_METADATA_FILENAME)), true);
+
+    const skippedOlder = await seedBundledBinaryToSharedStore(bundled, "3.5.5", store, {
+      platform: "linux",
+      arch: "x64",
+    });
+    assert.equal(skippedOlder.seeded, false);
+    assert.equal(skippedOlder.version, "3.6.0");
+  });
+});
+
+test("SEC-4: download rejects untrusted redirect host and isValidRustEngineBinary rejects Node CLI / writable files", async () => {
+  await withTempDir(async (dir) => {
+    const tgz = buildTarGzBuffer([
+      { name: "rayu-linux-x86_64", content: Buffer.from("\x7fELFpayload") },
+    ]);
+    const tgzSha = sha256Hex(tgz);
+
+    const evilRedirectFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/releases/latest/version")) return new Response("3.7.0\n", { status: 200 });
+      if (url.endsWith("/SHA256SUMS")) {
+        return new Response(`${tgzSha}  rayu-linux-x86_64.tar.gz\n`, { status: 200 });
+      }
+      if (url.endsWith("/download-bases")) return new Response("", { status: 404 });
+      if (url.includes("/rayu-linux-x86_64.tar.gz")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://evil.attacker.invalid/rayu.tar.gz" },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    await assert.rejects(
+      ensureManagedBinary({
+        storageDir: path.join(dir, "store"),
+        platform: "linux",
+        arch: "x64",
+        fetchImpl: evilRedirectFetch,
+      }),
+      /untrusted redirect/i,
+    );
+
+    // isValidRustEngineBinary checks:
+    const relativeRes = await isValidRustEngineBinary("./rayu");
+    assert.equal(relativeRes.valid, false);
+
+    const binDir = path.join(dir, "private-bin");
+    fs.mkdirSync(binDir, { mode: 0o700 });
+    const fakeBin = path.join(binDir, "rayu");
+    fs.writeFileSync(fakeBin, "#!/bin/sh\n", { mode: 0o700 });
+
+    // Legacy Node CLI fails JSON version probe -> valid: false.
+    const nodeCliRes = await isValidRustEngineBinary(fakeBin, {
+      execFileImpl: async () => ({ stdout: "rayu-cli 1.0.0\n", stderr: "" }),
+    });
+    assert.equal(nodeCliRes.valid, false);
+
+    // Genuine Rust engine JSON passes -> valid: true + version.
+    const rustRes = await isValidRustEngineBinary(fakeBin, {
+      execFileImpl: async () => ({
+        stdout: JSON.stringify({ version: "3.7.0", update_semver: "3.7.0", git_hash: "abc1234" }),
+        stderr: "",
+      }),
+    });
+    assert.equal(rustRes.valid, true);
+    assert.equal(rustRes.version, "3.7.0");
+
+    if (process.platform !== "win32") {
+      // Group/world-writable binary is rejected before execution.
+      fs.chmodSync(fakeBin, 0o777);
+      let executed = false;
+      const writableRes = await isValidRustEngineBinary(fakeBin, {
+        execFileImpl: async () => {
+          executed = true;
+          return { stdout: "", stderr: "" };
+        },
+      });
+      assert.equal(writableRes.valid, false);
+      assert.equal(executed, false);
+    }
+  });
+});
+
+test("SEC-5: cleanupOldVersions preserves CLI pins, self-dev dirs, and refuses symlink deletion", { skip: process.platform === "win32" }, async () => {
+  await withTempDir((dir) => {
+    const store = path.join(dir, "builds");
+    const versionsDir = path.join(store, "versions");
+    fs.mkdirSync(versionsDir, { recursive: true, mode: 0o700 });
+
+    const victimDir = path.join(dir, "outside-victim");
+    fs.mkdirSync(victimDir);
+    fs.writeFileSync(path.join(victimDir, "keep.txt"), "important");
+
+    fs.mkdirSync(path.join(versionsDir, "3.0.0")); // prunable old semver
+    fs.mkdirSync(path.join(versionsDir, "3.1.0")); // pinned by stable-version
+    fs.mkdirSync(path.join(versionsDir, "3.2.0")); // keepVersions
+    fs.mkdirSync(path.join(versionsDir, "abc1234-dirty")); // non-semver self-dev dir
+    fs.symlinkSync(victimDir, path.join(versionsDir, "3.0.1")); // symlink escape attempt
+
+    fs.writeFileSync(path.join(store, "stable-version"), "3.1.0\n");
+
+    cleanupOldVersions(store, ["3.2.0"]);
+
+    assert.equal(fs.existsSync(path.join(versionsDir, "3.0.0")), false);
+    assert.equal(fs.existsSync(path.join(versionsDir, "3.1.0")), true);
+    assert.equal(fs.existsSync(path.join(versionsDir, "3.2.0")), true);
+    assert.equal(fs.existsSync(path.join(versionsDir, "abc1234-dirty")), true);
+    assert.equal(fs.existsSync(path.join(victimDir, "keep.txt")), true);
+    assert.equal(fs.lstatSync(path.join(versionsDir, "3.0.1")).isSymbolicLink(), true);
+  });
+});
+
+test("N-2: seedBundledBinaryToSharedStore verifies expected digest before writing to shared store", async () => {
+  await withTempDir(async (dir) => {
+    const bundledDir = path.join(dir, "bundled");
+    fs.mkdirSync(bundledDir, { recursive: true });
+    const bundled = path.join(bundledDir, "rayu");
+    const legitBytes = Buffer.from("\x7fELFlegitimate-3.8.0");
+    const tamperedBytes = Buffer.from("\x7fELFtampered-3.8.0");
+    const legitSha = sha256Hex(legitBytes);
+
+    // 1. Sibling engine-manifest.json with binarySha256 rejects tampered binary cleanly.
+    fs.writeFileSync(bundled, tamperedBytes, { mode: 0o755 });
+    fs.writeFileSync(
+      path.join(bundledDir, "engine-manifest.json"),
+      JSON.stringify({
+        source: "github-release",
+        version: "v3.8.0",
+        assetName: "rayu-linux-x86_64.tar.gz",
+        sha256: "a".repeat(64),
+        binarySha256: legitSha,
+      }),
+    );
+
+    const storeTampered = path.join(dir, "store-tampered");
+    await assert.rejects(
+      seedBundledBinaryToSharedStore(bundled, "3.8.0", storeTampered, {
+        platform: "linux",
+        arch: "x64",
+      }),
+      (err: unknown) =>
+        err instanceof BundledBinaryIntegrityError &&
+        /SHA-256 mismatch/i.test(err.message),
+    );
+    assert.equal(fs.existsSync(path.join(storeTampered, "versions", "3.8.0")), false);
+    assert.equal(
+      fs.existsSync(path.join(storeTampered, MANAGED_BINARY_METADATA_FILENAME)),
+      false,
+    );
+
+    // 2. Restoring the legitimate binary passes manifest binarySha256 verification and seeds.
+    fs.writeFileSync(bundled, legitBytes, { mode: 0o755 });
+    const seeded = await seedBundledBinaryToSharedStore(bundled, "3.8.0", storeTampered, {
+      platform: "linux",
+      arch: "x64",
+    });
+    assert.equal(seeded.seeded, true);
+    assert.equal(seeded.sha256, legitSha);
+    assert.ok(
+      fs
+        .readFileSync(path.join(storeTampered, "versions", "3.8.0", VERSION_SHA256_FILENAME), "utf8")
+        .startsWith(legitSha),
+    );
+
+    // 3. Sibling SHA256SUMS rejects tampered binary.
+    const sumsDir = path.join(dir, "bundled-sums");
+    fs.mkdirSync(sumsDir, { recursive: true });
+    const sumsBin = path.join(sumsDir, "rayu");
+    fs.writeFileSync(sumsBin, tamperedBytes, { mode: 0o755 });
+    fs.writeFileSync(path.join(sumsDir, "SHA256SUMS"), `${legitSha}  rayu\n`);
+    const storeSums = path.join(dir, "store-sums");
+    await assert.rejects(
+      seedBundledBinaryToSharedStore(sumsBin, "3.8.1", storeSums, {
+        platform: "linux",
+        arch: "x64",
+      }),
+      (err: unknown) =>
+        err instanceof BundledBinaryIntegrityError &&
+        /SHA256SUMS/.test(err.message),
+    );
+    assert.equal(fs.existsSync(path.join(storeSums, "versions", "3.8.1")), false);
+
+    // 4. Explicit expectedSha256 mismatch + requireExpectedSha256 without digest both fail closed.
+    const bareDir = path.join(dir, "bundled-bare");
+    fs.mkdirSync(bareDir, { recursive: true });
+    const bareBin = path.join(bareDir, "rayu");
+    fs.writeFileSync(bareBin, legitBytes, { mode: 0o755 });
+    await assert.rejects(
+      seedBundledBinaryToSharedStore(bareBin, "3.8.2", path.join(dir, "store-explicit"), {
+        platform: "linux",
+        arch: "x64",
+        expectedSha256: "b".repeat(64),
+      }),
+      BundledBinaryIntegrityError,
+    );
+    await assert.rejects(
+      seedBundledBinaryToSharedStore(bareBin, "3.8.2", path.join(dir, "store-required"), {
+        platform: "linux",
+        arch: "x64",
+        requireExpectedSha256: true,
+      }),
+      BundledBinaryIntegrityError,
+    );
+
+    // 5. Legacy GitHub-release manifest with archive-only `sha256` (no `binarySha256`) does not falsely reject.
+    const legacyManifestDir = path.join(dir, "bundled-legacy");
+    fs.mkdirSync(legacyManifestDir, { recursive: true });
+    const legacyBin = path.join(legacyManifestDir, "rayu");
+    fs.writeFileSync(legacyBin, legitBytes, { mode: 0o755 });
+    fs.writeFileSync(
+      path.join(legacyManifestDir, "engine-manifest.json"),
+      JSON.stringify({
+        source: "github-release",
+        version: "v3.8.3",
+        assetName: "rayu-linux-x86_64.tar.gz",
+        sha256: "c".repeat(64),
+      }),
+    );
+    const legacySeeded = await seedBundledBinaryToSharedStore(
+      legacyBin,
+      "3.8.3",
+      path.join(dir, "store-legacy"),
+      { platform: "linux", arch: "x64" },
+    );
+    assert.equal(legacySeeded.seeded, true);
+    assert.equal(legacySeeded.sha256, legitSha);
+  });
+});
+
+test("N-4: ensureManagedBinary and checkAndUpdateManagedBinary emit terminal error phase on failure", async () => {
+  await withTempDir(async (dir) => {
+    const tgz = buildTarGzBuffer([
+      { name: "rayu-linux-x86_64", content: Buffer.from("\x7fELFcorrupted") },
+    ]);
+    const wrongSha = "f".repeat(64);
+    const badChecksumFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/releases/latest/version")) return new Response("3.9.0\n", { status: 200 });
+      if (url.endsWith("/SHA256SUMS")) {
+        return new Response(`${wrongSha}  rayu-linux-x86_64.tar.gz\n`, { status: 200 });
+      }
+      if (url.endsWith("/download-bases")) return new Response("", { status: 404 });
+      if (url.includes("/rayu-linux-x86_64.tar.gz")) {
+        return new Response(new Uint8Array(tgz), {
+          status: 200,
+          headers: { "content-length": String(tgz.length) },
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const ensureEvents: InstallProgressEvent[] = [];
+    await assert.rejects(
+      ensureManagedBinary({
+        storageDir: path.join(dir, "store-ensure"),
+        platform: "linux",
+        arch: "x64",
+        fetchImpl: badChecksumFetch,
+        onProgress: (ev) => ensureEvents.push(ev),
+      }),
+      /checksum mismatch/i,
+    );
+    assert.ok(ensureEvents.some((ev) => ev.phase === "verifying"));
+    const lastEnsure = ensureEvents[ensureEvents.length - 1];
+    assert.equal(lastEnsure?.phase, "error");
+    assert.equal(lastEnsure?.version, "3.9.0");
+    assert.match(lastEnsure?.message ?? "", /checksum mismatch/i);
+
+    const checkEvents: InstallProgressEvent[] = [];
+    const checkRes = await checkAndUpdateManagedBinary({
+      storageDir: path.join(dir, "store-check"),
+      platform: "linux",
+      arch: "x64",
+      force: true,
+      fetchImpl: async () => new Response("server down", { status: 500 }),
+      onProgress: (ev) => checkEvents.push(ev),
+    });
+    assert.equal(checkRes.updated, false);
+    assert.ok(checkRes.error);
+    const lastCheck = checkEvents[checkEvents.length - 1];
+    assert.equal(lastCheck?.phase, "error");
+    assert.equal(lastCheck?.message, checkRes.error);
   });
 });

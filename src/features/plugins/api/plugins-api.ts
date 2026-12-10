@@ -99,6 +99,34 @@ export async function toggleSkillEnabled(
   }
 }
 
+export async function installSkillPack(input: {
+  source: string
+  skills?: string[]
+  scope?: "global" | "project"
+}): Promise<
+  ActionResult<{
+    state: PluginsState
+    installedCount: number
+    message: string
+  }>
+> {
+  if (!input.source.trim()) {
+    return err("Skill source is required")
+  }
+  try {
+    const res = await ipcClient.plugins.installSkill(input)
+    return ok({
+      state: pluginsStateSchema.parse(res.state),
+      installedCount: res.installedCount,
+      message: res.message,
+    })
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to install skill"
+    )
+  }
+}
+
 export async function toggleMcpServer(
   serverId: string,
   enable: boolean

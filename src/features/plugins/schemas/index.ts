@@ -48,6 +48,15 @@ export const skillItemSchema = z.object({
   enabled: z.boolean(),
 })
 
+export const endorsedSkillItemSchema = z.object({
+  name: z.string().min(1),
+  description: z.string().min(1),
+  category: z.string().min(1),
+  source: z.string().min(1),
+  install: z.string().optional(),
+  installed: z.boolean(),
+})
+
 export const memoryFileItemSchema = z.object({
   id: z.string().min(1),
   path: z.string().min(1),
@@ -79,6 +88,7 @@ export const pluginsStateSchema = z.object({
   featuredId: z.string().min(1),
   plugins: z.array(pluginCatalogItemSchema),
   skills: z.array(skillItemSchema),
+  endorsedSkills: z.array(endorsedSkillItemSchema).optional(),
   memories: z.array(memoryFileItemSchema),
   memoryGraph: z.array(memoryGraphItemSchema).optional(),
   memoryEnabled: z.boolean().optional(),

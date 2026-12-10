@@ -2167,11 +2167,84 @@ export async function handleMockRpcCall<M extends RpcMethod>(
       return { ok: true, message: "Authenticated with OAuth 2.1" } as RpcResult<M>;
     case "plugins.mcp.oauth":
       return { ok: true, authenticated: params.action !== "logout" } as RpcResult<M>;
-    case "plugins.skills.list":
+    case "plugins.skills.list": {
+      const obsidianCatalog: SkillView[] = [
+        {
+          name: "obsidian-markdown",
+          description:
+            "Create and edit Obsidian Flavored Markdown (.md) notes with wikilinks, embeds, callouts, and properties.",
+          path: "obsidianmd/obsidian-skills",
+          scope: "endorsed",
+          category: "Obsidian Connectors",
+          installed: mockState.skills.some((s) => s.name === "obsidian-markdown"),
+          enabled: true,
+        },
+        {
+          name: "obsidian-bases",
+          description:
+            "Create and edit Obsidian Bases (.base) with views, filters, formulas, and summaries.",
+          path: "obsidianmd/obsidian-skills",
+          scope: "endorsed",
+          category: "Obsidian Connectors",
+          installed: mockState.skills.some((s) => s.name === "obsidian-bases"),
+          enabled: true,
+        },
+        {
+          name: "json-canvas",
+          description:
+            "Create and edit Obsidian Canvas (.canvas) files using the JSON Canvas format.",
+          path: "obsidianmd/obsidian-skills",
+          scope: "endorsed",
+          category: "Obsidian Connectors",
+          installed: mockState.skills.some((s) => s.name === "json-canvas"),
+          enabled: true,
+        },
+        {
+          name: "obsidian-cli",
+          description:
+            "Interact with local Obsidian vaults via the Obsidian CLI.",
+          path: "obsidianmd/obsidian-skills",
+          scope: "endorsed",
+          category: "Obsidian Connectors",
+          installed: mockState.skills.some((s) => s.name === "obsidian-cli"),
+          enabled: true,
+        },
+        {
+          name: "obsidian-headless",
+          description:
+            "Sync and publish Obsidian vaults from the command line using Obsidian Headless.",
+          path: "obsidianmd/obsidian-skills",
+          scope: "endorsed",
+          category: "Obsidian Connectors",
+          installed: mockState.skills.some((s) => s.name === "obsidian-headless"),
+          enabled: true,
+        },
+        {
+          name: "defuddle",
+          description:
+            "Extract clean Markdown from web pages using Defuddle.",
+          path: "obsidianmd/obsidian-skills",
+          scope: "endorsed",
+          category: "Obsidian Connectors",
+          installed: mockState.skills.some((s) => s.name === "defuddle"),
+          enabled: true,
+        },
+        {
+          name: "knap",
+          description:
+            "Render Markdown templates from JSON or CSV data using Knap.",
+          path: "obsidianmd/obsidian-skills",
+          scope: "endorsed",
+          category: "Obsidian Connectors",
+          installed: mockState.skills.some((s) => s.name === "knap"),
+          enabled: true,
+        },
+      ];
       return {
         skills: mockState.skills.map((s) => ({ ...s })),
-        endorsed: [],
+        endorsed: obsidianCatalog,
       } as RpcResult<M>;
+    }
     case "plugins.skills.create": {
       const skill: SkillView = {
         name: String(params.name ?? "new-skill"),
@@ -2183,8 +2256,41 @@ export async function handleMockRpcCall<M extends RpcMethod>(
       mockState.skills = [skill, ...mockState.skills];
       return { ok: true, skill } as RpcResult<M>;
     }
-    case "plugins.skills.install":
-      return { ok: true } as RpcResult<M>;
+    case "plugins.skills.install": {
+      const target = String(params.name ?? "").trim();
+      const scope = params.scope === "project" ? "project" : "global";
+      const toInstall =
+        target === "obsidian" || target === "https://obsidian.md/help/connectors"
+          ? [
+              "obsidian-markdown",
+              "obsidian-bases",
+              "json-canvas",
+              "obsidian-cli",
+              "obsidian-headless",
+              "defuddle",
+              "knap",
+            ]
+          : [target];
+      const installed: SkillView[] = toInstall.map((name) => ({
+        name,
+        description: `Installed ${name} skill`,
+        path: `~/.rayu/skills/${name}/SKILL.md`,
+        scope,
+        installed: true,
+        enabled: true,
+      }));
+      for (const skill of installed) {
+        if (!mockState.skills.some((s) => s.name === skill.name)) {
+          mockState.skills = [skill, ...mockState.skills];
+        }
+      }
+      return {
+        ok: true,
+        skill: installed[0],
+        installed,
+        message: `Installed ${installed.length} skill${installed.length === 1 ? "" : "s"}.`,
+      } as RpcResult<M>;
+    }
     case "plugins.skills.reload":
       return { ok: true, skills: mockState.skills.map((s) => ({ ...s })) } as RpcResult<M>;
     case "plugins.skills.toggle": {

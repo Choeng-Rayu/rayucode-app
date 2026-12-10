@@ -454,4 +454,78 @@ describe("PluginsView", () => {
       expect(tile.innerHTML).toContain("rgb(255, 255, 255)")
     }
   })
+
+  it("renders Obsidian Connectors skill pack card and installs all 7 skills on click", async () => {
+    const obsidianState: PluginsState = {
+      ...createInitialMockPluginsState(),
+      endorsedSkills: [
+        {
+          name: "obsidian-markdown",
+          description: "Obsidian Flavored Markdown",
+          category: "Obsidian Connectors",
+          source: "obsidianmd/obsidian-skills",
+          installed: false,
+        },
+        {
+          name: "obsidian-bases",
+          description: "Obsidian Bases",
+          category: "Obsidian Connectors",
+          source: "obsidianmd/obsidian-skills",
+          installed: false,
+        },
+      ],
+    }
+
+    vi.spyOn(ipcClient.plugins, "getState").mockResolvedValue(obsidianState)
+    const installSpy = vi
+      .spyOn(ipcClient.plugins, "installSkill")
+      .mockResolvedValue({
+        installedCount: 2,
+        message: "Installed 2 skills from obsidianmd/obsidian-skills.",
+        state: {
+          ...obsidianState,
+          skills: [
+            {
+              id: "obsidian-markdown",
+              name: "obsidian-markdown",
+              scope: "Global",
+              tokens: "1.4K tok",
+              description: "Obsidian Flavored Markdown",
+              enabled: true,
+            },
+            ...obsidianState.skills,
+          ],
+          endorsedSkills: obsidianState.endorsedSkills?.map((s) => ({
+            ...s,
+            installed: true,
+          })),
+        },
+      })
+
+    const client = createQueryClient()
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider delayDuration={0}>
+          <PluginsView initialTab="skills" />
+        </TooltipProvider>
+      </QueryClientProvider>
+    )
+
+    const card = await screen.findByTestId("obsidian-connectors-card")
+    expect(within(card).getByText("Obsidian Connectors")).toBeInTheDocument()
+    expect(within(card).getByText(/0\/2 installed/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("install-obsidian-connectors-btn"))
+
+    await waitFor(() => {
+      expect(installSpy).toHaveBeenCalledWith({
+        source: "obsidian",
+        scope: "global",
+      })
+      expect(within(card).getByText(/2\/2 installed/)).toBeInTheDocument()
+      expect(
+        screen.getByTestId("skill-card-obsidian-markdown")
+      ).toBeInTheDocument()
+    })
+  })
 })

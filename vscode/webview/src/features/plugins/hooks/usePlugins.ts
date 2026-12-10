@@ -1263,11 +1263,40 @@ export function useSkillActions() {
   });
 
   const installSkillMutation = useMutation({
-    mutationFn: async (skill: SkillView) => {
-      await requireOperation(callRpc("plugins.skills.install", { name: skill.name }));
-      return skill;
+    mutationFn: async (
+      input:
+        | SkillView
+        | { name: string; scope?: "global" | "project"; skills?: string[] },
+    ) => {
+      const payload =
+        "scope" in input && (input.scope === "global" || input.scope === "project")
+          ? {
+              name: input.name,
+              scope: input.scope,
+              skills: "skills" in input ? input.skills : undefined,
+            }
+          : {
+              name: input.name,
+              skills: "skills" in input ? input.skills : undefined,
+            };
+      const res = await requireOperation(
+        callRpc("plugins.skills.install", payload),
+      );
+      return { requestName: input.name, res };
     },
-    onSuccess: (installedSkill) => {
+    onSuccess: ({ requestName, res }) => {
+      const installedList =
+        res.installed && res.installed.length > 0
+          ? res.installed
+          : res.skill
+            ? [res.skill]
+            : [];
+      const installedNames = new Set(
+        installedList.map((item) => item.name.toLowerCase()),
+      );
+      if (installedNames.size === 0) {
+        installedNames.add(requestName.toLowerCase());
+      }
       queryClient.setQueryData(
         PLUGINS_KEYS.skills(),
         (
@@ -1276,22 +1305,32 @@ export function useSkillActions() {
             | undefined,
         ) => {
           if (!prev) return prev;
-          const promoted: SkillView = {
-            ...installedSkill,
-            scope: "project",
-            installed: true,
-          };
+          const nextSkills = [...prev.skills];
+          for (const item of installedList) {
+            const idx = nextSkills.findIndex(
+              (s) => s.name.toLowerCase() === item.name.toLowerCase(),
+            );
+            if (idx >= 0) {
+              nextSkills[idx] = { ...nextSkills[idx], ...item, installed: true };
+            } else {
+              nextSkills.unshift({ ...item, installed: true });
+            }
+          }
           return {
-            skills: [
-              promoted,
-              ...prev.skills.filter((s) => s.name !== promoted.name),
-            ],
+            skills: nextSkills,
             endorsed: prev.endorsed.map((e) =>
-              e.name === installedSkill.name ? { ...e, installed: true } : e,
+              installedNames.has(e.name.toLowerCase())
+                ? { ...e, installed: true }
+                : e,
             ),
           };
         },
       );
+      toast.success(
+        res.message ||
+          `Installed ${installedList.length > 0 ? installedList.map((s) => `/${s.name}`).join(", ") : requestName}`,
+      );
+      void queryClient.invalidateQueries({ queryKey: PLUGINS_KEYS.skills() });
     },
   });
 

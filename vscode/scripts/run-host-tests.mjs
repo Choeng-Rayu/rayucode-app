@@ -13,6 +13,7 @@ const testEntries = isLiveRust
   ? ["test/liveRustContract.test.ts"]
   : [
       "test/binaryInstaller.test.ts",
+      "test/bridgeManager.test.ts",
       "test/featureRouters.test.ts",
       "test/harnessSession.test.ts",
       "test/rayuHostAuthManager.test.ts",
