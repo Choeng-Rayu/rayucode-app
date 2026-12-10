@@ -1,5 +1,29 @@
 # Changelog
 
+## 3.0.15
+
+### Changed
+
+- **Engine Sync & Maintenance Release:** Synced against the latest `Choeng-Rayu/rayucode-v2` shared engine packages and repackaged for VS Code Marketplace release (`3.0.15`), ready to auto-provision the latest Windows-hardened `rayu` engine releases.
+
+## 3.0.14
+
+### Added
+
+- **Collapsible Live File-Change Cards:** Inline diff and turn file-summary cards collapse by default while a turn is streaming and auto-expand once the turn finishes, keeping active chat focused.
+- **Notebook File Recognition:** Recognized Jupyter Notebook (`.ipynb`) files with dedicated notebook badges across citations, Markdown links, and work traces.
+
+### Changed
+
+- **Faster Delta & Resumable Engine Updates:** The shared engine binary installer now prefers zstd binary delta patches (`--patch-from`) and `.tar.zst` archives when supported by the host Node runtime, discovers SHA-256-verified base binaries across both managed storage and `~/.rayu/builds/versions/`, falls back automatically to full `.tar.zst`/`.tar.gz` archives on error, and resumes interrupted downloads via disk-backed HTTP `Range` `.part` files.
+
+### Fixed
+
+- **Swarm Security & Mutations:** Confined `swarm.spawn` working directories to the active workspace or `~/.rayu/worktrees` (walking ancestor symlinks), propagated `EditorBridge.openWorktreeWindow` refusals cleanly, and wired `swarm.setLabel`, `swarm.salvage`, and `swarm.planDecide` to Rust `/swarm` commands behind `swarm_mutations_v1` with `--swarm` scoping and multi-swarm launchpad resolution.
+- **Swarm Snapshot & UI Accuracy:** Merged partial `swarm_status` push frames without wiping board/plan/worktree ledgers, mapped `streaming`/`thinking`/`ready` worker states accurately, prevented foreign-swarm plan fallbacks, unwrapped TLDR markers, preserved Windows drive paths and case-insensitive duplicate checks, added explicit **Stop** alongside **Wake** for idle workers, and surfaced partial launchpad failure recovery (**View running swarm**).
+- **Telegram Remote Routing & Bridge Status:** Populated Driving Session pickers from cross-product `telegram sessions` with `[CLI]`, `[Desktop]`, and `[VS Code]` badges, hydrated pending QR metadata across reloads, gated Connected/Ping/Drive controls on active bridge status, added **Clear local link**, and included `/disconnect` in the command catalog.
+- **Chronological Turn Ordering:** Preserved Rust engine chronological turn ordering across reconnects and live streams, anchoring unmatched turns without tail-inversion and stripping engine swarm reminders alongside active editor selections.
+
 ## 3.0.13
 
 ### Added
