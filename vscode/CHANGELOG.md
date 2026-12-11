@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.16
+
+### Changed
+
+- **Shared engine v1.21:** The extension now attaches to the same shared `rayu serve` daemon and `rayu api-bridge` as the CLI and RayuCode Desktop, with per-product sign-in and live multi-UI session mirroring across every open client.
+- **Verified engine auto-install:** Engine downloads land in the shared versioned binary store, are SHA-256 verified before use, and are gated by an engine-compatibility check so an incompatible `rayu` is reported instead of silently failing.
+
+### Added
+
+- **Skill installer:** Browse and install skill packs (including Obsidian Connectors) from inside the extension.
+- **Peer live traces:** Turns running in another RayuCode client stream their progress and user messages into the current session view.
+
 ## 3.0.15
 
 ### Changed
