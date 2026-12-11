@@ -756,4 +756,57 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
     expect(createSessionSpy).not.toHaveBeenCalled()
     expect(useAppStore.getState().activeDraft?.workspaceId).toBe(projId)
   })
+
+  it("C-1: renders active-product chips and hides them on row hover/focus-within so action buttons do not crush chat titles", async () => {
+    const now = Date.now()
+    vi.spyOn(ipcClient.sidebar, "getState").mockResolvedValue({
+      projects: [
+        {
+          id: "proj_shared",
+          name: "shared-proj",
+          folders: ["/Users/dev/workspace/shared-proj"],
+          iconKind: "icon",
+          iconValue: "folder",
+          iconColor: "folder",
+          updatedAt: now,
+        },
+      ],
+      sections: [],
+      pinnedChatIds: [],
+      archivedChatIds: [],
+      organizeBy: "project",
+      sortBy: "updated",
+      showProjectChatsInRecents: false,
+      manualProjectOrder: [],
+    })
+    vi.spyOn(ipcClient.sessions, "list").mockResolvedValue([
+      {
+        id: "ses_multi_1",
+        title: "Investigate shared daemon presence badges across all three UIs",
+        project: "shared-proj",
+        workingDir: "/Users/dev/workspace/shared-proj",
+        checkout: "Local Checkout",
+        branch: "main",
+        updatedAt: "Now",
+        updatedAtMs: now,
+        connection: "local",
+        modelId: "claude-opus-5-5",
+        modelLabel: "Claude Opus 5.5",
+        effort: "Medium",
+        permissionMode: "default",
+        kvWarmPct: 0,
+        creditsUsed: 0,
+        activeProducts: ["cli", "desktop", "vscode"],
+      },
+    ])
+
+    renderPane()
+
+    const chips = await screen.findByTestId("sidebar-chat-products-ses_multi_1")
+    expect(chips).toHaveTextContent("CLI")
+    expect(chips).toHaveTextContent("Desktop")
+    expect(chips).toHaveTextContent("VS Code")
+    expect(chips.className).toContain("group-hover:hidden")
+    expect(chips.className).toContain("group-focus-within:hidden")
+  })
 })

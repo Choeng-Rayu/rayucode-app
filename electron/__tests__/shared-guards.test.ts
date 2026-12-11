@@ -174,6 +174,9 @@ describe("runtime-commands, telegram-constants & engine-compat", () => {
         "global_runtime_commands",
         "product_isolation",
         "product:desktop",
+        "shared_daemon_v1",
+        "multi_product_sessions",
+        "upgrade_runtime_v1",
         "swarm_live_events",
         "external_sessions_antigravity",
       ],
@@ -181,10 +184,16 @@ describe("runtime-commands, telegram-constants & engine-compat", () => {
     )
     expect(healthy.warning).toBeNull()
     expect(healthy.productIsolated).toBe(true)
+    expect(healthy.sharedDaemon).toBe(true)
+    expect(healthy.supportsMultiProductSessions).toBe(true)
+    expect(healthy.supportsUpgradeRuntime).toBe(true)
     expect(healthy.supportsSwarmLiveEvents).toBe(true)
     expect(healthy.supportsAntigravitySessions).toBe(true)
 
     const stale = inspectEngineCapabilities(["capabilities_v1"], "vscode")
+    expect(stale.sharedDaemon).toBe(false)
+    expect(stale.supportsMultiProductSessions).toBe(false)
+    expect(stale.supportsUpgradeRuntime).toBe(false)
     expect(stale.warning).toMatch(/global_runtime_commands/)
     expect(stale.warning).toMatch(/product_isolation/)
 

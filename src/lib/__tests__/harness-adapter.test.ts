@@ -960,4 +960,102 @@ describe("harness-adapter", () => {
     })
     expect(extractModelFallbackFromRayuPayload({ credits: 0.42 })).toBeNull()
   })
+
+  it("maps notebook_edit live events and history steps with notebook_path and cell_id", () => {
+    const tracker = createHarnessStreamTracker()
+    const execEvents = mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_exec",
+        call_id: "nb-1",
+        name: "notebook_edit",
+        input: {
+          notebook_path: "notebooks/analysis.ipynb",
+          cell_id: "cell-2",
+          edit_mode: "insert",
+          cell_type: "code",
+          new_source: "print(1)",
+        },
+      },
+      tracker
+    )
+    expect(execEvents).toContainEqual({
+      type: "tool-status",
+      label: "Inserting cell in analysis.ipynb...",
+    })
+
+    const doneEvents = mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_done",
+        call_id: "nb-1",
+        name: "notebook_edit",
+        input: {
+          notebook_path: "notebooks/analysis.ipynb",
+          cell_id: "cell-2",
+          edit_mode: "replace",
+          new_source: "x = 2",
+        },
+        output: "Edited notebooks/analysis.ipynb: replaced code cell cell-2",
+        duration_ms: 19,
+      },
+      tracker
+    )
+    expect(doneEvents).toContainEqual(
+      expect.objectContaining({
+        type: "step",
+        step: expect.objectContaining({
+          id: "nb-1",
+          kind: "read",
+          label: "Edited",
+          durationMs: 19,
+          files: [
+            expect.objectContaining({
+              file: "analysis.ipynb",
+              path: "notebooks/analysis.ipynb",
+              rangeLabel: "notebooks/analysis.ipynb@cell-2",
+            }),
+          ],
+        }),
+      })
+    )
+
+    const historyTurns = mapHistoryMessagesToTurns("s_nb_hist", [
+      { role: "user", content: "Update the notebook" },
+      {
+        role: "tool",
+        content: "Edited notebooks/analysis.ipynb",
+        tool: {
+          id: "nb-hist-1",
+          name: "notebook_edit",
+          input: {
+            notebook_path: "notebooks/analysis.ipynb",
+            cell_id: "calc-1",
+            new_source: "y = 3",
+          },
+        },
+      },
+      { role: "assistant", content: "Updated cell calc-1." },
+    ])
+    expect(historyTurns[0]?.groups[0]?.steps[0]).toMatchObject({
+      kind: "command",
+      displayCommand: "Edited analysis.ipynb@calc-1",
+    })
+  })
+
+  it("maps active_products onto SessionSummary deterministically", () => {
+    const mapped = mapSessionInfoToSummary({
+      session_id: "sess_shared_1",
+      title: "Shared session",
+      working_dir: "/repo",
+      status: "running",
+      active_products: ["vscode", "cli", "desktop", "vscode", "unknown"],
+    })
+    expect(mapped.activeProducts).toEqual(["cli", "desktop", "vscode"])
+
+    const idle = mapSessionInfoToSummary({
+      session_id: "sess_idle_1",
+      title: "Idle session",
+      status: "idle",
+    })
+    expect(idle.activeProducts).toBeUndefined()
+  })
 })

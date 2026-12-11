@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { processHarnessFrame } from "@/features/execution-trace"
 import { useAppStore } from "@/lib/app-store"
 import { openFileInPreview } from "@/lib/file-preview-router"
 import { ipcClient } from "@/lib/ipc-client"
@@ -282,5 +283,86 @@ describe("Jupyter notebook parser & NotebookPane viewer", () => {
     await waitFor(() => {
       expect(openVsCodeSpy).toHaveBeenCalledWith("notebooks/huge.ipynb", 1)
     })
+  })
+
+  it("invalidates notebook-pane query on file_changes_state edits and when undoing the last notebook edit", () => {
+    const queryClient = createQueryClient()
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries")
+
+    // 1. Editing an .ipynb invalidates notebook-pane even if pane is not active yet
+    useAppStore.setState({ activeNotebookFilePath: "" })
+    processHarnessFrame(
+      {
+        ev: "file_changes_state",
+        session_id: "sess_nb_live",
+        snapshot: {
+          session_id: "sess_nb_live",
+          files: [
+            {
+              path: "/workspace/notebooks/analysis.ipynb",
+              display_path: "notebooks/analysis.ipynb",
+              kind: "modified",
+              status: "pending",
+              additions: 2,
+              deletions: 1,
+              edit_count: 1,
+              undoable: true,
+            },
+          ],
+          can_redo: false,
+        },
+      },
+      queryClient,
+      "sess_nb_live"
+    )
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["notebook-pane"] })
+
+    // 2. Non-notebook edit with NotebookPane closed does NOT invalidate notebook-pane
+    invalidateSpy.mockClear()
+    processHarnessFrame(
+      {
+        ev: "file_changes_state",
+        session_id: "sess_nb_live",
+        snapshot: {
+          session_id: "sess_nb_live",
+          files: [
+            {
+              path: "/workspace/src/main.rs",
+              display_path: "src/main.rs",
+              kind: "modified",
+              status: "pending",
+              additions: 1,
+              deletions: 0,
+              edit_count: 1,
+              undoable: true,
+            },
+          ],
+          can_redo: false,
+        },
+      },
+      queryClient,
+      "sess_nb_live"
+    )
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: ["notebook-pane"],
+    })
+
+    // 3. Undoing the only .ipynb edit produces an empty snapshot; open NotebookPane must still refresh
+    invalidateSpy.mockClear()
+    useAppStore.setState({ activeNotebookFilePath: "notebooks/analysis.ipynb" })
+    processHarnessFrame(
+      {
+        ev: "file_changes_state",
+        session_id: "sess_nb_live",
+        snapshot: {
+          session_id: "sess_nb_live",
+          files: [],
+          can_redo: true,
+        },
+      },
+      queryClient,
+      "sess_nb_live"
+    )
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["notebook-pane"] })
   })
 })

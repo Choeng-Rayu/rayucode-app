@@ -41,6 +41,15 @@ export interface SkillItem {
   enabled: boolean
 }
 
+export interface EndorsedSkillItem {
+  name: string
+  description: string
+  category: string
+  source: string
+  install?: string
+  installed: boolean
+}
+
 export interface MemoryFileItem {
   id: string
   path: string
@@ -66,6 +75,7 @@ export interface PluginsState {
   featuredId: string
   plugins: PluginCatalogItem[]
   skills: SkillItem[]
+  endorsedSkills?: EndorsedSkillItem[]
   memories: MemoryFileItem[]
   memoryGraph?: MemoryGraphItem[]
   memoryEnabled?: boolean

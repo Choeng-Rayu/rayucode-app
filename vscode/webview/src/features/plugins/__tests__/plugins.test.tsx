@@ -402,4 +402,19 @@ describe("PluginsView (Spec 06 — 7-Layer MCP, Skills, Memory Graph, Workspace 
     }
     expect(container).toBeTruthy();
   });
+
+  it("renders Obsidian Connectors pack card and installs all 7 Obsidian skills on click", async () => {
+    renderWithQuery(<PluginsView initialTab="skills" />);
+
+    const card = await screen.findByTestId("obsidian-connectors-card");
+    expect(card.textContent).toContain("Obsidian Connectors");
+    expect(screen.getByTestId("endorsed-skill-obsidian-markdown")).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId("install-obsidian-connectors-btn"));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("skill-row-obsidian-markdown")).toBeTruthy();
+      expect(card.textContent).toContain("7/7 installed");
+    });
+  });
 });

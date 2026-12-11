@@ -326,12 +326,16 @@ export const SessionSourceIdSchema = z.enum([
 ]);
 export type SessionSourceId = z.infer<typeof SessionSourceIdSchema>;
 
+export const ActiveProductIdSchema = z.enum(["cli", "desktop", "vscode"]);
+export type ActiveProductId = z.infer<typeof ActiveProductIdSchema>;
+
 export const SessionSummaryViewSchema = z.object({
   sessionId: z.string(),
   title: z.string(),
   workingDir: z.string().optional(),
   branch: z.string().optional(),
   status: z.enum(["idle", "running", "waiting", "error"]),
+  activeProducts: z.array(ActiveProductIdSchema).optional(),
   model: z.string().optional(),
   provider: z.string().optional(),
   effort: EffortLevelSchema.optional(),
@@ -2312,8 +2316,18 @@ export const RpcContractSchemas = {
     }),
   },
   "plugins.skills.install": {
-    params: z.object({ name: z.string().min(1) }),
-    result: z.object({ ok: z.boolean(), skill: SkillViewSchema.optional() }),
+    params: z.object({
+      name: z.string().min(1),
+      scope: z.enum(["global", "project"]).optional(),
+      skills: z.array(z.string().min(1)).optional(),
+      workspacePath: z.string().optional(),
+    }),
+    result: z.object({
+      ok: z.boolean(),
+      skill: SkillViewSchema.optional(),
+      installed: z.array(SkillViewSchema).optional(),
+      message: z.string().optional(),
+    }),
   },
   "plugins.skills.reload": {
     params: EmptyParamsSchema,

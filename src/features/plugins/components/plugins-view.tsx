@@ -8,6 +8,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Download,
   ExternalLink,
   FileText,
   FolderOpen,
@@ -66,6 +67,7 @@ import {
 import { findMcpBlueprint } from "@/lib/mcp-registry"
 import {
   useExtractSessionMemory,
+  useInstallSkill,
   usePluginsState,
   useSetFeaturedPlugin,
   useSetMemoryEnabled,
@@ -200,6 +202,7 @@ export function PluginsView({
   const toggleInstallMutation = useTogglePluginInstall()
   const setFeaturedMutation = useSetFeaturedPlugin()
   const toggleSkillMutation = useToggleSkill()
+  const installSkillMutation = useInstallSkill()
   const testMcpMutation = useTestMcpServer()
   const toggleMcpMutation = useToggleMcpServer()
   const setMemoryEnabledMutation = useSetMemoryEnabled()
@@ -1251,6 +1254,88 @@ export function PluginsView({
               </div>
             </header>
 
+            {(() => {
+              const endorsedSkills = data.endorsedSkills ?? []
+              const obsidianEndorsed = endorsedSkills.filter(
+                (item) => item.category === "Obsidian Connectors"
+              )
+              if (obsidianEndorsed.length === 0) return null
+              const obsidianInstalledCount = obsidianEndorsed.filter(
+                (item) => item.installed
+              ).length
+              const allInstalled =
+                obsidianInstalledCount === obsidianEndorsed.length
+              return (
+                <section
+                  aria-label="Obsidian Connectors"
+                  data-testid="obsidian-connectors-card"
+                  className="rayu-card-bevel mt-7 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-premium bg-pane p-4"
+                >
+                  <div className="flex min-w-0 flex-1 items-start gap-3.5">
+                    <BrandLogo name="Obsidian" size="md" />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h2 className="m-0 text-[14px] font-semibold tracking-tight text-ink">
+                          Obsidian Connectors
+                        </h2>
+                        <span className="rounded-full border border-hairline bg-inset px-2 py-0.5 font-mono text-[11px] text-body tabular-nums">
+                          {obsidianInstalledCount}/{obsidianEndorsed.length}{" "}
+                          installed
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-muted-ink">
+                        Official Agent Skills from{" "}
+                        <code className="rounded bg-inset px-1.5 py-0.5 font-mono text-[11px] text-body">
+                          obsidianmd/obsidian-skills
+                        </code>{" "}
+                        for Markdown, Bases, JSON Canvas, Obsidian CLI,
+                        Headless Sync, Defuddle, and Knap.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="rounded-full"
+                      onClick={() =>
+                        void ipcClient.native.openExternal(
+                          "https://obsidian.md/help/connectors"
+                        )
+                      }
+                    >
+                      <ExternalLink className="size-3.5" aria-hidden="true" />
+                      <span>Docs</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      data-testid="install-obsidian-connectors-btn"
+                      disabled={installSkillMutation.isPending}
+                      className="rounded-full"
+                      onClick={() =>
+                        installSkillMutation.mutate({
+                          source: "obsidian",
+                          scope: "global",
+                        })
+                      }
+                    >
+                      <Download className="size-3.5" aria-hidden="true" />
+                      <span>
+                        {installSkillMutation.isPending
+                          ? "Installing..."
+                          : allInstalled
+                            ? "Update All 7 Skills"
+                            : "Install All 7 Skills"}
+                      </span>
+                    </Button>
+                  </div>
+                </section>
+              )
+            })()}
+
             <section className="mt-8">
               <h2 className="mb-4 inline-flex items-center gap-1 text-[13px] font-semibold tracking-tight text-ink">
                 <span>Loaded Skills</span>
@@ -1315,6 +1400,69 @@ export function PluginsView({
                 ))}
               </div>
             </section>
+
+            {data.endorsedSkills && data.endorsedSkills.length > 0 ? (
+              <section className="mt-8" aria-label="Endorsed skills catalog">
+                <h2 className="mb-4 inline-flex items-center gap-1 text-[13px] font-semibold tracking-tight text-ink">
+                  <span>Endorsed Skills Catalog</span>
+                  <ChevronRight className="size-3.5 text-muted-ink" />
+                </h2>
+
+                <div
+                  data-testid="endorsed-skills-grid"
+                  className="grid grid-cols-1 gap-3.5 md:grid-cols-2"
+                >
+                  {data.endorsedSkills.map((item) => (
+                    <div
+                      key={item.name}
+                      data-testid={`endorsed-skill-card-${item.name}`}
+                      className="rayu-card-bevel flex items-start justify-between gap-3 rounded-xl border border-hairline bg-pane p-4"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <code className="font-mono text-xs font-semibold text-ink">
+                            /{item.name}
+                          </code>
+                          <span className="rounded-full border border-hairline bg-inset px-2 py-0.5 text-[10.5px] text-muted-ink">
+                            {item.category}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 text-xs leading-relaxed text-muted-ink">
+                          {item.description}
+                        </p>
+                      </div>
+
+                      <div className="shrink-0 pt-0.5">
+                        {item.installed ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-brand-soft px-2.5 py-1 text-[11px] font-medium text-brand-text">
+                            <Check className="size-3" aria-hidden="true" />
+                            <span>Installed</span>
+                          </span>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            data-testid={`install-endorsed-skill-${item.name}`}
+                            disabled={installSkillMutation.isPending}
+                            className="rounded-full"
+                            onClick={() =>
+                              installSkillMutation.mutate({
+                                source: item.name,
+                                scope: "global",
+                              })
+                            }
+                          >
+                            <Plus className="size-3" aria-hidden="true" />
+                            <span>Install</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ) : null}
           </TabsContent>
 
           {/* MEMORY VIEW */}

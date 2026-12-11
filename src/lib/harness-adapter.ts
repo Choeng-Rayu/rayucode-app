@@ -14,6 +14,7 @@ import {
   filterVisibleHistory,
   formatDaemonVersionLabel,
   isSwarmOrSubagentToolName,
+  normalizeActiveProducts,
   settleHarnessErrorFrame,
   type SwarmActivityModel,
   type SwarmSyntheticNotice,
@@ -51,6 +52,7 @@ export interface HarnessSessionInfoLike {
   working_dir?: string
   title?: string
   status?: string
+  active_products?: string[]
   agent_label?: string
   edit_stats?: { added: number; removed: number; approximate: boolean }
   updated_at_ms?: number
@@ -349,6 +351,25 @@ function describeActiveTool(
   if (lower === "run_command" || lower === "bash" || lower === "shell") {
     return "Running command..."
   }
+  if (lower === "notebook_edit" || lower === "notebookedit") {
+    const p =
+      typeof args.notebook_path === "string"
+        ? args.notebook_path
+        : typeof args.file_path === "string"
+          ? args.file_path
+          : typeof args.path === "string"
+            ? args.path
+            : ""
+    const editMode =
+      typeof args.edit_mode === "string" ? args.edit_mode.toLowerCase() : "replace"
+    if (editMode === "insert") {
+      return p ? `Inserting cell in ${basenameOf(p)}...` : "Inserting notebook cell..."
+    }
+    if (editMode === "delete") {
+      return p ? `Deleting cell from ${basenameOf(p)}...` : "Deleting notebook cell..."
+    }
+    return p ? `Editing ${basenameOf(p)}...` : "Editing notebook..."
+  }
   if (
     lower === "edit" ||
     lower === "edit_file" ||
@@ -455,6 +476,7 @@ export function mapSessionInfoToSummary(
         ? info.updated_at_ms
         : undefined
   const fallbackLabel = info.status === "running" ? "Live" : "Active"
+  const activeProducts = normalizeActiveProducts(info.active_products)
   return {
     id: info.session_id,
     title,
@@ -468,6 +490,7 @@ export function mapSessionInfoToSummary(
         : formatRelativeTimestamp(updatedAtMs, fallbackLabel),
     updatedAtMs,
     status: info.status,
+    ...(activeProducts.length > 0 ? { activeProducts } : {}),
     connection: "local",
     saved: Boolean(info.saved),
     archived: Boolean(info.archived),
@@ -859,6 +882,24 @@ function summarizeToolAction(
           ? args.file_path
           : ""
     return target ? `Read ${basenameOf(target)}` : "Read file"
+  }
+  if (lower === "notebook_edit" || lower === "notebookedit") {
+    const target =
+      args && typeof args.notebook_path === "string"
+        ? args.notebook_path
+        : args && typeof args.file_path === "string"
+          ? args.file_path
+          : args && typeof args.path === "string"
+            ? args.path
+            : ""
+    const cellId =
+      args && typeof args.cell_id === "string" && args.cell_id.trim()
+        ? args.cell_id.trim()
+        : ""
+    if (!target) return "Edited notebook"
+    return cellId
+      ? `Edited ${basenameOf(target)}@${cellId}`
+      : `Edited ${basenameOf(target)}`
   }
   if (
     lower === "edit" ||
@@ -1632,16 +1673,30 @@ function mapSingleWorkStep(
     lower === "edit_file" ||
     lower === "write" ||
     lower === "write_file" ||
-    lower === "apply_patch"
+    lower === "apply_patch" ||
+    lower === "notebook_edit" ||
+    lower === "notebookedit"
     )
   ) {
     tracker.phaseHasReads = true
+    const isNotebookEdit =
+      lower === "notebook_edit" || lower === "notebookedit"
     const relPath =
-      typeof args.file_path === "string"
-        ? args.file_path
-        : typeof args.path === "string"
-          ? args.path
-          : "file"
+      typeof args.notebook_path === "string"
+        ? args.notebook_path
+        : typeof args.file_path === "string"
+          ? args.file_path
+          : typeof args.path === "string"
+            ? args.path
+            : isNotebookEdit
+              ? "notebook.ipynb"
+              : "file"
+    const cellId =
+      isNotebookEdit &&
+      typeof args.cell_id === "string" &&
+      args.cell_id.trim()
+        ? args.cell_id.trim()
+        : ""
     const fileStep: FileReadStep = {
       id: callId,
       ...timing,
@@ -1652,7 +1707,7 @@ function mapSingleWorkStep(
           file: basenameOf(relPath),
           path: relPath,
           line: 1,
-          rangeLabel: relPath,
+          rangeLabel: cellId ? `${relPath}@${cellId}` : relPath,
         },
       ],
     }

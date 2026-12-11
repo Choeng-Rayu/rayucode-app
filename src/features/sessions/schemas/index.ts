@@ -54,6 +54,7 @@ export const sessionSummarySchema = z.object({
   updatedAt: z.string().min(1),
   updatedAtMs: z.number().optional(),
   status: z.string().optional(),
+  activeProducts: z.array(z.enum(["cli", "desktop", "vscode"])).optional(),
   connection: z.enum(["local", "cloud"]).optional(),
   saved: z.boolean().optional(),
   archived: z.boolean().optional(),

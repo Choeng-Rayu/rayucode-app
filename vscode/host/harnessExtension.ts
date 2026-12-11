@@ -35,6 +35,7 @@ import {
   WorkspacePanelManager,
 } from "./panel/workspacePanelManager.js";
 import { BridgeManager } from "./runtime/bridgeManager.js";
+import { resolveSharedEngineStoreDir } from "./runtime/binaryInstaller.js";
 import { createFeatureRouter } from "./runtime/featureRouters.js";
 import { SessionHub } from "./runtime/sessionHub.js";
 
@@ -133,6 +134,7 @@ export function activate(context: vscode.ExtensionContext): void {
   let sessionHub!: SessionHub;
   const bridgeManager = new BridgeManager({
     storageDir: path.join(context.globalStorageUri.fsPath, "engine"),
+    engineStorageDir: resolveSharedEngineStoreDir(),
     extensionVersion: String(
       (context.extension.packageJSON as { version?: unknown } | undefined)
         ?.version ?? "",
@@ -153,8 +155,11 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   });
 
+  const deepLinkSupported =
+    (vscode.env.uriScheme || "vscode").toLowerCase() === "vscode";
   const authManager = new RayuHostAuthManager({
     watch: true,
+    deepLinkSupported,
     daemonBridge: {
       notifyAuthChanged: (provider) =>
         sessionHub.notifyDaemonAuthChanged(provider),

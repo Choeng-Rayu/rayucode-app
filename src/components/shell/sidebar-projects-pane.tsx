@@ -1,7 +1,9 @@
 import * as React from "react"
 import {
   deriveSidebarTree,
+  formatActiveProductLabel,
   formatSessionSourceLabel,
+  type ActiveProductId,
   type SessionSourceFilter,
   type SidebarWorkspaceLike,
 } from "@rayu-dev/rayucode-session-core/client"
@@ -118,6 +120,7 @@ interface ChatListItem {
   relativeTime: string
   updatedAtMs: number
   saved?: boolean
+  activeProducts?: ActiveProductId[]
   source?: string
   externalSessionId?: string
   externalPath?: string
@@ -515,6 +518,9 @@ export function SidebarProjectsPane({
         ),
         updatedAtMs,
         saved: session.saved,
+        ...(session.activeProducts && session.activeProducts.length > 0
+          ? { activeProducts: session.activeProducts }
+          : {}),
         source: session.source ?? "rayu",
         externalSessionId: session.externalSessionId,
         externalPath: session.externalPath,
@@ -563,6 +569,9 @@ export function SidebarProjectsPane({
           ),
           updatedAtMs,
           saved: raw.saved ?? live?.saved,
+          ...((raw.activeProducts ?? live?.activeProducts)?.length
+            ? { activeProducts: raw.activeProducts ?? live?.activeProducts }
+            : {}),
           source: raw.source ?? live?.source ?? "rayu",
           externalSessionId: raw.externalSessionId ?? live?.externalSessionId,
           externalPath: raw.externalPath ?? live?.externalPath,
@@ -609,6 +618,9 @@ export function SidebarProjectsPane({
         ),
         updatedAtMs,
         saved: raw.saved ?? live?.saved,
+        ...((raw.activeProducts ?? live?.activeProducts)?.length
+          ? { activeProducts: raw.activeProducts ?? live?.activeProducts }
+          : {}),
         source: raw.source ?? live?.source ?? "rayu",
         externalSessionId: raw.externalSessionId ?? live?.externalSessionId,
         externalPath: raw.externalPath ?? live?.externalPath,
@@ -1389,6 +1401,22 @@ export function SidebarProjectsPane({
           >
             {chat.title}
           </span>
+          {chat.activeProducts && chat.activeProducts.length > 0 ? (
+            <span
+              data-testid={`sidebar-chat-products-${chat.id}`}
+              className="inline-flex shrink-0 items-center gap-0.5 group-hover:hidden group-focus-within:hidden"
+              title={`Open in ${chat.activeProducts.map(formatActiveProductLabel).join(", ")}`}
+            >
+              {chat.activeProducts.map((product) => (
+                <span
+                  key={product}
+                  className="rounded border border-hairline bg-control px-1 py-px font-mono text-[9.5px] font-medium leading-tight text-muted-ink"
+                >
+                  {formatActiveProductLabel(product)}
+                </span>
+              ))}
+            </span>
+          ) : null}
           {isOpening ? (
             <Loader2
               data-testid={`sidebar-chat-loading-${chat.id}`}

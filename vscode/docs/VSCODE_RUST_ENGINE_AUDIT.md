@@ -2,6 +2,8 @@
 
 The VS Code 3.0.2 extension has been repaired and verified across five waves on branch `rayu` (`587f53a`, `cd6a284`, `65aa23f`, `5e53501`, and the Wave 5 live-engine / VSIX verification pass). All audited P0, P1, and P2 defects within the existing Rust Harness API scope have been fixed and locked with regression and isolated live-engine tests: legacy agent Undo can no longer revert manual or untracked edits from Git `HEAD`; inline diffs and turn file summaries share one conflict and Force Restore dialog; MCP/skill configuration writes are atomic, secret-preserving, and exclusive; every submission, queue drain, stop, citation, terminal, and preview action binds to its originating session and worktree; mutation receipts (`requireOperation`) and read-error states eliminate false-success phantom UI updates; sidebar archive is explicitly labeled and persisted as a local workspace-ledger preference; runtime UI displays negotiated protocol version and capabilities without hardcoded `v1.14`; both Changes commands (`rayucode.openChanges`, `rayucode.scmOpenChanges`) are verified to open native VS Code Source Control (`workbench.view.scm`); and live catalog invalidation keeps open Composer, Settings, and Agents model pickers synchronized with per-source stale/failure reporting. The [RPC test matrix](VSCODE_RPC_TEST_MATRIX.md) records a verified disposition for all 189 typed RPCs (zero `Fixture pending` rows remaining).
 
+> **Superseded in part as of 2026-12-10.** The `189` RPC figure in this paragraph, in the inventory table at `:15`, and in the Wave 5 gate at `:306` is wrong: the contract declares **200** methods. The matrix has been corrected to 200 rows. See [QA_AUDIT_VSCODE_2026-12-10.md](QA_AUDIT_VSCODE_2026-12-10.md) §1 for the enumerated delta, the stale handler links, and the two wrongly-disabled methods. The Wave 1–5 repair record below is left intact as history.
+
 Original audit baseline was commit `ee8d63a` on November 28, 2026; repairs and verification completed on branch `rayu` on November 28, 2026. The packaged extension runs `host/harnessExtension.ts` and the React app rooted at `webview/src/main.tsx`. The older extension and webview entry files are outside the packaged path. [Build entry points](../build.mjs) · [Extension manifest](../extension.manifest.json)
 
 ## What the extension exposes
@@ -12,7 +14,7 @@ Original audit baseline was commit `ee8d63a` on November 28, 2026; repairs and v
 | Main React page destinations | 4 | Home, Workspace, Plugins and Settings. Four route IDs select sections inside Settings. Changes falls back to Workspace or Home. |
 | Settings sections | 11 | Account, Appearance, Models, Features, Agents, Swarm, Automations, Remote, Safety, Runtime and Shortcuts |
 | Supplemental surface groups | 3 | Auth/offline gate, background process dock and drawer, native VS Code editor/diff/terminal/browser affordances |
-| Typed webview-to-host RPC methods | 189 | 164 have a React source call site, including dynamic MCP Add/Edit. The other 25 have host handlers and no identified React RPC call site. A source call site can belong to an unmounted component. |
+| Typed webview-to-host RPC methods | 200 | 174 have a React source call site, including the dynamic MCP Add/Edit dispatch (`usePlugins.ts:1047-1048`, `:1080`). The other 26 have host handlers and no React call site. A source call site can belong to an unmounted component. **Corrected 2026-12-10** — the previous figures were `189` / `164` / `25`. |
 | Webview-to-host message types | 19 | Includes the RPC envelope, raw Harness envelope and native workbench actions |
 | Raw Harness verbs emitted by React | 3 | `send_message`, `cancel`, `set_model`. Other engine operations usually travel through typed RPC. |
 | VS Code contribution commands | 34 | Command Palette, context menus, editor/view/SCM title, status menu and keybindings |
@@ -34,22 +36,27 @@ The extension has two write paths. Typed RPC validates UI parameters and host-pr
 
 ### RPC count by domain
 
+Recomputed 2026-12-10 by AST enumeration of `RpcContractSchemas` and a source scan of `webview/src` (excluding tests and `mock-vscode-bridge.ts`). The `swarm.board` reference in `vscodeSwarmAdapter.ts:307` is a field access on a snapshot object, not an RPC call, so it is not counted.
+
 | Domain | Declared | React call site |
 | --- | ---: | ---: |
 | Daemon | 8 | 8 |
-| Workspace | 17 | 9 |
-| Sessions | 24 | 22 |
+| Workspace | 19 | 11 |
+| Sessions | 25 | 23 |
 | Background | 6 | 6 |
-| Swarm | 12 | 11 |
+| Swarm | 13 | 11 |
 | Automations | 21 | 20 |
-| Plugins | 26 | 24 |
+| Plugins | 27 | 25 |
 | Changes | 13 | 8 |
 | Remote | 17 | 16 |
-| Settings | 36 | 36 |
+| Settings | 39 | 39 |
 | Inspector | 6 | 1 |
 | Capabilities | 1 | 1 |
 | Config | 2 | 2 |
-| **Total** | **189** | **164** |
+| Notifications | 3 | 3 |
+| **Total** | **200** | **174** |
+
+The 26 methods with no React call site are `workspace.ledger.ensure` / `remove` / `setPinned` / `setArchived` / `attachSession`, `workspace.setContextCap`, `workspace.pickFiles`, `workspace.checkoutBranch`, `sessions.transfer`, `sessions.projectIcon`, `swarm.setLabel`, `swarm.board`, `automations.ambient.approvals`, `plugins.memory.recall`, `plugins.memory.search`, `changes.status`, `changes.stage`, `changes.unstage`, `changes.commit`, `changes.createPr`, `remote.telegram.approvals`, and the five `inspector.sidePanel.*` / `inspector.applet.*` methods. The matrix already labels 25 of these `Host`; **`swarm.setLabel` is labelled `React` but has no caller** — it appears only in the capability-gate table (`webview/src/lib/operation-result.ts:27`).
 
 ## Findings and proposed fixes
 
@@ -303,4 +310,4 @@ For a live contract run, allocate a disposable fixture root with separate `RAYU_
 | `npm run build:vscode && npm run package:vscode` | Passed — packaged `vscode/dist/rayucode-3.0.2.vsix` (`45` files, `1.11 MB`). |
 | Packaged `.vsix` install smoke (`/usr/bin/code` `1.136.2`) & `^1.106.0` API audit | Passed — installed cleanly into disposable `--user-data-dir` / `--extensions-dir` (`rayucode.rayucode@3.0.2`), verified `34` commands (including `openChanges`/`scmOpenChanges`), `5` keybindings, entrypoint & webview assets, and TypeScript compilation against `@types/vscode@1.101.0` (`< ^1.106.0`) with runtime-guarded shell integration APIs. |
 | Headless Chrome responsive layout sweep (`340×800`, `720×900`, `1440×934`) | Passed (`24/24` viewport × route checks across Home, Chat Workspace, Plugins, Swarm, Automations, Remote, Agents, and Settings; `0px` horizontal overflow, `0` console errors, `0` page errors, `14` full-window screenshots captured). |
-| [RPC test matrix](VSCODE_RPC_TEST_MATRIX.md) dispositions | `189/189` recorded (`53` Live verified, `86` Focused regression, `26` Unavailable in package, `24` Host only, `0` Fixture pending). |
+| [RPC test matrix](VSCODE_RPC_TEST_MATRIX.md) dispositions | `189/189` recorded (`53` Live verified, `86` Focused regression, `26` Unavailable in package, `24` Host only, `0` Fixture pending). **Superseded 2026-12-10** — the matrix now has `200` rows: `54` Live verified, `91` Focused regression, `27` Host only, `24` Unavailable in package, `1` Unavailable in package (gate) / implemented (host), `3` Untested. |

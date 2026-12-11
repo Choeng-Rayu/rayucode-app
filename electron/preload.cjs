@@ -235,6 +235,8 @@ const rayuApi = {
       ipcRenderer.invoke("rayu:extensions:remove-mcp", { id, scope }),
     createSkill: (input) =>
       ipcRenderer.invoke("rayu:extensions:create-skill", input),
+    installSkill: (input) =>
+      ipcRenderer.invoke("rayu:extensions:install-skill", input),
     toggleSkill: (skillId) =>
       ipcRenderer.invoke("rayu:extensions:toggle-skill", { skillId }),
     readInstruction: (filePath) =>

@@ -1,6 +1,9 @@
 import * as React from "react";
 import {
+  extractActiveEditorSelectionFromPrompt,
   extractTodosFromHarnessFrame,
+  formatActiveProductLabel,
+  normalizeActiveProduct,
   normalizeLiveSwarmPushMessage,
   normalizeRawSwarmSnapshot,
   shouldClearStaleLiveTurn,
@@ -1041,6 +1044,75 @@ export function processHarnessFrame(
       options: primary.options,
       questions: parsedQuestions,
     });
+    return;
+  }
+
+  if (frame.ev === "peer_user_message") {
+    const rawContent =
+      typeof frame.content === "string" ? frame.content.trim() : "";
+    const peerProduct = normalizeActiveProduct(
+      typeof frame.product === "string" ? frame.product : undefined,
+    );
+    const { prompt: strippedPrompt, refFiles } =
+      extractActiveEditorSelectionFromPrompt(rawContent);
+    const displayPrompt = strippedPrompt || rawContent;
+    const peerStatus = peerProduct
+      ? `From ${formatActiveProductLabel(peerProduct)}...`
+      : "Thinking...";
+    abnormalStopBySession.delete(targetSessionId);
+    awaitingAcceptance.delete(targetSessionId);
+    useLiveTraceStore.setState((state) => ({
+      lastEventAtMsBySession: {
+        ...state.lastEventAtMsBySession,
+        [targetSessionId]: Date.now(),
+      },
+    }));
+
+    const existing =
+      useLiveTraceStore.getState().liveTurnsBySession[targetSessionId];
+    if (!existing || !existing.isLive) {
+      const baseHistoryTurnCount = computeNextBaseHistoryTurnCount(
+        queryClient,
+        targetSessionId,
+      );
+      const tracker = getOrCreateTracker(targetSessionId);
+      tracker.turnActive = true;
+      tracker.turnCompleted = false;
+      startSessionLiveTurn({
+        sessionId: targetSessionId,
+        userPrompt: displayPrompt,
+        ...(refFiles ? { userRefFiles: refFiles } : {}),
+        activeToolStatus: peerStatus,
+        baseHistoryTurnCount,
+      });
+    } else if (!existing.userPrompt.trim() && displayPrompt) {
+      useLiveTraceStore.setState((state) => {
+        const current = state.liveTurnsBySession[targetSessionId];
+        if (!current) return state;
+        return {
+          liveTurnsBySession: {
+            ...state.liveTurnsBySession,
+            [targetSessionId]: {
+              ...current,
+              userPrompt: displayPrompt,
+              ...(refFiles && !current.userRefFiles
+                ? { userRefFiles: refFiles }
+                : {}),
+            },
+          },
+        };
+      });
+    } else if (
+      displayPrompt &&
+      existing.userPrompt.trim() !== displayPrompt.trim()
+    ) {
+      const noteText = peerProduct
+        ? `From ${formatActiveProductLabel(peerProduct)}: ${displayPrompt}`
+        : displayPrompt;
+      const batcher = getOrCreateBatcher(targetSessionId, queryClient);
+      batcher.push({ type: "note", text: noteText });
+      batcher.flushNow();
+    }
     return;
   }
 

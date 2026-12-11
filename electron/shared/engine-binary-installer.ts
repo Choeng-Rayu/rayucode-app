@@ -1,14 +1,22 @@
+import { execFile as execFileCallback } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable, type Transform } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
+import { promisify } from "node:util";
 import zlib from "node:zlib";
 import { isInsideDir, isTrustedDownloadUrl } from "./path-and-git-guards.js";
 
+const execFileAsync = promisify(execFileCallback);
+
 export const DEFAULT_GITHUB_REPO = "Choeng-Rayu/rayucode-v2";
 export const DEFAULT_UPDATE_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
+export const SHARED_INSTALL_LOCK_FILENAME = "install.lock";
+export const MANAGED_BINARY_METADATA_FILENAME = "managed-binary.json";
+export const VERSION_SHA256_FILENAME = ".sha256";
+const MAX_REDIRECT_HOPS = 6;
 const LOCK_STALE_MS = 10 * 60 * 1000;
 const LOCK_WAIT_TIMEOUT_MS = 120 * 1000;
 const METADATA_TIMEOUT_MS = 15 * 1000;
@@ -112,7 +120,8 @@ export type InstallProgressPhase =
   | "extracting"
   | "installing"
   | "up_to_date"
-  | "ready";
+  | "ready"
+  | "error";
 
 export interface InstallProgressEvent {
   phase: InstallProgressPhase;
@@ -209,6 +218,223 @@ export function resolveReleaseTarget(
   const entry = TARGET_MAP[`${platform}:${arch}`];
   if (!entry) return null;
   return { platform, arch, ...entry };
+}
+
+/**
+ * Canonical shared versioned engine store root matching
+ * `rayucode-build-support::resolve_builds_dir` byte-for-byte:
+ * 1. `$RAYU_HOME/builds` when `RAYU_HOME` is set
+ * 2. `%LOCALAPPDATA%\rayu\builds` on Windows when `LOCALAPPDATA` is set
+ * 3. `~/.rayu/builds` otherwise
+ */
+export function resolveSharedEngineStoreDir(options?: {
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  homedir?: string;
+}): string {
+  const env = options?.env ?? process.env;
+  const platform = options?.platform ?? process.platform;
+  const home = options?.homedir ?? os.homedir();
+  const rayuHome = env.RAYU_HOME?.trim();
+  if (rayuHome) {
+    return path.join(rayuHome, "builds");
+  }
+  if (platform === "win32") {
+    const localAppData = env.LOCALAPPDATA?.trim();
+    if (localAppData) {
+      return path.join(localAppData, "rayu", "builds");
+    }
+  }
+  return path.join(home, ".rayu", "builds");
+}
+
+/** Canonical executable filename inside `<shared_store>/versions/<ver>/`. */
+export function canonicalEngineBinaryName(
+  platform: NodeJS.Platform = process.platform,
+): "rayu" | "rayu.exe" {
+  return platform === "win32" ? "rayu.exe" : "rayu";
+}
+
+/** Normalize a release version tag to bare semver (`3.2.1` without leading `v`). */
+export function normalizeBareReleaseVersion(raw: string): string {
+  return raw.trim().replace(/^v/i, "");
+}
+
+const STRICT_RELEASE_VERSION_DIR_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
+export function isStrictReleaseVersionDir(name: string): boolean {
+  return (
+    name.length > 0 &&
+    name.length <= 64 &&
+    !name.includes("..") &&
+    !name.includes("/") &&
+    !name.includes("\\") &&
+    STRICT_RELEASE_VERSION_DIR_RE.test(name)
+  );
+}
+
+function assertNotSymlinkIfExists(targetPath: string, label: string): void {
+  try {
+    const lstat = fs.lstatSync(targetPath);
+    if (lstat.isSymbolicLink()) {
+      throw new Error(`Refusing symlinked ${label}: ${targetPath}`);
+    }
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") return;
+    throw err;
+  }
+}
+
+function ensurePrivateNonSymlinkDir(dirPath: string, label: string): void {
+  assertNotSymlinkIfExists(dirPath, label);
+  fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+  const lstat = fs.lstatSync(dirPath);
+  if (lstat.isSymbolicLink() || !lstat.isDirectory()) {
+    throw new Error(`Refusing non-directory or symlinked ${label}: ${dirPath}`);
+  }
+  if (process.platform !== "win32") {
+    try {
+      fs.chmodSync(dirPath, 0o700);
+    } catch {
+      // ignore if directory is owned by another allowed parent in tests
+    }
+  }
+}
+
+export interface BinaryValidationResult {
+  valid: boolean;
+  version?: string;
+  binaryPath?: string;
+  reason?: string;
+}
+
+export type ExecFileVersionProbe = (
+  file: string,
+  args: readonly string[],
+  options: { timeout: number; windowsHide: boolean; maxBuffer: number },
+) => Promise<{ stdout: string; stderr: string }>;
+
+/**
+ * Verify that `binaryPath` is a safe, genuine Rust `rayu` engine executable
+ * (rejecting legacy Node.js `rayu-cli`, symlinks into world-writable dirs,
+ * group/world-writable binaries, and relative/CWD lookups on Windows) (`SEC-4`).
+ */
+export async function isValidRustEngineBinary(
+  binaryPath: string,
+  options?: {
+    timeoutMs?: number;
+    platform?: NodeJS.Platform;
+    execFileImpl?: ExecFileVersionProbe;
+  },
+): Promise<BinaryValidationResult> {
+  const platform = options?.platform ?? process.platform;
+  const trimmed = binaryPath?.trim() ?? "";
+  if (!trimmed || trimmed.includes("\0")) {
+    return { valid: false, reason: "empty or invalid binary path" };
+  }
+  const isAbs =
+    platform === "win32" ? path.win32.isAbsolute(trimmed) : path.isAbsolute(trimmed);
+  if (!isAbs) {
+    return { valid: false, reason: "binary path must be absolute (rejecting CWD lookup)" };
+  }
+
+  let resolvedPath: string;
+  try {
+    resolvedPath = fs.realpathSync(trimmed);
+  } catch (err) {
+    return {
+      valid: false,
+      reason: `binary does not exist: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(resolvedPath);
+  } catch (err) {
+    return {
+      valid: false,
+      reason: `cannot stat binary: ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
+  if (!stat.isFile()) {
+    return { valid: false, reason: "binary path is not a regular file" };
+  }
+
+  if (platform !== "win32") {
+    if (typeof process.getuid === "function") {
+      const uid = process.getuid();
+      if (stat.uid !== uid && stat.uid !== 0) {
+        return { valid: false, reason: "binary is owned by another user" };
+      }
+    }
+    if ((stat.mode & 0o022) !== 0) {
+      return { valid: false, reason: "binary is group/world writable" };
+    }
+    try {
+      fs.accessSync(resolvedPath, fs.constants.X_OK);
+    } catch {
+      return { valid: false, reason: "binary is not executable" };
+    }
+    try {
+      const parentStat = fs.statSync(path.dirname(resolvedPath));
+      if ((parentStat.mode & 0o002) !== 0) {
+        return {
+          valid: false,
+          reason: "binary resides in a world-writable directory",
+        };
+      }
+    } catch {
+      return { valid: false, reason: "cannot stat binary parent directory" };
+    }
+  }
+
+  const probe: ExecFileVersionProbe =
+    options?.execFileImpl ??
+    (async (file, args, opts) => {
+      const out = await execFileAsync(file, [...args], opts);
+      return {
+        stdout: String(out.stdout ?? ""),
+        stderr: String(out.stderr ?? ""),
+      };
+    });
+
+  try {
+    const { stdout } = await probe(resolvedPath, ["--no-update", "version", "--json"], {
+      timeout: options?.timeoutMs ?? 2000,
+      windowsHide: true,
+      maxBuffer: 64 * 1024,
+    });
+    const parsed = JSON.parse(stdout.trim()) as {
+      version?: unknown;
+      update_semver?: unknown;
+      git_hash?: unknown;
+    };
+    const hasGitHash = typeof parsed.git_hash === "string" && parsed.git_hash.trim().length > 0;
+    const rawVer =
+      typeof parsed.update_semver === "string" && parsed.update_semver.trim()
+        ? parsed.update_semver.trim()
+        : typeof parsed.version === "string"
+          ? parsed.version.trim()
+          : "";
+    if (!hasGitHash || !rawVer || !isValidReleaseTag(rawVer)) {
+      return {
+        valid: false,
+        reason: "binary did not return a valid Rust rayu version JSON report",
+      };
+    }
+    return {
+      valid: true,
+      version: normalizeBareReleaseVersion(rawVer),
+      binaryPath: resolvedPath,
+    };
+  } catch (err) {
+    return {
+      valid: false,
+      reason: `version probe failed (legacy Node CLI or broken binary): ${err instanceof Error ? err.message : String(err)}`,
+    };
+  }
 }
 
 /**
@@ -398,11 +624,37 @@ function parsePaxPath(payload: Buffer): string | undefined {
 }
 
 function normalizeArchiveEntryPath(rawPath: string): string | null {
-  const cleaned = rawPath.replace(/\\/g, "/").replace(/^\.\/+/, "").replace(/^\/+/, "");
+  if (!rawPath || rawPath.includes("\0")) return null;
+  const slashNorm = rawPath.replace(/\\/g, "/");
+  // SEC-4: strictly reject absolute paths, Windows drive letters, and `..` traversal.
+  if (slashNorm.startsWith("/") || /^[A-Za-z]:/.test(slashNorm)) {
+    return null;
+  }
+  const cleaned = slashNorm.replace(/^\.\/+/, "");
   if (!cleaned) return null;
   const segments = cleaned.split("/");
-  if (segments.some((seg) => seg === "..")) return null;
+  if (segments.some((seg) => seg === ".." || seg === ".")) return null;
   return cleaned;
+}
+
+function isUnsafeArchiveEntryPath(rawPath: string): boolean {
+  if (!rawPath || rawPath.includes("\0")) return true;
+  const slashNorm = rawPath.replace(/\\/g, "/");
+  if (slashNorm.startsWith("/") || /^[A-Za-z]:/.test(slashNorm)) return true;
+  const segments = slashNorm.split("/");
+  return segments.some((seg) => seg === "..");
+}
+
+function isForbiddenTarEntryType(typeFlag: string): boolean {
+  // Reject hardlinks ('1'), symlinks ('2'), char devices ('3'),
+  // block devices ('4'), and FIFOs ('6') (`SEC-4`).
+  return (
+    typeFlag === "1" ||
+    typeFlag === "2" ||
+    typeFlag === "3" ||
+    typeFlag === "4" ||
+    typeFlag === "6"
+  );
 }
 
 function matchesExtractedBinary(entryPath: string, binaryName: string): boolean {
@@ -462,9 +714,11 @@ async function extractBinaryFromTarArchive(
   kind: TarDecompressorKind,
 ): Promise<void> {
   const destDir = path.dirname(destPath);
-  const stageDir = `${destPath}.stage.${process.pid}.${Date.now()}`;
-  fs.mkdirSync(destDir, { recursive: true });
-  fs.mkdirSync(stageDir, { recursive: true });
+  ensurePrivateNonSymlinkDir(destDir, "version install directory");
+  const stageDir = fs.mkdtempSync(path.join(destDir, ".stage-"));
+  if (process.platform !== "win32") {
+    fs.chmodSync(stageDir, 0o700);
+  }
 
   const decompressor = createTarDecompressor(kind);
   const source = fs.createReadStream(archivePath);
@@ -530,6 +784,16 @@ async function extractBinaryFromTarArchive(
           } else {
             pendingLongName = undefined;
             pendingPaxPath = undefined;
+            if (isForbiddenTarEntryType(currentType)) {
+              throw new Error(
+                `Refusing unsafe tar entry type '${currentType}' (${fullName}) in ${path.basename(archivePath)}`,
+              );
+            }
+            if (currentType !== "g" && isUnsafeArchiveEntryPath(fullName)) {
+              throw new Error(
+                `Refusing unsafe tar path '${fullName}' in ${path.basename(archivePath)}`,
+              );
+            }
             if ((currentType === "0" || currentType === "\0") && size > 0) {
               if (matchesExtractedBinary(fullName, targetBinaryName)) {
                 currentIsPrimary = true;
@@ -699,43 +963,475 @@ function atomicRenameSync(src: string, dst: string): void {
   throw lastError;
 }
 
-function atomicWriteJsonSync(filePath: string, value: unknown): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.tmp.${process.pid}.${Date.now()}`;
-  fs.writeFileSync(tempPath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
+function atomicWriteTextSync(filePath: string, content: string, mode = 0o600): void {
+  const dir = path.dirname(filePath);
+  assertNotSymlinkIfExists(dir, "metadata directory");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  assertNotSymlinkIfExists(filePath, path.basename(filePath));
+  const tempPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString("hex")}`;
+  fs.writeFileSync(tempPath, content, { encoding: "utf8", mode });
+  if (process.platform !== "win32") {
+    fs.chmodSync(tempPath, mode);
+  }
   atomicRenameSync(tempPath, filePath);
+}
+
+function atomicWriteJsonSync(filePath: string, value: unknown): void {
+  atomicWriteTextSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 0o600);
+}
+
+function writeVersionSha256ManifestSync(
+  versionDir: string,
+  binaryPath: string,
+  sha256: string,
+): void {
+  const manifestPath = path.join(versionDir, VERSION_SHA256_FILENAME);
+  const baseName = path.basename(binaryPath);
+  atomicWriteTextSync(manifestPath, `${sha256.toLowerCase()}  ${baseName}\n`, 0o600);
 }
 
 function readJsonSafe<T>(filePath: string): T | null {
   try {
     if (!fs.existsSync(filePath)) return null;
+    if (fs.lstatSync(filePath).isSymbolicLink()) return null;
     return JSON.parse(fs.readFileSync(filePath, "utf8")) as T;
   } catch {
     return null;
   }
 }
 
-export function readManagedBinaryInfo(storageDir: string): ManagedBinaryInfo | null {
-  const currentPath = path.join(storageDir, "current.json");
-  const info = readJsonSafe<ManagedBinaryInfo>(currentPath);
-  if (!info || typeof info.binaryPath !== "string" || typeof info.version !== "string") {
-    return null;
-  }
-  if (!isInsideDir(storageDir, info.binaryPath)) {
+function validateRunnableBinaryInRoot(
+  storageDir: string,
+  candidatePath: string,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  if (!candidatePath || !isInsideDir(storageDir, candidatePath)) {
     return null;
   }
   try {
-    const binaryPath = fs.realpathSync(info.binaryPath);
+    const lstat = fs.lstatSync(candidatePath);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) return null;
+    const binaryPath = fs.realpathSync(candidatePath);
     const root = fs.realpathSync(storageDir);
     if (binaryPath === root || !isInsideDir(root, binaryPath)) return null;
-    if (!fs.statSync(binaryPath).isFile()) return null;
-    if (process.platform !== "win32") {
+    const stat = fs.statSync(binaryPath);
+    if (!stat.isFile() || stat.size === 0) return null;
+    if (platform !== "win32") {
+      if ((stat.mode & 0o022) !== 0) return null;
       fs.accessSync(binaryPath, fs.constants.X_OK);
     }
-    return { ...info, binaryPath };
+    return binaryPath;
   } catch {
     return null;
   }
+}
+
+function findRunnableBinaryInVersionDir(
+  storageDir: string,
+  versionDir: string,
+  platform: NodeJS.Platform,
+  arch: string,
+): string | null {
+  const canonicalName = canonicalEngineBinaryName(platform);
+  const target = resolveReleaseTarget(platform, arch);
+  const names: string[] = [canonicalName];
+  if (target && target.binaryName !== canonicalName) {
+    names.push(target.binaryName);
+  }
+  for (const name of names) {
+    const resolved = validateRunnableBinaryInRoot(
+      storageDir,
+      path.join(versionDir, name),
+      platform,
+    );
+    if (resolved) return resolved;
+  }
+  return null;
+}
+
+function readChannelMarkerVersion(storageDir: string, fileName: string): string | null {
+  const markerPath = path.join(storageDir, fileName);
+  try {
+    const lstat = fs.lstatSync(markerPath);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) return null;
+    const raw = fs.readFileSync(markerPath, "utf8").trim();
+    return raw || null;
+  } catch {
+    return null;
+  }
+}
+
+function updateChannelMarkersForRelease(
+  storageDir: string,
+  bareVersion: string,
+  platform: NodeJS.Platform,
+): void {
+  try {
+    const existingStable = readChannelMarkerVersion(storageDir, "stable-version");
+    const shouldAdvanceStable =
+      !existingStable ||
+      !isValidReleaseTag(existingStable) ||
+      compareReleaseVersions(bareVersion, existingStable) >= 0;
+
+    if (!shouldAdvanceStable) {
+      return;
+    }
+
+    const existingShared = readChannelMarkerVersion(storageDir, "shared-server-version");
+    const sharedTracksStable =
+      !existingShared ||
+      (existingStable !== null && existingShared === existingStable);
+
+    atomicWriteTextSync(path.join(storageDir, "stable-version"), `${bareVersion}\n`, 0o600);
+    if (platform !== "win32") {
+      updateRelativeChannelSymlink(storageDir, "stable", bareVersion);
+    }
+
+    if (sharedTracksStable) {
+      atomicWriteTextSync(
+        path.join(storageDir, "shared-server-version"),
+        `${bareVersion}\n`,
+        0o600,
+      );
+      if (platform !== "win32") {
+        updateRelativeChannelSymlink(storageDir, "shared-server", bareVersion);
+      }
+    }
+  } catch {
+    // Channel markers are best-effort coordination hints for CLI/shared-server.
+  }
+}
+
+function updateRelativeChannelSymlink(
+  storageDir: string,
+  channelName: string,
+  bareVersion: string,
+): void {
+  const linkPath = path.join(storageDir, channelName);
+  const tmpLink = path.join(
+    storageDir,
+    `.${channelName}.tmp.${process.pid}.${Date.now()}`,
+  );
+  const targetRel = path.join("versions", bareVersion);
+  try {
+    fs.symlinkSync(targetRel, tmpLink);
+    fs.renameSync(tmpLink, linkPath);
+  } catch {
+    try {
+      fs.rmSync(tmpLink, { force: true });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function readManagedBinaryInfo(
+  storageDir: string,
+  options?: { platform?: NodeJS.Platform; arch?: string },
+): ManagedBinaryInfo | null {
+  const platform = options?.platform ?? process.platform;
+  const arch = options?.arch ?? process.arch;
+  try {
+    if (!fs.existsSync(storageDir)) return null;
+    if (fs.lstatSync(storageDir).isSymbolicLink()) return null;
+  } catch {
+    return null;
+  }
+
+  let best: ManagedBinaryInfo | null = null;
+  const consider = (candidate: ManagedBinaryInfo | null): void => {
+    if (!candidate) return;
+    if (!best || compareReleaseVersions(candidate.version, best.version) > 0) {
+      best = candidate;
+    }
+  };
+
+  // 1. Canonical `managed-binary.json` and legacy `current.json`.
+  for (const metaFile of [MANAGED_BINARY_METADATA_FILENAME, "current.json"]) {
+    const info = readJsonSafe<ManagedBinaryInfo>(path.join(storageDir, metaFile));
+    if (!info || typeof info.binaryPath !== "string" || typeof info.version !== "string") {
+      continue;
+    }
+    const resolved = validateRunnableBinaryInRoot(storageDir, info.binaryPath, platform);
+    if (resolved) {
+      consider({
+        ...info,
+        version: info.version.trim(),
+        binaryPath: resolved,
+      });
+    }
+  }
+
+  // 2. Scan `<storageDir>/versions/<semver>/` (both canonical `rayu(.exe)` and
+  //    legacy `<target.binaryName>`) so CLI-installed or seeded binaries are
+  //    immediately reused with zero duplicate downloads.
+  const versionsDir = path.join(storageDir, "versions");
+  try {
+    if (fs.existsSync(versionsDir) && !fs.lstatSync(versionsDir).isSymbolicLink()) {
+      for (const entry of fs.readdirSync(versionsDir, { withFileTypes: true })) {
+        if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+        if (!isValidReleaseTag(entry.name)) continue;
+        const bareVersion = normalizeBareReleaseVersion(entry.name);
+        const vdir = path.join(versionsDir, entry.name);
+        const resolved = findRunnableBinaryInVersionDir(storageDir, vdir, platform, arch);
+        if (!resolved) continue;
+        consider({
+          version: bareVersion,
+          binaryPath: resolved,
+          installedAt: "",
+          assetName: path.basename(resolved),
+          sha256: "",
+        });
+      }
+    }
+  } catch {
+    // ignore scan errors
+  }
+
+  // 3. Check CLI channel markers (`shared-server-version`, `stable-version`, `current-version`).
+  for (const marker of ["shared-server-version", "stable-version", "current-version"]) {
+    const rawVer = readChannelMarkerVersion(storageDir, marker);
+    if (!rawVer || !isValidReleaseTag(rawVer)) continue;
+    const bareVer = normalizeBareReleaseVersion(rawVer);
+    const vdir = path.join(versionsDir, bareVer);
+    const resolved = findRunnableBinaryInVersionDir(storageDir, vdir, platform, arch);
+    if (resolved) {
+      consider({
+        version: bareVer,
+        binaryPath: resolved,
+        installedAt: "",
+        assetName: path.basename(resolved),
+        sha256: "",
+      });
+    }
+  }
+
+  return best;
+}
+
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/i;
+
+/**
+ * Thrown when a bundled sidecar binary fails SHA-256 integrity verification
+ * before or during seeding into the unified shared store (`N-2` / `SEC-1`).
+ */
+export class BundledBinaryIntegrityError extends Error {
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options);
+    this.name = "BundledBinaryIntegrityError";
+  }
+}
+
+function parseStrictSha256Hex(raw: unknown, sourceLabel: string): string {
+  if (typeof raw !== "string" || !SHA256_HEX_RE.test(raw.trim())) {
+    throw new BundledBinaryIntegrityError(
+      `Invalid SHA-256 digest in ${sourceLabel}: expected 64 hexadecimal characters`,
+    );
+  }
+  return raw.trim().toLowerCase();
+}
+
+function resolveBundledExpectedSha256(
+  bundledPath: string,
+  explicitSha256?: string,
+): { sha256?: string; source?: string } {
+  if (explicitSha256 !== undefined) {
+    return {
+      sha256: parseStrictSha256Hex(explicitSha256, "expectedSha256"),
+      source: "expectedSha256",
+    };
+  }
+
+  const bundledDir = path.dirname(bundledPath);
+  const bundledBase = path.basename(bundledPath);
+  const manifestPath = path.join(bundledDir, "engine-manifest.json");
+  if (fs.existsSync(manifestPath)) {
+    let parsed: {
+      binarySha256?: unknown;
+      sha256?: unknown;
+      assetName?: unknown;
+    };
+    try {
+      parsed = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
+        binarySha256?: unknown;
+        sha256?: unknown;
+        assetName?: unknown;
+      };
+    } catch (err) {
+      throw new BundledBinaryIntegrityError(
+        `Malformed engine-manifest.json alongside bundled binary: ${manifestPath}`,
+        { cause: err },
+      );
+    }
+    if (parsed && typeof parsed === "object") {
+      if (parsed.binarySha256 !== undefined && parsed.binarySha256 !== null) {
+        return {
+          sha256: parseStrictSha256Hex(
+            parsed.binarySha256,
+            "engine-manifest.json (binarySha256)",
+          ),
+          source: "engine-manifest.json (binarySha256)",
+        };
+      }
+      if (parsed.sha256 !== undefined && parsed.sha256 !== null) {
+        // Older GitHub-release manifests recorded the compressed archive digest in
+        // `sha256`; only treat `sha256` as the extracted binary digest when the
+        // manifest does not refer to a compressed archive asset.
+        const isArchiveAsset =
+          typeof parsed.assetName === "string" &&
+          /\.(?:tar\.gz|tar\.zst|tgz|zip)$/i.test(parsed.assetName.trim());
+        if (!isArchiveAsset) {
+          return {
+            sha256: parseStrictSha256Hex(parsed.sha256, "engine-manifest.json (sha256)"),
+            source: "engine-manifest.json (sha256)",
+          };
+        }
+      }
+    }
+  }
+
+  for (const checksumFile of [`${bundledBase}.sha256`, VERSION_SHA256_FILENAME, "SHA256SUMS"]) {
+    const checksumPath = path.join(bundledDir, checksumFile);
+    if (!fs.existsSync(checksumPath)) continue;
+    let content: string;
+    try {
+      content = fs.readFileSync(checksumPath, "utf8");
+    } catch (err) {
+      throw new BundledBinaryIntegrityError(
+        `Unreadable bundled checksum file ${checksumFile}: ${checksumPath}`,
+        { cause: err },
+      );
+    }
+    const sums = parseSha256Sums(content);
+    const matched = sums.get(bundledBase);
+    if (matched) {
+      return { sha256: matched, source: checksumFile };
+    }
+    if (checksumFile !== "SHA256SUMS") {
+      const firstLine = content
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.length > 0);
+      if (firstLine && SHA256_HEX_RE.test(firstLine)) {
+        return { sha256: firstLine.toLowerCase(), source: checksumFile };
+      }
+    }
+  }
+
+  return {};
+}
+
+/**
+ * Seed a packaged/bundled sidecar binary into the unified shared store under
+ * `install.lock` with `<version>/.sha256` (`0o600`) and `managed-binary.json`
+ * (`SEC-1`), verifying against `expectedSha256`, sibling `engine-manifest.json`
+ * (`binarySha256` / binary `sha256`), or sibling `SHA256SUMS`/`.sha256` before
+ * copying or renaming into `storeDir`. No-op when an equal or newer version
+ * already exists in `storeDir`.
+ */
+export async function seedBundledBinaryToSharedStore(
+  bundledPath: string,
+  version: string,
+  storeDir: string,
+  options?: {
+    platform?: NodeJS.Platform;
+    arch?: string;
+    extensionVersion?: string;
+    expectedSha256?: string;
+    requireExpectedSha256?: boolean;
+  },
+): Promise<{ binaryPath: string; version: string; seeded: boolean; sha256?: string }> {
+  const platform = options?.platform ?? process.platform;
+  const arch = options?.arch ?? process.arch;
+  if (!isValidReleaseTag(version)) {
+    throw new Error(`Refusing to seed unsafe bundled version: ${version}`);
+  }
+  const bareVersion = normalizeBareReleaseVersion(version);
+  const srcStat = fs.statSync(bundledPath);
+  if (!srcStat.isFile() || srcStat.size === 0) {
+    throw new Error(`Bundled binary is missing or empty: ${bundledPath}`);
+  }
+
+  const expected = resolveBundledExpectedSha256(bundledPath, options?.expectedSha256);
+  if (!expected.sha256 && options?.requireExpectedSha256) {
+    throw new BundledBinaryIntegrityError(
+      `Refusing to seed bundled binary without an expected SHA-256 digest: ${bundledPath}`,
+    );
+  }
+  const sourceSha = await computeSha256(bundledPath);
+  if (expected.sha256 && sourceSha !== expected.sha256) {
+    throw new BundledBinaryIntegrityError(
+      `Bundled binary SHA-256 mismatch (${expected.source}): expected ${expected.sha256}, got ${sourceSha}`,
+    );
+  }
+
+  return withInstallLock(storeDir, async () => {
+    const existing = readManagedBinaryInfo(storeDir, { platform, arch });
+    if (existing && compareReleaseVersions(existing.version, bareVersion) >= 0) {
+      return {
+        binaryPath: existing.binaryPath,
+        version: existing.version,
+        seeded: false,
+        sha256: existing.sha256 || undefined,
+      };
+    }
+
+    ensurePrivateNonSymlinkDir(storeDir, "shared engine store");
+    const versionsDir = path.join(storeDir, "versions");
+    ensurePrivateNonSymlinkDir(versionsDir, "versions directory");
+    const versionDir = path.join(versionsDir, bareVersion);
+    ensurePrivateNonSymlinkDir(versionDir, "version directory");
+
+    const finalBinaryName = canonicalEngineBinaryName(platform);
+    const finalBinaryPath = path.join(versionDir, finalBinaryName);
+    const tempPath = path.join(
+      versionDir,
+      `.${finalBinaryName}.seed.${process.pid}.${Date.now()}`,
+    );
+    let sha256: string;
+    try {
+      fs.copyFileSync(bundledPath, tempPath);
+      const copiedSha = await computeSha256(tempPath);
+      const expectedDigest = expected.sha256 ?? sourceSha;
+      if (copiedSha !== expectedDigest) {
+        throw new BundledBinaryIntegrityError(
+          `Bundled binary SHA-256 mismatch after copy${expected.source ? ` (${expected.source})` : ""}: expected ${expectedDigest}, got ${copiedSha}`,
+        );
+      }
+      if (platform !== "win32") {
+        fs.chmodSync(tempPath, 0o755);
+      }
+      atomicRenameSync(tempPath, finalBinaryPath);
+      sha256 = copiedSha;
+    } catch (err) {
+      try {
+        fs.rmSync(tempPath, { force: true });
+      } catch {
+        // best-effort temp cleanup
+      }
+      throw err;
+    }
+
+    writeVersionSha256ManifestSync(versionDir, finalBinaryPath, sha256);
+
+    const info: ManagedBinaryInfo = {
+      version: bareVersion,
+      binaryPath: finalBinaryPath,
+      installedAt: new Date().toISOString(),
+      extensionVersion: options?.extensionVersion,
+      assetName: path.basename(bundledPath),
+      sha256,
+    };
+    atomicWriteJsonSync(path.join(storeDir, MANAGED_BINARY_METADATA_FILENAME), info);
+    updateChannelMarkersForRelease(storeDir, bareVersion, platform);
+
+    return {
+      binaryPath: finalBinaryPath,
+      version: bareVersion,
+      seeded: true,
+      sha256,
+    };
+  });
 }
 
 export function readInstallerState(storageDir: string): InstallerState | null {
@@ -754,18 +1450,20 @@ function isPidAlive(pid: number): boolean {
 }
 
 async function withInstallLock<T>(storageDir: string, fn: () => Promise<T>): Promise<T> {
-  fs.mkdirSync(storageDir, { recursive: true });
-  const lockPath = path.join(storageDir, ".install.lock");
+  ensurePrivateNonSymlinkDir(storageDir, "engine store directory");
+  const lockPath = path.join(storageDir, SHARED_INSTALL_LOCK_FILENAME);
+  const nonce = `${process.pid}-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
   const start = Date.now();
   let acquired = false;
 
   while (!acquired) {
+    assertNotSymlinkIfExists(lockPath, "install.lock");
     try {
-      const fd = fs.openSync(lockPath, "wx");
+      const fd = fs.openSync(lockPath, "wx", 0o600);
       try {
         fs.writeSync(
           fd,
-          JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+          JSON.stringify({ pid: process.pid, createdAt: Date.now(), nonce }),
         );
       } finally {
         fs.closeSync(fd);
@@ -777,14 +1475,25 @@ async function withInstallLock<T>(storageDir: string, fn: () => Promise<T>): Pro
 
       let stale = false;
       try {
-        const stat = fs.statSync(lockPath);
+        const lstat = fs.lstatSync(lockPath);
+        if (lstat.isSymbolicLink()) {
+          throw new Error(`Refusing symlinked install lock: ${lockPath}`, {
+            cause: err,
+          });
+        }
         const lockInfo = readJsonSafe<{ pid?: number; createdAt?: number }>(lockPath);
-        if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+        if (Date.now() - lstat.mtimeMs > LOCK_STALE_MS) {
           stale = true;
         } else if (lockInfo?.pid && !isPidAlive(lockInfo.pid)) {
           stale = true;
         }
-      } catch {
+      } catch (innerErr) {
+        if (
+          innerErr instanceof Error &&
+          innerErr.message.includes("Refusing symlinked install lock")
+        ) {
+          throw innerErr;
+        }
         stale = true;
       }
 
@@ -810,33 +1519,60 @@ async function withInstallLock<T>(storageDir: string, fn: () => Promise<T>): Pro
     return await fn();
   } finally {
     try {
-      fs.rmSync(lockPath, { force: true });
+      const raw = fs.readFileSync(lockPath, "utf8");
+      if (raw.includes(nonce)) {
+        fs.rmSync(lockPath, { force: true });
+      }
     } catch {
       // ignore cleanup failure
     }
   }
 }
 
-async function fetchWithTimeout(
+async function fetchWithTrustedRedirects(
   fetchImpl: FetchLike,
-  url: string,
+  initialUrl: string,
   init: RequestInit,
   timeoutMs: number,
   userAgent = "rayucode-engine-installer",
 ): Promise<Response> {
-  const signal =
-    init.signal ??
-    (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
-      ? AbortSignal.timeout(timeoutMs)
-      : undefined);
-  return fetchImpl(url, {
-    ...init,
-    signal,
-    headers: {
-      "User-Agent": userAgent,
-      ...(init.headers ?? {}),
-    },
-  });
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+    if (!isTrustedDownloadUrl(currentUrl)) {
+      throw new Error(`Refusing untrusted download URL: ${currentUrl}`);
+    }
+    const signal =
+      init.signal ??
+      (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(timeoutMs)
+        : undefined);
+    const res = await fetchImpl(currentUrl, {
+      ...init,
+      redirect: "manual",
+      signal,
+      headers: {
+        "User-Agent": userAgent,
+        ...(init.headers ?? {}),
+      },
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get("location");
+      if (!location) {
+        throw new Error(`Redirect HTTP ${res.status} without Location header from ${currentUrl}`);
+      }
+      const nextUrl = new URL(location, currentUrl).toString();
+      if (!isTrustedDownloadUrl(nextUrl)) {
+        throw new Error(`Refusing untrusted redirect target: ${nextUrl}`);
+      }
+      currentUrl = nextUrl;
+      continue;
+    }
+    if (res.url && !isTrustedDownloadUrl(res.url)) {
+      throw new Error(`Refusing untrusted final response URL: ${res.url}`);
+    }
+    return res;
+  }
+  throw new Error(`Too many redirects (>${MAX_REDIRECT_HOPS}) fetching ${initialUrl}`);
 }
 
 async function fetchText(
@@ -845,7 +1581,7 @@ async function fetchText(
   accept = "text/plain",
   userAgent?: string,
 ): Promise<string> {
-  const res = await fetchWithTimeout(
+  const res = await fetchWithTrustedRedirects(
     fetchImpl,
     url,
     { headers: { Accept: accept } },
@@ -898,10 +1634,10 @@ export async function fetchLatestReleaseVersion(options?: {
   }
 
   // 3. GitHub /releases/latest HTTP redirect probe (immune to REST API rate limit)
-  const res = await fetchWithTimeout(
+  const res = await fetchWithTrustedRedirects(
     fetchImpl,
     `https://github.com/${repo}/releases/latest`,
-    { method: "HEAD", redirect: "follow" },
+    { method: "HEAD" },
     METADATA_TIMEOUT_MS,
     userAgent,
   );
@@ -1014,8 +1750,7 @@ function defaultSharedCliVersionsDirs(target: ReleaseTarget): string[] {
   if (target.platform !== process.platform || target.arch !== process.arch) {
     return [];
   }
-  const rayuHome = process.env.RAYU_HOME?.trim() || path.join(os.homedir(), ".rayu");
-  return [path.join(rayuHome, "builds", "versions")];
+  return [path.join(resolveSharedEngineStoreDir({ platform: target.platform }), "versions")];
 }
 
 function candidateBaseBinariesInVersionDir(
@@ -1157,14 +1892,17 @@ async function downloadFileWithProgress(
 
     let res: Response;
     try {
-      res = await fetchWithTimeout(
+      res = await fetchWithTrustedRedirects(
         fetchImpl,
         url,
-        { redirect: "follow", headers },
+        { headers },
         DOWNLOAD_TIMEOUT_MS,
         userAgent,
       );
     } catch (err) {
+      if (err instanceof Error && err.message.startsWith("Refusing untrusted")) {
+        throw err;
+      }
       lastError = err;
       stalls += 1;
       continue;
@@ -1288,17 +2026,80 @@ async function downloadFileWithProgress(
     : new Error(`Failed downloading ${url} after ${DOWNLOAD_MAX_STALLS} stalled attempts`);
 }
 
-function cleanupOldVersions(storageDir: string, keepVersions: string[]): void {
+/**
+ * Prune obsolete semver release directories inside `<storageDir>/versions/`
+ * while protecting CLI channel pins, developer self-dev directories, and
+ * refusing any symlink traversal (`SEC-5`).
+ */
+export function cleanupOldVersions(storageDir: string, keepVersions: string[]): void {
   const versionsDir = path.join(storageDir, "versions");
-  if (!fs.existsSync(versionsDir)) return;
-  const keepSet = new Set(keepVersions.filter(Boolean));
+  try {
+    if (!fs.existsSync(storageDir) || fs.lstatSync(storageDir).isSymbolicLink()) return;
+    if (!fs.existsSync(versionsDir)) return;
+    const versionsLstat = fs.lstatSync(versionsDir);
+    if (versionsLstat.isSymbolicLink() || !versionsLstat.isDirectory()) return;
+  } catch {
+    return;
+  }
+
+  const keepSet = new Set<string>();
+  const addKeep = (raw?: string | null): void => {
+    if (!raw) return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    keepSet.add(trimmed);
+    keepSet.add(normalizeBareReleaseVersion(trimmed));
+  };
+
+  for (const v of keepVersions) addKeep(v);
+  for (const marker of [
+    "stable-version",
+    "current-version",
+    "shared-server-version",
+    "canary-version",
+  ]) {
+    addKeep(readChannelMarkerVersion(storageDir, marker));
+  }
+  const manifest = readJsonSafe<{ stable?: unknown; canary?: unknown }>(
+    path.join(storageDir, "manifest.json"),
+  );
+  if (typeof manifest?.stable === "string") addKeep(manifest.stable);
+  if (typeof manifest?.canary === "string") addKeep(manifest.canary);
+  for (const metaFile of [MANAGED_BINARY_METADATA_FILENAME, "current.json"]) {
+    const info = readJsonSafe<{ version?: unknown }>(path.join(storageDir, metaFile));
+    if (typeof info?.version === "string") addKeep(info.version);
+  }
+
+  let realVersionsDir: string;
+  try {
+    realVersionsDir = fs.realpathSync(versionsDir);
+  } catch {
+    return;
+  }
+
   try {
     const entries = fs.readdirSync(versionsDir, { withFileTypes: true });
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      if (keepSet.has(entry.name)) continue;
+      // SEC-5: never follow or delete symlinked entries inside versions/.
+      if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+      // Preserve non-semver dirs (e.g. local self-dev git-hash directories).
+      if (!isStrictReleaseVersionDir(entry.name)) continue;
+      if (keepSet.has(entry.name) || keepSet.has(normalizeBareReleaseVersion(entry.name))) {
+        continue;
+      }
+      const target = path.join(versionsDir, entry.name);
       try {
-        fs.rmSync(path.join(versionsDir, entry.name), { recursive: true, force: true });
+        const lstat = fs.lstatSync(target);
+        if (lstat.isSymbolicLink() || !lstat.isDirectory()) continue;
+        const realTarget = fs.realpathSync(target);
+        if (
+          realTarget === realVersionsDir ||
+          path.dirname(realTarget) !== realVersionsDir ||
+          !isInsideDir(realVersionsDir, realTarget)
+        ) {
+          continue;
+        }
+        fs.rmSync(realTarget, { recursive: true, force: true });
       } catch {
         // Best-effort only: running Windows .exe may hold a file handle until restart
       }
@@ -1337,8 +2138,43 @@ async function installVersionLocked(options: {
     throw new Error(`Refusing unsafe release tag: ${version}`);
   }
 
-  const versionDir = path.join(storageDir, "versions", version);
-  const finalBinaryPath = path.join(versionDir, target.binaryName);
+  const bareVersion = normalizeBareReleaseVersion(version);
+  ensurePrivateNonSymlinkDir(storageDir, "shared engine store");
+  const versionsDir = path.join(storageDir, "versions");
+  ensurePrivateNonSymlinkDir(versionsDir, "versions directory");
+  const versionDir = path.join(versionsDir, bareVersion);
+  const canonicalBinName = canonicalEngineBinaryName(target.platform);
+  const finalBinaryPath = path.join(versionDir, canonicalBinName);
+
+  // Zero-duplicate fast path: if CLI or another product already installed this
+  // exact version in the shared store, verify/record its metadata and reuse it.
+  const preExisting = findRunnableBinaryInVersionDir(
+    storageDir,
+    versionDir,
+    target.platform,
+    target.arch,
+  );
+  if (preExisting) {
+    const existingSha = await computeSha256(preExisting);
+    writeVersionSha256ManifestSync(versionDir, preExisting, existingSha);
+    const info: ManagedBinaryInfo = {
+      version,
+      binaryPath: preExisting,
+      installedAt: new Date().toISOString(),
+      extensionVersion,
+      assetName: path.basename(preExisting),
+      sha256: existingSha,
+    };
+    atomicWriteJsonSync(path.join(storageDir, MANAGED_BINARY_METADATA_FILENAME), info);
+    updateChannelMarkersForRelease(storageDir, bareVersion, target.platform);
+    onProgress?.({
+      phase: "ready",
+      version,
+      percent: 100,
+      message: `Rayu engine ${version} ready in shared store — starting daemon...`,
+    });
+    return info;
+  }
 
   const sums = await fetchSha256Sums(repo, version, fetchImpl, userAgent);
   const candidates: DownloadCandidate[] = [];
@@ -1393,7 +2229,7 @@ async function installVersionLocked(options: {
 
   const bases = await fetchDownloadBases(repo, version, fetchImpl, userAgent);
   const tempDownloadDir = path.join(storageDir, "tmp");
-  fs.mkdirSync(tempDownloadDir, { recursive: true, mode: 0o700 });
+  ensurePrivateNonSymlinkDir(tempDownloadDir, "installer temp directory");
   pruneStalePartialDownloads(tempDownloadDir);
 
   let installedAssetName: string | undefined;
@@ -1477,7 +2313,7 @@ async function installVersionLocked(options: {
         );
       }
 
-      fs.mkdirSync(versionDir, { recursive: true });
+      ensurePrivateNonSymlinkDir(versionDir, "version directory");
       if (candidate.archiveFormat === "exe") {
         onProgress?.({
           phase: "installing",
@@ -1537,16 +2373,22 @@ async function installVersionLocked(options: {
     );
   }
 
+  // SEC-1: compute and persist the extracted binary's SHA-256 in `<versionDir>/.sha256`
+  // (`0o600`) and `managed-binary.json` so `runtime_upgrade.rs` verifies it before exec.
+  const binarySha256 = await computeSha256(finalBinaryPath);
+  writeVersionSha256ManifestSync(versionDir, finalBinaryPath, binarySha256);
+
   const info: ManagedBinaryInfo = {
     version,
     binaryPath: finalBinaryPath,
     installedAt: new Date().toISOString(),
     extensionVersion,
     assetName: installedAssetName,
-    sha256: installedSha,
+    sha256: binarySha256,
   };
-  atomicWriteJsonSync(path.join(storageDir, "current.json"), info);
-  cleanupOldVersions(storageDir, [version, previousVersion ?? ""]);
+  atomicWriteJsonSync(path.join(storageDir, MANAGED_BINARY_METADATA_FILENAME), info);
+  updateChannelMarkersForRelease(storageDir, bareVersion, target.platform);
+  cleanupOldVersions(storageDir, [bareVersion, previousVersion ?? ""]);
 
   onProgress?.({
     phase: "ready",
@@ -1576,12 +2418,12 @@ export async function ensureManagedBinary(
   const arch = options.arch ?? process.arch;
   const target = resolveReleaseTarget(platform, arch);
   if (!target) {
-    throw new Error(
-      `No prebuilt Rayu engine release is available for ${platform}/${arch}`,
-    );
+    const message = `No prebuilt Rayu engine release is available for ${platform}/${arch}`;
+    options.onProgress?.({ phase: "error", message });
+    throw new Error(message);
   }
 
-  const existing = readManagedBinaryInfo(options.storageDir);
+  const existing = readManagedBinaryInfo(options.storageDir, { platform, arch });
   if (existing && !options.force) {
     return {
       binaryPath: existing.binaryPath,
@@ -1593,77 +2435,89 @@ export async function ensureManagedBinary(
 
   const repo = options.repo ?? DEFAULT_GITHUB_REPO;
   const fetchImpl = options.fetchImpl ?? fetch;
+  let activeVersion: string | undefined = existing?.version;
 
-  return withInstallLock(options.storageDir, async () => {
-    const insideLockExisting = readManagedBinaryInfo(options.storageDir);
-    if (insideLockExisting && !options.force) {
-      return {
-        binaryPath: insideLockExisting.binaryPath,
-        version: insideLockExisting.version,
-        updated: false,
-        source: "managed-cached",
-      };
-    }
+  try {
+    return await withInstallLock(options.storageDir, async () => {
+      const insideLockExisting = readManagedBinaryInfo(options.storageDir, { platform, arch });
+      if (insideLockExisting && !options.force) {
+        return {
+          binaryPath: insideLockExisting.binaryPath,
+          version: insideLockExisting.version,
+          updated: false,
+          source: "managed-cached",
+        };
+      }
 
-    options.onProgress?.({
-      phase: "checking",
-      message: "Checking latest Rayu engine release — please wait...",
-    });
-    const latestVersion = await fetchLatestReleaseVersion({
-      repo,
-      fetchImpl,
-      userAgent: options.userAgent,
-    });
+      options.onProgress?.({
+        phase: "checking",
+        message: "Checking latest Rayu engine release — please wait...",
+      });
+      const latestVersion = await fetchLatestReleaseVersion({
+        repo,
+        fetchImpl,
+        userAgent: options.userAgent,
+      });
+      activeVersion = latestVersion;
 
-    if (
-      insideLockExisting &&
-      compareReleaseVersions(latestVersion, insideLockExisting.version) <= 0
-    ) {
+      if (
+        insideLockExisting &&
+        compareReleaseVersions(latestVersion, insideLockExisting.version) <= 0
+      ) {
+        writeInstallerStateSafe(options.storageDir, {
+          lastCheckedAt: new Date().toISOString(),
+          lastExtensionVersion: options.extensionVersion,
+          lastKnownLatestVersion: latestVersion,
+        });
+        options.onProgress?.({
+          phase: "up_to_date",
+          version: insideLockExisting.version,
+          percent: 100,
+          message: `Rayu engine ${insideLockExisting.version} is already up to date`,
+        });
+        return {
+          binaryPath: insideLockExisting.binaryPath,
+          version: insideLockExisting.version,
+          updated: false,
+          source: "managed-cached",
+        };
+      }
+
+      const installed = await installVersionLocked({
+        storageDir: options.storageDir,
+        version: latestVersion,
+        target,
+        repo,
+        extensionVersion: options.extensionVersion,
+        previousVersion: insideLockExisting?.version,
+        sharedVersionsDirs: options.sharedVersionsDirs,
+        userAgent: options.userAgent,
+        fetchImpl,
+        onProgress: options.onProgress,
+      });
+
       writeInstallerStateSafe(options.storageDir, {
         lastCheckedAt: new Date().toISOString(),
         lastExtensionVersion: options.extensionVersion,
         lastKnownLatestVersion: latestVersion,
       });
-      options.onProgress?.({
-        phase: "up_to_date",
-        version: insideLockExisting.version,
-        percent: 100,
-        message: `Rayu engine ${insideLockExisting.version} is already up to date`,
-      });
+
       return {
-        binaryPath: insideLockExisting.binaryPath,
-        version: insideLockExisting.version,
-        updated: false,
-        source: "managed-cached",
+        binaryPath: installed.binaryPath,
+        version: installed.version,
+        updated: true,
+        source: insideLockExisting ? "managed-updated" : "managed-downloaded",
       };
-    }
-
-    const installed = await installVersionLocked({
-      storageDir: options.storageDir,
-      version: latestVersion,
-      target,
-      repo,
-      extensionVersion: options.extensionVersion,
-      previousVersion: insideLockExisting?.version,
-      sharedVersionsDirs: options.sharedVersionsDirs,
-      userAgent: options.userAgent,
-      fetchImpl,
-      onProgress: options.onProgress,
     });
-
-    writeInstallerStateSafe(options.storageDir, {
-      lastCheckedAt: new Date().toISOString(),
-      lastExtensionVersion: options.extensionVersion,
-      lastKnownLatestVersion: latestVersion,
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    options.onProgress?.({
+      phase: "error",
+      ...(activeVersion ? { version: activeVersion } : {}),
+      message,
     });
-
-    return {
-      binaryPath: installed.binaryPath,
-      version: installed.version,
-      updated: true,
-      source: insideLockExisting ? "managed-updated" : "managed-downloaded",
-    };
-  });
+    throw err;
+  }
 }
 
 /**
@@ -1677,14 +2531,16 @@ export async function checkAndUpdateManagedBinary(
   const arch = options.arch ?? process.arch;
   const target = resolveReleaseTarget(platform, arch);
   if (!target) {
+    const error = `Unsupported platform ${platform}/${arch}`;
+    options.onProgress?.({ phase: "error", message: error });
     return {
       checked: false,
       updated: false,
-      error: `Unsupported platform ${platform}/${arch}`,
+      error,
     };
   }
 
-  const current = readManagedBinaryInfo(options.storageDir);
+  const current = readManagedBinaryInfo(options.storageDir, { platform, arch });
   const state = readInstallerState(options.storageDir);
   const checkIntervalMs =
     options.checkIntervalMs ?? DEFAULT_UPDATE_CHECK_INTERVAL_MS;
@@ -1712,10 +2568,11 @@ export async function checkAndUpdateManagedBinary(
 
   const repo = options.repo ?? DEFAULT_GITHUB_REPO;
   const fetchImpl = options.fetchImpl ?? fetch;
+  let activeVersion: string | undefined = current?.version;
 
   try {
     return await withInstallLock(options.storageDir, async () => {
-      const latestCurrent = readManagedBinaryInfo(options.storageDir);
+      const latestCurrent = readManagedBinaryInfo(options.storageDir, { platform, arch });
       options.onProgress?.({
         phase: "checking",
         message: "Checking for Rayu engine updates — please wait...",
@@ -1725,6 +2582,7 @@ export async function checkAndUpdateManagedBinary(
         fetchImpl,
         userAgent: options.userAgent,
       });
+      activeVersion = latestVersion;
 
       const effectiveCurrentVersion =
         latestCurrent?.version ??
@@ -1791,6 +2649,11 @@ export async function checkAndUpdateManagedBinary(
       lastExtensionVersion: options.extensionVersion,
       lastKnownLatestVersion: state?.lastKnownLatestVersion,
       lastError: message,
+    });
+    options.onProgress?.({
+      phase: "error",
+      ...(activeVersion ? { version: activeVersion } : {}),
+      message,
     });
     return {
       checked: true,

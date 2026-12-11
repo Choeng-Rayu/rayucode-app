@@ -7,6 +7,7 @@ export { PluginsView, type PluginsViewProps } from "./components/plugins-view"
 
 export {
   fetchPluginsState,
+  installSkillPack,
   pluginsQueryKeys,
   pluginsQueryOptions,
   prefetchPluginsState,
@@ -16,6 +17,7 @@ export {
 } from "./api/plugins-api"
 
 export {
+  useInstallSkill,
   usePluginsState,
   usePrefetchPlugins,
   useSetFeaturedPlugin,
@@ -35,6 +37,7 @@ export {
 
 export {
   customizeTabSchema,
+  endorsedSkillItemSchema,
   memoryFileItemSchema,
   pluginCatalogItemSchema,
   pluginCategorySchema,
@@ -45,6 +48,7 @@ export {
 
 export type {
   CustomizeTab,
+  EndorsedSkillItem,
   MemoryFileItem,
   PluginCatalogItem,
   PluginCategory,

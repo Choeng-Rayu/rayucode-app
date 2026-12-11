@@ -117,6 +117,8 @@ export function classifyRustTool(toolName: string): ToolDomainMeta {
     lower === "write" ||
     lower === "write_file" ||
     lower === "apply_patch" ||
+    lower === "notebook_edit" ||
+    lower === "notebookedit" ||
     lower === "agentgrep" ||
     lower === "list_files" ||
     lower === "search_files" ||
@@ -132,7 +134,9 @@ export function classifyRustTool(toolName: string): ToolDomainMeta {
         lower === "edit_file" ||
         lower === "write" ||
         lower === "write_file" ||
-        lower === "apply_patch"
+        lower === "apply_patch" ||
+        lower === "notebook_edit" ||
+        lower === "notebookedit"
           ? "Open Diff"
           : "Open File",
     };
@@ -256,7 +260,9 @@ function ToolIcon({ toolName }: { toolName: string }) {
     lower === "edit_file" ||
     lower === "write" ||
     lower === "write_file" ||
-    lower === "apply_patch"
+    lower === "apply_patch" ||
+    lower === "notebook_edit" ||
+    lower === "notebookedit"
   ) {
     return <FileDiff className={cls} aria-hidden="true" />;
   }
@@ -359,12 +365,15 @@ export function ToolStepCard({
   );
 
   const status = step.status ?? "completed";
+  const lowerToolName = step.toolName.trim().toLowerCase();
   const isEditTool =
-    step.toolName === "edit" ||
-    step.toolName === "edit_file" ||
-    step.toolName === "write" ||
-    step.toolName === "write_file" ||
-    step.toolName === "apply_patch";
+    lowerToolName === "edit" ||
+    lowerToolName === "edit_file" ||
+    lowerToolName === "write" ||
+    lowerToolName === "write_file" ||
+    lowerToolName === "apply_patch" ||
+    lowerToolName === "notebook_edit" ||
+    lowerToolName === "notebookedit";
 
   const handleContextualJump = (e: React.MouseEvent) => {
     e.stopPropagation();

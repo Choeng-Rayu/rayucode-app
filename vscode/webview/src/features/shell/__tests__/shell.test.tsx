@@ -152,8 +152,8 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
     postSpy.mockRestore();
   });
 
-  it("renders all 32 BrandLogo SVGs, RayuProcessingMark, NavGlyph, UsageRingSvg, TechFileBadge, and MermaidDiagramSvg", () => {
-    expect(BRAND_LOGO_KEYS.length).toBe(32);
+  it("renders all 33 BrandLogo SVGs, RayuProcessingMark, NavGlyph, UsageRingSvg, TechFileBadge, and MermaidDiagramSvg", () => {
+    expect(BRAND_LOGO_KEYS.length).toBe(33);
 
     renderWithQuery(
       <div>

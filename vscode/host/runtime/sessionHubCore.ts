@@ -23,6 +23,7 @@ import {
 import {
   isSwarmOrSubagentToolName,
   isTodoToolEvent,
+  normalizeActiveProducts,
   normalizeSessionSource,
   normalizeTodoItems,
   sessionSourceToFilterGroup,
@@ -152,6 +153,50 @@ interface RegisteredSurface {
   id: string;
   surface: SurfaceKind;
   postMessage: (message: HostToWebviewMessage) => void;
+}
+
+const FILE_EDIT_TOOL_NAMES = new Set([
+  "edit",
+  "write",
+  "multiedit",
+  "patch",
+  "edit_file",
+  "write_file",
+  "multi_edit",
+  "apply_patch",
+  "notebook_edit",
+  "notebookedit",
+]);
+
+function isFileEditToolEvent(frame: Record<string, unknown>): boolean {
+  if (frame.error) return false;
+  const rawName =
+    typeof frame.tool_name === "string"
+      ? frame.tool_name
+      : typeof frame.name === "string"
+        ? frame.name
+        : "";
+  const lower = rawName.trim().replace(/^functions\./i, "").toLowerCase();
+  if (FILE_EDIT_TOOL_NAMES.has(lower)) return true;
+  if (lower !== "batch") return false;
+  const rawInput = frame.tool_input ?? frame.input;
+  const input =
+    rawInput && typeof rawInput === "object"
+      ? (rawInput as Record<string, unknown>)
+      : null;
+  const calls = Array.isArray(input?.tool_calls) ? input.tool_calls : [];
+  return calls.some((entry) => {
+    if (!entry || typeof entry !== "object") return false;
+    const obj = entry as Record<string, unknown>;
+    const subName =
+      typeof obj.tool === "string"
+        ? obj.tool
+        : typeof obj.name === "string"
+          ? obj.name
+          : "";
+    const subLower = subName.trim().replace(/^functions\./i, "").toLowerCase();
+    return FILE_EDIT_TOOL_NAMES.has(subLower);
+  });
 }
 
 export class SessionHubCore extends EventEmitter {
@@ -1476,6 +1521,7 @@ export class SessionHubCore extends EventEmitter {
 
     switch (frame.ev) {
       case "message_accepted":
+      case "peer_user_message":
       case "turn_start":
       case "text_delta":
       case "reasoning_delta":
@@ -1881,18 +1927,7 @@ export class SessionHubCore extends EventEmitter {
       case "tool_done": {
         if (
           resolvedSessionId &&
-          typeof frame.name === "string" &&
-          !frame.error &&
-          [
-            "edit",
-            "write",
-            "multiedit",
-            "patch",
-            "edit_file",
-            "write_file",
-            "multi_edit",
-            "apply_patch",
-          ].includes(frame.name)
+          isFileEditToolEvent(frame as Record<string, unknown>)
         ) {
           this.emit("filesChanged", resolvedSessionId);
           void this.fetchFileChanges(resolvedSessionId)
@@ -2097,6 +2132,7 @@ export class SessionHubCore extends EventEmitter {
     const normalizedSource = normalizeSessionSource(info.source);
     const sourceTool = sessionSourceToFilterGroup(normalizedSource);
 
+    const activeProducts = normalizeActiveProducts(info.active_products);
     const savedPrefs = this.getSessionPrefs(info.session_id);
     const resolvedPermissionMode =
       savedPrefs?.permissionMode ??
@@ -2109,6 +2145,7 @@ export class SessionHubCore extends EventEmitter {
       title: info.save_label || info.title || info.agent_label || "Untitled session",
       workingDir: info.working_dir,
       status,
+      ...(activeProducts.length > 0 ? { activeProducts } : {}),
       model:
         savedPrefs?.model ??
         (info.session_id === this.activeSessionId ? this.activeModel : undefined),

@@ -190,6 +190,7 @@ export interface SessionSummary {
   updatedAt: string
   updatedAtMs?: number
   status?: string
+  activeProducts?: ("cli" | "desktop" | "vscode")[]
   connection?: "local" | "cloud"
   saved?: boolean
   archived?: boolean
@@ -214,6 +215,7 @@ export interface ProjectGroupSessionItem {
   workingDir?: string
   updatedAtMs?: number
   updatedAt?: string
+  activeProducts?: ("cli" | "desktop" | "vscode")[]
   connection?: "local" | "cloud"
   saved?: boolean
   source?: string
@@ -1085,10 +1087,20 @@ export interface MemoryGraphItem {
   tokens: string
 }
 
+export interface EndorsedSkillItem {
+  name: string
+  description: string
+  category: string
+  source: string
+  install?: string
+  installed: boolean
+}
+
 export interface PluginsState {
   featuredId: string
   plugins: PluginCatalogItem[]
   skills: SkillItem[]
+  endorsedSkills?: EndorsedSkillItem[]
   memories: MemoryFileItem[]
   memoryGraph?: MemoryGraphItem[]
   memoryEnabled?: boolean
@@ -3925,6 +3937,17 @@ export interface RayuBridgeApi {
       description: string
       instructions?: string
     }) => Promise<ExtensionSnapshotBridgePayload>
+    installSkill?: (input: {
+      source: string
+      skills?: string[]
+      scope?: "global" | "project"
+    }) => Promise<{
+      ok: boolean
+      source: string
+      installedCount: number
+      message: string
+      snapshot?: ExtensionSnapshotBridgePayload
+    }>
     toggleSkill?: (skillId: string) => Promise<ExtensionSnapshotBridgePayload>
     readInstruction?: (filePath: string) => Promise<InstructionFilePayload>
     writeInstruction?: (
@@ -8831,9 +8854,25 @@ export const ipcClient = {
           typeof skillsRes.data === "object" &&
           Array.isArray((skillsRes.data as { skills?: unknown }).skills)
         ) {
-          const rustSkills = (
-            skillsRes.data as { skills: Array<Record<string, unknown>> }
-          ).skills
+          const skillsPayload = skillsRes.data as {
+            skills: Array<Record<string, unknown>>
+            endorsed?: Array<Record<string, unknown>>
+          }
+          const rustSkills = skillsPayload.skills
+          const mappedEndorsed: EndorsedSkillItem[] = Array.isArray(
+            skillsPayload.endorsed
+          )
+            ? skillsPayload.endorsed.map((item) => ({
+                name: String(item.name ?? "skill"),
+                description: String(item.description ?? ""),
+                category: String(item.category ?? "Endorsed"),
+                source: String(item.source ?? ""),
+                ...(typeof item.install === "string"
+                  ? { install: item.install }
+                  : {}),
+                installed: Boolean(item.installed),
+              }))
+            : []
           baseState = {
             ...baseState,
             skills: rustSkills.map((sk) => {
@@ -8861,6 +8900,7 @@ export const ipcClient = {
                 enabled: sk.enabled !== false,
               }
             }),
+            endorsedSkills: mappedEndorsed,
           }
         }
 
@@ -8937,7 +8977,92 @@ export const ipcClient = {
         }
       }
 
-      return baseState
+      const installedSkillNames = new Set(
+        baseState.skills.map((s) => s.name.toLowerCase())
+      )
+      const existingEndorsed = baseState.endorsedSkills ?? []
+      const seenEndorsed = new Set(
+        existingEndorsed.map((e) => e.name.toLowerCase())
+      )
+      const fallbackObsidianEndorsed: EndorsedSkillItem[] = [
+        {
+          name: "obsidian-markdown",
+          description:
+            "Create and edit Obsidian Flavored Markdown (.md) notes with wikilinks, embeds, callouts, properties, and Obsidian-specific syntax.",
+          category: "Obsidian Connectors",
+          source: "obsidianmd/obsidian-skills (https://obsidian.md/help/connectors)",
+          install: "rayu skills install obsidian-markdown",
+          installed: installedSkillNames.has("obsidian-markdown"),
+        },
+        {
+          name: "obsidian-bases",
+          description:
+            "Create and edit Obsidian Bases (.base) with views, filters, formulas, and summaries.",
+          category: "Obsidian Connectors",
+          source: "obsidianmd/obsidian-skills (https://obsidian.md/help/connectors)",
+          install: "rayu skills install obsidian-bases",
+          installed: installedSkillNames.has("obsidian-bases"),
+        },
+        {
+          name: "json-canvas",
+          description:
+            "Create and edit Obsidian Canvas (.canvas) files using the JSON Canvas format with nodes, edges, groups, and connections.",
+          category: "Obsidian Connectors",
+          source: "obsidianmd/obsidian-skills (https://obsidian.md/help/connectors)",
+          install: "rayu skills install json-canvas",
+          installed: installedSkillNames.has("json-canvas"),
+        },
+        {
+          name: "obsidian-cli",
+          description:
+            "Interact with local Obsidian vaults via the Obsidian CLI, including searching, reading, managing notes, and plugin/theme development.",
+          category: "Obsidian Connectors",
+          source: "obsidianmd/obsidian-skills (https://obsidian.md/help/connectors)",
+          install: "rayu skills install obsidian-cli",
+          installed: installedSkillNames.has("obsidian-cli"),
+        },
+        {
+          name: "obsidian-headless",
+          description:
+            "Sync and publish Obsidian vaults from the command line using Obsidian Headless (ob) without the desktop app.",
+          category: "Obsidian Connectors",
+          source: "obsidianmd/obsidian-skills (https://obsidian.md/help/connectors)",
+          install: "rayu skills install obsidian-headless",
+          installed: installedSkillNames.has("obsidian-headless"),
+        },
+        {
+          name: "defuddle",
+          description:
+            "Extract clean Markdown from web pages using Defuddle, removing clutter to save tokens.",
+          category: "Obsidian Connectors",
+          source: "obsidianmd/obsidian-skills (https://obsidian.md/help/connectors)",
+          install: "rayu skills install defuddle",
+          installed: installedSkillNames.has("defuddle"),
+        },
+        {
+          name: "knap",
+          description:
+            "Render Markdown templates from JSON or CSV data using Knap, including batch file generation.",
+          category: "Obsidian Connectors",
+          source: "obsidianmd/obsidian-skills (https://obsidian.md/help/connectors)",
+          install: "rayu skills install knap",
+          installed: installedSkillNames.has("knap"),
+        },
+      ]
+      const mergedEndorsed: EndorsedSkillItem[] = [
+        ...existingEndorsed.map((item) => ({
+          ...item,
+          installed:
+            item.installed || installedSkillNames.has(item.name.toLowerCase()),
+        })),
+        ...fallbackObsidianEndorsed.filter(
+          (item) => !seenEndorsed.has(item.name.toLowerCase())
+        ),
+      ]
+      return {
+        ...baseState,
+        endorsedSkills: mergedEndorsed,
+      }
     },
     async toggleMcp(serverId: string, enable: boolean): Promise<PluginsState> {
       const bridge = getBridge()
@@ -9229,6 +9354,63 @@ export const ipcClient = {
           .catch(() => {})
       }
       return this.getState()
+    },
+    async installSkill(input: {
+      source: string
+      skills?: string[]
+      scope?: "global" | "project"
+    }): Promise<{
+      state: PluginsState
+      installedCount: number
+      message: string
+    }> {
+      const bridge = getBridge()
+      if (!IS_TEST_ENV && bridge?.extensions?.installSkill) {
+        const res = await bridge.extensions.installSkill(input)
+        const state = await this.getState()
+        return {
+          state,
+          installedCount: res.installedCount,
+          message: res.message,
+        }
+      }
+      const target = input.source.trim().toLowerCase()
+      const toAdd =
+        target === "obsidian" || target.includes("obsidian.md/help/connectors")
+          ? [
+              "obsidian-markdown",
+              "obsidian-bases",
+              "json-canvas",
+              "obsidian-cli",
+              "obsidian-headless",
+              "defuddle",
+              "knap",
+            ]
+          : [input.source.trim()]
+      for (const name of toAdd) {
+        if (!mockPlugins.skills.some((s) => s.name === name)) {
+          mockPlugins = {
+            ...mockPlugins,
+            skills: [
+              {
+                id: name,
+                name,
+                scope: input.scope === "project" ? "Workspace" : "Global",
+                tokens: "1.2K tok",
+                description: `Installed ${name} skill`,
+                enabled: true,
+              },
+              ...mockPlugins.skills,
+            ],
+          }
+        }
+      }
+      const state = await this.getState()
+      return {
+        state,
+        installedCount: toAdd.length,
+        message: `Installed ${toAdd.length} skill${toAdd.length === 1 ? "" : "s"}.`,
+      }
     },
     async toggleSkill(skillId: string): Promise<PluginsState> {
       const bridge = getBridge()

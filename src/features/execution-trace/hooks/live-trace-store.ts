@@ -1,7 +1,10 @@
 import * as React from "react"
 import { reconcileChatTurns } from "@rayu-dev/rayucode-message-ui/helpers"
 import {
+  extractActiveEditorSelectionFromPrompt,
   extractTodosFromHarnessFrame,
+  formatActiveProductLabel,
+  normalizeActiveProduct,
   normalizeLiveSwarmPushMessage,
   normalizeRawSwarmSnapshot,
 } from "@rayu-dev/rayucode-session-core/client"
@@ -1205,6 +1208,78 @@ export function processHarnessFrame(
     return
   }
 
+  if (evName === "peer_user_message") {
+    const rawContent = typeof frame.content === "string" ? frame.content.trim() : ""
+    const peerProduct = normalizeActiveProduct(
+      typeof frame.product === "string" ? frame.product : undefined
+    )
+    const { prompt: strippedPrompt, refFiles } =
+      extractActiveEditorSelectionFromPrompt(rawContent)
+    const displayPrompt = strippedPrompt || rawContent
+    const peerStatus = peerProduct
+      ? `From ${formatActiveProductLabel(peerProduct)}...`
+      : "Thinking..."
+    abnormalStopBySession.delete(targetSessionId)
+    awaitingAcceptance.delete(targetSessionId)
+    useLiveTraceStore.setState((state) => ({
+      lastEventAtMsBySession: {
+        ...state.lastEventAtMsBySession,
+        [targetSessionId]: nowMs,
+      },
+      daemonSessionStatusBySession: {
+        ...state.daemonSessionStatusBySession,
+        [targetSessionId]: { status: "running", updatedAtMs: nowMs },
+      },
+    }))
+    patchCachedSessionStatus(queryClient, targetSessionId, "running")
+
+    const existing =
+      useLiveTraceStore.getState().liveTurnsBySession[targetSessionId]
+    if (!existing || !existing.isLive) {
+      const baseHistoryTurnCount = computeNextBaseHistoryTurnCount(
+        queryClient,
+        targetSessionId
+      )
+      prepareTrackerForPrompt(targetSessionId, nowMs)
+      startSessionLiveTurn({
+        sessionId: targetSessionId,
+        userPrompt: displayPrompt,
+        ...(refFiles ? { userRefFiles: refFiles } : {}),
+        startedAtMs: nowMs,
+        activeToolStatus: peerStatus,
+        baseHistoryTurnCount,
+      })
+    } else if (!existing.userPrompt.trim() && displayPrompt) {
+      useLiveTraceStore.setState((state) => {
+        const current = state.liveTurnsBySession[targetSessionId]
+        if (!current) return state
+        return {
+          liveTurnsBySession: {
+            ...state.liveTurnsBySession,
+            [targetSessionId]: {
+              ...current,
+              userPrompt: displayPrompt,
+              ...(refFiles && !current.userRefFiles
+                ? { userRefFiles: refFiles }
+                : {}),
+            },
+          },
+        }
+      })
+    } else if (
+      displayPrompt &&
+      existing.userPrompt.trim() !== displayPrompt.trim()
+    ) {
+      const noteText = peerProduct
+        ? `From ${formatActiveProductLabel(peerProduct)}: ${displayPrompt}`
+        : displayPrompt
+      const batcher = getOrCreateBatcher(targetSessionId, queryClient)
+      batcher.push({ type: "note", text: noteText })
+      batcher.flushNow()
+    }
+    return
+  }
+
   if (evName === "session_status") {
     const status =
       typeof frame.status === "string" ? frame.status.trim().toLowerCase() : ""
@@ -1414,6 +1489,19 @@ export function processHarnessFrame(
         void queryClient.invalidateQueries({
           queryKey: ["inspector", "changes"],
         })
+        const hasOpenNotebookPane = Boolean(
+          useAppStore.getState().activeNotebookFilePath
+        )
+        const hasNotebookFileChange = Boolean(
+          ev.snapshot.files?.some((entry) =>
+            entry.display_path.toLowerCase().endsWith(".ipynb")
+          )
+        )
+        if (hasNotebookFileChange || hasOpenNotebookPane) {
+          void queryClient.invalidateQueries({
+            queryKey: ["notebook-pane"],
+          })
+        }
       }
     } else if (ev.type === "model-fallback") {
       toast.info(ev.message)

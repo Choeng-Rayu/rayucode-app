@@ -19,6 +19,7 @@ import {
   rankWorkspaceFileMatches,
   resolveTargetCodeColumn,
   sanitizeFileOpenTarget,
+  shouldOpenWithVscodeOpen,
 } from "../host/bridges/editorBridge.js";
 import {
   buildTerminalInjection,
@@ -404,6 +405,15 @@ test("resolveTargetCodeColumn never overwrites RayuCode panel column", () => {
   assert.equal(resolveTargetCodeColumn(3, undefined), 3);
   // Sidebar only, no prior editor -> Column 1
   assert.equal(resolveTargetCodeColumn(undefined, undefined), 1);
+});
+
+test("shouldOpenWithVscodeOpen routes .ipynb to native Notebook Editor unless explicit raw line > 1", () => {
+  assert.equal(shouldOpenWithVscodeOpen("notebooks/analysis.ipynb"), true);
+  assert.equal(shouldOpenWithVscodeOpen("notebooks/analysis.ipynb", 1), true);
+  assert.equal(shouldOpenWithVscodeOpen("notebooks/ANALYSIS.IPYNB", 1), true);
+  assert.equal(shouldOpenWithVscodeOpen("notebooks/analysis.ipynb", 42), false);
+  assert.equal(shouldOpenWithVscodeOpen("reports/chart.png"), true);
+  assert.equal(shouldOpenWithVscodeOpen("src/index.ts", 1), false);
 });
 
 test("sanitizeFileOpenTarget, buildFilePathCandidates, and rankWorkspaceFileMatches resolve workspace-prefixed, bare, file://, and multi-root mentions", () => {

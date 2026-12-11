@@ -7,6 +7,11 @@ import {
   findDirectWorkspaceFiles,
   findWorkspaceFolders,
 } from "../../../electron/shared/workspace-folders.js";
+import {
+  OBSIDIAN_CONNECTORS_CATALOG,
+  installSkillsFromSource,
+  isUnsupportedSkillsInstallError,
+} from "../../../electron/shared/skill-installer.js";
 import { resolveDroppedReferences, saveDroppedFile } from "../bridges/composerDrop.js";
 import { execFile } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
@@ -2168,6 +2173,7 @@ export interface FeatureRouterDeps {
   notificationsManager?: FeatureRouterNotifications;
   getPreferredNotificationSurface?: () => SurfaceKind | undefined;
   composerDropDir?: string;
+  skillFetchImpl?: typeof fetch;
   getWorkspaceFolders: () => Promise<WorkspaceFolderView[]>;
   setProjectIcon: (
     workspacePath: string,
@@ -5285,9 +5291,31 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           category: typeof s.category === "string" ? s.category : undefined,
         };
       };
+      const mappedSkills = asArray(data.skills).map((s) => mapSkill(s, "project"));
+      const installedNames = new Set(
+        mappedSkills.map((s) => s.name.toLowerCase()),
+      );
+      const endorsedList = asArray(data.endorsed).map((s) =>
+        mapSkill(s, "endorsed"),
+      );
+      const endorsedSeen = new Set(
+        endorsedList.map((e) => e.name.toLowerCase()),
+      );
+      for (const obsidianSkill of OBSIDIAN_CONNECTORS_CATALOG) {
+        if (endorsedSeen.has(obsidianSkill.name.toLowerCase())) continue;
+        endorsedList.push({
+          name: obsidianSkill.name,
+          description: obsidianSkill.description,
+          path: obsidianSkill.source,
+          scope: "endorsed",
+          installed: installedNames.has(obsidianSkill.name.toLowerCase()),
+          enabled: true,
+          category: obsidianSkill.category,
+        });
+      }
       return {
-        skills: asArray(data.skills).map((s) => mapSkill(s, "project")),
-        endorsed: asArray(data.endorsed).map((s) => mapSkill(s, "endorsed")),
+        skills: mappedSkills,
+        endorsed: endorsedList,
       };
     },
     "plugins.skills.create": async (params) => {
@@ -5352,9 +5380,98 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         },
       };
     },
-    "plugins.skills.install": async () => ({
-      ok: false,
-    }),
+    "plugins.skills.install": async (params) => {
+      const target = params.name.trim();
+      const scope = params.scope === "project" ? "project" : "global";
+      const workspaceDir =
+        params.workspacePath?.trim() || (await getPrimaryWorkspaceDir());
+
+      const engineArgs = ["install", target];
+      if (Array.isArray(params.skills)) {
+        for (const sk of params.skills) {
+          if (sk.trim()) engineArgs.push("--skill", sk.trim());
+        }
+      }
+      if (scope === "project") {
+        engineArgs.push("--scope", "project");
+      }
+      if (workspaceDir && !deps.sessionHub.getActiveSessionId()) {
+        engineArgs.push("--working-dir", workspaceDir);
+      }
+
+      if (!deps.skillFetchImpl) {
+        const engineAttempt = await execRuntimeCmd("skills", engineArgs);
+        if (engineAttempt.ok) {
+          const rawInstalled = asArray(engineAttempt.data.installed_skills);
+          const installedViews: SkillView[] = rawInstalled.map((raw) => {
+            const rec = asRecord(raw);
+            return {
+              name: String(rec.name ?? target),
+              description: String(rec.description ?? ""),
+              path: String(rec.path ?? ""),
+              scope: rec.scope === "project" ? "project" : "global",
+              installed: true,
+              enabled: true,
+            };
+          });
+          return {
+            ok: true,
+            skill: installedViews[0],
+            installed: installedViews,
+            message:
+              engineAttempt.message ||
+              `Installed ${installedViews.length} skill(s) from ${target}.`,
+          };
+        }
+        if (
+          engineAttempt.message &&
+          !isUnsupportedSkillsInstallError(engineAttempt.message) &&
+          !engineAttempt.message.toLowerCase().includes("not connected") &&
+          !engineAttempt.message.toLowerCase().includes("unavailable")
+        ) {
+          return {
+            ok: false,
+            message: engineAttempt.message,
+          };
+        }
+      }
+
+      try {
+        const outcome = await installSkillsFromSource({
+          source: target,
+          skills: params.skills,
+          scope,
+          workspaceDir,
+          fetchImpl: deps.skillFetchImpl,
+        });
+        const reloadArgs = workspaceDir
+          ? ["reload", "--working-dir", workspaceDir]
+          : ["reload"];
+        await execRuntimeCmd("skills", reloadArgs);
+        const installedViews: SkillView[] = outcome.installed.map((rec) => ({
+          name: rec.name,
+          description: rec.description,
+          path: rec.path,
+          scope: rec.scope,
+          installed: true,
+          enabled: true,
+        }));
+        return {
+          ok: true,
+          skill: installedViews[0],
+          installed: installedViews,
+          message: `Installed ${installedViews.length} skill${installedViews.length === 1 ? "" : "s"} from ${outcome.source}.`,
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          message:
+            error instanceof Error
+              ? error.message
+              : `Failed to install skill '${target}'.`,
+        };
+      }
+    },
     "plugins.skills.reload": async () => {
       const listed = await handlers["plugins.skills.list"](undefined);
       return { ok: true, skills: listed.skills };

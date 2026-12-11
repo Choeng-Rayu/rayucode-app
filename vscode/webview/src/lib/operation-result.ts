@@ -9,7 +9,6 @@ const permanentlyUnavailableMethods = new Set<string>([
   "plugins.mcp.login",
   "plugins.mcp.logout",
   "plugins.mcp.oauth",
-  "plugins.skills.install",
   "plugins.skills.run",
   "plugins.memory.remember",
   "plugins.memory.forget",

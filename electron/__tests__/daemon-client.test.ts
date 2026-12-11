@@ -7,18 +7,26 @@ import {
   apiSocketPath,
   HarnessError,
   RayucodeClient,
+  SHARED_DAEMON_CAPABILITY,
+  sharedApiSocketPath,
+  UPGRADE_RUNTIME_CAPABILITY,
   type SdkTool,
   type Transport,
 } from "@rayu-dev/rayucode-sdk"
 
 import {
   DESKTOP_PRODUCT,
+  getDesktopManagedEngineDir,
   hasLocalRayuCredentials,
   RayuDaemonClient,
   resolveLocalRayuBinaryWithMeta,
   syncRayuCredentialsToInstanceHome,
   wrapTransportWithSupportsPermissions,
 } from "../daemon-client"
+import {
+  BundledBinaryIntegrityError,
+  resolveSharedEngineStoreDir,
+} from "../shared/engine-binary-installer"
 
 describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
   const originalEnv = { ...process.env }
@@ -44,25 +52,34 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
       JSON.stringify({ accessToken: "tok", refreshToken: "ref" })
     )
 
-    vi.spyOn(RayucodeClient, "connect").mockRejectedValue(
-      new Error("ENOENT: no shared socket")
-    )
-
+    let connectCount = 0
     const fakeClient = Object.assign(new EventEmitter(), {
       server: "rayu-harness-v1",
+      capabilities: [SHARED_DAEMON_CAPABILITY, "product_isolation", "product:desktop"],
       ping: vi.fn().mockResolvedValue(undefined),
       close: vi.fn(),
     }) as unknown as RayucodeClient
 
-    let resolveLaunch!: (client: RayucodeClient) => void
-    const launchSpy = vi.spyOn(RayucodeClient, "launch").mockImplementation(
+    vi.spyOn(RayucodeClient, "connect").mockImplementation(async () => {
+      connectCount += 1
+      if (connectCount === 1) {
+        throw new Error("ENOENT: no shared socket")
+      }
+      return fakeClient
+    })
+
+    let resolveSpawn!: () => void
+    const spawnSpy = vi.fn(
       () =>
-        new Promise<RayucodeClient>((resolve) => {
-          resolveLaunch = resolve
+        new Promise<{ pid?: number }>((resolve) => {
+          resolveSpawn = () => resolve({ pid: 12345 })
         })
     )
 
-    const daemon = new RayuDaemonClient("/tmp/nonexistent-rayu-api.sock")
+    const customSock = "/tmp/nonexistent-rayu-api.sock"
+    const daemon = new RayuDaemonClient(customSock, {
+      spawnSharedBridgeImpl: spawnSpy,
+    })
     const seenStatuses: Array<{ connected: boolean; reconnecting: boolean }> = []
     daemon.on("status", (s) =>
       seenStatuses.push({ connected: s.connected, reconnecting: s.reconnecting })
@@ -75,61 +92,68 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
 
     // Give connect() rejection a tick to enter launchAndConnect()
     await new Promise((r) => setTimeout(r, 15))
-    expect(launchSpy).toHaveBeenCalledTimes(1)
+    expect(spawnSpy).toHaveBeenCalledTimes(1)
 
     // Cold startup must NOT flash reconnecting=true banner before ever connecting
     expect(seenStatuses.some((s) => s.reconnecting)).toBe(false)
 
-    resolveLaunch(fakeClient)
+    resolveSpawn()
     const [r1, r2, r3] = await Promise.all([p1, p2, p3])
 
     expect(r1.connected).toBe(true)
     expect(r2.connected).toBe(true)
     expect(r3.connected).toBe(true)
     expect(r1.reconnecting).toBe(false)
-    expect(r1.socketPath).toContain("desktop-instance")
+    expect(r1.socketPath).toBe(customSock)
   })
 
-  it("does not stick reconnecting=true when offline with no local binary, and launches signed-out with allowSignedOut when binary exists", async () => {
-    vi.spyOn(RayucodeClient, "connect").mockRejectedValue(
-      new Error("ENOENT: no shared socket")
-    )
-    const launchSpy = vi.spyOn(RayucodeClient, "launch")
+  it("does not stick reconnecting=true when offline with no local binary, and spawns shared engine signed-out when binary exists", async () => {
+    const connectSpy = vi
+      .spyOn(RayucodeClient, "connect")
+      .mockRejectedValue(new Error("ENOENT: no shared socket"))
+    const spawnSpy = vi.fn().mockResolvedValue({ pid: 22222 })
 
     // 1. No binary -> stays offline cleanly without launching
     const daemonNoBin = new RayuDaemonClient("/tmp/nonexistent-rayu-api.sock", {
       resolveBinary: () => undefined,
+      spawnSharedBridgeImpl: spawnSpy,
     })
     const offlineStatus = await daemonNoBin.checkConnection("/tmp")
-    expect(launchSpy).not.toHaveBeenCalled()
+    expect(spawnSpy).not.toHaveBeenCalled()
     expect(offlineStatus.connected).toBe(false)
     expect(offlineStatus.reconnecting).toBe(false)
     expect(offlineStatus.lastError).toMatch(/ENOENT/i)
 
-    // 2. Signed out + binary present -> launches private daemon with allowSignedOut + split env
+    // 2. Signed out + binary present -> spawns shared engine without RAYU_PRODUCT and connects with product: desktop
     const launchedFake = Object.assign(new EventEmitter(), {
       server: "rayu-harness-v1",
+      capabilities: [SHARED_DAEMON_CAPABILITY, "product_isolation", "product:desktop"],
       ping: vi.fn().mockResolvedValue(undefined),
       close: vi.fn().mockResolvedValue(undefined),
     }) as unknown as RayucodeClient
-    launchSpy.mockResolvedValueOnce(launchedFake)
+    connectSpy
+      .mockRejectedValueOnce(new Error("ENOENT: no shared socket"))
+      .mockResolvedValueOnce(launchedFake)
 
     const daemonSignedOut = new RayuDaemonClient("/tmp/nonexistent-rayu-api.sock", {
       resolveBinary: () => "/usr/local/bin/rayu",
+      spawnSharedBridgeImpl: spawnSpy,
     })
     const signedOutStatus = await daemonSignedOut.checkConnection("/tmp")
     expect(signedOutStatus.connected).toBe(true)
     expect(signedOutStatus.mode).toBe("live")
-    expect(launchSpy).toHaveBeenCalledWith(
+    expect(spawnSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         binary: "/usr/local/bin/rayu",
-        allowSignedOut: true,
-        supportsUserQuestions: true,
         env: expect.objectContaining({
           RAYU_HOME: tmpHome,
           RAYU_AUTH_CONFIG_DIR: tmpHome,
         }),
       })
+    )
+    expect(spawnSpy.mock.calls[0]?.[0]?.env?.RAYU_PRODUCT).toBeUndefined()
+    expect(connectSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ product: DESKTOP_PRODUCT })
     )
     await daemonSignedOut.shutdown()
   })
@@ -186,13 +210,21 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     const resolveBinary = vi.fn<() => string | undefined>()
       .mockReturnValueOnce(undefined)
       .mockReturnValue("/usr/local/bin/rayu")
-    const client = Object.assign(new EventEmitter(), { server: "rayu", close: vi.fn() })
-    const launch = vi.spyOn(RayucodeClient, "launch").mockResolvedValue(client as unknown as RayucodeClient)
-    const daemon = new RayuDaemonClient({ resolveBinary })
+    const client = Object.assign(new EventEmitter(), {
+      server: "rayu",
+      capabilities: [SHARED_DAEMON_CAPABILITY, "product_isolation", "product:desktop"],
+      close: vi.fn(),
+    })
+    const spawnSpy = vi.fn().mockResolvedValue({ pid: 33333 })
+    vi.spyOn(RayucodeClient, "connect").mockResolvedValue(client as unknown as RayucodeClient)
+    const daemon = new RayuDaemonClient({
+      resolveBinary,
+      spawnSharedBridgeImpl: spawnSpy,
+    })
     try {
       expect((await daemon.launchAndConnect()).lastError).toBe("Local rayu binary not found.")
       expect((await daemon.launchAndConnect()).connected).toBe(true)
-      expect(launch).toHaveBeenCalledTimes(1)
+      expect(spawnSpy).toHaveBeenCalledTimes(1)
     } finally {
       await daemon.shutdown()
     }
@@ -1446,25 +1478,34 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     expect(externalClient.close).toHaveBeenCalledTimes(1)
   })
 
-  it("uses Desktop product socket by default, passes product: desktop to launch, and surfaces capabilities on status", async () => {
+  it("uses unified shared socket by default, sends product: desktop in Hello, omits RAYU_PRODUCT on shared spawn, and surfaces capabilities on status", async () => {
     delete process.env.RAYU_API_SOCKET
+    const spawnSpy = vi.fn().mockResolvedValue({ pid: 44444 })
     const defaultDaemon = new RayuDaemonClient({
       resolveBinary: () => "/usr/local/bin/rayu",
+      spawnSharedBridgeImpl: spawnSpy,
     })
-    expect(defaultDaemon.getStatus().socketPath).toBe(apiSocketPath(DESKTOP_PRODUCT))
+    expect(defaultDaemon.getStatus().socketPath).toBe(sharedApiSocketPath())
+    expect(defaultDaemon.getStatus().socketPath).not.toBe(
+      apiSocketPath(DESKTOP_PRODUCT)
+    )
 
     const launchedClient = Object.assign(new EventEmitter(), {
       server: "rayu-harness-v1",
-      capabilities: ["product_isolation", "product:desktop", "config_v1"],
+      capabilities: [
+        SHARED_DAEMON_CAPABILITY,
+        UPGRADE_RUNTIME_CAPABILITY,
+        "product_isolation",
+        "product:desktop",
+        "config_v1",
+      ],
       ping: vi.fn().mockResolvedValue(undefined),
       close: vi.fn().mockResolvedValue(undefined),
     }) as unknown as RayucodeClient
 
-    vi.spyOn(RayucodeClient, "connect").mockRejectedValue(
-      new Error("ENOENT: no desktop socket")
-    )
-    const launchSpy = vi
-      .spyOn(RayucodeClient, "launch")
+    const connectSpy = vi
+      .spyOn(RayucodeClient, "connect")
+      .mockRejectedValueOnce(new Error("ENOENT: no shared socket"))
       .mockResolvedValueOnce(launchedClient)
 
     const seenCaps: Array<string[] | undefined> = []
@@ -1473,17 +1514,27 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     })
 
     const status = await defaultDaemon.checkConnection("/tmp")
-    expect(launchSpy).toHaveBeenCalledWith(
+    expect(spawnSpy).toHaveBeenCalledWith(
       expect.objectContaining({
-        product: "desktop",
+        binary: "/usr/local/bin/rayu",
+        socketPath: sharedApiSocketPath(),
         env: expect.objectContaining({
           RAYU_HOME: tmpHome,
           RAYU_AUTH_CONFIG_DIR: tmpHome,
         }),
       })
     )
+    expect(spawnSpy.mock.calls[0]?.[0]?.env?.RAYU_PRODUCT).toBeUndefined()
+    expect(connectSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        socketPath: sharedApiSocketPath(),
+        product: "desktop",
+      })
+    )
     expect(status.connected).toBe(true)
     expect(status.capabilities).toEqual([
+      SHARED_DAEMON_CAPABILITY,
+      UPGRADE_RUNTIME_CAPABILITY,
       "product_isolation",
       "product:desktop",
       "config_v1",
@@ -1495,15 +1546,16 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     await defaultDaemon.shutdown()
   })
 
-  it("syncRayuCredentialsToInstanceHome stops symlinking rayu-auth.json when isolated, cleans up Windows-style file copies on sign-out, and launchAndConnect never creates a cold-start CLI symlink", async () => {
+  it("syncRayuCredentialsToInstanceHome stops symlinking rayu-auth.json when isolated, cleans up Windows-style file copies on sign-out, and legacy desktop-instance launch never creates a cold-start CLI symlink", async () => {
     expect(hasLocalRayuCredentials()).toBe(false)
 
     const instanceHome = path.join(tmpHome, "desktop-instance")
+    const instanceSocket = path.join(instanceHome, "run", "rayu-api.sock")
     const cliAuth = path.join(tmpHome, "rayu-auth.json")
     const cliBody = JSON.stringify({ accessToken: "cli_tok" })
     fs.writeFileSync(cliAuth, cliBody, { mode: 0o600 })
 
-    // Cold-start launchAndConnect must NOT create desktop-instance/rayu-auth.json even before connecting
+    // Cold-start legacy desktop-instance launch must NOT create desktop-instance/rayu-auth.json even before connecting
     const launchedClient = Object.assign(new EventEmitter(), {
       server: "rayu-harness-v1",
       capabilities: ["product_isolation", "product:desktop"],
@@ -1511,7 +1563,7 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
       close: vi.fn().mockResolvedValue(undefined),
     }) as unknown as RayucodeClient
     vi.spyOn(RayucodeClient, "launch").mockResolvedValueOnce(launchedClient)
-    const daemon = new RayuDaemonClient("/tmp/cold-iso-test.sock", {
+    const daemon = new RayuDaemonClient(instanceSocket, {
       resolveBinary: () => "/usr/local/bin/rayu",
     })
     await daemon.launchAndConnect("/tmp")
@@ -1567,7 +1619,14 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
       .spyOn(RayucodeClient, "launch")
       .mockResolvedValueOnce(launchedClient)
 
-    const daemon = new RayuDaemonClient("/tmp/canonical-home-test.sock", {
+    const instanceSocket = path.join(
+      fakeHome,
+      ".rayu",
+      "desktop-instance",
+      "run",
+      "rayu-api.sock"
+    )
+    const daemon = new RayuDaemonClient(instanceSocket, {
       resolveBinary: () => "/usr/local/bin/rayu",
     })
     try {
@@ -1684,16 +1743,15 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     )
     const detailedErr =
       "startup_failed: rayu exited during startup (code 0, signal null):\nStarting server...\nharness API bridge: another bridge already owns /home/rayu/.rayu/desktop-instance/run/rayu-api.sock; exiting"
-    const launchSpy = vi
-      .spyOn(RayucodeClient, "launch")
-      .mockRejectedValue(new Error(detailedErr))
+    const spawnSpy = vi.fn().mockRejectedValue(new Error(detailedErr))
 
     const daemon = new RayuDaemonClient("/tmp/no-double-launch.sock", {
       resolveBinary: () => "/usr/local/bin/rayu",
+      spawnSharedBridgeImpl: spawnSpy,
     })
     try {
       const status = await daemon.checkConnection("/tmp")
-      expect(launchSpy).toHaveBeenCalledTimes(1)
+      expect(spawnSpy).toHaveBeenCalledTimes(1)
       expect(status.connected).toBe(false)
       expect(status.lastError).toBe(detailedErr)
       expect(status.version).toContain("another bridge already owns")
@@ -1734,7 +1792,13 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     }) as unknown as RayucodeClient
 
     vi.spyOn(RayucodeClient, "launch").mockResolvedValueOnce(launchedClient)
-    const daemon = new RayuDaemonClient("/tmp/await-owned-shutdown.sock", {
+    const instanceSocket = path.join(
+      tmpHome,
+      "desktop-instance",
+      "run",
+      "rayu-api.sock"
+    )
+    const daemon = new RayuDaemonClient(instanceSocket, {
       resolveBinary: () => "/usr/local/bin/rayu",
     })
 
@@ -1824,20 +1888,16 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
   })
 
   it("auto-downloads the latest engine when no local binary exists and launches it", async () => {
-    vi.spyOn(RayucodeClient, "connect").mockRejectedValue(
-      new Error("ENOENT: no shared socket")
-    )
     const downloadedPath = path.join(tmpDir, "managed", "v3.0.52", "rayu")
     const fakeClient = Object.assign(new EventEmitter(), {
       server: "rayu/3.0.52",
-      capabilities: ["external_sessions"],
+      capabilities: [SHARED_DAEMON_CAPABILITY, "product_isolation", "product:desktop", "external_sessions"],
       ping: vi.fn().mockResolvedValue(undefined),
       close: vi.fn().mockResolvedValue(undefined),
     }) as unknown as RayucodeClient
 
-    const launchSpy = vi
-      .spyOn(RayucodeClient, "launch")
-      .mockResolvedValueOnce(fakeClient)
+    vi.spyOn(RayucodeClient, "connect").mockResolvedValueOnce(fakeClient)
+    const spawnSpy = vi.fn().mockResolvedValue({ pid: 50001 })
     const ensureImpl = vi.fn().mockResolvedValue({
       binaryPath: downloadedPath,
       version: "v3.0.52",
@@ -1851,12 +1911,13 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       engineStorageDir: path.join(tmpDir, "engine-storage"),
       autoUpdateEngine: true,
       ensureManagedBinaryImpl: ensureImpl,
+      spawnSharedBridgeImpl: spawnSpy,
     })
 
     try {
       const status = await daemon.launchAndConnect("/tmp")
       expect(ensureImpl).toHaveBeenCalledTimes(1)
-      expect(launchSpy).toHaveBeenCalledWith(
+      expect(spawnSpy).toHaveBeenCalledWith(
         expect.objectContaining({ binary: downloadedPath })
       )
       expect(status.connected).toBe(true)
@@ -1868,21 +1929,19 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
   })
 
   it("self-heals by downloading the latest managed engine when launching a stale binary fails", async () => {
-    vi.spyOn(RayucodeClient, "connect").mockRejectedValue(
-      new Error("ENOENT: no shared socket")
-    )
     const downloadedPath = path.join(tmpDir, "managed", "v3.0.52", "rayu")
     const fakeClient = Object.assign(new EventEmitter(), {
       server: "rayu/3.0.52",
-      capabilities: ["external_sessions"],
+      capabilities: [SHARED_DAEMON_CAPABILITY, "product_isolation", "product:desktop", "external_sessions"],
       ping: vi.fn().mockResolvedValue(undefined),
       close: vi.fn().mockResolvedValue(undefined),
     }) as unknown as RayucodeClient
 
-    const launchSpy = vi
-      .spyOn(RayucodeClient, "launch")
+    vi.spyOn(RayucodeClient, "connect").mockResolvedValueOnce(fakeClient)
+    const spawnSpy = vi
+      .fn()
       .mockRejectedValueOnce(new Error("harness connection closed"))
-      .mockResolvedValueOnce(fakeClient)
+      .mockResolvedValueOnce({ pid: 50002 })
     const ensureImpl = vi.fn().mockResolvedValue({
       binaryPath: downloadedPath,
       version: "v3.0.52",
@@ -1896,6 +1955,7 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       engineStorageDir: path.join(tmpDir, "engine-storage"),
       autoUpdateEngine: true,
       ensureManagedBinaryImpl: ensureImpl,
+      spawnSharedBridgeImpl: spawnSpy,
     })
 
     try {
@@ -1903,12 +1963,12 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       expect(ensureImpl).toHaveBeenCalledWith(
         expect.objectContaining({ force: true })
       )
-      expect(launchSpy).toHaveBeenCalledTimes(2)
-      expect(launchSpy).toHaveBeenNthCalledWith(
+      expect(spawnSpy).toHaveBeenCalledTimes(2)
+      expect(spawnSpy).toHaveBeenNthCalledWith(
         1,
         expect.objectContaining({ binary: "/tmp/stale-v3.0.38/rayu" })
       )
-      expect(launchSpy).toHaveBeenNthCalledWith(
+      expect(spawnSpy).toHaveBeenNthCalledWith(
         2,
         expect.objectContaining({ binary: downloadedPath })
       )
@@ -1968,8 +2028,14 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       }
     })
 
+    const instanceSocket = path.join(
+      process.env.RAYU_HOME!,
+      "desktop-instance",
+      "run",
+      "rayu-api.sock"
+    )
     const daemon = new RayuDaemonClient({
-      socketPath: path.join(tmpDir, "upgrade.sock"),
+      socketPath: instanceSocket,
       resolveBinary: () => "/tmp/bundled-v3.0.38/rayu",
       engineStorageDir,
       autoUpdateEngine: true,
@@ -2005,18 +2071,15 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
   })
 
   it("clears engineUpdate state from restarting to updated/error after auto-download inside launchAndConnect", async () => {
-    vi.spyOn(RayucodeClient, "connect").mockRejectedValue(
-      new Error("ENOENT: no shared socket")
-    )
     const downloadedPath = path.join(tmpDir, "managed", "v3.0.52", "rayu")
     const fakeClient = Object.assign(new EventEmitter(), {
       server: "rayu/3.0.52",
-      capabilities: ["external_sessions"],
+      capabilities: [SHARED_DAEMON_CAPABILITY, "product_isolation", "product:desktop", "external_sessions"],
       ping: vi.fn().mockResolvedValue(undefined),
       close: vi.fn().mockResolvedValue(undefined),
     }) as unknown as RayucodeClient
 
-    vi.spyOn(RayucodeClient, "launch").mockResolvedValueOnce(fakeClient)
+    vi.spyOn(RayucodeClient, "connect").mockResolvedValueOnce(fakeClient)
     const ensureImpl = vi.fn().mockImplementation(async (opts) => {
       opts.onProgress?.({
         phase: "ready",
@@ -2038,6 +2101,7 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       engineStorageDir: path.join(tmpDir, "engine-storage"),
       autoUpdateEngine: true,
       ensureManagedBinaryImpl: ensureImpl,
+      spawnSharedBridgeImpl: vi.fn().mockResolvedValue({ pid: 50003 }),
     })
 
     try {
@@ -2049,15 +2113,13 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
     }
 
     // Failure after auto-download must also clear restarting -> error
-    vi.spyOn(RayucodeClient, "launch").mockRejectedValueOnce(
-      new Error("spawn ENOEXEC")
-    )
     const failingDaemon = new RayuDaemonClient({
       socketPath: path.join(tmpDir, "fail-after-download.sock"),
       resolveBinary: () => undefined,
       engineStorageDir: path.join(tmpDir, "engine-storage-2"),
       autoUpdateEngine: true,
       ensureManagedBinaryImpl: ensureImpl,
+      spawnSharedBridgeImpl: vi.fn().mockRejectedValueOnce(new Error("spawn ENOEXEC")),
     })
     try {
       const failedStatus = await failingDaemon.launchAndConnect("/tmp")
@@ -2098,11 +2160,11 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
 
     const fakeClient = Object.assign(new EventEmitter(), {
       server: "rayu/3.0.52",
-      capabilities: ["external_sessions"],
+      capabilities: [SHARED_DAEMON_CAPABILITY, "product_isolation", "product:desktop", "external_sessions"],
       ping: vi.fn().mockResolvedValue(undefined),
       close: vi.fn().mockResolvedValue(undefined),
     }) as unknown as RayucodeClient
-    vi.spyOn(RayucodeClient, "launch").mockResolvedValueOnce(fakeClient)
+    vi.spyOn(RayucodeClient, "connect").mockResolvedValueOnce(fakeClient)
 
     const repairDaemon = new RayuDaemonClient({
       socketPath: path.join(tmpDir, "offline-repair.sock"),
@@ -2110,6 +2172,7 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       bundledEngineVersion: "v3.0.52",
       engineStorageDir: repairStorage,
       autoUpdateEngine: true,
+      spawnSharedBridgeImpl: vi.fn().mockResolvedValue({ pid: 50004 }),
       checkAndUpdateManagedBinaryImpl: vi.fn().mockImplementation(async (opts) => {
         capturedHint = opts.installedVersionHint
         fs.writeFileSync(
@@ -2175,8 +2238,14 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       .mockResolvedValueOnce(oldClient)
       .mockResolvedValueOnce(newClient)
 
+    const instanceSocket = path.join(
+      process.env.RAYU_HOME!,
+      "desktop-instance",
+      "run",
+      "rayu-api.sock"
+    )
     const daemon = new RayuDaemonClient({
-      socketPath: path.join(tmpDir, "defer-upgrade.sock"),
+      socketPath: instanceSocket,
       resolveBinary: () => "/tmp/bundled-v3.0.52/rayu",
       engineStorageDir,
       autoUpdateEngine: true,
@@ -2240,18 +2309,19 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       JSON.stringify({ version: "v3.0.52", binaryPath: v52Bin })
     )
 
-    let releaseLaunch!: () => void
+    let releaseSpawn!: () => void
     const fakeClient = Object.assign(new EventEmitter(), {
       server: "rayu/3.0.52",
-      capabilities: ["external_sessions"],
+      capabilities: [SHARED_DAEMON_CAPABILITY, "product_isolation", "product:desktop", "external_sessions"],
       ping: vi.fn().mockResolvedValue(undefined),
       close: vi.fn().mockResolvedValue(undefined),
     }) as unknown as RayucodeClient
 
-    const launchSpy = vi.spyOn(RayucodeClient, "launch").mockImplementationOnce(
+    vi.spyOn(RayucodeClient, "connect").mockResolvedValueOnce(fakeClient)
+    const spawnSpy = vi.fn().mockImplementationOnce(
       () =>
-        new Promise<RayucodeClient>((resolve) => {
-          releaseLaunch = () => resolve(fakeClient)
+        new Promise<{ pid?: number }>((resolve) => {
+          releaseSpawn = () => resolve({ pid: 50005 })
         })
     )
 
@@ -2260,6 +2330,7 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       resolveBinary: () => v52Bin,
       engineStorageDir,
       autoUpdateEngine: true,
+      spawnSharedBridgeImpl: spawnSpy,
       checkAndUpdateManagedBinaryImpl: vi.fn().mockResolvedValue({
         checked: true,
         updated: false,
@@ -2275,11 +2346,12 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
         force: false,
         background: true,
       })
-      releaseLaunch()
+      await vi.waitFor(() => expect(releaseSpawn).toBeTypeOf("function"))
+      releaseSpawn()
       await launchPromise
       const bgRes = await bgPromise
       expect(bgRes.restarted).toBe(false)
-      expect(launchSpy).toHaveBeenCalledTimes(1)
+      expect(spawnSpy).toHaveBeenCalledTimes(1)
     } finally {
       await daemon.shutdown()
     }
@@ -2314,8 +2386,14 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       .mockResolvedValueOnce(oldClient)
       .mockResolvedValueOnce(newClient)
 
+    const instanceSocket = path.join(
+      process.env.RAYU_HOME!,
+      "desktop-instance",
+      "run",
+      "rayu-api.sock"
+    )
     const daemon = new RayuDaemonClient({
-      socketPath: path.join(tmpDir, "tg-upgrade.sock"),
+      socketPath: instanceSocket,
       resolveBinary: () => v52Bin,
       engineStorageDir,
       autoUpdateEngine: false,
@@ -2386,8 +2464,14 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       .mockResolvedValueOnce(oldClient)
       .mockResolvedValueOnce(staleReconnectedClient)
 
+    const instanceSocket = path.join(
+      process.env.RAYU_HOME!,
+      "desktop-instance",
+      "run",
+      "rayu-api.sock"
+    )
     const daemon = new RayuDaemonClient({
-      socketPath: path.join(tmpDir, "stale-restart.sock"),
+      socketPath: instanceSocket,
       resolveBinary: () => v52Bin,
       engineStorageDir,
       autoUpdateEngine: false,
@@ -2520,6 +2604,244 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
         expect.stringContaining("desktop-instance")
       )
       expect(daemon.getStatus().version).toBe("rayu-harness-api-bridge/3.0.63")
+    } finally {
+      await daemon.shutdown()
+    }
+  })
+
+  it("v1.21 shared engine: defaults engine store to resolveSharedEngineStoreDir, rejects legacy Node CLI, and uses idle-only upgradeRuntime without killing shared daemon on busy or shutdown", async () => {
+    delete process.env.RAYU_API_SOCKET
+    expect(getDesktopManagedEngineDir()).toBe(resolveSharedEngineStoreDir())
+
+    const sharedStore = path.join(tmpDir, "shared-store")
+    fs.mkdirSync(sharedStore, { recursive: true })
+    const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+    const v70Bin = path.join(sharedStore, "versions", "3.0.70", binName)
+    const v71Bin = path.join(sharedStore, "versions", "3.0.71", binName)
+    fs.mkdirSync(path.dirname(v70Bin), { recursive: true })
+    fs.mkdirSync(path.dirname(v71Bin), { recursive: true })
+    fs.writeFileSync(v70Bin, "rust-3.0.70", { mode: 0o755 })
+    fs.writeFileSync(v71Bin, "rust-3.0.71", { mode: 0o755 })
+
+    let upgradeCalls = 0
+    const sharedV70 = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-api-bridge/3.0.70",
+      capabilities: [
+        SHARED_DAEMON_CAPABILITY,
+        UPGRADE_RUNTIME_CAPABILITY,
+        "multi_product_sessions",
+        "product_isolation",
+        "product:desktop",
+      ],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+      upgradeRuntime: vi.fn().mockImplementation(async (candidate: string) => {
+        upgradeCalls += 1
+        expect(candidate).toBe(v71Bin)
+        if (upgradeCalls === 1) {
+          return {
+            status: "busy" as const,
+            message: "VS Code turn is active",
+          }
+        }
+        return {
+          status: "upgrading" as const,
+          message: "Upgrading shared daemon",
+          version: "3.0.71",
+        }
+      }),
+    }) as unknown as RayucodeClient
+
+    const sharedV71 = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-api-bridge/3.0.71",
+      capabilities: [
+        SHARED_DAEMON_CAPABILITY,
+        UPGRADE_RUNTIME_CAPABILITY,
+        "multi_product_sessions",
+        "product_isolation",
+        "product:desktop",
+      ],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+
+    vi.spyOn(RayucodeClient, "connect")
+      .mockRejectedValueOnce(new Error("ENOENT: not started yet"))
+      .mockResolvedValueOnce(sharedV70)
+      .mockResolvedValueOnce(sharedV71)
+
+    const spawnSpy = vi.fn().mockResolvedValue({ pid: 61616 })
+    const ensureImpl = vi.fn().mockResolvedValue({
+      binaryPath: v70Bin,
+      version: "v3.0.70",
+      updated: true,
+      source: "managed-downloaded" as const,
+    })
+
+    const daemon = new RayuDaemonClient({
+      resolveBinary: () => "/usr/local/bin/legacy-node-rayu",
+      engineStorageDir: sharedStore,
+      autoUpdateEngine: true,
+      validateRustBinaryImpl: vi.fn().mockResolvedValue({
+        valid: false,
+        reason: "legacy Node rayu-cli",
+      }),
+      ensureManagedBinaryImpl: ensureImpl,
+      spawnSharedBridgeImpl: spawnSpy,
+      checkAndUpdateManagedBinaryImpl: vi.fn().mockResolvedValue({
+        checked: true,
+        updated: true,
+        currentVersion: "v3.0.71",
+        latestVersion: "v3.0.71",
+        binaryPath: v71Bin,
+      }),
+    })
+
+    const stopExternalSpy = vi.spyOn(
+      daemon as unknown as {
+        stopExternalDesktopInstanceBridgeAndDaemonBestEffort: () => Promise<void>
+      },
+      "stopExternalDesktopInstanceBridgeAndDaemonBestEffort"
+    )
+
+    try {
+      const started = await daemon.checkConnection("/tmp")
+      expect(started.connected).toBe(true)
+      expect(ensureImpl).toHaveBeenCalledTimes(1)
+      expect(spawnSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          binary: v70Bin,
+          socketPath: sharedApiSocketPath(),
+        })
+      )
+      expect(spawnSpy.mock.calls[0]?.[0]?.env?.RAYU_PRODUCT).toBeUndefined()
+
+      // First upgrade hits "busy" (VS Code active turn): MUST defer without closing or killing!
+      const busyRes = await daemon.checkAndUpdateEngine({ force: true })
+      expect(busyRes.deferred).toBe(true)
+      expect(busyRes.restarted).toBe(false)
+      expect(sharedV70.close).not.toHaveBeenCalled()
+      expect(stopExternalSpy).not.toHaveBeenCalled()
+
+      // Second upgrade succeeds via atomic idle upgrade_runtime_v1 (no stop/kill, clean reconnect)
+      const okRes = await daemon.checkAndUpdateEngine({ force: true })
+      expect(okRes.deferred).toBe(false)
+      expect(okRes.restarted).toBe(true)
+      expect(sharedV70.close).toHaveBeenCalledTimes(1)
+      expect(stopExternalSpy).not.toHaveBeenCalled()
+      expect(daemon.getStatus().version).toBe("rayu-harness-api-bridge/3.0.71")
+
+      // shutdown() on shared daemon closes ONLY Desktop's client socket and NEVER stops shared daemon
+      await daemon.shutdown({ stopExternalDesktopInstance: true })
+      expect(sharedV71.close).toHaveBeenCalledTimes(1)
+      expect(stopExternalSpy).not.toHaveBeenCalled()
+    } finally {
+      await daemon.shutdown()
+    }
+  })
+
+  it("v1.21 shared engine: falls back to legacy isolated desktop-instance when a < v1.21 CLI daemon occupies sharedApiSocketPath", async () => {
+    delete process.env.RAYU_API_SOCKET
+    const legacyCliDaemon = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-api-bridge/3.0.50",
+      capabilities: ["external_sessions", "product_isolation", "product:cli"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+    const isolatedDesktopDaemon = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-api-bridge/3.0.60",
+      capabilities: ["external_sessions", "product_isolation", "product:desktop"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+
+    vi.spyOn(RayucodeClient, "connect").mockResolvedValueOnce(legacyCliDaemon)
+    const launchSpy = vi
+      .spyOn(RayucodeClient, "launch")
+      .mockResolvedValueOnce(isolatedDesktopDaemon)
+
+    const daemon = new RayuDaemonClient({
+      resolveBinary: () => "/usr/local/bin/rayu",
+      autoUpdateEngine: false,
+    })
+
+    try {
+      const client = await daemon.connect("/tmp")
+      expect(client).toBe(isolatedDesktopDaemon)
+      expect(legacyCliDaemon.close).toHaveBeenCalledTimes(1)
+      expect(launchSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          product: DESKTOP_PRODUCT,
+        })
+      )
+      expect(daemon.getStatus().socketPath).toContain("desktop-instance")
+    } finally {
+      await daemon.shutdown()
+    }
+  })
+
+  it("N-2: rejects a tampered bundled binary on BundledBinaryIntegrityError and falls through to verified auto-download", async () => {
+    delete process.env.RAYU_API_SOCKET
+    const bundledBin = path.join(tmpDir, "bundled", "rayu")
+    fs.mkdirSync(path.dirname(bundledBin), { recursive: true })
+    fs.writeFileSync(bundledBin, "tampered", { mode: 0o755 })
+    fs.writeFileSync(
+      path.join(path.dirname(bundledBin), "engine-manifest.json"),
+      JSON.stringify({ version: "v3.0.70", binarySha256: "a".repeat(64) })
+    )
+
+    const downloadedBin = path.join(tmpDir, "store", "versions", "3.0.71", "rayu")
+    const sharedClient = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-api-bridge/3.0.71",
+      capabilities: [SHARED_DAEMON_CAPABILITY, "product:desktop"],
+      ping: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }) as unknown as RayucodeClient
+
+    vi.spyOn(RayucodeClient, "connect")
+      .mockRejectedValueOnce(new Error("ENOENT"))
+      .mockResolvedValueOnce(sharedClient)
+    const spawnSpy = vi.fn().mockResolvedValue({ pid: 77777 })
+    const ensureImpl = vi.fn().mockResolvedValue({
+      binaryPath: downloadedBin,
+      version: "v3.0.71",
+      updated: true,
+      source: "managed-downloaded" as const,
+    })
+
+    const daemon = new RayuDaemonClient({
+      engineStorageDir: path.join(tmpDir, "store"),
+      autoUpdateEngine: true,
+      resolveBinary: () => bundledBin,
+      seedBundledBinaryImpl: async () => {
+        throw new BundledBinaryIntegrityError("SHA-256 mismatch")
+      },
+      ensureManagedBinaryImpl: ensureImpl,
+      spawnSharedBridgeImpl: spawnSpy,
+    })
+
+    // Simulate resolveBinaryWithSource returning a bundled candidate
+    vi.spyOn(
+      daemon as unknown as {
+        resolveBinaryWithSource: () => { path: string; source: "bundled"; version: string }
+      },
+      "resolveBinaryWithSource"
+    ).mockReturnValue({
+      path: bundledBin,
+      source: "bundled",
+      version: "v3.0.70",
+    })
+
+    try {
+      const status = await daemon.checkConnection("/tmp")
+      expect(status.connected).toBe(true)
+      expect(ensureImpl).toHaveBeenCalledTimes(1)
+      expect(spawnSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ binary: downloadedBin })
+      )
+      expect(spawnSpy).not.toHaveBeenCalledWith(
+        expect.objectContaining({ binary: bundledBin })
+      )
     } finally {
       await daemon.shutdown()
     }

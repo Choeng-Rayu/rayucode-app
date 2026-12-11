@@ -41,6 +41,29 @@ const LOGO_SPECS: Record<string, LogoSpec> = {
       </svg>
     ),
   },
+  obsidian: {
+    tileBg: "rgb(31, 22, 54)",
+    renderSvg: () => (
+      <svg viewBox="0 0 40 40" className="size-full" aria-hidden="true">
+        <path
+          fill="rgb(108, 49, 227)"
+          d="M23.2 8.2 13.4 15.2 10.6 25.4 18.8 32 28.4 28.6 30.2 18.4 23.2 8.2Z"
+        />
+        <path
+          fill="rgb(168, 130, 255)"
+          d="M23.2 8.2 17.6 18.8 18.8 32 28.4 28.6 30.2 18.4 23.2 8.2Z"
+        />
+        <path
+          fill="rgb(212, 194, 255)"
+          d="M23.2 8.2 13.4 15.2 17.6 18.8 23.2 8.2Z"
+        />
+        <path
+          fill="rgb(78, 34, 173)"
+          d="M13.4 15.2 10.6 25.4 18.8 32 17.6 18.8 13.4 15.2Z"
+        />
+      </svg>
+    ),
+  },
   linear: {
     tileBg: "rgb(20, 22, 38)",
     renderSvg: () => (
