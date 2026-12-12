@@ -104,6 +104,17 @@ describe("Windows signing & Microsoft Store packaging configuration", () => {
     expect(workflow).toContain("Get-AuthenticodeSignature")
     expect(workflow).toContain("TimeStamperCertificate")
     expect(workflow).toContain("MS_STORE_PRODUCT_ID")
+    // Guard against bash-style trailing `\` line continuations inside any `shell: pwsh` step.
+    const steps = workflow.split(/\n\s{6}- name:/g)
+    for (const stepBlock of steps) {
+      if (!/^\s+shell:\s*pwsh\b/m.test(stepBlock)) continue
+      const runIdx = stepBlock.indexOf("run: |")
+      if (runIdx === -1) continue
+      const runBody = stepBlock.slice(runIdx)
+      for (const line of runBody.split(/\r?\n/)) {
+        expect(line.trimEnd().endsWith("\\")).toBe(false)
+      }
+    }
   })
 
   it("falls back to the trusted bundled rayu binary if a managed update is blocked by Windows Smart App Control", async () => {

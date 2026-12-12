@@ -563,11 +563,9 @@ jobs:
             }
           }
 
-          pnpm exec electron-builder --config electron-builder.config.mjs \
-            --win nsis zip --x64 --prepackaged release/win-unpacked --publish=never
+          pnpm exec electron-builder --config electron-builder.config.mjs --win nsis zip --x64 --prepackaged release/win-unpacked --publish=never
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pnpm exec electron-builder --config electron-builder.config.mjs \
-            --win nsis zip --arm64 --prepackaged release/win-arm64-unpacked --publish=never
+          pnpm exec electron-builder --config electron-builder.config.mjs --win nsis zip --arm64 --prepackaged release/win-arm64-unpacked --publish=never
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           New-Item -ItemType Directory -Force -Path "signpath-installers-in" | Out-Null
@@ -629,11 +627,9 @@ jobs:
           SIGNING_MODE: ${{ steps.signing.outputs.mode }}
         run: |
           $ErrorActionPreference = 'Stop'
-          pnpm exec electron-builder --config electron-builder.config.mjs \
-            --win nsis zip --x64 --publish=never
+          pnpm exec electron-builder --config electron-builder.config.mjs --win nsis zip --x64 --publish=never
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pnpm exec electron-builder --config electron-builder.config.mjs \
-            --win nsis zip --arm64 --publish=never
+          pnpm exec electron-builder --config electron-builder.config.mjs --win nsis zip --arm64 --publish=never
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           if ($env:SIGNING_MODE -ne 'unsigned') {
