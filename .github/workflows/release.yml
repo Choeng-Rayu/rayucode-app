@@ -128,14 +128,6 @@ jobs:
             os: macos-15
             target_os: mac
             arch: x64
-          - id: win-x64
-            os: windows-latest
-            target_os: win
-            arch: x64
-          - id: win-arm64
-            os: windows-latest
-            target_os: win
-            arch: arm64
           - id: linux-x64
             os: ubuntu-latest
             target_os: linux
@@ -168,15 +160,6 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
-          AZURE_SIGNING_ENDPOINT: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
-          AZURE_SIGNING_ACCOUNT: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
-          AZURE_SIGNING_PROFILE: ${{ secrets.AZURE_SIGNING_PROFILE }}
-          AZURE_SIGNING_PUBLISHER_NAME: ${{ secrets.AZURE_SIGNING_PUBLISHER_NAME }}
         run: |
           set -euo pipefail
           mkdir -p release
@@ -219,33 +202,6 @@ jobs:
               echo "Apple signing credentials not configured; building ad-hoc signed macOS bundle."
               echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
               mode="unsigned-adhoc"
-            fi
-          elif [ "$TARGET_OS" = "win" ]; then
-            if [ -n "${AZURE_TENANT_ID:-}" ] && [ -n "${AZURE_CLIENT_ID:-}" ] && [ -n "${AZURE_CLIENT_SECRET:-}" ] && [ -n "${AZURE_SIGNING_ENDPOINT:-}" ] && [ -n "${AZURE_SIGNING_ACCOUNT:-}" ] && [ -n "${AZURE_SIGNING_PROFILE:-}" ] && [ -n "${AZURE_SIGNING_PUBLISHER_NAME:-}" ]; then
-              {
-                echo "AZURE_TENANT_ID=${AZURE_TENANT_ID}"
-                echo "AZURE_CLIENT_ID=${AZURE_CLIENT_ID}"
-                echo "AZURE_CLIENT_SECRET<<__RAYU_AZ_SECRET_EOF__"
-                printf '%s\n' "${AZURE_CLIENT_SECRET}"
-                echo "__RAYU_AZ_SECRET_EOF__"
-                echo "AZURE_SIGNING_ENDPOINT=${AZURE_SIGNING_ENDPOINT}"
-                echo "AZURE_SIGNING_ACCOUNT=${AZURE_SIGNING_ACCOUNT}"
-                echo "AZURE_SIGNING_PROFILE=${AZURE_SIGNING_PROFILE}"
-                echo "AZURE_SIGNING_PUBLISHER_NAME=${AZURE_SIGNING_PUBLISHER_NAME}"
-              } >> "$GITHUB_ENV"
-              mode="signed-azure"
-            elif [ -n "${WIN_CSC_LINK:-}" ] && [ -n "${WIN_CSC_KEY_PASSWORD:-}" ]; then
-              echo "WIN_CSC_LINK=${WIN_CSC_LINK}" >> "$GITHUB_ENV"
-              {
-                echo "WIN_CSC_KEY_PASSWORD<<__RAYU_WIN_PW_EOF__"
-                printf '%s\n' "${WIN_CSC_KEY_PASSWORD}"
-                echo "__RAYU_WIN_PW_EOF__"
-              } >> "$GITHUB_ENV"
-              mode="signed"
-            else
-              echo "Windows Authenticode certificate not configured; building unsigned NSIS (.exe) and Store-ready (.appx)."
-              echo "CSC_IDENTITY_AUTO_DISCOVERY=false" >> "$GITHUB_ENV"
-              mode="unsigned"
             fi
           else
             mode="linux-standard"
@@ -328,20 +284,6 @@ jobs:
           pnpm exec electron-builder --config electron-builder.config.mjs \
             --mac dmg zip "--${{ matrix.arch }}" --publish=never
 
-      - name: Package Windows installers (NSIS .exe, Portable .zip & Microsoft Store .appx)
-        if: matrix.target_os == 'win'
-        shell: bash
-        env:
-          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
-          MS_STORE_APPLICATION_ID: ${{ vars.MS_STORE_APPLICATION_ID || 'RayuCode' }}
-          MS_STORE_IDENTITY_NAME: ${{ vars.MS_STORE_IDENTITY_NAME || 'Rayu.RayuCode' }}
-          MS_STORE_PUBLISHER: ${{ vars.MS_STORE_PUBLISHER || 'CN=Rayu' }}
-          MS_STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MS_STORE_PUBLISHER_DISPLAY_NAME || 'Rayu' }}
-        run: |
-          set -euo pipefail
-          pnpm exec electron-builder --config electron-builder.config.mjs \
-            --win nsis appx zip "--${{ matrix.arch }}" --publish=never
-
       - name: Package Linux installers (.AppImage, .tar.gz, .deb, .rpm for Fedora)
         if: matrix.target_os == 'linux'
         shell: bash
@@ -361,8 +303,6 @@ jobs:
           path: |
             release/*.dmg
             release/*.zip
-            release/*.exe
-            release/*.appx
             release/*.AppImage
             release/*.deb
             release/*.rpm
@@ -370,9 +310,369 @@ jobs:
             release/signing-status-*.json
           if-no-files-found: error
 
+  package-windows:
+    name: Build & Sign Windows (x64 + ARM64)
+    needs: [prepare]
+    if: needs.prepare.outputs.should_release == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+
+    steps:
+      - name: Checkout rayucode-app
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.tag_sha }}
+
+      - name: Detect Windows signing backend (SignPath Foundation $0 OSS / Azure / PFX)
+        id: signing
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_REQUIRED: ${{ vars.WINDOWS_SIGNING_REQUIRED }}
+          SIGNPATH_API_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID || secrets.SIGNPATH_ORGANIZATION_ID }}
+          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.WINDOWS_SIGNING_ENDPOINT || secrets.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.WINDOWS_SIGNING_ACCOUNT || secrets.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.WINDOWS_SIGNING_CERTIFICATE_PROFILE || secrets.AZURE_SIGNING_PROFILE }}
+          AZURE_SIGNING_PUBLISHER_NAME: ${{ vars.AZURE_SIGNING_PUBLISHER_NAME || secrets.AZURE_SIGNING_PUBLISHER_NAME }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path release | Out-Null
+
+          $hasSignPath = (
+            -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_API_TOKEN) -and
+            -not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORGANIZATION_ID)
+          )
+          $hasAzure = (
+            -not [string]::IsNullOrWhiteSpace($env:AZURE_TENANT_ID) -and
+            -not [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_ID) -and
+            -not [string]::IsNullOrWhiteSpace($env:AZURE_CLIENT_SECRET) -and
+            -not [string]::IsNullOrWhiteSpace($env:AZURE_SIGNING_ENDPOINT) -and
+            -not [string]::IsNullOrWhiteSpace($env:AZURE_SIGNING_ACCOUNT) -and
+            -not [string]::IsNullOrWhiteSpace($env:AZURE_SIGNING_PROFILE) -and
+            -not [string]::IsNullOrWhiteSpace($env:AZURE_SIGNING_PUBLISHER_NAME)
+          )
+          $hasPfx = (
+            -not [string]::IsNullOrWhiteSpace($env:WIN_CSC_LINK) -and
+            -not [string]::IsNullOrWhiteSpace($env:WIN_CSC_KEY_PASSWORD)
+          )
+
+          if ($hasSignPath) {
+            $mode = "signed-signpath"
+            "CSC_IDENTITY_AUTO_DISCOVERY=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } elseif ($hasAzure) {
+            $mode = "signed-azure"
+            @(
+              "AZURE_TENANT_ID=$($env:AZURE_TENANT_ID)"
+              "AZURE_CLIENT_ID=$($env:AZURE_CLIENT_ID)"
+              "AZURE_CLIENT_SECRET<<__RAYU_AZ_SECRET_EOF__"
+              $env:AZURE_CLIENT_SECRET
+              "__RAYU_AZ_SECRET_EOF__"
+              "AZURE_SIGNING_ENDPOINT=$($env:AZURE_SIGNING_ENDPOINT)"
+              "AZURE_SIGNING_ACCOUNT=$($env:AZURE_SIGNING_ACCOUNT)"
+              "AZURE_SIGNING_PROFILE=$($env:AZURE_SIGNING_PROFILE)"
+              "AZURE_SIGNING_PUBLISHER_NAME=$($env:AZURE_SIGNING_PUBLISHER_NAME)"
+            ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } elseif ($hasPfx) {
+            $mode = "signed"
+            @(
+              "WIN_CSC_LINK=$($env:WIN_CSC_LINK)"
+              "WIN_CSC_KEY_PASSWORD<<__RAYU_WIN_PW_EOF__"
+              $env:WIN_CSC_KEY_PASSWORD
+              "__RAYU_WIN_PW_EOF__"
+            ) | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          } else {
+            $mode = "unsigned"
+            "CSC_IDENTITY_AUTO_DISCOVERY=false" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          }
+
+          Write-Host "Windows Desktop signing mode: $mode"
+          if ($mode -eq "unsigned" -and $env:WINDOWS_SIGNING_REQUIRED -eq "true") {
+            throw "WINDOWS_SIGNING_REQUIRED=true, but no Windows signing credentials (SignPath Foundation, Azure Artifact Signing, or WIN_CSC_LINK) are configured."
+          }
+
+          foreach ($arch in @("x64", "arm64")) {
+            $status = @{ target = "win-$arch"; os = "win"; mode = $mode } | ConvertTo-Json
+            Set-Content -Path "release/signing-status-win-$arch.json" -Value $status -Encoding utf8
+          }
+          "mode=$mode" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Sync shared engine TypeScript packages
+        shell: bash
+        run: node scripts/sync-engine.mjs --remote --version "${{ needs.prepare.outputs.engine_version }}"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install workspace dependencies
+        shell: bash
+        run: pnpm install --frozen-lockfile
+
+      - name: Stamp release version into package.json and engine.json
+        shell: bash
+        env:
+          RELEASE_SEMVER: ${{ needs.prepare.outputs.semver }}
+          ENGINE_VERSION: ${{ needs.prepare.outputs.engine_version }}
+        run: |
+          set -euo pipefail
+          node -e '
+            const fs = require("node:fs")
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"))
+            pkg.version = process.env.RELEASE_SEMVER
+            fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n")
+            const eng = JSON.parse(fs.readFileSync("engine.json", "utf8"))
+            if (process.env.ENGINE_VERSION) {
+              eng.bundledVersion = process.env.ENGINE_VERSION
+              if (String(eng.version || "").trim().toLowerCase() !== "latest") {
+                eng.version = process.env.ENGINE_VERSION
+              }
+              fs.writeFileSync("engine.json", JSON.stringify(eng, null, 2) + "\n")
+            }
+          '
+
+      - name: Build engine packages, stage verified Windows x64 + ARM64 rayu binaries & build app
+        shell: bash
+        run: |
+          set -euo pipefail
+          pnpm build:engine
+          node scripts/stage-rayu-binary.mjs \
+            --target-os win \
+            --target-arch x64 \
+            --engine-version "${{ needs.prepare.outputs.engine_version }}"
+          node scripts/stage-rayu-binary.mjs \
+            --target-os win \
+            --target-arch arm64 \
+            --engine-version "${{ needs.prepare.outputs.engine_version }}"
+          pnpm build
+
+      - name: Package Microsoft Store .appx (x64 & ARM64, unsigned for $0 Partner Center signing)
+        shell: bash
+        env:
+          RAYU_SKIP_WIN_SIGN: "1"
+          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
+          MS_STORE_APPLICATION_ID: ${{ vars.MS_STORE_APPLICATION_ID || 'RayuCode' }}
+          MS_STORE_IDENTITY_NAME: ${{ vars.MS_STORE_IDENTITY_NAME || 'Rayu.RayuCode' }}
+          MS_STORE_PUBLISHER: ${{ vars.MS_STORE_PUBLISHER || 'CN=Rayu' }}
+          MS_STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.MS_STORE_PUBLISHER_DISPLAY_NAME || 'Rayu' }}
+        run: |
+          set -euo pipefail
+          pnpm exec electron-builder --config electron-builder.config.mjs \
+            --win appx --x64 --publish=never
+          pnpm exec electron-builder --config electron-builder.config.mjs \
+            --win appx --arm64 --publish=never
+
+      - name: Stage unpacked Windows apps (SignPath stage 1)
+        if: steps.signing.outputs.mode == 'signed-signpath'
+        shell: pwsh
+        env:
+          RAYU_SKIP_WIN_SIGN: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pnpm exec electron-builder --config electron-builder.config.mjs --win dir --x64 --publish=never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm exec electron-builder --config electron-builder.config.mjs --win dir --arm64 --publish=never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Force -Path "signpath-app-in/x64", "signpath-app-in/arm64" | Out-Null
+          $archDirs = @{ x64 = "release/win-unpacked"; arm64 = "release/win-arm64-unpacked" }
+          foreach ($arch in @("x64", "arm64")) {
+            $unpacked = $archDirs[$arch]
+            Copy-Item "$unpacked/RayuCode.exe" "signpath-app-in/$arch/RayuCode.exe" -Force
+            $sidecar = "$unpacked/resources/bin/rayu.exe"
+            if (Test-Path -LiteralPath $sidecar) {
+              $sidecarSig = Get-AuthenticodeSignature -LiteralPath $sidecar
+              if ($sidecarSig.Status -ne 'Valid') {
+                Write-Host "[$arch] Bundled rayu.exe is unsigned ($($sidecarSig.Status)); including in SignPath inner bundle."
+                New-Item -ItemType Directory -Force -Path "signpath-app-in/$arch/resources/bin" | Out-Null
+                Copy-Item -LiteralPath $sidecar -Destination "signpath-app-in/$arch/resources/bin/rayu.exe" -Force
+              } else {
+                Write-Host "[$arch] Bundled rayu.exe is already validly signed ($($sidecarSig.SignerCertificate.Subject))."
+              }
+            }
+          }
+
+      - name: Upload unsigned Windows app executables for SignPath Foundation
+        if: steps.signing.outputs.mode == 'signed-signpath'
+        id: upload-signpath-app
+        uses: actions/upload-artifact@v4
+        with:
+          name: rayucode-app-windows-inner-unsigned
+          path: signpath-app-in
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Sign Windows app executables with SignPath Foundation ($0 OSS)
+        if: steps.signing.outputs.mode == 'signed-signpath'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID || secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'rayucode-app' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_APP_ARTIFACT_CONFIGURATION_SLUG || 'windows-app' }}
+          github-artifact-id: ${{ steps.upload-signpath-app.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: "1800"
+          output-artifact-directory: signpath-app-out
+
+      - name: Apply signed inner executables and package NSIS .exe + Portable .zip
+        if: steps.signing.outputs.mode == 'signed-signpath'
+        shell: pwsh
+        env:
+          RAYU_SKIP_WIN_SIGN: "1"
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archDirs = @{ x64 = "release/win-unpacked"; arm64 = "release/win-arm64-unpacked" }
+          foreach ($arch in @("x64", "arm64")) {
+            $unpacked = $archDirs[$arch]
+            $signedMain = Get-ChildItem -Path "signpath-app-out" -Filter "RayuCode.exe" -File -Recurse |
+              Where-Object { $_.DirectoryName -match "(^|[\\/ ])$arch($|[\\/])" } | Select-Object -First 1
+            if (-not $signedMain) {
+              throw "SignPath output is missing signed $arch/RayuCode.exe"
+            }
+            Copy-Item -LiteralPath $signedMain.FullName -Destination "$unpacked/RayuCode.exe" -Force
+
+            $signedSidecar = Get-ChildItem -Path "signpath-app-out" -Filter "rayu.exe" -File -Recurse |
+              Where-Object { $_.DirectoryName -match "(^|[\\/ ])$arch([\\/]|$)" } | Select-Object -First 1
+            if ($signedSidecar) {
+              Copy-Item -LiteralPath $signedSidecar.FullName -Destination "$unpacked/resources/bin/rayu.exe" -Force
+            }
+
+            foreach ($exe in @("$unpacked/RayuCode.exe", "$unpacked/resources/bin/rayu.exe")) {
+              if (-not (Test-Path -LiteralPath $exe)) { throw "Expected executable missing: $exe" }
+              $sig = Get-AuthenticodeSignature -LiteralPath $exe
+              Write-Host "[$arch] Verified inner binary $exe -> $($sig.Status) ($($sig.SignerCertificate.Subject))"
+              if ($sig.Status -ne 'Valid' -or -not $sig.TimeStamperCertificate) {
+                throw "Inner binary $exe is not validly timestamp-signed: $($sig.Status) ($($sig.StatusMessage))"
+              }
+            }
+          }
+
+          pnpm exec electron-builder --config electron-builder.config.mjs \
+            --win nsis zip --x64 --prepackaged release/win-unpacked --publish=never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm exec electron-builder --config electron-builder.config.mjs \
+            --win nsis zip --arm64 --prepackaged release/win-arm64-unpacked --publish=never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          New-Item -ItemType Directory -Force -Path "signpath-installers-in" | Out-Null
+          $installers = @(Get-ChildItem -Path "release" -Filter "RayuCode-*-win-*-setup.exe" -File)
+          if ($installers.Count -lt 2) {
+            throw "Expected both x64 and arm64 NSIS setup installers in release/, found $($installers.Count)"
+          }
+          foreach ($inst in $installers) {
+            Copy-Item -LiteralPath $inst.FullName -Destination "signpath-installers-in/$($inst.Name)" -Force
+          }
+
+      - name: Upload unsigned Windows NSIS installers for SignPath Foundation
+        if: steps.signing.outputs.mode == 'signed-signpath'
+        id: upload-signpath-installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: rayucode-app-windows-installers-unsigned
+          path: signpath-installers-in/*.exe
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Sign Windows NSIS installers with SignPath Foundation ($0 OSS)
+        if: steps.signing.outputs.mode == 'signed-signpath'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID || secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'rayucode-app' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_INSTALLER_ARTIFACT_CONFIGURATION_SLUG || 'windows-installer' }}
+          github-artifact-id: ${{ steps.upload-signpath-installers.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: "1800"
+          output-artifact-directory: signpath-installers-out
+
+      - name: Verify SignPath-signed NSIS installers
+        if: steps.signing.outputs.mode == 'signed-signpath'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signedInstallers = @(Get-ChildItem -Path "signpath-installers-out" -Filter "RayuCode-*-win-*-setup.exe" -File -Recurse)
+          if ($signedInstallers.Count -lt 2) {
+            throw "Expected both x64 and arm64 signed NSIS installers from SignPath, found $($signedInstallers.Count)"
+          }
+          foreach ($inst in $signedInstallers) {
+            $dest = Join-Path "release" $inst.Name
+            Copy-Item -LiteralPath $inst.FullName -Destination $dest -Force
+            $sig = Get-AuthenticodeSignature -LiteralPath $dest
+            Write-Host "Verified NSIS installer $($inst.Name) -> $($sig.Status) ($($sig.SignerCertificate.Subject))"
+            if ($sig.Status -ne 'Valid' -or -not $sig.TimeStamperCertificate) {
+              throw "NSIS installer $($inst.Name) failed Authenticode verification: $($sig.Status) ($($sig.StatusMessage))"
+            }
+          }
+
+      - name: Package Windows NSIS .exe and Portable .zip (Azure / PFX / unsigned)
+        if: steps.signing.outputs.mode != 'signed-signpath'
+        shell: pwsh
+        env:
+          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          pnpm exec electron-builder --config electron-builder.config.mjs \
+            --win nsis zip --x64 --publish=never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pnpm exec electron-builder --config electron-builder.config.mjs \
+            --win nsis zip --arm64 --publish=never
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          if ($env:SIGNING_MODE -ne 'unsigned') {
+            $toCheck = @(
+              Get-ChildItem -Path "release" -Filter "RayuCode-*-win-*-setup.exe" -File | ForEach-Object { $_.FullName }
+            ) + @(
+              "release/win-unpacked/RayuCode.exe",
+              "release/win-unpacked/resources/bin/rayu.exe",
+              "release/win-arm64-unpacked/RayuCode.exe",
+              "release/win-arm64-unpacked/resources/bin/rayu.exe"
+            )
+            foreach ($exe in $toCheck) {
+              if (-not (Test-Path -LiteralPath $exe)) { throw "Expected Windows executable missing: $exe" }
+              $sig = Get-AuthenticodeSignature -LiteralPath $exe
+              Write-Host "Verified $exe -> $($sig.Status) ($($sig.SignerCertificate.Subject))"
+              if ($sig.Status -ne 'Valid' -or -not $sig.TimeStamperCertificate) {
+                throw "Signed Windows artifact $exe failed Authenticode verification: $($sig.Status) ($($sig.StatusMessage))"
+              }
+            }
+          }
+
+      - name: List generated Windows release outputs
+        shell: bash
+        run: ls -lh release/
+
+      - name: Upload Windows installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          path: |
+            release/*.exe
+            release/*.appx
+            release/*.zip
+            release/signing-status-*.json
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub Release & SHA256SUMS
-    needs: [prepare, package]
+    needs: [prepare, package, package-windows]
     if: needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.publish_release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -449,6 +749,7 @@ jobs:
             --engine-repo "${{ needs.prepare.outputs.engine_repo }}" \
             --engine-version "${{ needs.prepare.outputs.engine_version }}" \
             --prerelease "${{ needs.prepare.outputs.is_prerelease }}" \
+            --ms-store-product-id "${{ vars.MS_STORE_PRODUCT_ID || '' }}" \
             --staging-dir staging \
             --out release-notes.md
 

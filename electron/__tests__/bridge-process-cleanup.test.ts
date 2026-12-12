@@ -140,8 +140,9 @@ describe("bridge-process-cleanup", () => {
       ),
     ).toBe(true);
     expect(isWindowsApplicationControlError("ENOENT: file not found")).toBe(false);
-    expect(formatWindowsApplicationControlMessage("rayu.exe")).toMatch(
-      /Smart App Control/i,
-    );
+    const formatted = formatWindowsApplicationControlMessage("rayu.exe");
+    expect(formatted).toMatch(/Smart App Control/i);
+    // Re-wrapped formatted Smart App Control errors must still be recognized downstream.
+    expect(isWindowsApplicationControlError(new Error(formatted))).toBe(true);
   });
 });

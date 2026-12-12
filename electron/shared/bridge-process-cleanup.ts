@@ -555,7 +555,7 @@ export async function waitForEndpointClosed(
 }
 
 const WIN_APP_CONTROL_RE =
-  /application control policy|0x800711c7|ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION|\b4551\b/i;
+  /smart app control|application control(?:\s*\/\s*wdac)?\s+policy|0x800711c7|ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION|\b4551\b/i;
 
 export function isWindowsApplicationControlError(errOrMessage: unknown): boolean {
   if (errOrMessage && typeof errOrMessage === "object") {

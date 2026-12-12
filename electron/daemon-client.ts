@@ -438,6 +438,45 @@ function probeBinarySemver(binaryPath: string): Promise<string | undefined> {
   })
 }
 
+export function resolveBundledRayuBinaryWithMeta(
+  options: {
+    resourcesPath?: string
+    appRoot?: string
+    bundledEngineVersion?: string
+  } = {}
+): ResolvedDesktopBinary | undefined {
+  const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+  const appRoot = options.appRoot ?? path.resolve(__dirname, "..")
+  const builderOs =
+    process.platform === "darwin"
+      ? "mac"
+      : process.platform === "win32"
+        ? "win"
+        : "linux"
+  const builderArch = process.arch === "arm64" ? "arm64" : "x64"
+  const resourcesPath =
+    options.resourcesPath ??
+    (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
+  const bundledCandidates = [
+    // Packaged desktop app: bundled inside Resources/bin/rayu(.exe)
+    resourcesPath ? path.join(resourcesPath, "bin", binName) : undefined,
+    // Pre-staged desktop sidecar in local standalone repo
+    path.join(appRoot, "resources", "bin", `${builderOs}-${builderArch}`, binName),
+  ].filter((p): p is string => Boolean(p))
+  const bundledPath = bundledCandidates.find((candidate) => fs.existsSync(candidate))
+  if (!bundledPath) return undefined
+  const bundledVersion =
+    readBundledManifestVersion(bundledPath) ??
+    (options.bundledEngineVersion && isValidReleaseTag(options.bundledEngineVersion)
+      ? options.bundledEngineVersion.trim()
+      : undefined)
+  return {
+    path: bundledPath,
+    source: "bundled",
+    version: bundledVersion,
+  }
+}
+
 export function resolveLocalRayuBinaryWithMeta(
   options: ResolveDesktopBinaryOptions = {}
 ): ResolvedDesktopBinary | undefined {
@@ -451,13 +490,6 @@ export function resolveLocalRayuBinaryWithMeta(
   const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
   const appRoot = options.appRoot ?? path.resolve(__dirname, "..")
   const siblingEngineRoot = path.resolve(appRoot, "..", "rayucode-v2")
-  const builderOs =
-    process.platform === "darwin"
-      ? "mac"
-      : process.platform === "win32"
-        ? "win"
-        : "linux"
-  const builderArch = process.arch === "arm64" ? "arm64" : "x64"
   const resourcesPath =
     options.resourcesPath ??
     (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
@@ -476,18 +508,13 @@ export function resolveLocalRayuBinaryWithMeta(
   const engineStorageDir = options.engineStorageDir ?? getDesktopManagedEngineDir()
   const managedInfo = engineStorageDir ? readManagedBinaryInfo(engineStorageDir) : null
 
-  const bundledCandidates = [
-    // Packaged desktop app: bundled inside Resources/bin/rayu(.exe)
-    resourcesPath ? path.join(resourcesPath, "bin", binName) : undefined,
-    // Pre-staged desktop sidecar in local standalone repo
-    path.join(appRoot, "resources", "bin", `${builderOs}-${builderArch}`, binName),
-  ].filter((p): p is string => Boolean(p))
-  const bundledPath = bundledCandidates.find((candidate) => fs.existsSync(candidate))
-  const bundledVersion =
-    (bundledPath ? readBundledManifestVersion(bundledPath) : undefined) ??
-    (options.bundledEngineVersion && isValidReleaseTag(options.bundledEngineVersion)
-      ? options.bundledEngineVersion.trim()
-      : undefined)
+  const bundledResolved = resolveBundledRayuBinaryWithMeta({
+    resourcesPath,
+    appRoot,
+    bundledEngineVersion: options.bundledEngineVersion,
+  })
+  const bundledPath = bundledResolved?.path
+  const bundledVersion = bundledResolved?.version
 
   if (managedInfo) {
     const managedIsCurrentOrPreferred =
@@ -630,6 +657,7 @@ export interface RayuDaemonClientOptions {
   isPackaged?: boolean
   engineStorageDir?: string
   bundledEngineVersion?: string
+  resourcesPath?: string
   autoUpdateEngine?: boolean
   initialEngineUpdateDelayMs?: number
   periodicEngineUpdateIntervalMs?: number
@@ -749,6 +777,7 @@ export class RayuDaemonClient extends EventEmitter {
   private readonly isPackaged: boolean
   private readonly engineStorageDir?: string
   private readonly bundledEngineVersion?: string
+  private readonly resourcesPath?: string
   private readonly autoUpdateEngine: boolean
   private readonly initialEngineUpdateDelayMs: number
   private readonly periodicEngineUpdateIntervalMs: number
@@ -792,6 +821,7 @@ export class RayuDaemonClient extends EventEmitter {
     this.customResolveBinary = mergedOptions.resolveBinary
     this.isPackaged = mergedOptions.isPackaged ?? false
     this.bundledEngineVersion = mergedOptions.bundledEngineVersion
+    this.resourcesPath = mergedOptions.resourcesPath
     const isTestEnv =
       Boolean(process.env.VITEST) || process.env.NODE_ENV === "test"
     this.autoUpdateEngine =
@@ -1045,8 +1075,16 @@ export class RayuDaemonClient extends EventEmitter {
     return resolveLocalRayuBinaryWithMeta({
       engineStorageDir: this.engineStorageDir,
       isPackaged: this.isPackaged,
+      resourcesPath: this.resourcesPath,
       bundledEngineVersion: this.bundledEngineVersion,
       preferManaged: this.preferManagedBinary,
+    })
+  }
+
+  private resolveBundledBinaryFallback(): ResolvedDesktopBinary | undefined {
+    return resolveBundledRayuBinaryWithMeta({
+      resourcesPath: this.resourcesPath,
+      bundledEngineVersion: this.bundledEngineVersion,
     })
   }
 
@@ -2649,30 +2687,55 @@ export class RayuDaemonClient extends EventEmitter {
         try {
           await spawnShared(resolved.path, resolved.version)
         } catch (initialSpawnErr) {
-          const canRecoverWithLatest =
+          // If Windows Smart App Control / WDAC blocked a runtime-downloaded
+          // managed or unmanaged local engine binary (e.g. Store-installed
+          // Desktop whose background engine update is unsigned), fall back
+          // immediately to the trusted bundled binary inside the app package.
+          const isAppControlBlocked = isWindowsApplicationControlError(initialSpawnErr)
+          let recoveredWithBundled = false
+          if (
             !this.shuttingDown &&
-            this.canAutoDownloadEngine() &&
-            !usedFreshManaged &&
-            resolved.source !== "env" &&
-            resolved.source !== "dev" &&
-            (initialSpawnErr instanceof SharedBridgeLegacyCliError || true)
-          if (!canRecoverWithLatest) {
-            throw initialSpawnErr
+            isAppControlBlocked &&
+            (resolved.source === "managed" || resolved.source === "local")
+          ) {
+            const bundledFallback = this.resolveBundledBinaryFallback()
+            if (bundledFallback && bundledFallback.path !== resolved.path) {
+              this.preferManagedBinary = false
+              resolved = bundledFallback
+              downloadedDuringLaunch = undefined
+              await spawnShared(resolved.path, resolved.version)
+              recoveredWithBundled = true
+            } else if (resolved.source === "managed") {
+              throw initialSpawnErr
+            }
           }
-          const downloaded = await this.ensureManagedEngineBinaryLocked({
-            force: true,
-          })
-          if (this.shuttingDown) return this.getStatus()
-          if (downloaded.binaryPath === resolved.path && !downloaded.updated) {
-            throw initialSpawnErr
+
+          if (!recoveredWithBundled) {
+            const canRecoverWithLatest =
+              !this.shuttingDown &&
+              this.canAutoDownloadEngine() &&
+              !usedFreshManaged &&
+              resolved.source !== "env" &&
+              resolved.source !== "dev" &&
+              (initialSpawnErr instanceof SharedBridgeLegacyCliError || true)
+            if (!canRecoverWithLatest) {
+              throw initialSpawnErr
+            }
+            const downloaded = await this.ensureManagedEngineBinaryLocked({
+              force: true,
+            })
+            if (this.shuttingDown) return this.getStatus()
+            if (downloaded.binaryPath === resolved.path && !downloaded.updated) {
+              throw initialSpawnErr
+            }
+            resolved = {
+              path: downloaded.binaryPath,
+              source: "managed",
+              version: downloaded.version,
+            }
+            downloadedDuringLaunch = downloaded.version
+            await spawnShared(resolved.path, resolved.version)
           }
-          resolved = {
-            path: downloaded.binaryPath,
-            source: "managed",
-            version: downloaded.version,
-          }
-          downloadedDuringLaunch = downloaded.version
-          await spawnShared(resolved.path, resolved.version)
         }
 
         if (this.shuttingDown) return this.getStatus()

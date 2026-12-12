@@ -29,6 +29,12 @@
     Download and verify the installer (.exe or -Portable .zip) without running/extracting it.
 .PARAMETER DownloadDir
     Target directory used with -DownloadOnly (default: Downloads folder).
+.PARAMETER Store
+    Install the Microsoft-signed RayuCode Desktop package from the Microsoft
+    Store via winget (passes Windows 11 Smart App Control with zero warnings).
+.PARAMETER StoreProductId
+    Override the Microsoft Store Product ID used with -Store (default: env
+    RAYU_MS_STORE_PRODUCT_ID or built-in Store ID once published).
 .PARAMETER Help
     Show this help text.
 #>
@@ -40,6 +46,8 @@ param(
     [switch]$Silent,
     [switch]$DownloadOnly,
     [string]$DownloadDir,
+    [switch]$Store,
+    [string]$StoreProductId,
     [switch]$Help
 )
 
@@ -68,6 +76,8 @@ Options (when run via scriptblock/file):
   -Portable          Install compiled portable .zip to %LOCALAPPDATA%\RayuCode
   -InstallDir <dir>  Target folder for -Portable (default: %LOCALAPPDATA%\RayuCode)
   -Silent            Pass /S to the NSIS setup installer
+  -Store             Install the Microsoft-signed package from Microsoft Store (via winget)
+  -StoreProductId    Override Microsoft Store Product ID for -Store
   -DownloadOnly      Verify and keep the setup .exe (or -Portable .zip) without running
   -DownloadDir <dir> Target directory for -DownloadOnly
 "@
@@ -639,12 +649,164 @@ function Expand-ZipWithProgress {
     }
 }
 
+function Find-InstalledRayuDesktopExe {
+    param([string]$PreferredPath)
+
+    $candidates = @()
+    if ($PreferredPath) { $candidates += $PreferredPath }
+
+    $localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData) }
+    if ($localAppData) {
+        $candidates += (Join-Path $localAppData 'Programs\RayuCode\RayuCode.exe')
+        $candidates += (Join-Path $localAppData 'RayuCode\RayuCode.exe')
+    }
+    if ($env:ProgramFiles) {
+        $candidates += (Join-Path $env:ProgramFiles 'RayuCode\RayuCode.exe')
+    }
+
+    foreach ($regRoot in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
+        try {
+            $entry = Get-ItemProperty -Path $regRoot -ErrorAction SilentlyContinue |
+                Where-Object { $_.DisplayName -eq 'RayuCode' -and $_.InstallLocation } |
+                Select-Object -First 1
+            if ($entry -and $entry.InstallLocation) {
+                $candidates += (Join-Path $entry.InstallLocation 'RayuCode.exe')
+            }
+        } catch {
+        }
+    }
+
+    foreach ($candidate in $candidates) {
+        if ($candidate -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return $candidate
+        }
+    }
+    return $null
+}
+
+function Install-RayuDesktopCliShim {
+    param([string]$DesktopExePath)
+
+    if (-not $DesktopExePath -or -not (Test-Path -LiteralPath $DesktopExePath -PathType Leaf)) {
+        return $null
+    }
+    try {
+        $localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData) }
+        if (-not $localAppData) { return $null }
+        $binDir = Join-Path $localAppData 'rayu\bin'
+        New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+        $shimPath = Join-Path $binDir 'rayucode-desktop.cmd'
+        $escapedExe = $DesktopExePath.Replace('%', '%%')
+        $shimContent = "@echo off`r`nstart `"`" `"$escapedExe`" %*`r`n"
+        Set-Content -Path $shimPath -Value $shimContent -Encoding ASCII
+
+        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+        $entries = @()
+        if ($userPath) {
+            $entries = @($userPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        }
+        $normalizedBin = $binDir.TrimEnd('\').ToLowerInvariant()
+        $alreadyInUserPath = $false
+        foreach ($item in $entries) {
+            if ($item.Trim().TrimEnd('\').ToLowerInvariant() -eq $normalizedBin) {
+                $alreadyInUserPath = $true
+                break
+            }
+        }
+        if (-not $alreadyInUserPath) {
+            $newUserPath = if ($entries.Count -gt 0) { ($entries + $binDir) -join ';' } else { $binDir }
+            [Environment]::SetEnvironmentVariable('Path', $newUserPath, 'User')
+        }
+        if ($env:PATH -notmatch [regex]::Escape($binDir)) {
+            $env:PATH = "$binDir;$env:PATH"
+        }
+        return $shimPath
+    } catch {
+        return $null
+    }
+}
+
+function Write-RayuDesktopReadySummary {
+    param(
+        [string]$InstalledVersion,
+        [string]$DesktopExePath,
+        [string]$ShimPath,
+        [switch]$FromStore
+    )
+
+    $verLabel = if ($InstalledVersion) { " $InstalledVersion" } else { '' }
+    Write-Host ""
+    Write-StepOk "RayuCode Desktop$verLabel is installed and ready!"
+    if ($FromStore) {
+        Write-StepInfo "Launch Desktop:  Open RayuCode from the Start Menu"
+    } elseif ($ShimPath) {
+        Write-StepInfo "Launch Desktop:  rayucode-desktop   (or open RayuCode from Start Menu / Desktop)"
+    } elseif ($DesktopExePath) {
+        Write-StepInfo "Launch Desktop:  `"$DesktopExePath`"   (or open RayuCode from Start Menu / Desktop)"
+    } else {
+        Write-StepInfo "Launch Desktop:  Open RayuCode from the Start Menu or Desktop shortcut"
+    }
+    Write-StepInfo "Need the CLI?:   irm https://rayucode.com/install.ps1 | iex"
+}
+
+function Install-RayuFromMicrosoftStore {
+    param(
+        [Parameter(Mandatory = $true)][string]$ProductId,
+        [switch]$SilentMode
+    )
+
+    $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
+    if (-not $winget) {
+        $winget = Get-Command winget -ErrorAction SilentlyContinue
+    }
+    if ($winget) {
+        Write-StepInfo "Installing Microsoft-signed RayuCode Desktop via winget (Microsoft Store ID: $ProductId)..."
+        $wingetArgs = @('install', '--id', $ProductId, '--source', 'msstore', '--accept-package-agreements', '--accept-source-agreements')
+        if ($SilentMode) {
+            $wingetArgs += '--silent'
+        }
+        & $winget.Source @wingetArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "winget Microsoft Store install failed with exit code $LASTEXITCODE. You can also install directly from https://apps.microsoft.com/detail/$ProductId"
+        }
+        Write-RayuDesktopReadySummary -FromStore
+        return
+    }
+
+    Write-StepInfo "winget is not available; opening Microsoft Store for RayuCode Desktop ($ProductId)..."
+    Start-Process "ms-windows-store://pdp/?productid=$ProductId"
+    Write-StepInfo "Click Install in the Microsoft Store window, or visit https://apps.microsoft.com/detail/$ProductId"
+}
+
+$script:DefaultMsStoreProductId = ''
+$ResolvedStoreProductId = if ($StoreProductId) {
+    $StoreProductId.Trim()
+} elseif ($env:RAYU_MS_STORE_PRODUCT_ID) {
+    $env:RAYU_MS_STORE_PRODUCT_ID.Trim()
+} else {
+    $script:DefaultMsStoreProductId
+}
+
 $Repo = if ($env:RAYU_DESKTOP_REPO) { $env:RAYU_DESKTOP_REPO } else { 'Choeng-Rayu/rayucode-app' }
 if (-not $Version -and $env:RAYU_DESKTOP_VERSION) {
     $Version = $env:RAYU_DESKTOP_VERSION
 }
 
 $TargetArch = Get-TargetArch
+if ($Store) {
+    Write-Banner -Arch $TargetArch -ModeLabel 'Microsoft Store'
+    if (-not $ResolvedStoreProductId) {
+        $ErrorActionPreference = $script:PrevErrorActionPreference
+        throw "Microsoft Store Product ID is not published yet. Pass -StoreProductId <ID> (or omit -Store to use the GitHub Release installer)."
+    }
+    try {
+        Install-RayuFromMicrosoftStore -ProductId $ResolvedStoreProductId -SilentMode:$Silent
+    } finally {
+        $ErrorActionPreference = $script:PrevErrorActionPreference
+    }
+    return
+}
+
 $ApiBase = "https://api.github.com/repos/$Repo/releases"
 $ModeLabel = if ($DownloadOnly) { 'Download Only' } elseif ($Portable) { 'Portable Archive' } elseif ($Silent) { 'Silent Setup' } else { 'Setup Installer' }
 $TotalSteps = if ($DownloadOnly) { 4 } else { 5 }
@@ -871,10 +1033,9 @@ try {
         } catch {
         }
 
-        Write-Host ""
-        Write-StepOk "Installed RayuCode Desktop portable ($Version, Windows $TargetArch)"
+        $shimPath = Install-RayuDesktopCliShim -DesktopExePath $InstalledExe
         Write-StepInfo "Executable: $InstalledExe"
-        Write-StepInfo "Launch from the Start Menu or run: `"$InstalledExe`""
+        Write-RayuDesktopReadySummary -InstalledVersion "$Version (portable, Windows $TargetArch)" -DesktopExePath $InstalledExe -ShimPath $shimPath
         return
     }
 
@@ -903,7 +1064,12 @@ try {
             $walkEx = $walkEx.InnerException
         }
         if ($isAppControlBlocked) {
-            throw "Windows Smart App Control (or an enterprise Application Control / WDAC policy) blocked '$InstallerName' because this release installer is not Authenticode-signed yet. Unblock-File cannot bypass Smart App Control. On a personal Windows 11 PC, check Windows Security -> App & browser control -> Smart App Control; on a managed work PC, ask IT to allow RayuCode."
+            if ($ResolvedStoreProductId) {
+                Write-StepInfo "Windows Smart App Control blocked '$InstallerName'. Falling back to the Microsoft-signed Store package ($ResolvedStoreProductId)..."
+                Install-RayuFromMicrosoftStore -ProductId $ResolvedStoreProductId -SilentMode:$Silent
+                return
+            }
+            throw "Windows Smart App Control (or an enterprise Application Control / WDAC policy) blocked '$InstallerName' because this release installer is not Authenticode-signed yet. Neither Unblock-File nor -Portable can bypass Smart App Control. Options: (1) install the signed release once SignPath / Microsoft Store signing is published; (2) on a personal Windows 11 PC, review Windows Security -> App & browser control -> Smart App Control; or (3) on a managed work PC, ask IT to allow RayuCode."
         }
         throw
     }
@@ -934,9 +1100,9 @@ try {
         throw "Installer exited with code $($proc.ExitCode)."
     }
 
-    Write-Host ""
-    Write-StepOk "RayuCode Desktop $Version installed successfully!"
-    Write-StepInfo "Launch RayuCode from the Start Menu or Desktop shortcut."
+    $installedExe = Find-InstalledRayuDesktopExe
+    $shimPath = Install-RayuDesktopCliShim -DesktopExePath $installedExe
+    Write-RayuDesktopReadySummary -InstalledVersion $Version -DesktopExePath $installedExe -ShimPath $shimPath
 } finally {
     $ErrorActionPreference = $script:PrevErrorActionPreference
     if (Test-Path $TempDir) {

@@ -3,23 +3,27 @@
  * Generates transparent, accurate GitHub Release notes from per-target signing
  * status JSON files (`signing-status-*.json`) and `SHA256SUMS`.
  *
- * Strictly distinguishes unsigned GitHub builds from Microsoft Store-signed
- * AppX/MSIX packages and Linux builds. Never claims unsigned macOS or Windows
- * executables are warning-free.
+ * Strictly distinguishes unsigned GitHub builds from SignPath/Azure/PFX
+ * Authenticode-signed builds, Microsoft Store-signed AppX/MSIX packages, and
+ * Linux builds. Never claims unsigned macOS or Windows executables are
+ * warning-free.
  */
 
 import fs from "node:fs"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
+
+const SIGNED_WIN_MODES = new Set(["signed", "signed-azure", "signed-signpath"])
 
 function getArg(flag, fallback) {
   const idx = process.argv.indexOf(flag)
-  if (idx !== -1 && process.argv[idx + 1]) {
+  if (idx !== -1 && process.argv[idx + 1] && !process.argv[idx + 1].startsWith("--")) {
     return process.argv[idx + 1]
   }
   return fallback
 }
 
-function readSigningStatuses(stagingDir) {
+export function readSigningStatuses(stagingDir) {
   const statuses = {}
   if (!fs.existsSync(stagingDir)) return statuses
   for (const name of fs.readdirSync(stagingDir)) {
@@ -38,24 +42,17 @@ function readSigningStatuses(stagingDir) {
   return statuses
 }
 
-function main() {
-  const tag = getArg("--tag", "v0.1.0")
-  const semver = getArg("--semver", tag.replace(/^v/, ""))
-  const engineRepo = getArg("--engine-repo", "Choeng-Rayu/rayucode-v2")
-  const engineVersion = getArg("--engine-version", "v3.0.10")
-  const prerelease = getArg("--prerelease", "false") === "true"
-  const stagingDir = getArg("--staging-dir", "staging")
-  const outPath = getArg("--out", "release-notes.md")
-  const appRepo = process.env.GITHUB_REPOSITORY || "Choeng-Rayu/rayucode-app"
-
-  const statuses = readSigningStatuses(stagingDir)
-  const files = fs.existsSync(stagingDir)
-    ? fs
-        .readdirSync(stagingDir)
-        .filter((f) => !f.startsWith("signing-status-"))
-        .sort()
-    : []
-
+export function renderReleaseNotes({
+  tag = "v0.1.0",
+  semver = tag.replace(/^v/, ""),
+  engineRepo = "Choeng-Rayu/rayucode-v2",
+  engineVersion = "v3.0.10",
+  prerelease = false,
+  appRepo = "Choeng-Rayu/rayucode-app",
+  msStoreProductId = "",
+  statuses = {},
+  files = [],
+}) {
   const macSigned = ["mac-arm64", "mac-x64"].every(
     (k) => statuses[k]?.mode === "signed-notarized"
   )
@@ -66,9 +63,12 @@ function main() {
         statuses[k]?.mode === "signed" ||
         statuses[k]?.mode === "signed-notarized"
     )
-  const winSigned = ["win-x64", "win-arm64"].every(
-    (k) => statuses[k]?.mode === "signed"
-  )
+
+  const winModes = ["win-x64", "win-arm64"].map((k) => statuses[k]?.mode)
+  const winSigned = winModes.every((mode) => SIGNED_WIN_MODES.has(mode))
+  const winSignPath = winModes.every((mode) => mode === "signed-signpath")
+  const winAzure = winModes.every((mode) => mode === "signed-azure")
+  const cleanStoreId = String(msStoreProductId || "").trim()
 
   const macStatusBadge = macSigned
     ? "Signed (Developer ID) + Apple Notarized"
@@ -76,9 +76,47 @@ function main() {
       ? "Signed (Developer ID, unnotarized — Gatekeeper may still warn on direct .dmg download)"
       : "Unsigned (Ad-hoc signed only — browser-downloaded .dmg/.zip triggers Apple Gatekeeper)"
 
-  const winExeStatusBadge = winSigned
-    ? "Signed (Authenticode certificate)"
-    : "Unsigned (Triggers Windows SmartScreen warning when downloaded from browser)"
+  const winExeStatusBadge = winSignPath
+    ? "Signed (Authenticode via SignPath Foundation, RFC 3161 timestamped)"
+    : winAzure
+      ? "Signed (Authenticode via Azure Artifact Signing, RFC 3161 timestamped)"
+      : winSigned
+        ? "Signed (Authenticode certificate, RFC 3161 timestamped)"
+        : "Unsigned (Blocked by Windows 11 Smart App Control when enabled; triggers SmartScreen on browser downloads)"
+
+  const winStoreStatusBadge = cleanStoreId
+    ? `**Officially signed by Microsoft ($0)** via [Microsoft Store](https://apps.microsoft.com/detail/${cleanStoreId}) (\`winget install --id ${cleanStoreId} --source msstore\`) — passes Smart App Control & SmartScreen with zero warnings`
+    : "Unsigned in GitHub Release; **officially signed by Microsoft ($0)** when distributed through Microsoft Store Partner Center (passes Smart App Control & SmartScreen with zero warnings)"
+
+  const winInstallLines = []
+  if (cleanStoreId) {
+    winInstallLines.push(
+      `- **Microsoft Store / WinGet (Recommended, $0 Microsoft-signed):** Install with one click from the [Microsoft Store](https://apps.microsoft.com/detail/${cleanStoreId}) or run:`,
+      "  ```powershell",
+      `  winget install --id ${cleanStoreId} --source msstore --accept-package-agreements --accept-source-agreements`,
+      "  ```"
+    )
+  }
+
+  if (winSigned) {
+    winInstallLines.push(
+      "- **Installer / Portable `.zip` (Authenticode-signed):** Run `irm https://rayucode.com/install-desktop.ps1 | iex` (pass `-Portable` for `.zip`), or download `RayuCode-...-win-<arch>-setup.exe` directly below."
+    )
+    if (winSignPath) {
+      winInstallLines.push(
+        "- *Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). Windows displays **SignPath Foundation** as the verified publisher.*"
+      )
+    }
+  } else {
+    if (!cleanStoreId) {
+      winInstallLines.push(
+        "- **Microsoft Store (`.appx`):** When installed via the Microsoft Store, Microsoft signs the package for free so Windows trusts it under **Smart App Control** and **SmartScreen** with automatic updates. *(Direct `.appx` downloads from GitHub are unsigned and meant for Store ingestion, not end-user sideloading.)*"
+      )
+    }
+    winInstallLines.push(
+      "- **GitHub `.exe` Installer / Portable `.zip` (Unsigned Preview/Release):** Downloading and running `RayuCode-...-win-<arch>-setup.exe` or extracting `RayuCode-...-win-<arch>.zip` (`RayuCode.exe`) directly from GitHub — or via `irm https://rayucode.com/install-desktop.ps1 | iex` — is **unsigned** until SignPath Foundation / Authenticode secrets are configured. On Windows 11 PCs with **Smart App Control** enabled, unsigned `.exe` files are blocked with error `4551` (no *Run anyway* button); on PCs with only SmartScreen, click **More info → Run anyway** after verifying `SHA256SUMS`."
+    )
+  }
 
   const lines = [
     `# RayuCode Desktop ${tag}${prerelease ? " (Preview)" : ""}`,
@@ -92,7 +130,7 @@ function main() {
     "|---|---|---|---|",
     `| **macOS** | \`.dmg\`, \`.zip\` | Apple Silicon (\`arm64\`), Intel (\`x64\`) | ${macStatusBadge} |`,
     `| **Windows (Installer & Portable)** | NSIS \`.exe\`, Portable \`.zip\` | \`x64\`, \`arm64\` | ${winExeStatusBadge} |`,
-    `| **Windows (Store Package)** | Store \`.appx\` (MSIX-compatible) | \`x64\`, \`arm64\` | Unsigned in GitHub Release; **officially signed by Microsoft ($0)** when distributed through Microsoft Store Partner Center (no SmartScreen warning from the Store) |`,
+    `| **Windows (Store Package)** | Store \`.appx\` (MSIX-compatible) | \`x64\`, \`arm64\` | ${winStoreStatusBadge} |`,
     `| **Linux** | \`.AppImage\`, \`.tar.gz\`, \`.deb\` (Debian/Ubuntu), \`.rpm\` (Fedora/RHEL) | \`x64\`, \`arm64\` | Standard Linux packages (no Gatekeeper/SmartScreen prompt); verify via \`SHA256SUMS\` |`,
     "",
     "## Installation Notes",
@@ -108,6 +146,14 @@ function main() {
     "  ```powershell",
     "  irm https://rayucode.com/install-desktop.ps1 | iex",
     "  ```",
+    ...(cleanStoreId
+      ? [
+          "- **Windows (Microsoft Store / WinGet):**",
+          "  ```powershell",
+          `  winget install --id ${cleanStoreId} --source msstore --accept-package-agreements --accept-source-agreements`,
+          "  ```",
+        ]
+      : []),
     "",
     "### macOS",
     macSigned
@@ -122,12 +168,7 @@ function main() {
         ].join("\n"),
     "",
     "### Windows",
-    winSigned
-      ? "- Run `RayuCode-...-setup.exe` or extract the portable `RayuCode-...-win-<arch>.zip` (`RayuCode.exe`), or install via `irm https://rayucode.com/install-desktop.ps1 | iex` (pass `-Portable` for `.zip`)."
-      : [
-          "- **Microsoft Store (`.appx`):** When installed via the Microsoft Store, Microsoft signs the package for free so Windows trusts it with **no SmartScreen popup** and automatic updates. *(Direct `.appx` downloads from GitHub are unsigned and meant for Store ingestion or local developer self-signed testing, not general end-user sideloading.)*",
-          "- **GitHub `.exe` Installer / Portable `.zip` (Unsigned Preview/Release):** Downloading and running `RayuCode-...-win-<arch>-setup.exe` or extracting `RayuCode-...-win-<arch>.zip` (`RayuCode.exe`) directly from GitHub — or via `irm https://rayucode.com/install-desktop.ps1 | iex` (`-Portable` for `.zip`) — will trigger **Windows SmartScreen** (*\"Windows protected your PC\"*) until an Authenticode certificate is configured in CI Secrets. Click **More info → Run anyway** only after verifying the SHA-256 checksum below (automatically verified by `install-desktop.ps1`).",
-        ].join("\n"),
+    ...winInstallLines,
     "",
     "### Linux (Ubuntu / Debian / Fedora / AppImage / Portable Tarball)",
     "- **One-line AppImage install (no `sudo` required):** `curl -fsSL https://rayucode.com/desktop | bash`",
@@ -153,8 +194,51 @@ function main() {
     lines.push("")
   }
 
-  fs.writeFileSync(outPath, lines.join("\n"), "utf8")
+  return lines.join("\n")
+}
+
+function main() {
+  const tag = getArg("--tag", "v0.1.0")
+  const semver = getArg("--semver", tag.replace(/^v/, ""))
+  const engineRepo = getArg("--engine-repo", "Choeng-Rayu/rayucode-v2")
+  const engineVersion = getArg("--engine-version", "v3.0.10")
+  const prerelease = getArg("--prerelease", "false") === "true"
+  const stagingDir = getArg("--staging-dir", "staging")
+  const outPath = getArg("--out", "release-notes.md")
+  const msStoreProductId = getArg(
+    "--ms-store-product-id",
+    process.env.MS_STORE_PRODUCT_ID || ""
+  )
+  const appRepo = process.env.GITHUB_REPOSITORY || "Choeng-Rayu/rayucode-app"
+
+  const statuses = readSigningStatuses(stagingDir)
+  const files = fs.existsSync(stagingDir)
+    ? fs
+        .readdirSync(stagingDir)
+        .filter((f) => !f.startsWith("signing-status-"))
+        .sort()
+    : []
+
+  const markdown = renderReleaseNotes({
+    tag,
+    semver,
+    engineRepo,
+    engineVersion,
+    prerelease,
+    appRepo,
+    msStoreProductId,
+    statuses,
+    files,
+  })
+
+  fs.writeFileSync(outPath, markdown, "utf8")
   console.log(`Wrote release notes to ${outPath}`)
 }
 
-main()
+const isEntrypoint =
+  Boolean(process.argv[1]) &&
+  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
+
+if (isEntrypoint) {
+  main()
+}

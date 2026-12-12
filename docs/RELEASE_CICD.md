@@ -45,17 +45,61 @@ Each release also attaches:
 ### Linux (`.AppImage`, `.deb`, `.rpm` Fedora) — **$0, No OS Warning**
 Direct downloads work immediately without SmartScreen or Gatekeeper popups.
 
-### Windows — **$0 Zero-Warning via Microsoft Store (`appx`), Honest Status for GitHub `.exe`**
-1. **Free Microsoft Store Individual Account ($0):**
-   - Register at [`https://storedeveloper.microsoft.com`](https://storedeveloper.microsoft.com) (free for individuals; identity verified via photo ID, no credit card needed).
-   - Reserve **RayuCode** in Microsoft Partner Center and copy your Store identity values into **GitHub Repository Variables** (**Settings → Secrets and variables → Actions → Variables**):
-     - `MS_STORE_IDENTITY_NAME` (from Partner Center `Package/Identity/Name`)
-     - `MS_STORE_PUBLISHER` (from Partner Center `Package/Identity/Publisher`, e.g. `CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX`)
-     - `MS_STORE_PUBLISHER_DISPLAY_NAME` (your Partner Center publisher display name)
-     - `MS_STORE_APPLICATION_ID` (default: `RayuCode`)
-   - Upload the unsigned `.appx` (`x64` and `arm64`) produced by GitHub Releases to Partner Center. **Microsoft signs and hosts it for $0**, eliminating Windows SmartScreen for Store users.
-2. **Direct GitHub `.exe` (`RayuCode-...-setup.exe`):**
-   - When `WIN_CSC_LINK` / `WIN_CSC_KEY_PASSWORD` are **not** configured, the `.exe` is **unsigned** and triggers Windows SmartScreen on direct browser downloads. Do not represent unsigned `.exe` downloads as warning-free.
+### Windows — **$0 Zero-Warning via SignPath Foundation + Microsoft Store**
+
+To eliminate Windows 11 **Smart App Control (error `4551`)** and **SmartScreen** warnings completely at **$0**, enable both free tracks below:
+
+#### Track 1 ($0): SignPath Foundation Open-Source Authenticode Signing
+Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org). This signs `RayuCode.exe`, bundled `rayu.exe`, and `RayuCode-*-win-*-setup.exe` (x64 & ARM64) so `irm https://rayucode.com/install-desktop.ps1 | iex` and direct `.exe` downloads work with Smart App Control **On**:
+
+1. Ensure GitHub MFA is enabled and [CODE_SIGNING_POLICY.md](../CODE_SIGNING_POLICY.md) is on `main`.
+2. Apply at [`https://signpath.org/apply`](https://signpath.org/apply) for both `Choeng-Rayu/rayucode-v2` (Rust engine) and `Choeng-Rayu/rayucode-app` (Desktop).
+3. In SignPath, create project `rayucode-app` with signing policy `release-signing` (manual approval enabled) and two Artifact Configurations:
+   - **`windows-app`** (signs inner `RayuCode.exe` and unsigned `rayu.exe` for x64 + ARM64 in one request):
+     ```xml
+     <?xml version="1.0" encoding="utf-8"?>
+     <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+       <zip-file>
+         <pe-file-set>
+           <include path="**/*.exe" />
+           <for-each>
+             <authenticode-sign />
+           </for-each>
+         </pe-file-set>
+       </zip-file>
+     </artifact-configuration>
+     ```
+   - **`windows-installer`** (signs both x64 and ARM64 NSIS `*-setup.exe` installers in one request):
+     ```xml
+     <?xml version="1.0" encoding="utf-8"?>
+     <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+       <zip-file>
+         <pe-file-set>
+           <include path="*.exe" />
+           <for-each>
+             <authenticode-sign />
+           </for-each>
+         </pe-file-set>
+       </zip-file>
+     </artifact-configuration>
+     ```
+4. Configure GitHub Actions (**Settings → Secrets and variables → Actions**):
+   - Secret: `SIGNPATH_API_TOKEN`
+   - Variable: `SIGNPATH_ORGANIZATION_ID`
+   - Optional variables (defaults shown): `SIGNPATH_PROJECT_SLUG=rayucode-app`, `SIGNPATH_SIGNING_POLICY_SLUG=release-signing`, `SIGNPATH_APP_ARTIFACT_CONFIGURATION_SLUG=windows-app`, `SIGNPATH_INSTALLER_ARTIFACT_CONFIGURATION_SLUG=windows-installer`
+   - Variable: `WINDOWS_SIGNING_REQUIRED=true` (fail-closed guard so missing/expired credentials can never silently publish unsigned Windows installers)
+
+#### Track 2 ($0): Microsoft Store (`.appx` / WinGet)
+1. Register a free Individual developer account at [`https://storedeveloper.microsoft.com`](https://storedeveloper.microsoft.com) ($0 globally; identity verified via photo ID, no credit card needed).
+2. Reserve **RayuCode** in Microsoft Partner Center and copy your Store identity values into **GitHub Repository Variables** (**Settings → Secrets and variables → Actions → Variables**):
+   - `MS_STORE_IDENTITY_NAME` (from Partner Center `Package/Identity/Name`)
+   - `MS_STORE_PUBLISHER` (from Partner Center `Package/Identity/Publisher`, e.g. `CN=XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX`)
+   - `MS_STORE_PUBLISHER_DISPLAY_NAME` (your Partner Center publisher display name)
+   - `MS_STORE_APPLICATION_ID` (default: `RayuCode`)
+   - `MS_STORE_PRODUCT_ID` (the Store Product ID, e.g. `9N...` — once set, release notes automatically publish the one-command `winget install --id <ID> --source msstore` installer)
+3. Upload the isolated unsigned `.appx` (`x64` and `arm64`, built with `RAYU_SKIP_WIN_SIGN=1` so `MS_STORE_PUBLISHER` is never overwritten) produced by GitHub Releases to Partner Center. **Microsoft signs and hosts it for $0**, passing Smart App Control and SmartScreen immediately with automatic Store updates.
+
+> **Direct GitHub `.exe` before SignPath is active:** Until `SIGNPATH_API_TOKEN` (or Azure/PFX credentials) are configured, `RayuCode-...-setup.exe` is **unsigned** — Windows 11 Smart App Control blocks unsigned `.exe` files with error `4551`, and SmartScreen warns on browser downloads. Do not represent unsigned `.exe` downloads as warning-free.
 
 ### macOS — **$0 Terminal Installer Workaround vs. Future Apple Notarization**
 - Direct browser `.dmg`/`.zip` downloads without a paid **$99/year Apple Developer Program** membership are **unsigned (ad-hoc signed only via `codesign --force --deep --sign -`)** so Apple Silicon launches properly, but macOS Gatekeeper **will warn** when downloaded via Safari/Chrome.

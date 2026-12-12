@@ -286,6 +286,10 @@ if [ "$DO_UNINSTALL" -eq 1 ]; then
     else
       info "No RayuCode.app found at ${TARGET_APP}"
     fi
+    if [ -e "${BIN_DIR}/rayucode-desktop" ] || [ -L "${BIN_DIR}/rayucode-desktop" ]; then
+      rm -f "${BIN_DIR}/rayucode-desktop"
+      ok "Removed ${BIN_DIR}/rayucode-desktop"
+    fi
   else
     removed=0
     if [ -d "${INSTALL_DIR}/app" ]; then
@@ -833,9 +837,41 @@ if [ "$TARGET_OS" = "mac" ]; then
   rm -rf "$BACKUP_APP"
   xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
 
+  MAC_LAUNCHER_PATH=""
+  if mkdir -p "$BIN_DIR" 2>/dev/null; then
+    MAC_LAUNCHER_CANDIDATE="${BIN_DIR}/rayucode-desktop"
+    if cat > "${MAC_LAUNCHER_CANDIDATE}.tmp" 2>/dev/null <<EOF
+#!/usr/bin/env bash
+set -euo pipefail
+exec open -a "${TARGET_APP}" "\$@"
+EOF
+    then
+      chmod 755 "${MAC_LAUNCHER_CANDIDATE}.tmp" 2>/dev/null || true
+      if mv -f "${MAC_LAUNCHER_CANDIDATE}.tmp" "$MAC_LAUNCHER_CANDIDATE" 2>/dev/null; then
+        MAC_LAUNCHER_PATH="$MAC_LAUNCHER_CANDIDATE"
+      else
+        rm -f "${MAC_LAUNCHER_CANDIDATE}.tmp" 2>/dev/null || true
+      fi
+    fi
+  fi
+
   echo ""
-  ok "Installed RayuCode ${VERSION} (${TARGET_ARCH}) -> ${TARGET_APP}"
-  echo "Launch with: open -a '${TARGET_APP}'"
+  ok "RayuCode Desktop ${VERSION} (${TARGET_ARCH}) is installed and ready!"
+  echo "  App bundle:      ${TARGET_APP}"
+  if [ -n "$MAC_LAUNCHER_PATH" ]; then
+    case ":${PATH}:" in
+      *":${BIN_DIR}:"*)
+        echo "  Launch Desktop:  rayucode-desktop   (or: open -a '${TARGET_APP}')"
+        ;;
+      *)
+        echo "  Launch Desktop:  open -a '${TARGET_APP}'   (or open RayuCode from Applications / Spotlight)"
+        echo "  CLI launcher:    ${MAC_LAUNCHER_PATH}"
+        ;;
+    esac
+  else
+    echo "  Launch Desktop:  open -a '${TARGET_APP}'   (or open RayuCode from Applications / Spotlight)"
+  fi
+  echo "  Need the CLI?:   curl -fsSL https://rayucode.com/install | bash"
   exit 0
 fi
 
@@ -868,17 +904,19 @@ EOF
     fi
 
     echo ""
-    ok "Installed RayuCode ${VERSION} (${APPIMAGE_ARCH}) -> ${TARGET_APPIMAGE}"
-    echo "Launcher: ${LAUNCHER_PATH}"
+    ok "RayuCode Desktop ${VERSION} (${APPIMAGE_ARCH}) is installed and ready!"
+    echo "  AppImage:        ${TARGET_APPIMAGE}"
+    echo "  Launcher:        ${LAUNCHER_PATH}"
     case ":${PATH}:" in
       *":${BIN_DIR}:"*)
-        echo "Launch with: rayucode-desktop"
+        echo "  Launch Desktop:  rayucode-desktop   (or open RayuCode from your app menu)"
         ;;
       *)
         warn "${BIN_DIR} is not on your PATH. Add it with: export PATH=\"${BIN_DIR}:\$PATH\""
-        echo "Launch with: ${LAUNCHER_PATH}"
+        echo "  Launch Desktop:  ${LAUNCHER_PATH}   (or open RayuCode from your app menu)"
         ;;
     esac
+    echo "  Need the CLI?:   curl -fsSL https://rayucode.com/install | bash"
     ;;
   tar.gz)
     command -v tar >/dev/null 2>&1 || err "tar is required to extract ${ASSET_NAME}."
@@ -914,17 +952,19 @@ EOF
     fi
 
     echo ""
-    ok "Installed RayuCode ${VERSION} (${TAR_ARCH} tar.gz) -> ${TARGET_APP_DIR}"
-    echo "Launcher: ${LAUNCHER_PATH}"
+    ok "RayuCode Desktop ${VERSION} (${TAR_ARCH} tar.gz) is installed and ready!"
+    echo "  Install dir:     ${TARGET_APP_DIR}"
+    echo "  Launcher:        ${LAUNCHER_PATH}"
     case ":${PATH}:" in
       *":${BIN_DIR}:"*)
-        echo "Launch with: rayucode-desktop"
+        echo "  Launch Desktop:  rayucode-desktop   (or open RayuCode from your app menu)"
         ;;
       *)
         warn "${BIN_DIR} is not on your PATH. Add it with: export PATH=\"${BIN_DIR}:\$PATH\""
-        echo "Launch with: ${LAUNCHER_PATH}"
+        echo "  Launch Desktop:  ${LAUNCHER_PATH}   (or open RayuCode from your app menu)"
         ;;
     esac
+    echo "  Need the CLI?:   curl -fsSL https://rayucode.com/install | bash"
     ;;
   deb)
     info "Installing ${ASSET_NAME} via apt/dpkg (requires sudo)..."
@@ -934,8 +974,9 @@ EOF
       sudo dpkg -i "${TMP_DIR}/${ASSET_NAME}"
     fi
     echo ""
-    ok "Installed RayuCode ${VERSION} (${DEB_ARCH} .deb)"
-    echo "Launch with: rayucode"
+    ok "RayuCode Desktop ${VERSION} (${DEB_ARCH} .deb) is installed and ready!"
+    echo "  Launch Desktop:  rayucode   (or open RayuCode from your app menu)"
+    echo "  Need the CLI?:   curl -fsSL https://rayucode.com/install | bash"
     ;;
   rpm)
     info "Installing ${ASSET_NAME} via dnf/rpm (requires sudo)..."
@@ -947,7 +988,8 @@ EOF
       sudo rpm -Uvh "${TMP_DIR}/${ASSET_NAME}"
     fi
     echo ""
-    ok "Installed RayuCode ${VERSION} (${RPM_ARCH} .rpm)"
-    echo "Launch with: rayucode"
+    ok "RayuCode Desktop ${VERSION} (${RPM_ARCH} .rpm) is installed and ready!"
+    echo "  Launch Desktop:  rayucode   (or open RayuCode from your app menu)"
+    echo "  Need the CLI?:   curl -fsSL https://rayucode.com/install | bash"
     ;;
 esac

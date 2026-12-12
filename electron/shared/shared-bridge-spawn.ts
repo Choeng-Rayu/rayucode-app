@@ -25,8 +25,8 @@ export class SharedBridgeLegacyCliError extends Error {
 }
 
 export class SharedBridgeSpawnError extends Error {
-  constructor(message: string) {
-    super(message)
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options)
     this.name = "SharedBridgeSpawnError"
   }
 }
@@ -468,7 +468,7 @@ export async function spawnSharedApiBridge(
         const message = isWindowsApplicationControlError(err)
           ? formatWindowsApplicationControlMessage("the RayuCode Rust engine (rayu.exe)")
           : `Failed to start Rayu api-bridge (${binary}): ${err.message}`
-        childExitedError = new SharedBridgeSpawnError(message)
+        childExitedError = new SharedBridgeSpawnError(message, { cause: err })
       })
 
       try {
