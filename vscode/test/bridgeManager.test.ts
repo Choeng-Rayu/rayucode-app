@@ -312,8 +312,10 @@ test("second-product reuse adopts running shared daemon with zero download, defe
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-vsc-reuse-"));
   const origConnect = RayucodeClient.connect;
   const origApiSocket = process.env.RAYU_API_SOCKET;
+  const origRuntimeDir = process.env.RAYU_RUNTIME_DIR;
   try {
     delete process.env.RAYU_API_SOCKET;
+    process.env.RAYU_RUNTIME_DIR = path.join(tmp, "run");
     const sharedStore = path.join(tmp, "shared-builds");
     fs.mkdirSync(sharedStore, { recursive: true });
     const binName = process.platform === "win32" ? "rayu.exe" : "rayu";
@@ -377,6 +379,13 @@ test("second-product reuse adopts running shared daemon with zero download, defe
       assert.equal(downloadCalls, 0);
       assert.equal(spawnCalls, 0);
 
+      const upgradeCapability = oldClient.capabilities.indexOf(UPGRADE_RUNTIME_CAPABILITY);
+      oldClient.capabilities.splice(upgradeCapability, 1);
+      const unsupported = await bm.updateEngine();
+      oldClient.capabilities.push(UPGRADE_RUNTIME_CAPABILITY);
+      assert.match(unsupported.error ?? "", /idle upgrades/i);
+      assert.equal(oldClient.isClosed, false);
+
       // First upgrade attempt hits "busy" (e.g., Desktop/CLI active turn): must NOT close or kill!
       const deferredStatus = await bm.updateEngine();
       assert.equal(upgradeCalls, 1);
@@ -405,6 +414,8 @@ test("second-product reuse adopts running shared daemon with zero download, defe
     (RayucodeClient as unknown as { connect: typeof RayucodeClient.connect }).connect = origConnect;
     if (origApiSocket === undefined) delete process.env.RAYU_API_SOCKET;
     else process.env.RAYU_API_SOCKET = origApiSocket;
+    if (origRuntimeDir === undefined) delete process.env.RAYU_RUNTIME_DIR;
+    else process.env.RAYU_RUNTIME_DIR = origRuntimeDir;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

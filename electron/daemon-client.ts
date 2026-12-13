@@ -28,6 +28,7 @@ import {
   SharedBridgeLegacyCliError,
   sharedEngineSpawnEnv,
   spawnSharedApiBridge,
+  supportsIdleRuntimeUpgrade,
   waitForUpgradedBridge,
 } from "./shared/shared-bridge-spawn.js"
 import fs from "node:fs"
@@ -38,7 +39,6 @@ import {
   HarnessError,
   RayucodeClient,
   SHARED_DAEMON_CAPABILITY,
-  UPGRADE_RUNTIME_CAPABILITY,
   sharedApiSocketPath,
   unixSocketTransport,
   type ApiRequest,
@@ -1355,14 +1355,14 @@ export class RayuDaemonClient extends EventEmitter {
     }
 
     const activeClient = this.client
-    const activeCaps = activeClient ? readClientCapabilities(activeClient) : []
-    const canUseIdleSharedUpgrade =
-      this.connectedToSharedDaemon &&
-      Boolean(activeClient) &&
-      activeCaps.includes(UPGRADE_RUNTIME_CAPABILITY) &&
-      typeof activeClient?.upgradeRuntime === "function"
-
-    if (canUseIdleSharedUpgrade && activeClient) {
+    if (this.connectedToSharedDaemon && activeClient) {
+      if (!supportsIdleRuntimeUpgrade(activeClient)) {
+        return {
+          status: this.getStatus(),
+          deferred: false,
+          error: "The connected shared engine does not support idle upgrades.",
+        }
+      }
       const candidatePath =
         newBinaryPath ?? this.resolveBinaryWithSource()?.path
       if (!candidatePath) {
@@ -2553,10 +2553,7 @@ export class RayuDaemonClient extends EventEmitter {
           !caps.includes(`product:${DESKTOP_PRODUCT}`)
 
         if (hitLegacySharedDaemon) {
-          if (
-            caps.includes(UPGRADE_RUNTIME_CAPABILITY) &&
-            typeof connected.upgradeRuntime === "function"
-          ) {
+          if (supportsIdleRuntimeUpgrade(connected)) {
             try {
               const { resolved } = await this.resolveVerifiedBinaryForLaunch()
               const upgradeRes = await connected.upgradeRuntime(resolved.path)
@@ -2570,10 +2567,8 @@ export class RayuDaemonClient extends EventEmitter {
                   upgradeRes.version ?? resolved.version,
                   10_000
                 )
-                if (readClientCapabilities(upgraded).includes(SHARED_DAEMON_CAPABILITY)) {
-                  void this.retireLeftoverLegacyDesktopInstanceBestEffort()
-                  return upgraded
-                }
+                void this.retireLeftoverLegacyDesktopInstanceBestEffort()
+                return upgraded
               }
             } catch {
               // Fall through to legacy isolated fallback

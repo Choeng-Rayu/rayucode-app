@@ -7,7 +7,6 @@ import {
   HarnessError,
   RayucodeClient,
   SHARED_DAEMON_CAPABILITY,
-  UPGRADE_RUNTIME_CAPABILITY,
   apiSocketPath as defaultSdkApiSocketPath,
   bundledRayuBinary,
   sharedApiSocketPath,
@@ -29,6 +28,7 @@ import {
   SharedBridgeSpawnError,
   sharedEngineSpawnEnv,
   spawnSharedApiBridge,
+  supportsIdleRuntimeUpgrade,
   waitForUpgradedBridge,
 } from "../../../electron/shared/shared-bridge-spawn.js";
 import type { DaemonStatusView } from "../../shared/vscodeProtocol.js";
@@ -879,10 +879,7 @@ export class BridgeManagerCore extends EventEmitter {
           !caps.includes(`product:${VSCODE_PRODUCT}`);
 
         if (hitLegacySharedDaemon) {
-          if (
-            caps.includes(UPGRADE_RUNTIME_CAPABILITY) &&
-            typeof connected.upgradeRuntime === "function"
-          ) {
+          if (supportsIdleRuntimeUpgrade(connected)) {
             try {
               let candidate = await this.resolveValidatedBinary();
               if (!candidate) {
@@ -900,17 +897,11 @@ export class BridgeManagerCore extends EventEmitter {
               if (upgradeRes.status === "upgrading") {
                 this.client = null;
                 await connected.close().catch(() => {});
-                const upgraded = await this.waitForSharedBridgeReconnect(
+                return await this.waitForSharedBridgeReconnect(
                   configuredSocket,
                   upgradeRes.version ?? candidate.managedVersion,
                   10_000,
                 );
-                if (
-                  Array.isArray(upgraded.capabilities) &&
-                  upgraded.capabilities.includes(SHARED_DAEMON_CAPABILITY)
-                ) {
-                  return upgraded;
-                }
               }
             } catch {
               // Fall through to legacy isolated fallback
@@ -1448,16 +1439,13 @@ export class BridgeManagerCore extends EventEmitter {
     expectedVersion?: string,
   ): Promise<DaemonStatusView> {
     const activeClient = this.client;
-    const activeCaps = Array.isArray(activeClient?.capabilities)
-      ? activeClient.capabilities
-      : [];
-    const canUseIdleSharedUpgrade =
-      this.connectedToSharedDaemon &&
-      Boolean(activeClient) &&
-      activeCaps.includes(UPGRADE_RUNTIME_CAPABILITY) &&
-      typeof activeClient?.upgradeRuntime === "function";
-
-    if (canUseIdleSharedUpgrade && activeClient) {
+    if (this.connectedToSharedDaemon && activeClient) {
+      if (!supportsIdleRuntimeUpgrade(activeClient)) {
+        return this.updateStatus({
+          state: "connected",
+          error: "The connected shared engine does not support idle upgrades.",
+        });
+      }
       const candidatePath =
         newBinaryPath ??
         readManagedBinaryInfo(this.engineStorageDir)?.binaryPath;

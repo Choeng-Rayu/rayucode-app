@@ -2753,6 +2753,14 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       )
       expect(spawnSpy.mock.calls[0]?.[0]?.env?.RAYU_PRODUCT).toBeUndefined()
 
+      const upgradeCapability = sharedV70.capabilities.indexOf(UPGRADE_RUNTIME_CAPABILITY)
+      sharedV70.capabilities.splice(upgradeCapability, 1)
+      const unsupported = await daemon.checkAndUpdateEngine({ force: true })
+      sharedV70.capabilities.push(UPGRADE_RUNTIME_CAPABILITY)
+      expect(unsupported.error).toMatch(/idle upgrades/i)
+      expect(sharedV70.close).not.toHaveBeenCalled()
+      expect(spawnSpy).toHaveBeenCalledTimes(1)
+
       // First upgrade hits "busy" (VS Code active turn): MUST defer without closing or killing!
       const busyRes = await daemon.checkAndUpdateEngine({ force: true })
       expect(busyRes.deferred).toBe(true)

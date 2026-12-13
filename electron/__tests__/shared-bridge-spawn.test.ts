@@ -3,8 +3,13 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { expect, it, vi } from "vitest"
-import type { RayucodeClient } from "@rayu-dev/rayucode-sdk"
-import { spawnSharedApiBridge, waitForUpgradedBridge } from "../shared/shared-bridge-spawn.js"
+import { SHARED_DAEMON_CAPABILITY, type RayucodeClient } from "@rayu-dev/rayucode-sdk"
+import {
+  acquireBridgeSpawnLock,
+  resolveBridgeSpawnLockPath,
+  spawnSharedApiBridge,
+  waitForUpgradedBridge,
+} from "../shared/shared-bridge-spawn.js"
 
 it.skipIf(process.platform === "win32")("repairs a listening bridge whose daemon is gone", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-bridge-recovery-"))
@@ -44,9 +49,46 @@ it.skipIf(process.platform === "win32")("repairs a listening bridge whose daemon
   }
 }, 8_000)
 
+it.skipIf(process.platform === "win32")("takes over startup when the first launcher releases the lock without starting the bridge", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-bridge-takeover-"))
+  const socketPath = path.join(dir, "rayu-api.sock")
+  const binary = path.join(dir, "rayu")
+  const first = acquireBridgeSpawnLock(resolveBridgeSpawnLockPath(socketPath))!
+  let listener: net.Server | undefined
+  try {
+    fs.writeFileSync(binary, "#!/bin/sh\nexit 0\n", { mode: 0o700 })
+    const spawned = vi.fn(() => {
+      listener = net.createServer((socket) => socket.end()).listen(socketPath)
+    })
+    const recovery = spawnSharedApiBridge({
+      binary,
+      socketPath,
+      logDir: dir,
+      waitTimeoutMs: 800,
+      onChildSpawned: spawned,
+      dialProbe: (target) => new Promise((resolve, reject) => {
+        const socket = net.createConnection(target)
+        socket.once("connect", () => {
+          socket.end()
+          resolve()
+        })
+        socket.once("error", reject)
+      }),
+    })
+    first.release()
+    await recovery
+    expect(spawned).toHaveBeenCalledOnce()
+  } finally {
+    first.release()
+    const server = listener
+    if (server) await new Promise<void>((resolve) => server.close(() => resolve()))
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 it("never reports the old bridge as the result of the upgrade", async () => {
   vi.useFakeTimers()
-  const stale = { server: "rayu-harness-api-bridge/3.0.75", close: vi.fn().mockResolvedValue(undefined) }
+  const stale = { server: "rayu-harness-api-bridge/3.0.75", capabilities: [SHARED_DAEMON_CAPABILITY], close: vi.fn().mockResolvedValue(undefined) }
   try {
     const reconnect = waitForUpgradedBridge(
       async () => stale as unknown as RayucodeClient, () => false, "3.0.77", 600
@@ -62,7 +104,7 @@ it("never reports the old bridge as the result of the upgrade", async () => {
 
 it("closes a handshake that eventually finishes after the upgrade deadline", async () => {
   vi.useFakeTimers()
-  const client = { server: "rayu-harness-api-bridge/3.0.77", close: vi.fn().mockResolvedValue(undefined) }
+  const client = { server: "rayu-harness-api-bridge/3.0.77", capabilities: [SHARED_DAEMON_CAPABILITY], close: vi.fn().mockResolvedValue(undefined) }
   try {
     const dial = () => new Promise<RayucodeClient>((resolve) => {
       setTimeout(() => resolve(client as unknown as RayucodeClient), 1_000)
@@ -75,5 +117,43 @@ it("closes a handshake that eventually finishes after the upgrade deadline", asy
     expect(client.close).toHaveBeenCalledOnce()
   } finally {
     vi.useRealTimers()
+  }
+})
+
+it("waits for shared daemon capabilities even if the bridge already reports the target version", async () => {
+  vi.useFakeTimers()
+  const legacy = {
+    server: "rayu-harness-api-bridge/3.0.77",
+    capabilities: ["product:cli"],
+    close: vi.fn().mockResolvedValue(undefined),
+  }
+  const shared = { ...legacy, capabilities: [SHARED_DAEMON_CAPABILITY], close: vi.fn() }
+  try {
+    const dial = vi.fn<() => Promise<RayucodeClient>>()
+      .mockResolvedValueOnce(legacy as unknown as RayucodeClient)
+      .mockResolvedValueOnce(shared as unknown as RayucodeClient)
+    const [result] = await Promise.all([
+      waitForUpgradedBridge(dial, () => false, "3.0.77", 600),
+      vi.advanceTimersByTimeAsync(150),
+    ])
+    expect(result.client).toBe(shared)
+    expect(legacy.close).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it("keeps the replacement startup lock when the old holder releases its lock", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-bridge-lock-"))
+  const lockPath = path.join(dir, "bridge.lock")
+  try {
+    const stale = acquireBridgeSpawnLock(lockPath)!
+    const replacement = acquireBridgeSpawnLock(lockPath, -1)!
+    stale.release()
+    expect(acquireBridgeSpawnLock(lockPath)).toBeNull()
+    replacement.release()
+    expect(fs.existsSync(lockPath)).toBe(false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
   }
 })

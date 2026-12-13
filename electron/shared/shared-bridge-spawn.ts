@@ -3,7 +3,11 @@ import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import type { RayucodeClient } from "@rayu-dev/rayucode-sdk"
+import {
+  SHARED_DAEMON_CAPABILITY,
+  UPGRADE_RUNTIME_CAPABILITY,
+  type RayucodeClient,
+} from "@rayu-dev/rayucode-sdk"
 import {
   findBridgePidsForSocket,
   formatWindowsApplicationControlMessage,
@@ -17,6 +21,12 @@ import { compareReleaseVersions, isValidReleaseTag } from "./engine-binary-insta
 export function extractEngineSemver(raw?: string): string | undefined {
   const match = /(?:^|[\s/])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(raw?.trim() ?? "")
   return match?.[1]
+}
+
+export function supportsIdleRuntimeUpgrade(client: RayucodeClient): boolean {
+  return Array.isArray(client.capabilities) &&
+    client.capabilities.includes(UPGRADE_RUNTIME_CAPABILITY) &&
+    typeof client.upgradeRuntime === "function"
 }
 
 export async function waitForUpgradedBridge(
@@ -43,13 +53,17 @@ export async function waitForUpgradedBridge(
         const client = await dial()
         const latencyMs = Math.max(1, Date.now() - startedAt)
         const version = extractEngineSemver(client.server)
-        if (Date.now() < deadline && !isClosing() &&
+        const shared = Array.isArray(client.capabilities) &&
+          client.capabilities.includes(SHARED_DAEMON_CAPABILITY)
+        if (shared && Date.now() < deadline && !isClosing() &&
           (!target || (version && compareReleaseVersions(version, target) >= 0))) {
           return { client, latencyMs }
         }
         // A handshake may finish after the overall wait times out.
         await client.close().catch(() => {})
-        lastError = new Error(`Bridge reported ${client.server || "an unknown version"}`)
+        lastError = new Error(shared
+          ? `Bridge reported ${client.server || "an unknown version"}`
+          : "Bridge did not confirm shared daemon support")
       } catch (error) {
         lastError = error
       }
@@ -250,7 +264,7 @@ export function acquireBridgeSpawnLock(
       }
       try {
         const current = parseLockHolder(fs.readFileSync(lockPath, "utf8"))
-        if (current.nonce === nonce || current.pid === process.pid) {
+        if (current.nonce === nonce) {
           fs.unlinkSync(lockPath)
         }
       } catch {
@@ -328,23 +342,14 @@ async function waitForSharedSocketConnectable(
   socketPath: string,
   dialProbe: (socketPath: string) => Promise<void>,
   timeoutMs: number,
-  getEarlyError?: () => Error | null
-): Promise<void> {
+  untilReady?: {
+    startupError?: () => Error | null
+    tryTakeOver?: () => BridgeSpawnLockHandle | null
+  }
+): Promise<BridgeSpawnLockHandle | undefined> {
   const deadline = Date.now() + timeoutMs
   let lastError: unknown
   while (Date.now() < deadline) {
-    const earlyErr = getEarlyError?.()
-    if (earlyErr) {
-      if (process.platform === "win32" || fs.existsSync(socketPath)) {
-        try {
-          await dialProbe(socketPath)
-          return
-        } catch {
-          // No live listener; surface the actual startup error below.
-        }
-      }
-      throw earlyErr
-    }
     if (process.platform === "win32" || fs.existsSync(socketPath)) {
       try {
         await dialProbe(socketPath)
@@ -353,6 +358,10 @@ async function waitForSharedSocketConnectable(
         lastError = err
       }
     }
+    const error = untilReady?.startupError?.()
+    if (error) throw error
+    const lock = untilReady?.tryTakeOver?.()
+    if (lock) return lock
     await new Promise((resolve) => setTimeout(resolve, 100))
   }
   throw lastError instanceof Error
@@ -411,11 +420,13 @@ export async function spawnSharedApiBridge(
     socketPath,
     fallbackLockDir ?? logDir
   )
-  const lock = acquireBridgeSpawnLock(lockPath)
+  let lock = acquireBridgeSpawnLock(lockPath)
   if (!lock) {
     log?.(`Waiting for another process holding ${lockPath} to start api-bridge...`)
-    await waitForSharedSocketConnectable(socketPath, dialProbe, Math.min(waitTimeoutMs, 12_000))
-    return {}
+    lock = await waitForSharedSocketConnectable(socketPath, dialProbe, Math.min(waitTimeoutMs, 12_000), {
+      tryTakeOver: () => acquireBridgeSpawnLock(lockPath),
+    }) ?? null
+    if (!lock) return {}
   }
 
   let logFd: number | undefined
@@ -522,7 +533,7 @@ export async function spawnSharedApiBridge(
           socketPath,
           dialProbe,
           waitTimeoutMs,
-          () => childExitedError
+          { startupError: () => childExitedError }
         )
         return { pid: child.pid }
       } catch (spawnErr) {
