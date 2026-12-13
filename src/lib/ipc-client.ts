@@ -108,6 +108,12 @@ export interface DesktopUpdateState {
   releaseUrl?: string
   releaseNotesSummary?: string
   assetName?: string
+  updateStrategy?:
+    | "full"
+    | "delta"
+    | "app-asar"
+    | "app-asar-delta"
+    | "mac-bundle-patch"
   downloadedPath?: string
   downloadedBytes?: number
   totalBytes?: number

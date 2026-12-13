@@ -12,6 +12,35 @@
  * SignPath-signed executables.
  */
 
+const RENDERER_ONLY_NODE_MODULES = [
+  "@rayu-dev/rayucode-message-ui",
+  "@rayu-dev/rayucode-ui",
+  "@radix-ui",
+  "@shikijs",
+  "@tanstack",
+  "@xterm",
+  "class-variance-authority",
+  "clsx",
+  "cn",
+  "highlight.js",
+  "lucide-react",
+  "oniguruma-to-es",
+  "radix-ui",
+  "react",
+  "react-dom",
+  "rehype-stringify",
+  "remark-gfm",
+  "remark-parse",
+  "remark-rehype",
+  "shiki",
+  "sonner",
+  "tailwind-merge",
+  "unified",
+  "vscode-oniguruma",
+  "vscode-textmate",
+  "zustand",
+]
+
 /**
  * @param {Record<string, string | undefined>} [env]
  * @returns {import("electron-builder").Configuration}
@@ -71,6 +100,11 @@ export function buildElectronBuilderConfig(env = process.env) {
       "engine.json",
       "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}",
       "!**/node_modules/.bin",
+      "!**/node_modules/**/*.{d.ts,d.ts.map,js.map,mjs.map,cjs.map}",
+      // Frontend UI dependencies are already tree-shaken and bundled into `dist/`
+      // by Vite; excluding them from `app.asar` removes ~70+ MB of dead weight
+      // and keeps delta / app.asar updates tiny.
+      ...RENDERER_ONLY_NODE_MODULES.map((pkg) => `!**/node_modules/${pkg}/**/*`),
     ],
 
     // Bundle the compiled Rust `rayu` CLI sidecar and icons outside app.asar

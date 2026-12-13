@@ -1,10 +1,25 @@
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import crypto from "node:crypto"
 import { EventEmitter } from "node:events"
 import fs from "node:fs"
 import path from "node:path"
 
 import { getRayuAppConfigDir } from "./auth-bridge.js"
+import {
+  computeBundleTreeDigest,
+  computeMacBaseBundleSha16,
+  decompressZstdFile,
+  extractTarZstToDir,
+  parseDesktopUpdateManifest,
+  sha256FileAsync,
+  type DesktopUpdateManifest,
+  type DesktopUpdateStrategy,
+  type StagedArtifactKind,
+} from "./shared/desktop-patch-utils.js"
+import {
+  supportsZstdDecompress,
+  supportsZstdDeltaDecompress,
+} from "./shared/engine-binary-installer.js"
 import {
   isInsideDir,
   isSafeAssetFilename,
@@ -49,6 +64,7 @@ export interface DesktopUpdateState {
   releaseUrl?: string
   releaseNotesSummary?: string
   assetName?: string
+  updateStrategy?: DesktopUpdateStrategy
   downloadedPath?: string
   downloadedBytes?: number
   totalBytes?: number
@@ -76,6 +92,7 @@ export interface InstallTargetDetectionInput {
   isPackaged: boolean
   execPath: string
   appImagePath?: string
+  userDataDir?: string | (() => string | undefined)
   windowsStore?: boolean
   pathExists?: (targetPath: string) => boolean
   isWritable?: (targetPath: string) => boolean
@@ -112,6 +129,8 @@ interface PersistedUpdateMetadata {
   stagedAssetName?: string
   stagedFilePath?: string
   stagedSha256?: string
+  stagedKind?: StagedArtifactKind
+  stagedStrategy?: DesktopUpdateStrategy
   stagedReleaseUrl?: string
   stagedNotesSummary?: string
   stagedTotalBytes?: number
@@ -119,11 +138,14 @@ interface PersistedUpdateMetadata {
 
 export interface RayuDesktopUpdaterOptions {
   appVersion: string
+  electronVersion?: string
   isPackaged: boolean
   execPath?: string
+  resourcesPath?: string
   platform?: NodeJS.Platform
   arch?: string
   appImagePath?: string
+  userDataDir?: string | (() => string | undefined)
   windowsStore?: boolean
   preferRpm?: boolean
   configDir?: string
@@ -144,6 +166,8 @@ export interface RayuDesktopUpdaterOptions {
   }) => void
   pathExists?: (targetPath: string) => boolean
   isWritable?: (targetPath: string) => boolean
+  verifyMacCodesign?: (appBundlePath: string) => boolean
+  cloneMacBundle?: (sourceApp: string, destApp: string) => void
   spawnUpdater?: (
     command: string,
     args: string[]
@@ -438,13 +462,83 @@ function buildManualInstallCommand(
 }
 
 function defaultSpawnDetached(command: string, args: string[]): void {
+  const env = { ...process.env }
+  delete env.ELECTRON_RUN_AS_NODE
   const child = spawn(command, args, {
     detached: true,
     stdio: "ignore",
     windowsHide: true,
+    env,
   })
   child.unref()
 }
+
+const POSIX_UPDATE_HELPERS = `
+log_msg() {
+  if [ -n "\${LOG_PATH:-}" ]; then
+    printf '[%s] %s\\n' "$(date -u '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || echo now)" "$*" >> "$LOG_PATH" 2>/dev/null || true
+  fi
+}
+
+strip_prefix_entries() {
+  local raw="$1"
+  local prefix="$2"
+  local out=""
+  local item=""
+  local old_ifs="$IFS"
+  IFS=':'
+  for item in $raw; do
+    [ -z "$item" ] && continue
+    case "$item" in
+      "$prefix"|"$prefix"/*) continue ;;
+    esac
+    if [ -n "$out" ]; then
+      out="\${out}:\${item}"
+    else
+      out="$item"
+    fi
+  done
+  IFS="$old_ifs"
+  printf '%s' "$out"
+}
+
+scrub_appimage_env() {
+  local old_appdir="\${APPDIR:-}"
+  unset APPDIR APPIMAGE ARGV0 OWD APPIMAGE_EXIT_AFTER_INSTALL ELECTRON_RUN_AS_NODE
+  if [ -n "$old_appdir" ]; then
+    local cleaned=""
+    for var in PATH LD_LIBRARY_PATH XDG_DATA_DIRS GSETTINGS_SCHEMA_DIR; do
+      local cur="\${!var:-}"
+      if [ -n "$cur" ]; then
+        cleaned="$(strip_prefix_entries "$cur" "$old_appdir")"
+        if [ -n "$cleaned" ]; then
+          export "$var=$cleaned"
+        else
+          unset "$var"
+        fi
+      fi
+    done
+  fi
+}
+
+wait_for_parent_and_unlock() {
+  local parent_pid="$1"
+  local user_data_dir="\${2:-}"
+  for _ in $(seq 1 180); do
+    kill -0 "$parent_pid" 2>/dev/null || break
+    sleep 0.25
+  done
+  if [ -n "$user_data_dir" ]; then
+    local lock_file="\${user_data_dir}/SingletonLock"
+    for _ in $(seq 1 40); do
+      if [ ! -e "$lock_file" ] && [ ! -L "$lock_file" ]; then
+        break
+      fi
+      sleep 0.25
+    done
+  fi
+}
+`
 
 export class RayuDesktopUpdater extends EventEmitter {
   private readonly options: RayuDesktopUpdaterOptions
@@ -452,6 +546,9 @@ export class RayuDesktopUpdater extends EventEmitter {
   private readonly stateFilePath: string
   private readonly updatesDir: string
   private readonly target: DetectedInstallTarget
+  private readonly platform: NodeJS.Platform
+  private readonly normArch: "arm64" | "x64"
+  private readonly electronVersion: string
   private readonly fetchFn: typeof fetch
   private readonly nowFn: () => number
   private readonly checkIntervalMs: number
@@ -465,6 +562,7 @@ export class RayuDesktopUpdater extends EventEmitter {
   private pendingAsset: GitHubAssetInfo | null = null
   private pendingSumsUrl: string | null = null
   private pendingSha256: string | null = null
+  private pendingStagedKind: StagedArtifactKind = "full"
 
   private activeCheckPromise: Promise<DesktopUpdateState> | null = null
   private activeDownloadPromise: Promise<DesktopUpdateState> | null = null
@@ -491,6 +589,13 @@ export class RayuDesktopUpdater extends EventEmitter {
     const arch = options.arch ?? process.arch
     const execPath = options.execPath ?? process.execPath
     const appImagePath = options.appImagePath ?? process.env.APPIMAGE
+    this.platform = platform
+    this.normArch = arch === "arm64" || arch === "aarch64" ? "arm64" : "x64"
+    this.electronVersion = (
+      options.electronVersion ??
+      process.versions.electron ??
+      ""
+    ).trim()
 
     this.target = detectInstallTarget({
       platform,
@@ -581,12 +686,35 @@ export class RayuDesktopUpdater extends EventEmitter {
     }
   }
 
+  private verifyStagedArtifactSync(
+    stagedPath: string,
+    expectedDigest: string,
+    kind: StagedArtifactKind
+  ): boolean {
+    if (!stagedPath || !expectedDigest || !isInsideDir(this.updatesDir, stagedPath)) {
+      return false
+    }
+    if (kind === "mac-bundle-dir") {
+      try {
+        if (!fs.existsSync(stagedPath) || !fs.statSync(stagedPath).isDirectory()) {
+          return false
+        }
+        return computeBundleTreeDigest(stagedPath) === expectedDigest.toLowerCase()
+      } catch {
+        return false
+      }
+    }
+    return verifyFileSha256Sync(stagedPath, expectedDigest)
+  }
+
   private restoreStagedUpdateSync(): void {
     const {
       stagedVersion,
       stagedAssetName,
       stagedFilePath,
       stagedSha256,
+      stagedKind,
+      stagedStrategy,
       stagedReleaseUrl,
       stagedNotesSummary,
       stagedTotalBytes,
@@ -595,25 +723,25 @@ export class RayuDesktopUpdater extends EventEmitter {
     if (!stagedVersion || !stagedFilePath || !stagedSha256) {
       return
     }
+    const kind: StagedArtifactKind = stagedKind ?? "full"
     if (!isVersionNewer(stagedVersion, this.options.appVersion)) {
       this.clearStagedMetadata()
       this.pruneOldUpdateDirs("")
       return
     }
-    if (
-      !isInsideDir(this.updatesDir, stagedFilePath) ||
-      !verifyFileSha256Sync(stagedFilePath, stagedSha256)
-    ) {
+    if (!this.verifyStagedArtifactSync(stagedFilePath, stagedSha256, kind)) {
       this.clearStagedMetadata()
       return
     }
 
     this.pendingSha256 = stagedSha256
+    this.pendingStagedKind = kind
     this.state = {
       ...this.state,
       status: "ready",
       latestVersion: stagedVersion,
       assetName: stagedAssetName,
+      updateStrategy: stagedStrategy ?? "full",
       downloadedPath: stagedFilePath,
       downloadedBytes: stagedTotalBytes,
       totalBytes: stagedTotalBytes,
@@ -632,9 +760,12 @@ export class RayuDesktopUpdater extends EventEmitter {
     delete this.meta.stagedAssetName
     delete this.meta.stagedFilePath
     delete this.meta.stagedSha256
+    delete this.meta.stagedKind
+    delete this.meta.stagedStrategy
     delete this.meta.stagedReleaseUrl
     delete this.meta.stagedNotesSummary
     delete this.meta.stagedTotalBytes
+    this.pendingStagedKind = "full"
     this.writeMetadata()
   }
 
@@ -819,30 +950,33 @@ export class RayuDesktopUpdater extends EventEmitter {
       }
 
       const notesSummary = summarizeReleaseNotes(release.body)
+      const stagedKind: StagedArtifactKind = this.meta.stagedKind ?? "full"
 
       if (
         this.meta.stagedVersion === release.tag_name &&
-        this.meta.stagedAssetName === matchedAsset.name &&
         this.meta.stagedFilePath &&
         this.meta.stagedSha256 &&
-        (await verifyFileSha256(
+        this.verifyStagedArtifactSync(
           this.meta.stagedFilePath,
-          this.meta.stagedSha256
-        ))
+          this.meta.stagedSha256,
+          stagedKind
+        )
       ) {
         this.pendingRelease = release
         this.pendingAsset = matchedAsset
         this.pendingSumsUrl = sumsAsset.browser_download_url
         this.pendingSha256 = this.meta.stagedSha256
+        this.pendingStagedKind = stagedKind
         return this.emitState({
           status: "ready",
           latestVersion: release.tag_name,
           releaseUrl: release.html_url,
           releaseNotesSummary: notesSummary,
-          assetName: matchedAsset.name,
+          assetName: this.meta.stagedAssetName ?? matchedAsset.name,
+          updateStrategy: this.meta.stagedStrategy ?? "full",
           downloadedPath: this.meta.stagedFilePath,
-          downloadedBytes: matchedAsset.size ?? this.meta.stagedTotalBytes,
-          totalBytes: matchedAsset.size ?? this.meta.stagedTotalBytes,
+          downloadedBytes: this.meta.stagedTotalBytes ?? matchedAsset.size,
+          totalBytes: this.meta.stagedTotalBytes ?? matchedAsset.size,
           progressPct: 100,
           lastCheckedAt: checkedAt,
           manualCommand: buildManualInstallCommand(
@@ -1100,6 +1234,483 @@ export class RayuDesktopUpdater extends EventEmitter {
     }
   }
 
+  private resolveLocalAppAsarPath(): string | null {
+    const resDir =
+      this.options.resourcesPath ??
+      (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath
+    const candidates: string[] = []
+    if (resDir) {
+      candidates.push(path.join(resDir, "app.asar"))
+    }
+    if (this.target.targetPath) {
+      candidates.push(path.join(this.target.targetPath, "resources", "app.asar"))
+    }
+    for (const candidate of candidates) {
+      if (candidate && fs.existsSync(candidate)) {
+        return candidate
+      }
+    }
+    return null
+  }
+
+  private resolveManifestTargetKey(): string | null {
+    if (this.platform === "win32") return `win-${this.normArch}`
+    if (this.platform === "linux") return `linux-${this.normArch}`
+    if (this.platform === "darwin") return `mac-${this.normArch}`
+    return null
+  }
+
+  private findReleaseAsset(
+    release: GitHubReleaseInfo,
+    assetName: string
+  ): GitHubAssetInfo | null {
+    const found = (release.assets ?? []).find((a) => a.name === assetName)
+    if (found) return found
+    return null
+  }
+
+  private async fetchVerifiedManifest(
+    release: GitHubReleaseInfo,
+    checksums: Map<string, string>
+  ): Promise<DesktopUpdateManifest | null> {
+    const manifestAsset = this.findReleaseAsset(
+      release,
+      "desktop-update-manifest.json"
+    )
+    const expectedSha = checksums.get("desktop-update-manifest.json")
+    if (
+      !manifestAsset ||
+      !expectedSha ||
+      !isTrustedDownloadUrl(manifestAsset.browser_download_url)
+    ) {
+      return null
+    }
+    try {
+      const res = await this.fetchFn(manifestAsset.browser_download_url, {
+        headers: { "User-Agent": "rayucode-desktop-updater" },
+        redirect: "follow",
+        signal: AbortSignal.timeout(15_000),
+      })
+      if (!res.ok) return null
+      const buf = Buffer.from(await res.arrayBuffer())
+      const actualSha = crypto
+        .createHash("sha256")
+        .update(buf)
+        .digest("hex")
+        .toLowerCase()
+      if (actualSha !== expectedSha.toLowerCase()) {
+        return null
+      }
+      return parseDesktopUpdateManifest(JSON.parse(buf.toString("utf8")))
+    } catch {
+      return null
+    }
+  }
+
+  private verifyMacBundleCodesign(appBundlePath: string): boolean {
+    if (this.options.verifyMacCodesign) {
+      return this.options.verifyMacCodesign(appBundlePath)
+    }
+    if (process.platform !== "darwin") {
+      return true
+    }
+    try {
+      execFileSync("codesign", ["--verify", "--deep", "--strict", appBundlePath], {
+        stdio: "ignore",
+      })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  private cloneMacBundleDir(sourceApp: string, destApp: string): void {
+    if (this.options.cloneMacBundle) {
+      this.options.cloneMacBundle(sourceApp, destApp)
+      return
+    }
+    if (process.platform === "darwin") {
+      execFileSync("ditto", [sourceApp, destApp], { stdio: "ignore" })
+      return
+    }
+    fs.cpSync(sourceApp, destApp, { recursive: true, verbatimSymlinks: true })
+  }
+
+  private finalizeStagedUpdate(params: {
+    release: GitHubReleaseInfo
+    assetName: string
+    stagedPath: string
+    expectedSha: string
+    kind: StagedArtifactKind
+    strategy: DesktopUpdateStrategy
+    totalBytes: number
+  }): DesktopUpdateState {
+    this.pruneOldUpdateDirs(params.release.tag_name)
+    this.pendingSha256 = params.expectedSha
+    this.pendingStagedKind = params.kind
+    this.meta.stagedVersion = params.release.tag_name
+    this.meta.stagedAssetName = params.assetName
+    this.meta.stagedFilePath = params.stagedPath
+    this.meta.stagedSha256 = params.expectedSha
+    this.meta.stagedKind = params.kind
+    this.meta.stagedStrategy = params.strategy
+    this.meta.stagedReleaseUrl = params.release.html_url
+    this.meta.stagedNotesSummary = summarizeReleaseNotes(params.release.body)
+    this.meta.stagedTotalBytes = params.totalBytes
+    this.writeMetadata()
+
+    return this.emitState({
+      status: "ready",
+      assetName: params.assetName,
+      updateStrategy: params.strategy,
+      downloadedPath: params.stagedPath,
+      downloadedBytes: params.totalBytes,
+      totalBytes: params.totalBytes,
+      progressPct: 100,
+      manualCommand: buildManualInstallCommand(
+        this.target.installMode,
+        params.stagedPath
+      ),
+      error: undefined,
+    })
+  }
+
+  private async tryDownloadAppAsarPatch(
+    release: GitHubReleaseInfo,
+    manifest: DesktopUpdateManifest,
+    checksums: Map<string, string>,
+    versionDir: string
+  ): Promise<DesktopUpdateState | null> {
+    const mode = this.target.installMode
+    if (
+      (mode !== "win-nsis" &&
+        mode !== "win-portable" &&
+        mode !== "linux-targz") ||
+      !this.target.canSelfInstall ||
+      !supportsZstdDecompress()
+    ) {
+      return null
+    }
+    if (!manifest.electronVersion || !this.electronVersion) {
+      return null
+    }
+    if (manifest.electronVersion !== this.electronVersion) {
+      return null
+    }
+
+    const targetKey = this.resolveManifestTargetKey()
+    if (!targetKey) return null
+    const asarTarget = manifest.appAsarTargets[targetKey]
+    if (!asarTarget) return null
+
+    const localAsarPath = this.resolveLocalAppAsarPath()
+    if (!localAsarPath) return null
+    const writable = this.options.isWritable ?? defaultIsWritable
+    if (!writable(path.dirname(localAsarPath))) return null
+
+    const stagedAsarPath = path.join(versionDir, "app.asar")
+    const tmpAsarPath = path.join(versionDir, "app.asar.reconstructed")
+    if (!isInsideDir(this.updatesDir, stagedAsarPath)) return null
+
+    // 1a. Try tiny `zstd --patch-from` app.asar delta first
+    if (supportsZstdDeltaDecompress() && asarTarget.deltas.length > 0) {
+      try {
+        const localSha = await sha256FileAsync(localAsarPath)
+        const baseSha16 = localSha.slice(0, 16)
+        const delta = asarTarget.deltas.find((d) => d.baseSha16 === baseSha16)
+        const deltaAsset = delta
+          ? this.findReleaseAsset(release, delta.asset)
+          : null
+        const expectedDeltaSha = delta ? checksums.get(delta.asset) : undefined
+        if (
+          delta &&
+          deltaAsset &&
+          expectedDeltaSha &&
+          isSafeAssetFilename(delta.asset) &&
+          isTrustedDownloadUrl(deltaAsset.browser_download_url)
+        ) {
+          const deltaPartPath = path.join(versionDir, `${delta.asset}.part`)
+          try {
+            this.emitState({
+              status: "downloading",
+              latestVersion: release.tag_name,
+              assetName: delta.asset,
+              updateStrategy: "app-asar-delta",
+              downloadedBytes: 0,
+              totalBytes: deltaAsset.size ?? delta.size,
+              progressPct: 0,
+              error: undefined,
+            })
+            await this.downloadAssetWithRetry(deltaAsset, deltaPartPath)
+            this.emitState({ status: "verifying", progressPct: 100 })
+            if (!(await verifyFileSha256(deltaPartPath, expectedDeltaSha))) {
+              throw new Error("app.asar delta SHA-256 mismatch")
+            }
+            await decompressZstdFile(deltaPartPath, tmpAsarPath, {
+              dictionaryPath: localAsarPath,
+              windowLogMax: Math.max(delta.windowLog + 1, 30),
+            })
+            if (!(await verifyFileSha256(tmpAsarPath, asarTarget.sha256))) {
+              throw new Error("Reconstructed app.asar SHA-256 mismatch")
+            }
+            fs.renameSync(tmpAsarPath, stagedAsarPath)
+            fs.rmSync(deltaPartPath, { force: true })
+            return this.finalizeStagedUpdate({
+              release,
+              assetName: delta.asset,
+              stagedPath: stagedAsarPath,
+              expectedSha: asarTarget.sha256,
+              kind: "app-asar",
+              strategy: "app-asar-delta",
+              totalBytes: deltaAsset.size ?? delta.size,
+            })
+          } catch {
+            fs.rmSync(deltaPartPath, { force: true })
+            fs.rmSync(tmpAsarPath, { force: true })
+          }
+        }
+      } catch {
+        // fall through to full app.asar.zst
+      }
+    }
+
+    // 1b. Fall back to full compressed `app.asar.zst` (still tiny vs full installer!)
+    const zstAsset = this.findReleaseAsset(release, asarTarget.zstAsset)
+    const expectedZstSha = checksums.get(asarTarget.zstAsset)
+    if (
+      !zstAsset ||
+      !expectedZstSha ||
+      !isSafeAssetFilename(asarTarget.zstAsset) ||
+      !isTrustedDownloadUrl(zstAsset.browser_download_url)
+    ) {
+      return null
+    }
+    const zstPartPath = path.join(versionDir, `${asarTarget.zstAsset}.part`)
+    try {
+      this.emitState({
+        status: "downloading",
+        latestVersion: release.tag_name,
+        assetName: asarTarget.zstAsset,
+        updateStrategy: "app-asar",
+        downloadedBytes: 0,
+        totalBytes: zstAsset.size ?? asarTarget.zstSize,
+        progressPct: 0,
+        error: undefined,
+      })
+      await this.downloadAssetWithRetry(zstAsset, zstPartPath)
+      this.emitState({ status: "verifying", progressPct: 100 })
+      if (!(await verifyFileSha256(zstPartPath, expectedZstSha))) {
+        throw new Error("app.asar.zst SHA-256 mismatch")
+      }
+      await decompressZstdFile(zstPartPath, tmpAsarPath)
+      if (!(await verifyFileSha256(tmpAsarPath, asarTarget.sha256))) {
+        throw new Error("Decompressed app.asar SHA-256 mismatch")
+      }
+      fs.renameSync(tmpAsarPath, stagedAsarPath)
+      fs.rmSync(zstPartPath, { force: true })
+      return this.finalizeStagedUpdate({
+        release,
+        assetName: asarTarget.zstAsset,
+        stagedPath: stagedAsarPath,
+        expectedSha: asarTarget.sha256,
+        kind: "app-asar",
+        strategy: "app-asar",
+        totalBytes: zstAsset.size ?? asarTarget.zstSize,
+      })
+    } catch {
+      fs.rmSync(zstPartPath, { force: true })
+      fs.rmSync(tmpAsarPath, { force: true })
+      return null
+    }
+  }
+
+  private async tryDownloadBinaryDelta(
+    release: GitHubReleaseInfo,
+    fullAsset: GitHubAssetInfo,
+    expectedFullSha: string,
+    manifest: DesktopUpdateManifest,
+    checksums: Map<string, string>,
+    versionDir: string,
+    finalPath: string
+  ): Promise<DesktopUpdateState | null> {
+    if (
+      this.target.installMode !== "linux-appimage" ||
+      !this.target.targetPath ||
+      !fs.existsSync(this.target.targetPath) ||
+      !supportsZstdDeltaDecompress()
+    ) {
+      return null
+    }
+
+    try {
+      const localSha = await sha256FileAsync(this.target.targetPath)
+      const baseSha16 = localSha.slice(0, 16)
+      const delta = manifest.binaryDeltas.find(
+        (d) =>
+          d.targetAsset === fullAsset.name &&
+          d.baseSha16 === baseSha16 &&
+          d.targetSha256 === expectedFullSha.toLowerCase()
+      )
+      if (!delta) return null
+
+      const deltaAsset = this.findReleaseAsset(release, delta.asset)
+      const expectedDeltaSha = checksums.get(delta.asset)
+      if (
+        !deltaAsset ||
+        !expectedDeltaSha ||
+        !isSafeAssetFilename(delta.asset) ||
+        !isTrustedDownloadUrl(deltaAsset.browser_download_url)
+      ) {
+        return null
+      }
+
+      const deltaPartPath = path.join(versionDir, `${delta.asset}.part`)
+      const reconstructedPath = path.join(versionDir, `${fullAsset.name}.reconstructed`)
+      try {
+        this.emitState({
+          status: "downloading",
+          latestVersion: release.tag_name,
+          assetName: delta.asset,
+          updateStrategy: "delta",
+          downloadedBytes: 0,
+          totalBytes: deltaAsset.size ?? delta.size,
+          progressPct: 0,
+          error: undefined,
+        })
+        await this.downloadAssetWithRetry(deltaAsset, deltaPartPath)
+        this.emitState({ status: "verifying", progressPct: 100 })
+        if (!(await verifyFileSha256(deltaPartPath, expectedDeltaSha))) {
+          throw new Error("Binary delta SHA-256 mismatch")
+        }
+        await decompressZstdFile(deltaPartPath, reconstructedPath, {
+          dictionaryPath: this.target.targetPath,
+          windowLogMax: Math.max(delta.windowLog + 1, 30),
+        })
+        if (!(await verifyFileSha256(reconstructedPath, expectedFullSha))) {
+          throw new Error("Reconstructed AppImage SHA-256 mismatch")
+        }
+        fs.renameSync(reconstructedPath, finalPath)
+        fs.chmodSync(finalPath, 0o755)
+        fs.rmSync(deltaPartPath, { force: true })
+        return this.finalizeStagedUpdate({
+          release,
+          assetName: fullAsset.name,
+          stagedPath: finalPath,
+          expectedSha: expectedFullSha,
+          kind: "full",
+          strategy: "delta",
+          totalBytes: deltaAsset.size ?? delta.size,
+        })
+      } catch {
+        fs.rmSync(deltaPartPath, { force: true })
+        fs.rmSync(reconstructedPath, { force: true })
+        return null
+      }
+    } catch {
+      return null
+    }
+  }
+
+  private async tryDownloadMacBundlePatch(
+    release: GitHubReleaseInfo,
+    manifest: DesktopUpdateManifest,
+    checksums: Map<string, string>,
+    versionDir: string
+  ): Promise<DesktopUpdateState | null> {
+    if (
+      this.target.installMode !== "mac-app" ||
+      !this.target.canSelfInstall ||
+      !this.target.targetPath ||
+      !fs.existsSync(this.target.targetPath) ||
+      !supportsZstdDecompress()
+    ) {
+      return null
+    }
+
+    const targetKey = this.resolveManifestTargetKey()
+    if (!targetKey) return null
+    const patches = manifest.macBundlePatches[targetKey]
+    if (!patches || patches.length === 0) return null
+
+    const baseBundleSha16 = computeMacBaseBundleSha16(this.target.targetPath)
+    if (!baseBundleSha16) return null
+    const patch = patches.find((p) => p.baseBundleSha16 === baseBundleSha16)
+    if (!patch) return null
+
+    const patchAsset = this.findReleaseAsset(release, patch.asset)
+    const expectedPatchSha = checksums.get(patch.asset)
+    if (
+      !patchAsset ||
+      !expectedPatchSha ||
+      !isSafeAssetFilename(patch.asset) ||
+      !isTrustedDownloadUrl(patchAsset.browser_download_url)
+    ) {
+      return null
+    }
+
+    const patchPartPath = path.join(versionDir, `${patch.asset}.part`)
+    const stagingAppDir = path.join(versionDir, "RayuCode.app.staging")
+    const finalAppDir = path.join(versionDir, "RayuCode.app")
+    if (!isInsideDir(this.updatesDir, finalAppDir)) return null
+
+    try {
+      this.emitState({
+        status: "downloading",
+        latestVersion: release.tag_name,
+        assetName: patch.asset,
+        updateStrategy: "mac-bundle-patch",
+        downloadedBytes: 0,
+        totalBytes: patchAsset.size ?? patch.size,
+        progressPct: 0,
+        error: undefined,
+      })
+      await this.downloadAssetWithRetry(patchAsset, patchPartPath)
+      this.emitState({ status: "verifying", progressPct: 100 })
+      if (!(await verifyFileSha256(patchPartPath, expectedPatchSha))) {
+        throw new Error("macOS bundle patch SHA-256 mismatch")
+      }
+
+      fs.rmSync(stagingAppDir, { recursive: true, force: true })
+      fs.rmSync(finalAppDir, { recursive: true, force: true })
+      this.cloneMacBundleDir(this.target.targetPath, stagingAppDir)
+
+      for (const relDelete of patch.deletedPaths) {
+        const absDelete = path.resolve(stagingAppDir, relDelete)
+        if (!isInsideDir(stagingAppDir, absDelete)) {
+          throw new Error(`Unsafe macOS delete path "${relDelete}"`)
+        }
+        fs.rmSync(absDelete, { recursive: true, force: true })
+      }
+
+      await extractTarZstToDir(patchPartPath, stagingAppDir)
+
+      const actualTreeDigest = computeBundleTreeDigest(stagingAppDir)
+      if (actualTreeDigest !== patch.targetTreeDigest) {
+        throw new Error("Reconstructed macOS bundle tree digest mismatch")
+      }
+      if (!this.verifyMacBundleCodesign(stagingAppDir)) {
+        throw new Error("Reconstructed macOS bundle failed codesign verification")
+      }
+
+      fs.renameSync(stagingAppDir, finalAppDir)
+      fs.rmSync(patchPartPath, { force: true })
+      return this.finalizeStagedUpdate({
+        release,
+        assetName: patch.asset,
+        stagedPath: finalAppDir,
+        expectedSha: patch.targetTreeDigest,
+        kind: "mac-bundle-dir",
+        strategy: "mac-bundle-patch",
+        totalBytes: patchAsset.size ?? patch.size,
+      })
+    } catch {
+      fs.rmSync(patchPartPath, { force: true })
+      fs.rmSync(stagingAppDir, { recursive: true, force: true })
+      fs.rmSync(finalAppDir, { recursive: true, force: true })
+      return null
+    }
+  }
+
   private async runDownload(): Promise<DesktopUpdateState> {
     const release = this.pendingRelease!
     const asset = this.pendingAsset!
@@ -1141,23 +1752,9 @@ export class RayuDesktopUpdater extends EventEmitter {
 
     try {
       fs.mkdirSync(versionDir, { recursive: true, mode: 0o700 })
-      this.emitState({
-        status: "downloading",
-        latestVersion: release.tag_name,
-        assetName: asset.name,
-        downloadedBytes: 0,
-        totalBytes: asset.size,
-        progressPct: 0,
-        error: undefined,
-      })
 
-      await this.downloadAssetWithRetry(asset, partPath)
-
-      this.emitState({
-        status: "verifying",
-        progressPct: 100,
-      })
-
+      // Fetch SHA256SUMS first (~1 KB) so we can verify any manifest / delta
+      // before falling back to downloading the full installer.
       const sumsRes = await this.fetchFn(sumsUrl, {
         headers: { "User-Agent": "rayucode-desktop-updater" },
         signal: AbortSignal.timeout(15_000),
@@ -1172,6 +1769,62 @@ export class RayuDesktopUpdater extends EventEmitter {
         throw new Error(`SHA256SUMS does not contain an entry for ${asset.name}.`)
       }
 
+      // Check for verified differential / in-place patch manifest
+      const manifest = await this.fetchVerifiedManifest(release, checksums)
+      if (manifest) {
+        const asarResult = await this.tryDownloadAppAsarPatch(
+          release,
+          manifest,
+          checksums,
+          versionDir
+        )
+        if (asarResult) {
+          return asarResult
+        }
+
+        const deltaResult = await this.tryDownloadBinaryDelta(
+          release,
+          asset,
+          expectedSha,
+          manifest,
+          checksums,
+          versionDir,
+          finalPath
+        )
+        if (deltaResult) {
+          return deltaResult
+        }
+
+        const macPatchResult = await this.tryDownloadMacBundlePatch(
+          release,
+          manifest,
+          checksums,
+          versionDir
+        )
+        if (macPatchResult) {
+          return macPatchResult
+        }
+      }
+
+      // Full package fallback (with resumable HTTP Range `.part` support)
+      this.emitState({
+        status: "downloading",
+        latestVersion: release.tag_name,
+        assetName: asset.name,
+        updateStrategy: "full",
+        downloadedBytes: 0,
+        totalBytes: asset.size,
+        progressPct: 0,
+        error: undefined,
+      })
+
+      await this.downloadAssetWithRetry(asset, partPath)
+
+      this.emitState({
+        status: "verifying",
+        progressPct: 100,
+      })
+
       const verified = await verifyFileSha256(partPath, expectedSha)
       if (!verified) {
         fs.rmSync(partPath, { force: true })
@@ -1182,30 +1835,15 @@ export class RayuDesktopUpdater extends EventEmitter {
       if (this.target.installMode === "linux-appimage") {
         fs.chmodSync(finalPath, 0o755)
       }
-      this.pruneOldUpdateDirs(release.tag_name)
-
       const stat = fs.statSync(finalPath)
-      this.pendingSha256 = expectedSha
-      this.meta.stagedVersion = release.tag_name
-      this.meta.stagedAssetName = asset.name
-      this.meta.stagedFilePath = finalPath
-      this.meta.stagedSha256 = expectedSha
-      this.meta.stagedReleaseUrl = release.html_url
-      this.meta.stagedNotesSummary = summarizeReleaseNotes(release.body)
-      this.meta.stagedTotalBytes = stat.size
-      this.writeMetadata()
-
-      return this.emitState({
-        status: "ready",
-        downloadedPath: finalPath,
-        downloadedBytes: stat.size,
+      return this.finalizeStagedUpdate({
+        release,
+        assetName: asset.name,
+        stagedPath: finalPath,
+        expectedSha,
+        kind: "full",
+        strategy: "full",
         totalBytes: stat.size,
-        progressPct: 100,
-        manualCommand: buildManualInstallCommand(
-          this.target.installMode,
-          finalPath
-        ),
-        error: undefined,
       })
     } catch (err) {
       try {
@@ -1228,37 +1866,96 @@ export class RayuDesktopUpdater extends EventEmitter {
     let lastError: unknown
     for (let attempt = 1; attempt <= DOWNLOAD_MAX_ATTEMPTS; attempt += 1) {
       try {
+        let resumeOffset = 0
+        try {
+          if (fs.existsSync(destPath)) {
+            const st = fs.statSync(destPath)
+            if (st.isFile() && st.size > 0 && (!asset.size || st.size < asset.size)) {
+              resumeOffset = st.size
+            }
+          }
+        } catch {
+          resumeOffset = 0
+        }
+
+        const reqHeaders: Record<string, string> = {
+          "User-Agent": "rayucode-desktop-updater",
+        }
+        if (resumeOffset > 0) {
+          reqHeaders.Range = `bytes=${resumeOffset}-`
+        }
+
         const res = await this.fetchFn(asset.browser_download_url, {
-          headers: { "User-Agent": "rayucode-desktop-updater" },
+          headers: reqHeaders,
           redirect: "follow",
         })
+
+        if (res.status === 416 && resumeOffset > 0) {
+          fs.rmSync(destPath, { force: true })
+          throw new Error("Resume offset rejected with HTTP 416; retrying from byte 0")
+        }
+
         if (!res.ok) {
           throw new Error(`Download failed with HTTP ${res.status}`)
+        }
+
+        let appendMode = false
+        let initialBytes = 0
+        let totalBytes = asset.size ?? 0
+
+        if (res.status === 206 && resumeOffset > 0) {
+          const contentRange = res.headers.get("content-range") ?? ""
+          const rangeMatch = /^bytes\s+(\d+)-(\d+)\/(\d+|\*)$/i.exec(
+            contentRange.trim()
+          )
+          if (rangeMatch) {
+            const start = Number.parseInt(rangeMatch[1], 10)
+            if (start !== resumeOffset) {
+              fs.rmSync(destPath, { force: true })
+              throw new Error(
+                `Mismatched Content-Range start ${start} (expected ${resumeOffset})`
+              )
+            }
+            if (rangeMatch[3] !== "*") {
+              const parsedTotal = Number.parseInt(rangeMatch[3], 10)
+              if (Number.isFinite(parsedTotal) && parsedTotal > 0) {
+                totalBytes = parsedTotal
+              }
+            }
+          }
+          appendMode = true
+          initialBytes = resumeOffset
         }
 
         const headerLen = Number.parseInt(
           res.headers.get("content-length") ?? "",
           10
         )
-        const totalBytes =
-          Number.isFinite(headerLen) && headerLen > 0
-            ? headerLen
-            : asset.size ?? 0
+        if (!totalBytes && Number.isFinite(headerLen) && headerLen > 0) {
+          totalBytes = appendMode ? initialBytes + headerLen : headerLen
+        }
 
         if (!res.body) {
           const buf = Buffer.from(await res.arrayBuffer())
-          fs.writeFileSync(destPath, buf)
+          if (appendMode) {
+            fs.appendFileSync(destPath, buf)
+          } else {
+            fs.writeFileSync(destPath, buf)
+          }
+          const finalBytes = initialBytes + buf.length
           this.emitState({
-            downloadedBytes: buf.length,
-            totalBytes: totalBytes || buf.length,
+            downloadedBytes: finalBytes,
+            totalBytes: totalBytes || finalBytes,
             progressPct: 100,
           })
           return
         }
 
         const reader = res.body.getReader()
-        const out = fs.createWriteStream(destPath)
-        let downloaded = 0
+        const out = fs.createWriteStream(destPath, {
+          flags: appendMode ? "a" : "w",
+        })
+        let downloaded = initialBytes
         let lastEmit = 0
 
         try {
@@ -1318,6 +2015,8 @@ export class RayuDesktopUpdater extends EventEmitter {
     const relaunch = opts?.relaunch ?? true
     const artifactPath = this.state.downloadedPath ?? this.meta.stagedFilePath
     const expectedSha = this.pendingSha256 ?? this.meta.stagedSha256
+    const stagedKind: StagedArtifactKind =
+      this.pendingStagedKind ?? this.meta.stagedKind ?? "full"
 
     if (!artifactPath || !expectedSha || this.state.status !== "ready") {
       return this.emitState({
@@ -1326,7 +2025,7 @@ export class RayuDesktopUpdater extends EventEmitter {
       })
     }
 
-    if (!verifyFileSha256Sync(artifactPath, expectedSha)) {
+    if (!this.verifyStagedArtifactSync(artifactPath, expectedSha, stagedKind)) {
       this.clearStagedMetadata()
       return this.emitState({
         status: "error",
@@ -1350,7 +2049,8 @@ export class RayuDesktopUpdater extends EventEmitter {
         this.target.installMode,
         artifactPath,
         this.target.targetPath,
-        relaunch
+        relaunch,
+        stagedKind
       )
       this.installDispatched = true
       this.emitState({ status: "installing", error: undefined })
@@ -1405,15 +2105,260 @@ export class RayuDesktopUpdater extends EventEmitter {
     return res.status === "installing"
   }
 
+  private resolveUserDataDir(): string {
+    const raw =
+      typeof this.options.userDataDir === "function"
+        ? this.options.userDataDir()
+        : this.options.userDataDir
+    return raw?.trim() ?? ""
+  }
+
   private dispatchPostExitInstall(
     mode: DesktopInstallMode,
     artifactPath: string,
     targetPath: string,
-    relaunch: boolean
+    relaunch: boolean,
+    stagedKind: StagedArtifactKind = "full"
   ): void {
     fs.mkdirSync(this.updatesDir, { recursive: true, mode: 0o700 })
     const pid = String(process.pid)
     const relaunchFlag = relaunch ? "1" : "0"
+    const logPath = path.join(this.updatesDir, "last-update.log")
+    const relaunchLogPath = path.join(this.updatesDir, "last-relaunch.log")
+    const userDataDir = this.resolveUserDataDir()
+
+    // Fast in-place `resources/app.asar` swap (zero NSIS uninstall / zero full wipe)
+    if (stagedKind === "app-asar" && (mode === "win-nsis" || mode === "win-portable")) {
+      const scriptPath = path.join(this.updatesDir, "apply-update.ps1")
+      const exePath = this.options.execPath ?? process.execPath
+      const targetAsarPath =
+        this.resolveLocalAppAsarPath() ??
+        path.win32.join(targetPath, "resources", "app.asar")
+      const nextVersion = (this.state.latestVersion ?? "").replace(/^(desktop-)?v/i, "")
+      fs.writeFileSync(
+        scriptPath,
+        `param(
+  [int]$ParentPid,
+  [string]$NewAsar,
+  [string]$TargetAsar,
+  [string]$ExePath,
+  [string]$TargetDir,
+  [string]$Relaunch,
+  [string]$LogPath,
+  [string]$NextVersion
+)
+$ErrorActionPreference = 'Stop'
+function Write-UpdateLog([string]$Message) {
+  if (-not $LogPath) { return }
+  try {
+    $ts = (Get-Date).ToString('o')
+    Add-Content -LiteralPath $LogPath -Value "[$ts] $Message" -Encoding UTF8
+  } catch {}
+}
+function Stop-RayuTargetProcesses([string]$Dir) {
+  if (-not $Dir) { return }
+  $prefix = $Dir.TrimEnd('\\', '/') + '\\'
+  $deadline = (Get-Date).AddSeconds(10)
+  while ((Get-Date) -lt $deadline) {
+    $matches = @(Get-CimInstance Win32_Process -Filter "Name = 'RayuCode.exe' OR Name = 'rayu.exe' OR Name = 'rayucode.exe'" -ErrorAction SilentlyContinue |
+      Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) })
+    if ($matches.Count -eq 0) { return }
+    Start-Sleep -Milliseconds 250
+  }
+  $remaining = @(Get-CimInstance Win32_Process -Filter "Name = 'RayuCode.exe' OR Name = 'rayu.exe' OR Name = 'rayucode.exe'" -ErrorAction SilentlyContinue |
+    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) })
+  foreach ($p in $remaining) {
+    try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
+  }
+  if ($remaining.Count -gt 0) { Start-Sleep -Milliseconds 400 }
+}
+$backupAsar = "$TargetAsar.bak"
+try {
+  Write-UpdateLog "Starting in-place Windows app.asar update: target=$TargetAsar"
+  Wait-Process -Id $ParentPid -Timeout 30 -ErrorAction SilentlyContinue
+  Stop-RayuTargetProcesses $TargetDir
+  Start-Sleep -Milliseconds 300
+  Unblock-File -LiteralPath $NewAsar -ErrorAction SilentlyContinue
+  $stagedCopy = "$TargetAsar.new"
+  Copy-Item -LiteralPath $NewAsar -Destination $stagedCopy -Force
+  Unblock-File -LiteralPath $stagedCopy -ErrorAction SilentlyContinue
+  if (Test-Path -LiteralPath $backupAsar) { Remove-Item -LiteralPath $backupAsar -Force -ErrorAction SilentlyContinue }
+  if (Test-Path -LiteralPath $TargetAsar) {
+    Move-Item -LiteralPath $TargetAsar -Destination $backupAsar -Force
+  }
+  Move-Item -LiteralPath $stagedCopy -Destination $TargetAsar -Force
+  if (Test-Path -LiteralPath $backupAsar) { Remove-Item -LiteralPath $backupAsar -Force -ErrorAction SilentlyContinue }
+  Write-UpdateLog "Replaced app.asar in-place successfully"
+  if ($NextVersion -and $TargetDir) {
+    try {
+      $cleanDir = $TargetDir.TrimEnd('\\', '/')
+      Get-ChildItem 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall' -ErrorAction SilentlyContinue | ForEach-Object {
+        $props = Get-ItemProperty -Path $_.PSPath -ErrorAction SilentlyContinue
+        if ($props.InstallLocation -and $props.InstallLocation.TrimEnd('\\', '/') -ieq $cleanDir) {
+          Set-ItemProperty -Path $_.PSPath -Name 'DisplayVersion' -Value $NextVersion -ErrorAction SilentlyContinue
+        }
+      }
+    } catch {}
+  }
+  $launchExe = if ($ExePath -and (Test-Path -LiteralPath $ExePath)) { $ExePath } else { Join-Path $TargetDir 'RayuCode.exe' }
+  if ($Relaunch -eq '1' -and $launchExe -and (Test-Path -LiteralPath $launchExe)) {
+    Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+    $workDir = Split-Path -Parent $launchExe
+    Write-UpdateLog "Relaunching RayuCode Desktop: $launchExe"
+    Start-Process -FilePath $launchExe -WorkingDirectory $workDir
+  }
+} catch {
+  Write-UpdateLog "In-place Windows app.asar update failed: $($_.Exception.Message)"
+  if ((Test-Path -LiteralPath $backupAsar) -and -not (Test-Path -LiteralPath $TargetAsar)) {
+    try { Move-Item -LiteralPath $backupAsar -Destination $TargetAsar -Force } catch {}
+  }
+  exit 1
+}
+`,
+        "utf8"
+      )
+      this.spawnUpdater("powershell.exe", [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-WindowStyle",
+        "Hidden",
+        "-File",
+        scriptPath,
+        "-ParentPid",
+        pid,
+        "-NewAsar",
+        artifactPath,
+        "-TargetAsar",
+        targetAsarPath,
+        "-ExePath",
+        exePath,
+        "-TargetDir",
+        targetPath,
+        "-Relaunch",
+        relaunchFlag,
+        "-LogPath",
+        logPath,
+        "-NextVersion",
+        nextVersion,
+      ])
+      return
+    }
+
+    if (stagedKind === "app-asar" && mode === "linux-targz") {
+      const scriptPath = path.join(this.updatesDir, "apply-update.sh")
+      const targetAsarPath =
+        this.resolveLocalAppAsarPath() ??
+        path.posix.join(targetPath, "resources", "app.asar")
+      fs.writeFileSync(
+        scriptPath,
+        `#!/bin/bash
+set -euo pipefail
+PARENT_PID="$1"
+NEW_ASAR="$2"
+TARGET_ASAR="$3"
+TARGET_DIR="$4"
+RELAUNCH="$5"
+USER_DATA_DIR="\${6:-}"
+LOG_PATH="\${7:-}"
+RELAUNCH_LOG="\${8:-/dev/null}"
+${POSIX_UPDATE_HELPERS}
+trap 'log_msg "Linux in-place app.asar update failed at line \${LINENO}"' ERR
+log_msg "Starting Linux in-place app.asar update: target=$TARGET_ASAR relaunch=$RELAUNCH"
+wait_for_parent_and_unlock "$PARENT_PID" "$USER_DATA_DIR"
+
+TMP_ASAR="\${TARGET_ASAR}.tmp.$$"
+cp -f "$NEW_ASAR" "$TMP_ASAR"
+chmod 644 "$TMP_ASAR"
+mv -f "$TMP_ASAR" "$TARGET_ASAR"
+log_msg "Replaced Linux app.asar in-place successfully"
+
+if [ "$RELAUNCH" = "1" ]; then
+  unset ELECTRON_RUN_AS_NODE
+  LAUNCH_ARGS=()
+  if ! unshare -Ur true 2>/dev/null; then
+    LAUNCH_ARGS+=(--no-sandbox)
+  fi
+  log_msg "Relaunching Linux binary: \${TARGET_DIR}/rayucode \${LAUNCH_ARGS[*]:-}"
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "\${TARGET_DIR}/rayucode" "\${LAUNCH_ARGS[@]}" </dev/null >/dev/null 2>"$RELAUNCH_LOG" &
+  else
+    nohup "\${TARGET_DIR}/rayucode" "\${LAUNCH_ARGS[@]}" </dev/null >/dev/null 2>"$RELAUNCH_LOG" &
+  fi
+fi
+`,
+        { mode: 0o700 }
+      )
+      this.spawnUpdater("/bin/bash", [
+        scriptPath,
+        pid,
+        artifactPath,
+        targetAsarPath,
+        targetPath,
+        relaunchFlag,
+        userDataDir,
+        logPath,
+        relaunchLogPath,
+      ])
+      return
+    }
+
+    if (mode === "mac-app" && stagedKind === "mac-bundle-dir") {
+      const scriptPath = path.join(this.updatesDir, "apply-update.sh")
+      fs.writeFileSync(
+        scriptPath,
+        `#!/bin/bash
+set -euo pipefail
+PARENT_PID="$1"
+NEW_APP="$2"
+TARGET_APP="$3"
+RELAUNCH="$4"
+USER_DATA_DIR="\${5:-}"
+LOG_PATH="\${6:-}"
+${POSIX_UPDATE_HELPERS}
+trap 'log_msg "macOS bundle-patch swap failed at line \${LINENO}"' ERR
+log_msg "Starting macOS pre-staged bundle swap: target=$TARGET_APP relaunch=$RELAUNCH"
+wait_for_parent_and_unlock "$PARENT_PID" "$USER_DATA_DIR"
+
+[ -d "$NEW_APP" ] || { log_msg "Staged RayuCode.app missing at $NEW_APP"; exit 1; }
+xattr -dr com.apple.quarantine "$NEW_APP" >/dev/null 2>&1 || true
+
+BACKUP_APP="\${TARGET_APP}.bak.$$"
+rm -rf "$BACKUP_APP"
+if [ -d "$TARGET_APP" ]; then
+  mv "$TARGET_APP" "$BACKUP_APP"
+fi
+if ! ditto "$NEW_APP" "$TARGET_APP"; then
+  log_msg "Failed to copy patched RayuCode.app; restoring backup"
+  if [ -d "$BACKUP_APP" ]; then
+    rm -rf "$TARGET_APP"
+    mv "$BACKUP_APP" "$TARGET_APP"
+  fi
+  exit 1
+fi
+rm -rf "$BACKUP_APP"
+xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
+log_msg "Swapped patched RayuCode.app successfully"
+
+if [ "$RELAUNCH" = "1" ]; then
+  unset ELECTRON_RUN_AS_NODE
+  log_msg "Relaunching macOS app: $TARGET_APP"
+  open -n "$TARGET_APP" || open -a "$TARGET_APP"
+fi
+`,
+        { mode: 0o700 }
+      )
+      this.spawnUpdater("/bin/bash", [
+        scriptPath,
+        pid,
+        artifactPath,
+        targetPath,
+        relaunchFlag,
+        userDataDir,
+        logPath,
+      ])
+      return
+    }
 
     if (mode === "mac-app") {
       const scriptPath = path.join(this.updatesDir, "apply-update.sh")
@@ -1425,11 +2370,12 @@ PARENT_PID="$1"
 ZIP_PATH="$2"
 TARGET_APP="$3"
 RELAUNCH="$4"
-
-for _ in $(seq 1 120); do
-  kill -0 "$PARENT_PID" 2>/dev/null || break
-  sleep 0.25
-done
+USER_DATA_DIR="\${5:-}"
+LOG_PATH="\${6:-}"
+${POSIX_UPDATE_HELPERS}
+trap 'log_msg "macOS update failed at line \${LINENO}"' ERR
+log_msg "Starting macOS update: target=$TARGET_APP relaunch=$RELAUNCH"
+wait_for_parent_and_unlock "$PARENT_PID" "$USER_DATA_DIR"
 
 EXTRACT_DIR="$(mktemp -d)"
 cleanup() { rm -rf "$EXTRACT_DIR"; }
@@ -1437,7 +2383,7 @@ trap cleanup EXIT
 
 ditto -xk "$ZIP_PATH" "$EXTRACT_DIR"
 NEW_APP="$(find "$EXTRACT_DIR" -maxdepth 2 -name "RayuCode.app" -type d | head -n 1)"
-[ -n "$NEW_APP" ] || exit 1
+[ -n "$NEW_APP" ] || { log_msg "RayuCode.app missing inside zip"; exit 1; }
 xattr -dr com.apple.quarantine "$NEW_APP" >/dev/null 2>&1 || true
 
 BACKUP_APP="\${TARGET_APP}.bak.$$"
@@ -1446,6 +2392,7 @@ if [ -d "$TARGET_APP" ]; then
   mv "$TARGET_APP" "$BACKUP_APP"
 fi
 if ! ditto "$NEW_APP" "$TARGET_APP"; then
+  log_msg "Failed to copy new RayuCode.app; restoring backup"
   if [ -d "$BACKUP_APP" ]; then
     rm -rf "$TARGET_APP"
     mv "$BACKUP_APP" "$TARGET_APP"
@@ -1454,9 +2401,12 @@ if ! ditto "$NEW_APP" "$TARGET_APP"; then
 fi
 rm -rf "$BACKUP_APP"
 xattr -dr com.apple.quarantine "$TARGET_APP" >/dev/null 2>&1 || true
+log_msg "Replaced RayuCode.app successfully"
 
 if [ "$RELAUNCH" = "1" ]; then
-  open -a "$TARGET_APP"
+  unset ELECTRON_RUN_AS_NODE
+  log_msg "Relaunching macOS app: $TARGET_APP"
+  open -n "$TARGET_APP" || open -a "$TARGET_APP"
 fi
 `,
         { mode: 0o700 }
@@ -1467,6 +2417,8 @@ fi
         artifactPath,
         targetPath,
         relaunchFlag,
+        userDataDir,
+        logPath,
       ])
       return
     }
@@ -1481,20 +2433,38 @@ PARENT_PID="$1"
 NEW_APPIMAGE="$2"
 TARGET_APPIMAGE="$3"
 RELAUNCH="$4"
-
-for _ in $(seq 1 120); do
-  kill -0 "$PARENT_PID" 2>/dev/null || break
-  sleep 0.25
-done
+USER_DATA_DIR="\${5:-}"
+LOG_PATH="\${6:-}"
+RELAUNCH_LOG="\${7:-/dev/null}"
+${POSIX_UPDATE_HELPERS}
+trap 'log_msg "Linux AppImage update failed at line \${LINENO}"' ERR
+log_msg "Starting Linux AppImage update: target=$TARGET_APPIMAGE relaunch=$RELAUNCH"
+wait_for_parent_and_unlock "$PARENT_PID" "$USER_DATA_DIR"
 
 chmod 755 "$NEW_APPIMAGE"
 TMP_TARGET="\${TARGET_APPIMAGE}.tmp.$$"
 cp -f "$NEW_APPIMAGE" "$TMP_TARGET"
 chmod 755 "$TMP_TARGET"
 mv -f "$TMP_TARGET" "$TARGET_APPIMAGE"
+log_msg "Replaced AppImage successfully"
 
 if [ "$RELAUNCH" = "1" ]; then
-  nohup "$TARGET_APPIMAGE" >/dev/null 2>&1 &
+  scrub_appimage_env
+  LAUNCH_ARGS=()
+  if [ "\${APPIMAGE_EXTRACT_AND_RUN:-0}" = "1" ] || [ ! -e /dev/fuse ] || [ ! -r /dev/fuse ]; then
+    LAUNCH_ARGS+=(--appimage-extract-and-run)
+  else
+    LDCONFIG_BIN="$(command -v ldconfig 2>/dev/null || ([ -x /usr/sbin/ldconfig ] && echo /usr/sbin/ldconfig) || ([ -x /sbin/ldconfig ] && echo /sbin/ldconfig) || true)"
+    if [ -n "$LDCONFIG_BIN" ] && ! "$LDCONFIG_BIN" -p 2>/dev/null | grep -q 'libfuse\\.so\\.2'; then
+      LAUNCH_ARGS+=(--appimage-extract-and-run)
+    fi
+  fi
+  log_msg "Relaunching AppImage: $TARGET_APPIMAGE \${LAUNCH_ARGS[*]:-}"
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$TARGET_APPIMAGE" "\${LAUNCH_ARGS[@]}" </dev/null >/dev/null 2>"$RELAUNCH_LOG" &
+  else
+    nohup "$TARGET_APPIMAGE" "\${LAUNCH_ARGS[@]}" </dev/null >/dev/null 2>"$RELAUNCH_LOG" &
+  fi
 fi
 `,
         { mode: 0o700 }
@@ -1505,6 +2475,9 @@ fi
         artifactPath,
         targetPath,
         relaunchFlag,
+        userDataDir,
+        logPath,
+        relaunchLogPath,
       ])
       return
     }
@@ -1519,11 +2492,13 @@ PARENT_PID="$1"
 ARCHIVE_PATH="$2"
 TARGET_DIR="$3"
 RELAUNCH="$4"
-
-for _ in $(seq 1 120); do
-  kill -0 "$PARENT_PID" 2>/dev/null || break
-  sleep 0.25
-done
+USER_DATA_DIR="\${5:-}"
+LOG_PATH="\${6:-}"
+RELAUNCH_LOG="\${7:-/dev/null}"
+${POSIX_UPDATE_HELPERS}
+trap 'log_msg "Linux tar.gz update failed at line \${LINENO}"' ERR
+log_msg "Starting Linux tar.gz update: target=$TARGET_DIR relaunch=$RELAUNCH"
+wait_for_parent_and_unlock "$PARENT_PID" "$USER_DATA_DIR"
 
 EXTRACT_DIR="$(mktemp -d)"
 cleanup() { rm -rf "$EXTRACT_DIR"; }
@@ -1531,7 +2506,7 @@ trap cleanup EXIT
 
 tar -xzf "$ARCHIVE_PATH" -C "$EXTRACT_DIR"
 FOUND_BIN="$(find "$EXTRACT_DIR" -maxdepth 3 -name "rayucode" -type f | head -n 1)"
-[ -n "$FOUND_BIN" ] || exit 1
+[ -n "$FOUND_BIN" ] || { log_msg "rayucode binary missing in archive"; exit 1; }
 NEW_DIR="$(dirname "$FOUND_BIN")"
 
 PARENT_DIR="$(dirname "$TARGET_DIR")"
@@ -1546,15 +2521,27 @@ if [ -d "$TARGET_DIR" ]; then
   mv "$TARGET_DIR" "$BACKUP_DIR"
 fi
 if ! mv "$STAGED_DIR" "$TARGET_DIR"; then
+  log_msg "Failed to move staged dir into place; restoring backup"
   if [ -d "$BACKUP_DIR" ]; then
     mv "$BACKUP_DIR" "$TARGET_DIR"
   fi
   exit 1
 fi
 rm -rf "$BACKUP_DIR"
+log_msg "Replaced tar.gz install successfully"
 
 if [ "$RELAUNCH" = "1" ]; then
-  nohup "\${TARGET_DIR}/rayucode" >/dev/null 2>&1 &
+  unset ELECTRON_RUN_AS_NODE
+  LAUNCH_ARGS=()
+  if ! unshare -Ur true 2>/dev/null; then
+    LAUNCH_ARGS+=(--no-sandbox)
+  fi
+  log_msg "Relaunching Linux binary: \${TARGET_DIR}/rayucode \${LAUNCH_ARGS[*]:-}"
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "\${TARGET_DIR}/rayucode" "\${LAUNCH_ARGS[@]}" </dev/null >/dev/null 2>"$RELAUNCH_LOG" &
+  else
+    nohup "\${TARGET_DIR}/rayucode" "\${LAUNCH_ARGS[@]}" </dev/null >/dev/null 2>"$RELAUNCH_LOG" &
+  fi
 fi
 `,
         { mode: 0o700 }
@@ -1565,13 +2552,15 @@ fi
         artifactPath,
         targetPath,
         relaunchFlag,
+        userDataDir,
+        logPath,
+        relaunchLogPath,
       ])
       return
     }
 
     if (mode === "win-nsis") {
       const scriptPath = path.join(this.updatesDir, "apply-update.ps1")
-      const logPath = path.join(this.updatesDir, "last-update.log")
       const exePath = this.options.execPath ?? process.execPath
       fs.writeFileSync(
         scriptPath,
@@ -1623,15 +2612,33 @@ try {
   $proc.WaitForExit()
   $exitCode = if ($null -ne $proc.ExitCode) { [int]$proc.ExitCode } else { 0 }
   Write-UpdateLog "NSIS updater exited with code $exitCode"
-  $launchExe = if ($ExePath -and (Test-Path -LiteralPath $ExePath)) {
-    $ExePath
-  } elseif ($cleanTarget) {
-    Join-Path $cleanTarget 'RayuCode.exe'
-  } else {
-    $ExePath
+  $launchExe = $null
+  $waitDeadline = (Get-Date).AddSeconds(5)
+  while ((Get-Date) -lt $waitDeadline) {
+    if ($ExePath -and (Test-Path -LiteralPath $ExePath)) {
+      $launchExe = $ExePath
+      break
+    }
+    if ($cleanTarget) {
+      $candidate = Join-Path $cleanTarget 'RayuCode.exe'
+      if (Test-Path -LiteralPath $candidate) {
+        $launchExe = $candidate
+        break
+      }
+    }
+    Start-Sleep -Milliseconds 200
   }
-  if ($exitCode -eq 0 -and $Relaunch -eq '1' -and $launchExe -and (Test-Path -LiteralPath $launchExe)) {
-    Start-Process -FilePath $launchExe
+  if ($exitCode -eq 0 -and $Relaunch -eq '1') {
+    if ($launchExe -and (Test-Path -LiteralPath $launchExe)) {
+      Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+      $workDir = Split-Path -Parent $launchExe
+      Write-UpdateLog "Relaunching RayuCode Desktop: $launchExe"
+      Start-Process -FilePath $launchExe -WorkingDirectory $workDir
+    } else {
+      Write-UpdateLog "Skipping relaunch: executable not found at $ExePath or $cleanTarget"
+    }
+  } elseif ($Relaunch -eq '1') {
+    Write-UpdateLog "Skipping relaunch because NSIS updater exited with code $exitCode"
   }
 } catch {
   Write-UpdateLog "Windows NSIS update failed: $($_.Exception.Message)"
@@ -1666,7 +2673,6 @@ try {
 
     if (mode === "win-portable") {
       const scriptPath = path.join(this.updatesDir, "apply-update.ps1")
-      const logPath = path.join(this.updatesDir, "last-update.log")
       fs.writeFileSync(
         scriptPath,
         `param(
@@ -1707,6 +2713,7 @@ Start-Sleep -Milliseconds 400
 $ExtractDir = Join-Path ([System.IO.Path]::GetTempPath()) ("rayucode-upd-" + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $ExtractDir -Force | Out-Null
 try {
+  Write-UpdateLog "Starting Windows portable update: target=$TargetDir"
   Expand-Archive -Path $ZipPath -DestinationPath $ExtractDir -Force
   $FoundExe = Get-ChildItem -Path $ExtractDir -Filter 'RayuCode.exe' -File -Recurse | Select-Object -First 1
   if (-not $FoundExe) { throw 'RayuCode.exe missing in update archive.' }
@@ -1715,8 +2722,10 @@ try {
   Copy-Item -Path (Join-Path $SourceDir '*') -Destination $TargetDir -Recurse -Force
   Get-ChildItem -Path $TargetDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
   $InstalledExe = Join-Path $TargetDir 'RayuCode.exe'
-  if ($Relaunch -eq '1' -and (Test-Path $InstalledExe)) {
-    Start-Process -FilePath $InstalledExe
+  if ($Relaunch -eq '1' -and (Test-Path -LiteralPath $InstalledExe)) {
+    Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
+    Write-UpdateLog "Relaunching RayuCode Desktop: $InstalledExe"
+    Start-Process -FilePath $InstalledExe -WorkingDirectory $TargetDir
   }
 } catch {
   Write-UpdateLog "Windows portable update failed: $($_.Exception.Message)"

@@ -334,7 +334,17 @@ const browserCdp = new BrowserCdpController({
 })
 const desktopUpdater = new RayuDesktopUpdater({
   appVersion: app.getVersion(),
+  electronVersion: process.versions.electron,
   isPackaged: app.isPackaged,
+  resourcesPath: (process as NodeJS.Process & { resourcesPath?: string })
+    .resourcesPath,
+  userDataDir: () => {
+    try {
+      return app.getPath("userData")
+    } catch {
+      return undefined
+    }
+  },
   windowsStore: Boolean(
     (process as NodeJS.Process & { windowsStore?: boolean }).windowsStore
   ),

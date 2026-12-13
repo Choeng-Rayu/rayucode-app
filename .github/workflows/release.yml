@@ -55,6 +55,7 @@ jobs:
       is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
       engine_repo: ${{ steps.meta.outputs.engine_repo }}
       engine_version: ${{ steps.meta.outputs.engine_version }}
+      electron_version: ${{ steps.electron_meta.outputs.electron_version }}
       publish_release: ${{ steps.meta.outputs.publish_release }}
 
     steps:
@@ -105,6 +106,16 @@ jobs:
       - name: Install dependencies
         if: steps.meta.outputs.should_release == 'true'
         run: pnpm install --frozen-lockfile
+
+      - name: Record installed Electron runtime version
+        id: electron_meta
+        if: steps.meta.outputs.should_release == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          ELECTRON_VER="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync("node_modules/electron/package.json", "utf8")).version)')"
+          echo "electron_version=${ELECTRON_VER}" >> "$GITHUB_OUTPUT"
+          echo "Resolved Electron runtime version: ${ELECTRON_VER}"
 
       - name: Build engine packages & run full desktop verification gate
         if: steps.meta.outputs.should_release == 'true'
@@ -684,8 +695,10 @@ jobs:
         with:
           path: downloaded-artifacts
 
-      - name: Stage assets, verify completeness & generate SHA256SUMS
+      - name: Stage assets, build delta/app.asar patches, verify completeness & generate SHA256SUMS
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p staging
@@ -734,6 +747,19 @@ jobs:
               exit 1
             fi
           done
+
+          if ! command -v zstd >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq zstd unzip
+          fi
+
+          node scripts/build-desktop-deltas.mjs \
+            --staging staging \
+            --tag "${{ needs.prepare.outputs.tag }}" \
+            --semver "${{ needs.prepare.outputs.semver }}" \
+            --electron-version "${{ needs.prepare.outputs.electron_version }}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --prev-tag "${{ needs.prepare.outputs.prev_tag }}"
 
           (
             cd staging
