@@ -729,6 +729,48 @@ function isUnsupportedFileChangesError(err: unknown): boolean {
   return code === "unsupported" || code === "unknown_request"
 }
 
+export function hasLeftoverLegacyDesktopInstance(
+  instanceHome: string,
+  canonicalHome: string,
+  options?: {
+    platform?: NodeJS.Platform
+    findBridgePids?: (socketPath: string) => number[]
+    readDaemonPids?: (
+      homeDirs: readonly string[],
+      daemonSocketPath: string
+    ) => number[]
+  }
+): boolean {
+  const platform = options?.platform ?? process.platform
+  const runtimeDir = path.join(instanceHome, "run")
+  const apiSocket = path.join(runtimeDir, "rayu-api.sock")
+  const daemonSocket = path.join(runtimeDir, "rayu.sock")
+  if (platform !== "win32") {
+    return fs.existsSync(apiSocket)
+  }
+
+  // Windows named pipes do not create a filesystem node at `rayu-api.sock`.
+  // Check the fast `servers.json` daemon registries first, then only fall back
+  // to the Windows process scan if a legacy `desktop-instance/run` directory or
+  // bridge lock file exists on disk.
+  const readDaemonPids =
+    options?.readDaemonPids ??
+    ((homeDirs, sock) =>
+      readDaemonPidsFromRegistries(homeDirs, sock, { platform }))
+  if (readDaemonPids([canonicalHome, instanceHome], daemonSocket).length > 0) {
+    return true
+  }
+
+  const apiLock = path.join(runtimeDir, "rayu-api.lock")
+  if (!fs.existsSync(apiLock) && !fs.existsSync(runtimeDir)) {
+    return false
+  }
+  const findBridgePids =
+    options?.findBridgePids ??
+    ((sock) => findBridgePidsForSocket(sock, { platform }))
+  return findBridgePids(apiSocket).length > 0
+}
+
 export class RayuDaemonClient extends EventEmitter {
   private socketPath: string
   private client: RayucodeClient | null = null
@@ -2236,10 +2278,9 @@ export class RayuDaemonClient extends EventEmitter {
 
   private async retireLeftoverLegacyDesktopInstanceBestEffort(): Promise<void> {
     const instanceHome = getDesktopInstanceHome()
-    const instanceSocket = path.join(instanceHome, "run", "rayu-api.sock")
-    const instanceExists =
-      process.platform !== "win32" && fs.existsSync(instanceSocket)
-    if (!instanceExists) return
+    if (!hasLeftoverLegacyDesktopInstance(instanceHome, getRayuConfigDir())) {
+      return
+    }
     try {
       await this.stopExternalDesktopInstanceBridgeAndDaemonBestEffort(
         this.resolveBinaryWithSource()?.path,

@@ -17,6 +17,7 @@ import {
 import {
   DESKTOP_PRODUCT,
   getDesktopManagedEngineDir,
+  hasLeftoverLegacyDesktopInstance,
   hasLocalRayuCredentials,
   RayuDaemonClient,
   resolveLocalRayuBinaryWithMeta,
@@ -2845,5 +2846,63 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
     } finally {
       await daemon.shutdown()
     }
+  })
+
+  it("hasLeftoverLegacyDesktopInstance detects live Windows legacy desktop-instance daemons without requiring a Unix socket file", () => {
+    const instanceHome = path.join(tmpDir, "desktop-instance")
+    const canonicalHome = path.join(tmpDir, "canonical")
+    const findBridgePids = vi.fn().mockReturnValue([])
+    const readDaemonPids = vi.fn().mockReturnValue([])
+
+    // Fresh Windows install: no registry PID and no legacy run dir -> fast false without process scan.
+    expect(
+      hasLeftoverLegacyDesktopInstance(instanceHome, canonicalHome, {
+        platform: "win32",
+        findBridgePids,
+        readDaemonPids,
+      })
+    ).toBe(false)
+    expect(readDaemonPids).toHaveBeenCalledTimes(1)
+    expect(findBridgePids).not.toHaveBeenCalled()
+
+    // Live legacy daemon registered in servers.json on Windows -> true (triggers retirement).
+    readDaemonPids.mockReturnValueOnce([4242])
+    expect(
+      hasLeftoverLegacyDesktopInstance(instanceHome, canonicalHome, {
+        platform: "win32",
+        findBridgePids,
+        readDaemonPids,
+      })
+    ).toBe(true)
+    expect(findBridgePids).not.toHaveBeenCalled()
+
+    // Legacy run directory present with a live api-bridge process on Windows -> true.
+    fs.mkdirSync(path.join(instanceHome, "run"), { recursive: true })
+    findBridgePids.mockReturnValueOnce([5151])
+    expect(
+      hasLeftoverLegacyDesktopInstance(instanceHome, canonicalHome, {
+        platform: "win32",
+        findBridgePids,
+        readDaemonPids,
+      })
+    ).toBe(true)
+    expect(findBridgePids).toHaveBeenCalledTimes(1)
+
+    // Non-Windows still checks for the Unix socket file directly.
+    expect(
+      hasLeftoverLegacyDesktopInstance(instanceHome, canonicalHome, {
+        platform: "linux",
+        findBridgePids,
+        readDaemonPids,
+      })
+    ).toBe(false)
+    fs.writeFileSync(path.join(instanceHome, "run", "rayu-api.sock"), "")
+    expect(
+      hasLeftoverLegacyDesktopInstance(instanceHome, canonicalHome, {
+        platform: "linux",
+        findBridgePids,
+        readDaemonPids,
+      })
+    ).toBe(true)
   })
 })
