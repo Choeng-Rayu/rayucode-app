@@ -283,4 +283,112 @@ describe("SessionComposer mid-sentence /skill autocomplete", () => {
     const completeEv = doneEvents.find((e) => e.type === "complete");
     expect(completeEv && completeEv.type === "complete" ? completeEv.stopReason : undefined).toBe("end_turn");
   });
+
+  it("exposes separated /claude-code and /claude-desktop commands, submits on click, and completes on Tab", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const Wrapper = () => {
+      const [val, setVal] = React.useState("");
+      return (
+        <SessionComposer
+          sessionId="ses_vscode_shell"
+          value={val}
+          onValueChange={setVal}
+          onSubmit={onSubmit}
+        />
+      );
+    };
+
+    renderComposer(<Wrapper />);
+    const textarea = screen.getByTestId(
+      "composer-textarea",
+    ) as HTMLTextAreaElement;
+
+    fireEvent.change(textarea, {
+      target: { value: "/claude", selectionStart: 7, selectionEnd: 7 },
+    });
+
+    await waitFor(() => {
+      const items = screen
+        .getAllByTestId("slash-command-item")
+        .map((el) => el.getAttribute("data-command"));
+      expect(items).toContain("/claude-code");
+      expect(items).toContain("/claude-desktop");
+      expect(items.filter((cmd) => cmd === "/claude-code").length).toBe(1);
+    });
+
+    // Tab inserts `/claude-code ` for optional args without submitting
+    fireEvent.keyDown(textarea, { key: "Tab" });
+    expect(textarea.value).toBe("/claude-code ");
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // Typing `/claude-code restore` + Enter submits directly as an AI turn
+    fireEvent.change(textarea, {
+      target: {
+        value: "/claude-code restore",
+        selectionStart: 20,
+        selectionEnd: 20,
+      },
+    });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: "/claude-code restore" }),
+      );
+    });
+
+    // Clicking `/claude-desktop` submits directly as an AI turn
+    onSubmit.mockClear();
+    fireEvent.change(textarea, {
+      target: { value: "/claude", selectionStart: 7, selectionEnd: 7 },
+    });
+    const desktopItem = screen
+      .getAllByTestId("slash-command-item")
+      .find((el) => el.getAttribute("data-command") === "/claude-desktop");
+    expect(desktopItem).toBeTruthy();
+    fireEvent.click(desktopItem!);
+
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: "/claude-desktop" }),
+      );
+    });
+  });
+
+  it("allows submitting /claude-code before a session starts (Home screen)", async () => {
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const Wrapper = () => {
+      const [val, setVal] = React.useState("");
+      return (
+        <SessionComposer
+          sessionId={null}
+          value={val}
+          onValueChange={setVal}
+          onSubmit={onSubmit}
+        />
+      );
+    };
+
+    renderComposer(<Wrapper />);
+    const textarea = screen.getByTestId(
+      "composer-textarea",
+    ) as HTMLTextAreaElement;
+
+    fireEvent.change(textarea, {
+      target: { value: "/claude", selectionStart: 7, selectionEnd: 7 },
+    });
+    await waitFor(() => {
+      const codeItem = screen
+        .getAllByTestId("slash-command-item")
+        .find((el) => el.getAttribute("data-command") === "/claude-code");
+      expect(codeItem).toBeTruthy();
+      expect(codeItem?.getAttribute("aria-disabled")).toBeNull();
+    });
+
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: "/claude-code" }),
+      );
+    });
+  });
 });

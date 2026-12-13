@@ -502,4 +502,43 @@ describe("SessionComposer v1.16 live slash commands & skills", () => {
       "Permission mode set to Orchestrator"
     )
   })
+
+  it("exposes separated /claude-code and /claude-desktop commands, submits on click, and completes on Tab", async () => {
+    const onSubmit = vi.fn()
+    renderComposer({
+      onSubmit,
+      commands: undefined,
+    })
+    const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })
+    input.focus()
+
+    fireEvent.change(input, { target: { value: "/claude" } })
+    expect(await screen.findByText("/claude-code")).toBeInTheDocument()
+    expect(screen.getByText("/claude-desktop")).toBeInTheDocument()
+
+    // Tab completes with trailing space for optional args (`restore` / model)
+    fireEvent.keyDown(input, { key: "Tab" })
+    expect(input).toHaveValue("/claude-code ")
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    // Typing `/claude-code restore` + Enter submits straight as an AI turn
+    fireEvent.change(input, { target: { value: "/claude-code restore" } })
+    fireEvent.keyDown(input, { key: "Enter" })
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: "/claude-code restore" })
+      )
+    })
+
+    // Clicking `/claude-desktop` from the menu immediately submits `/claude-desktop`
+    onSubmit.mockClear()
+    fireEvent.change(input, { target: { value: "/claude" } })
+    const desktopBtn = await screen.findByText("/claude-desktop")
+    fireEvent.click(desktopBtn)
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({ prompt: "/claude-desktop" })
+      )
+    })
+  })
 })

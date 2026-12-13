@@ -1,4 +1,4 @@
-import { prioritizeExactSlashMatch } from "../../../../../../electron/shared/session-slash-requests.js";
+import { mergeBuiltinSlashCommands, prioritizeExactSlashMatch } from "../../../../../../electron/shared/session-slash-requests.js";
 import { toast } from "sonner";
 import { requireOperation } from "@/lib/operation-result";
 import {
@@ -574,9 +574,29 @@ export function useSlashCommandsCatalog(
 
   const capabilitiesSupported = capabilitiesQuery.data?.supported === true;
 
+  const fallbackCommandDescriptors: SlashCommandDescriptor[] =
+    mergeBuiltinSlashCommands(
+      BUILTIN_SLASH_COMMANDS.map((cmd) => ({
+        name: cmd.command.slice(1),
+        description: cmd.description,
+        category: cmd.category ?? "runtime",
+        arg_hint: cmd.argHint,
+        requires_session: cmd.requiresSession,
+        dispatch: cmd.dispatch,
+      })),
+    ).slice();
+
+  const mergedEngineCommands: readonly CommandDescriptorView[] = capabilitiesSupported
+    ? (mergeBuiltinSlashCommands(
+        capabilitiesQuery.data?.commands ?? [],
+      ) as readonly CommandDescriptorView[])
+    : [];
+
   const rawEngineItems: SlashCommandItem[] = capabilitiesSupported
-    ? (capabilitiesQuery.data?.commands ?? []).map(mapDescriptorToSlashItem)
-    : [...BUILTIN_SLASH_COMMANDS];
+    ? mergedEngineCommands.map(mapDescriptorToSlashItem)
+    : fallbackCommandDescriptors.map((cmd) =>
+        mapDescriptorToSlashItem(cmd as CommandDescriptorView),
+      );
 
   const rawSkillItems: SlashCommandItem[] = (skillsQuery.data?.skills ?? [])
     .filter((skill) => skill.installed !== false)
@@ -608,7 +628,7 @@ export function useSlashCommandsCatalog(
   const commands = [...engineCommands, ...skillCommands];
 
   const commandDescriptors: SlashCommandDescriptor[] = capabilitiesSupported
-    ? (capabilitiesQuery.data?.commands ?? []).map((cmd) => ({
+    ? mergedEngineCommands.map((cmd) => ({
         name: cmd.name,
         description: cmd.description,
         category: cmd.category,
@@ -616,14 +636,7 @@ export function useSlashCommandsCatalog(
         requires_session: cmd.requires_session,
         dispatch: cmd.dispatch,
       }))
-    : BUILTIN_SLASH_COMMANDS.map((cmd) => ({
-        name: cmd.command.slice(1),
-        description: cmd.description,
-        category: cmd.category ?? "runtime",
-        arg_hint: cmd.argHint,
-        requires_session: cmd.requiresSession,
-        dispatch: cmd.dispatch,
-      }));
+    : fallbackCommandDescriptors;
 
   // Keep the established VS Code shortcut for the engine's background command.
   const backgroundCommand = commandDescriptors.find((cmd) => cmd.name === "background");
