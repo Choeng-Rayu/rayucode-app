@@ -140,7 +140,7 @@ export const ToolOutputView = React.memo(function ToolOutputView({
         ) : null}
         <DiffCodeView
           lines={effectiveDiffLines}
-          showFileHeaders
+          showFileHeaders="multi"
           compact={compact}
           dataSlot="tool-output-diff"
         />
@@ -159,6 +159,7 @@ export const ToolOutputView = React.memo(function ToolOutputView({
           className,
         )}
       >
+        <div className="w-max min-w-full">
         {rawLines.map((line, idx) => {
           const statMatch = /^(\s*)(\S.+?)(\s*\|\s*)(\d+\s+)([+-]+)\s*$/.exec(line);
           if (statMatch) {
@@ -218,6 +219,7 @@ export const ToolOutputView = React.memo(function ToolOutputView({
             </div>
           );
         })}
+        </div>
       </div>
     );
   }
@@ -228,11 +230,12 @@ export const ToolOutputView = React.memo(function ToolOutputView({
         data-slot="tool-output-view"
         data-output-kind="git-status"
         className={cn(
-          "flex flex-col gap-0.5 overflow-auto px-3 py-2 font-mono text-xs leading-[1.55]",
+          "overflow-auto px-3 py-2 font-mono text-xs leading-[1.55]",
           maxHeightClass,
           className,
         )}
       >
+        <div className="flex w-max min-w-full flex-col gap-0.5">
         {rawLines
           .filter((l) => l.trim().length > 0)
           .map((line, idx) => {
@@ -248,7 +251,7 @@ export const ToolOutputView = React.memo(function ToolOutputView({
             const badge = gitStatusBadgeMeta(code ?? "");
             const cleanPath = (pathStr ?? "").trim();
             return (
-              <div key={idx} className="flex min-w-max items-center gap-2 py-px">
+              <div key={idx} className="flex items-center gap-2 py-px">
                 <span
                   className={cn(
                     "inline-flex min-w-[22px] justify-center rounded px-1 py-px text-[10px] font-semibold",
@@ -264,6 +267,7 @@ export const ToolOutputView = React.memo(function ToolOutputView({
               </div>
             );
           })}
+        </div>
       </div>
     );
   }
@@ -279,6 +283,7 @@ export const ToolOutputView = React.memo(function ToolOutputView({
           className,
         )}
       >
+        <div className="w-max min-w-full">
         {rawLines.map((line, idx) => {
           const match = /^([^\s:]+\.[a-z0-9]{1,8}):(\d+)(?::(\d+))?:(.*)$/.exec(
             line.trim(),
@@ -315,6 +320,7 @@ export const ToolOutputView = React.memo(function ToolOutputView({
             </div>
           );
         })}
+        </div>
       </div>
     );
   }
@@ -356,6 +362,7 @@ export const ToolOutputView = React.memo(function ToolOutputView({
           className,
         )}
       >
+        <div className="w-max min-w-full">
         {rawLines.map((line, idx) => {
           const tone = classifyTerminalLine(line);
           return (
@@ -363,7 +370,7 @@ export const ToolOutputView = React.memo(function ToolOutputView({
               key={idx}
               data-log-tone={tone}
               className={cn(
-                "min-w-max border-l-2 px-3 py-px whitespace-pre",
+                "border-l-2 px-3 py-px whitespace-pre",
                 tone === "error" &&
                   "border-l-diff-del-rail bg-diff-del/55 text-diff-del-fg",
                 tone === "warn" &&
@@ -378,6 +385,7 @@ export const ToolOutputView = React.memo(function ToolOutputView({
             </div>
           );
         })}
+        </div>
       </div>
     );
   }

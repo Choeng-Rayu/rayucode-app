@@ -551,7 +551,7 @@ function FileReadStepRow({
             lines={step.diffLines}
             keyPrefix={step.id}
             maxVisibleLines={12}
-            showFileHeaders
+            showFileHeaders="multi"
             compact
           />
         </div>

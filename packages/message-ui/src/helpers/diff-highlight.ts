@@ -332,6 +332,8 @@ export function parseDiffLinesFromText(text: string): ParsedDiffResult | null {
   let currentFile: string | undefined;
   let inHunk = false;
   let sawStrongDiffMarker = false;
+  let sawRayuEditHeader = false;
+  let inFailedPatchSection = false;
   let oldLn: number | null = null;
   let newLn: number | null = null;
   let additions = 0;
@@ -348,11 +350,14 @@ export function parseDiffLinesFromText(text: string): ParsedDiffResult | null {
     }
   };
 
-  for (const rawLine of rawLines) {
+  for (let idx = 0; idx < rawLines.length; idx += 1) {
+    const rawLine = rawLines[idx] ?? "";
+    const nextLine = rawLines[idx + 1] ?? "";
     const trimmed = rawLine.trim();
 
     if (trimmed === "*** Begin Patch" || trimmed === "*** End Patch") {
       sawStrongDiffMarker = true;
+      inFailedPatchSection = false;
       continue;
     }
 
@@ -361,6 +366,7 @@ export function parseDiffLinesFromText(text: string): ParsedDiffResult | null {
     );
     if (codexFileMatch) {
       sawStrongDiffMarker = true;
+      inFailedPatchSection = false;
       const action = codexFileMatch[1] ?? "Update";
       const fileTarget = cleanPatchFilePath(codexFileMatch[2] ?? "");
       if (fileTarget) {
@@ -374,8 +380,34 @@ export function parseDiffLinesFromText(text: string): ParsedDiffResult | null {
         });
       }
       inHunk = true;
-      oldLn = 1;
-      newLn = 1;
+      // Only newly added files definitively start at line 1 without an @@ header
+      oldLn = action === "Add" ? 1 : null;
+      newLn = action === "Add" ? 1 : null;
+      continue;
+    }
+
+    // Rayu tool summary headers (e.g. "Edited src/a.rs", "✓ Updated src/b.rs", "✗ Failed src/c.rs")
+    if (!inHunk) {
+      if (/^[\u2717\u2716]\s+/.test(trimmed)) {
+        inFailedPatchSection = true;
+        continue;
+      }
+      const rayuHeaderMatch =
+        /^(?:[\u2713\u2714]\s+)?(?:Edited|Updated|Created|Deleted|Patched|Wrote)\s+([^\s(][^\n(]*?)(?:\s+\(.*\))?$/.exec(
+          trimmed,
+        );
+      if (rayuHeaderMatch?.[1]) {
+        const candidatePath = rayuHeaderMatch[1].trim().replace(/:$/, "");
+        if (candidatePath.includes("/") || candidatePath.includes(".")) {
+          sawRayuEditHeader = true;
+          inFailedPatchSection = false;
+          registerFile(candidatePath);
+          continue;
+        }
+      }
+    }
+
+    if (inFailedPatchSection) {
       continue;
     }
 
@@ -399,13 +431,19 @@ export function parseDiffLinesFromText(text: string): ParsedDiffResult | null {
       continue;
     }
 
-    if (rawLine.startsWith("--- ") && !inHunk) {
+    if (
+      rawLine.startsWith("--- ") &&
+      (!inHunk || nextLine.startsWith("+++ "))
+    ) {
       const target = rawLine.slice(4).split("\t")[0] ?? "";
       if (target.startsWith("a/") || target === "/dev/null") {
         sawStrongDiffMarker = true;
       }
+      inHunk = false;
+      oldLn = null;
+      newLn = null;
       const cleaned = cleanPatchFilePath(target);
-      if (cleaned && !currentFile) {
+      if (cleaned) {
         registerFile(cleaned);
       }
       continue;
@@ -443,7 +481,7 @@ export function parseDiffLinesFromText(text: string): ParsedDiffResult | null {
       continue;
     }
 
-    // Rayu numbered diff lines outside unified hunks (`42+ code` / `42- code`)
+    // Rayu numbered diff lines outside unified hunks (`42+ code` / `42- code` / `42  context`)
     if (!inHunk) {
       const numberedMatch = /^\s*(\d+)([+-])\s(.*)$/.exec(rawLine);
       if (numberedMatch) {
@@ -473,6 +511,28 @@ export function parseDiffLinesFromText(text: string): ParsedDiffResult | null {
           });
         }
         continue;
+      }
+      // Numbered context lines (`40  const x = 1;`) when adjacent to numbered diff lines or after a Rayu edit header
+      if (
+        sawRayuEditHeader ||
+        numberedDiffLines > 0 ||
+        /^\s*\d+[+-]\s/.test(nextLine)
+      ) {
+        const numberedCtxMatch = /^\s*(\d+)\s{2}(.*)$/.exec(rawLine);
+        if (numberedCtxMatch) {
+          const ln = Number.parseInt(numberedCtxMatch[1] ?? "0", 10);
+          const code = numberedCtxMatch[2] ?? "";
+          lines.push({
+            kind: "context",
+            oldLine: ln,
+            newLine: ln,
+            lineNumber: ln,
+            mark: " ",
+            text: code,
+            ...(currentFile ? { filePath: currentFile } : {}),
+          });
+          continue;
+        }
       }
     }
 
@@ -528,7 +588,9 @@ export function parseDiffLinesFromText(text: string): ParsedDiffResult | null {
 
   const hasChanges = additions > 0 || deletions > 0;
   if (!hasChanges) return null;
-  if (!sawStrongDiffMarker && numberedDiffLines < 1) return null;
+  if (!sawStrongDiffMarker && !sawRayuEditHeader && numberedDiffLines < 2) {
+    return null;
+  }
 
   return {
     lines: lines.slice(0, MAX_PREVIEW_LINES),
@@ -559,7 +621,7 @@ export function extractDiffPreviewFromToolCall(
   args: Record<string, unknown> | null,
   output: string,
 ): (ParsedDiffResult & { file?: string }) | null {
-  const lower = toolName.trim().toLowerCase();
+  const lower = toolName.trim().toLowerCase().replace(/^functions\./, "");
 
   // 1. If the tool output itself already contains a unified/numbered/patch diff, use it.
   const fromOutput = parseDiffLinesFromText(output);
@@ -572,6 +634,69 @@ export function extractDiffPreviewFromToolCall(
       ...fromOutput,
       file: argFilePath ?? fromOutput.files[0],
     };
+  }
+
+  // 1b. Batch tool calls containing edit/write/patch subcalls (e.g. historical batch steps)
+  if (lower === "batch" && Array.isArray(args?.tool_calls)) {
+    const combinedLines: MessageInlineDiffLine[] = [];
+    const combinedFiles: string[] = [];
+    const fileSet = new Set<string>();
+    let additions = 0;
+    let deletions = 0;
+
+    for (const rawSub of args.tool_calls) {
+      if (!rawSub || typeof rawSub !== "object" || Array.isArray(rawSub)) continue;
+      const entry = rawSub as Record<string, unknown>;
+      const subName =
+        readStringField(entry, ["tool", "name", "tool_name"]) ?? "";
+      if (!subName || subName.toLowerCase() === "batch") continue;
+      const nested =
+        (entry.parameters && typeof entry.parameters === "object" && !Array.isArray(entry.parameters)
+          ? (entry.parameters as Record<string, unknown>)
+          : null) ??
+        (entry.arguments && typeof entry.arguments === "object" && !Array.isArray(entry.arguments)
+          ? (entry.arguments as Record<string, unknown>)
+          : null) ??
+        (entry.args && typeof entry.args === "object" && !Array.isArray(entry.args)
+          ? (entry.args as Record<string, unknown>)
+          : null) ??
+        (entry.input && typeof entry.input === "object" && !Array.isArray(entry.input)
+          ? (entry.input as Record<string, unknown>)
+          : null) ??
+        entry;
+      const subDiff = extractDiffPreviewFromToolCall(subName, nested, "");
+      if (!subDiff || subDiff.lines.length === 0) continue;
+      additions += subDiff.additions;
+      deletions += subDiff.deletions;
+      for (const f of subDiff.files) {
+        if (!fileSet.has(f)) {
+          fileSet.add(f);
+          combinedFiles.push(f);
+        }
+      }
+      if (subDiff.file && !fileSet.has(subDiff.file)) {
+        fileSet.add(subDiff.file);
+        combinedFiles.push(subDiff.file);
+      }
+      for (const line of subDiff.lines) {
+        if (combinedLines.length >= MAX_PREVIEW_LINES) break;
+        combinedLines.push(
+          subDiff.file && !line.filePath ? { ...line, filePath: subDiff.file } : line,
+        );
+      }
+      if (combinedLines.length >= MAX_PREVIEW_LINES) break;
+    }
+
+    if (combinedLines.length > 0) {
+      return {
+        lines: combinedLines,
+        additions,
+        deletions,
+        files: combinedFiles,
+        file: combinedFiles[0],
+      };
+    }
+    return null;
   }
 
   // 2. apply_patch / patch tool input

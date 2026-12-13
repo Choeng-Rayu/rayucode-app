@@ -6,6 +6,7 @@ import {
   useMessageSessionId,
 } from "../adapter/MessageHostContext";
 import { basenameOf, cn } from "../helpers/cn";
+import { parseDiffLinesFromText } from "../helpers/diff-highlight";
 import { getFileColorClass } from "../helpers/file-icon-theme";
 import { TechFileBadge } from "../helpers/TechFileBadge";
 import { isEditToolName, resolveToolVisual } from "../helpers/tool-visuals";
@@ -86,7 +87,7 @@ export interface ToolDomainMeta {
 }
 
 export function classifyRustTool(toolName: string): ToolDomainMeta {
-  const lower = toolName.trim().toLowerCase();
+  const lower = toolName.trim().toLowerCase().replace(/^functions\./, "");
 
   if (
     lower === "read" ||
@@ -216,7 +217,7 @@ export function classifyRustTool(toolName: string): ToolDomainMeta {
     return {
       group: "docs_feedback_selfdev",
       groupLabel: "Docs & Self-Dev",
-      pillClass: "bg-active text-body",
+      pillClass: "bg-pill-done-bg text-pill-done-fg",
       actionLabel: lower === "skill_manage" ? "Open Skills" : "Open Settings",
     };
   }
@@ -267,6 +268,19 @@ export function ToolStepCard({
       }),
     [status, step.intent, step.toolName],
   );
+
+  const parsedOutputDiff = React.useMemo(
+    () =>
+      step.additions !== undefined ||
+      step.deletions !== undefined ||
+      (step.diffLines && step.diffLines.length > 0) ||
+      !step.output
+        ? null
+        : parseDiffLinesFromText(step.output),
+    [step.additions, step.deletions, step.diffLines, step.output],
+  );
+  const effectiveAdditions = step.additions ?? parsedOutputDiff?.additions;
+  const effectiveDeletions = step.deletions ?? parsedOutputDiff?.deletions;
 
   const handleContextualJump = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -351,10 +365,10 @@ export function ToolStepCard({
               {step.line ? `:${step.line}` : ""}
             </span>
           )}
-          {(step.additions !== undefined || step.deletions !== undefined) && (
+          {(effectiveAdditions !== undefined || effectiveDeletions !== undefined) && (
             <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums">
-              <span className="text-diff-add-fg">+{step.additions ?? 0}</span>{" "}
-              <span className="text-diff-del-fg">-{step.deletions ?? 0}</span>
+              <span className="text-diff-add-fg">+{effectiveAdditions ?? 0}</span>{" "}
+              <span className="text-diff-del-fg">−{effectiveDeletions ?? 0}</span>
             </span>
           )}
           {step.durationLabel && (
@@ -448,8 +462,8 @@ export function ToolStepCard({
               output={step.output ?? ""}
               toolName={step.toolName}
               diffLines={step.diffLines}
-              additions={step.additions}
-              deletions={step.deletions}
+              additions={effectiveAdditions}
+              deletions={effectiveDeletions}
               maxHeightClass="max-h-56"
               compact
             />

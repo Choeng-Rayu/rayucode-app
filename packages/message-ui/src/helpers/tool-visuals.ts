@@ -131,9 +131,14 @@ const VISUAL_SPECS: Record<ToolVisualCategory, Omit<ToolVisualSpec, "iconKind" |
   },
 };
 
+function normalizeToolName(toolName?: string): string {
+  if (!toolName) return "";
+  return toolName.trim().toLowerCase().replace(/^functions\./, "");
+}
+
 export function isEditToolName(toolName?: string): boolean {
-  if (!toolName) return false;
-  const lower = toolName.trim().toLowerCase();
+  const lower = normalizeToolName(toolName);
+  if (!lower) return false;
   return (
     lower === "edit" ||
     lower === "edit_file" ||
@@ -162,7 +167,7 @@ export function resolveToolVisual(
   toolName?: string,
   opts?: { displayCommand?: string; label?: string; isFailed?: boolean },
 ): ToolVisualSpec {
-  const lower = (toolName ?? "").trim().toLowerCase();
+  const lower = normalizeToolName(toolName);
 
   let spec: ToolVisualSpec | null = null;
 

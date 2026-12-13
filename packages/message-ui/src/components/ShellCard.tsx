@@ -176,7 +176,7 @@ export const ShellCard = React.memo(function ShellCard({
               visual.pillClass,
             )}
           >
-            {isPlaintextTool ? (step.toolName ?? "plaintext") : "Shell"}
+            {isPlaintextTool ? (step.toolName ?? visual.badgeLabel) : "Shell"}
           </span>
           {effectiveFilePath ? (
             <span className="inline-flex min-w-0 items-center gap-1 font-mono text-[11px] text-ink">

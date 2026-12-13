@@ -1150,4 +1150,60 @@ describe("harness-adapter", () => {
       ]),
     })
   })
+
+  it("labels live edit phases as Edited files and avoids fabricating diffs for failed historical edits", () => {
+    const tracker = createHarnessStreamTracker()
+    const editDone = mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_done",
+        call_id: "fn_edit_1",
+        name: "functions.edit",
+        input: {
+          file_path: "src/theme.ts",
+          old_string: "const x = 1;",
+          new_string: "const x = 2;",
+        },
+        output: "Edited src/theme.ts",
+      },
+      tracker
+    )
+    expect(editDone).toContainEqual(
+      expect.objectContaining({
+        type: "step",
+        groupTitle: "Edited files",
+        step: expect.objectContaining({
+          kind: "read",
+          label: "Edited",
+          additions: 1,
+          deletions: 1,
+        }),
+      })
+    )
+
+    const failedHistoryTurns = mapHistoryMessagesToTurns("s_failed_edit_hist", [
+      { role: "user", content: "Edit missing snippet" },
+      {
+        role: "tool",
+        content: "Error: old_string not found in src/theme.ts",
+        tool: {
+          id: "hist_fail_edit",
+          name: "edit",
+          input: {
+            file_path: "src/theme.ts",
+            old_string: "nonexistent",
+            new_string: "replacement",
+          },
+        },
+      },
+      { role: "assistant", content: "Could not find snippet." },
+    ])
+    const failedStep = failedHistoryTurns[0]?.groups[0]?.steps[0]
+    expect(failedStep).toMatchObject({
+      kind: "command",
+      exitCode: 1,
+      statusLabel: "Failed",
+      isFailed: true,
+    })
+    expect(failedStep && "diffLines" in failedStep ? failedStep.diffLines : undefined).toBeUndefined()
+  })
 })

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ALL_45_RUST_TOOLS,
   buildAnnotatedDiffRows,
+  classifyRustTool,
   classifyStructuredOutput,
   coalesceTraceSteps,
   DiffCodeView,
@@ -432,5 +433,158 @@ describe("Diff & Semantic Tool Coloring", () => {
     const mdDiff = container.querySelector('[data-slot="markdown-diff-block"]');
     expect(mdDiff).not.toBeNull();
     expect(mdDiff?.querySelector('[data-line-type="add"]')?.className).toContain("bg-diff-add");
+  });
+
+  it("handles Rayu numbered context/headers, skips failed patch sections, prevents math false positives, and supports functions.* and batch diffs", () => {
+    const rayuMultiOutput = [
+      "\u2713 Updated src/alpha.ts",
+      "10  export function alpha() {",
+      "11-   return 1;",
+      "11+   return 2;",
+      "\u2717 Failed src/broken.ts",
+      "5-   shouldNotBeCounted();",
+      "\u2713 Created src/beta.ts",
+      "1+ export const beta = true;",
+    ].join("\n");
+    const parsedRayu = parseDiffLinesFromText(rayuMultiOutput);
+    expect(parsedRayu).not.toBeNull();
+    expect(parsedRayu?.files).toEqual(["src/alpha.ts", "src/beta.ts"]);
+    expect(parsedRayu?.additions).toBe(2);
+    expect(parsedRayu?.deletions).toBe(1);
+    expect(parsedRayu?.lines.some((l) => l.kind === "context" && l.text.includes("alpha"))).toBe(
+      true,
+    );
+
+    // Single-line arithmetic must NOT be misclassified as a diff
+    expect(parseDiffLinesFromText("1+ 2 = 3")).toBeNull();
+    expect(parseDiffLinesFromText("100- 50 = 50")).toBeNull();
+
+    // Multi-file diff -u where second file is deleted right after first file's hunk
+    const multiUnifiedWithDelete = [
+      "--- a/src/keep.ts",
+      "+++ b/src/keep.ts",
+      "@@ -1,1 +1,1 @@",
+      "-const a = 1;",
+      "+const a = 2;",
+      "--- a/src/removed.ts",
+      "+++ /dev/null",
+      "@@ -1,1 +0,0 @@",
+      "-export const legacy = true;",
+    ].join("\n");
+    const parsedDel = parseDiffLinesFromText(multiUnifiedWithDelete);
+    expect(parsedDel?.files).toEqual(["src/keep.ts", "src/removed.ts"]);
+    expect(parsedDel?.additions).toBe(1);
+    expect(parsedDel?.deletions).toBe(2);
+
+    // functions.* prefixed tool names resolve cleanly
+    expect(resolveToolVisual("functions.edit").category).toBe("edit");
+    expect(classifyRustTool("functions.apply_patch").group).toBe("files_edit_patch_grep");
+    expect(classifyRustTool("rayu_docs").pillClass).toContain("bg-pill-done-bg");
+    const prefixedDiff = extractDiffPreviewFromToolCall(
+      "functions.edit",
+      { file_path: "src/a.ts", old_string: "let x = 1;", new_string: "const x = 2;" },
+      "Edited src/a.ts",
+    );
+    expect(prefixedDiff?.additions).toBe(1);
+    expect(prefixedDiff?.deletions).toBe(1);
+
+    // Batch tool containing edit subcalls extracts combined multi-file diff preview
+    const batchDiff = extractDiffPreviewFromToolCall(
+      "batch",
+      {
+        tool_calls: [
+          {
+            tool: "edit",
+            parameters: {
+              file_path: "src/one.ts",
+              old_string: "const v = 1;",
+              new_string: "const v = 2;",
+            },
+          },
+          {
+            tool: "edit",
+            parameters: {
+              file_path: "src/two.ts",
+              old_string: "const w = 3;",
+              new_string: "const w = 4;",
+            },
+          },
+        ],
+      },
+      "--- [1] edit ---\nEdited src/one.ts\n--- [2] edit ---\nEdited src/two.ts",
+    );
+    expect(batchDiff?.files).toEqual(["src/one.ts", "src/two.ts"]);
+    expect(batchDiff?.additions).toBe(2);
+    expect(batchDiff?.deletions).toBe(2);
+  });
+
+  it("renders multi-file DiffCodeView headers above hunks, preserves syntax colors on word diffs, and avoids plaintext badges", () => {
+    const host = createMockHost();
+    const multiPatch = parseDiffLinesFromText(
+      [
+        "*** Begin Patch",
+        "*** Update File: src/first.ts",
+        "@@ -1,2 +1,2 @@",
+        "-const mode = 'old';",
+        "+const mode = 'new';",
+        "*** Update File: src/second.ts",
+        "@@ -4,1 +4,1 @@",
+        "-let count = 1;",
+        "+const count = 1;",
+        "*** End Patch",
+      ].join("\n"),
+    );
+    expect(multiPatch).not.toBeNull();
+
+    const { container } = render(
+      <MessageHostProvider adapter={host}>
+        <DiffCodeView lines={multiPatch!.lines} showFileHeaders="multi" />
+        <ShellCard
+          defaultExpanded
+          step={{
+            id: "sh_legacy_skill",
+            kind: "command",
+            command: "Loaded skill: testing",
+            displayCommand: "Loaded skill: testing",
+            output: "Ready",
+            exitCode: 0,
+            statusLabel: "Loaded",
+            isMono: false,
+          }}
+        />
+        <ToolStepCard
+          step={{
+            id: "ts_autodiff",
+            toolName: "apply_patch",
+            intent: "Applied patch",
+            output: SAMPLE_UNIFIED_DIFF,
+          }}
+        />
+      </MessageHostProvider>,
+    );
+
+    const fileHeaders = container.querySelectorAll('[data-slot="diff-file-header"]');
+    expect(fileHeaders.length).toBe(2);
+    expect(fileHeaders[0]).toHaveTextContent("src/first.ts");
+    expect(fileHeaders[1]).toHaveTextContent("src/second.ts");
+
+    // Syntax color token (`text-code-kw`) is preserved inside word-diff highlight spans
+    const kwWordDiff = Array.from(
+      container.querySelectorAll('[data-word-diff="add"]'),
+    ).find((el) => el.textContent === "const");
+    expect(kwWordDiff).toBeTruthy();
+    expect(kwWordDiff?.className).toContain("bg-diff-add-word");
+    expect(kwWordDiff?.className).toContain("text-code-kw");
+    expect(kwWordDiff?.className).not.toContain("text-ink");
+
+    // Legacy ShellCard without toolName uses semantic badge label, never "plaintext"
+    const legacyShell = screen.getByTestId("shell-card-sh_legacy_skill");
+    expect(legacyShell).toHaveTextContent("Skill");
+    expect(legacyShell).not.toHaveTextContent("plaintext");
+
+    // ToolStepCard auto-derives +2 −1 from diff output even when additions/deletions props are omitted
+    const autoStep = screen.getByTestId("tool-step-ts_autodiff");
+    expect(autoStep).toHaveTextContent("+2");
+    expect(autoStep).toHaveTextContent("−1");
   });
 });

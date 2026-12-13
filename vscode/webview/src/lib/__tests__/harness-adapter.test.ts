@@ -456,4 +456,60 @@ describe("vscode harness-adapter", () => {
       deletions: 1,
     });
   });
+
+  it("labels live edit phases as Edited files and avoids fabricating diffs for failed historical edits", () => {
+    const tracker = createHarnessStreamTracker();
+    const editDone = mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_done",
+        call_id: "vsc_fn_edit_1",
+        name: "functions.edit",
+        input: {
+          file_path: "src/view.tsx",
+          old_string: "const a = 1;",
+          new_string: "const a = 2;",
+        },
+        output: "Edited src/view.tsx",
+      },
+      tracker,
+    );
+    expect(editDone).toContainEqual(
+      expect.objectContaining({
+        type: "step",
+        groupTitle: "Edited files",
+        step: expect.objectContaining({
+          kind: "read",
+          label: "Edited",
+          additions: 1,
+          deletions: 1,
+        }),
+      }),
+    );
+
+    const failedTurns = mapHistoryMessagesToTurns("ses_vsc_fail", [
+      { role: "user", content: "Edit file" },
+      {
+        role: "tool",
+        content: "Error: old_string not found in src/view.tsx",
+        tool: {
+          id: "vsc_fail_1",
+          name: "edit",
+          input: {
+            file_path: "src/view.tsx",
+            old_string: "missing",
+            new_string: "present",
+          },
+        },
+      },
+      { role: "assistant", content: "Failed to edit." },
+    ]);
+    const failedStep = failedTurns[0]?.groups[0]?.steps[0];
+    expect(failedStep).toMatchObject({
+      kind: "command",
+      exitCode: 1,
+      statusLabel: "Failed",
+      isFailed: true,
+    });
+    expect(failedStep && "diffLines" in failedStep ? failedStep.diffLines : undefined).toBeUndefined();
+  });
 });

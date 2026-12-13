@@ -227,10 +227,13 @@ export interface HarnessHistoryMessageLike {
   stopReason?: string | null;
   stop_reason?: string | null;
   images?: HistoryImageView[];
+  is_error?: boolean;
+  isError?: boolean;
   tool?: {
     id?: string;
     name?: string;
     input?: unknown;
+    is_error?: boolean;
   } | null;
   responseStats?: HistoryResponseStatsView;
   response_stats?: {
@@ -347,7 +350,7 @@ export function describeActiveTool(
       ? effectiveIntent
       : `${effectiveIntent}...`;
   }
-  const lower = name.toLowerCase();
+  const lower = name.trim().toLowerCase().replace(/^functions\./, "");
   if (lower === "batch") {
     const calls = Array.isArray(args.tool_calls) ? args.tool_calls : [];
     if (calls.length > 0) {
@@ -785,7 +788,7 @@ function summarizeToolAction(
       : effectiveIntent;
   }
 
-  const lower = name.trim().toLowerCase();
+  const lower = name.trim().toLowerCase().replace(/^functions\./, "");
   if (lower === "run_command" || lower === "bash" || lower === "shell") {
     const rawCmd =
       args && typeof args.command === "string" ? args.command.trim() : "";
@@ -866,6 +869,14 @@ function summarizeToolAction(
     return "Listed files";
   }
   return humanizeToolName(name);
+}
+
+function isHistoryToolError(msg: HarnessHistoryMessageLike): boolean {
+  if (msg.is_error || msg.isError || msg.tool?.is_error) return true;
+  const trimmed = msg.content.trim();
+  return /^(?:Error:|Failed:|Tool error:|Command failed\b|Exit code [1-9])/i.test(
+    trimmed,
+  );
 }
 
 function summarizeHistoryToolCall(
@@ -1192,13 +1203,15 @@ export function mapHistoryMessagesToTurns(
         !Array.isArray(rawToolInput)
           ? (rawToolInput as Record<string, unknown>)
           : parseToolArgs(rawToolInput);
-      const historyDiff = summary.toolName
-        ? extractDiffPreviewFromToolCall(
-            summary.toolName,
-            parsedHistoryInput,
-            msg.content,
-          )
-        : null;
+      const historyIsFailed = isHistoryToolError(msg);
+      const historyDiff =
+        summary.toolName && !historyIsFailed
+          ? extractDiffPreviewFromToolCall(
+              summary.toolName,
+              parsedHistoryInput,
+              msg.content,
+            )
+          : null;
       const historyFilePath =
         historyDiff?.file ??
         (typeof parsedHistoryInput.file_path === "string"
@@ -1214,8 +1227,9 @@ export function mapHistoryMessagesToTurns(
         command: summary.command,
         displayCommand: summary.displayCommand,
         output: msg.content.slice(0, 2400),
-        exitCode: 0,
-        statusLabel: "Success",
+        exitCode: historyIsFailed ? 1 : 0,
+        statusLabel: historyIsFailed ? "Failed" : "Success",
+        ...(historyIsFailed ? { isFailed: true } : {}),
         isMono: false,
         ...(summary.toolName ? { toolName: summary.toolName } : {}),
         ...(historyFilePath ? { filePath: historyFilePath } : {}),
@@ -1344,6 +1358,7 @@ export interface HarnessStreamTracker {
   textDonePendingTool: boolean;
   hasStreamedTextInPhase: boolean;
   phaseHasReads: boolean;
+  phaseHasEdits: boolean;
   phaseHasCommands: boolean;
   phaseHasSearches: boolean;
   phaseCommandCount: number;
@@ -1366,6 +1381,7 @@ export function createHarnessStreamTracker(): HarnessStreamTracker {
     textDonePendingTool: false,
     hasStreamedTextInPhase: false,
     phaseHasReads: false,
+    phaseHasEdits: false,
     phaseHasCommands: false,
     phaseHasSearches: false,
     phaseCommandCount: 0,
@@ -1376,6 +1392,7 @@ export function createHarnessStreamTracker(): HarnessStreamTracker {
 
 function resetTrackerPhase(tracker: HarnessStreamTracker): void {
   tracker.phaseHasReads = false;
+  tracker.phaseHasEdits = false;
   tracker.phaseHasCommands = false;
   tracker.phaseHasSearches = false;
   tracker.phaseCommandCount = 0;
@@ -1414,6 +1431,15 @@ function upsertTrackerSwarmCall(
 
 function computePhaseGroupTitle(tracker: HarnessStreamTracker): string {
   const hasReadOrSearch = tracker.phaseHasReads || tracker.phaseHasSearches;
+  if (tracker.phaseHasEdits) {
+    if (tracker.phaseHasCommands) {
+      return "Edited files, ran commands";
+    }
+    if (hasReadOrSearch) {
+      return "Read and edited files";
+    }
+    return "Edited files";
+  }
   if (hasReadOrSearch && tracker.phaseHasCommands) {
     return "Read files, ran commands";
   }
@@ -1485,7 +1511,7 @@ function mapSingleWorkStep(
   durationMs?: number,
   explicitIntent?: string,
 ): TraceStepItem {
-  const lower = name.toLowerCase();
+  const lower = name.trim().toLowerCase().replace(/^functions\./, "");
   const intent =
     (explicitIntent && explicitIntent.trim()) ||
     (typeof args.intent === "string" && args.intent.trim()
@@ -1540,7 +1566,7 @@ function mapSingleWorkStep(
       lower === "notebook_edit" ||
       lower === "notebookedit")
   ) {
-    tracker.phaseHasReads = true;
+    tracker.phaseHasEdits = true;
     const isNotebookEdit =
       lower === "notebook_edit" || lower === "notebookedit";
     const diffPreview = extractDiffPreviewFromToolCall(name, args, output);
@@ -1906,7 +1932,7 @@ export function mapHarnessFrameToLiveEvents(
     case "tool_done": {
       const callId = String(frame.call_id ?? `call_${Date.now()}`);
       const name = String(frame.name ?? "tool");
-      const lower = name.toLowerCase();
+      const lower = name.trim().toLowerCase().replace(/^functions\./, "");
       const intent = typeof frame.intent === "string" ? frame.intent : undefined;
       const output =
         typeof frame.tool_output === "string"
