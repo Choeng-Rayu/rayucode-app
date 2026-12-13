@@ -44,6 +44,10 @@ export interface MessageShellCommandStep {
   toolName?: string;
   intent?: string;
   durationMs?: number;
+  filePath?: string;
+  additions?: number;
+  deletions?: number;
+  diffLines?: MessageInlineDiffLine[];
 }
 
 export interface MessageFileReadTarget {
@@ -59,6 +63,10 @@ export interface MessageFileReadStep {
   kind: "read";
   label: string;
   files: MessageFileReadTarget[];
+  toolName?: string;
+  additions?: number;
+  deletions?: number;
+  diffLines?: MessageInlineDiffLine[];
 }
 
 export type MessagePreviewDocKind =
@@ -107,6 +115,7 @@ export interface MessageToolStepData {
   url?: string;
   payloadJson?: string;
   output?: string;
+  diffLines?: MessageInlineDiffLine[];
   subSteps?: Array<{
     id: string;
     label: string;
@@ -121,6 +130,7 @@ export interface MessageInlineDiffLine {
   newLine?: number;
   mark?: string;
   text: string;
+  filePath?: string;
 }
 
 export interface MessageInlineDiffCard {

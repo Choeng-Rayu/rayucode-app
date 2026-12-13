@@ -22,6 +22,7 @@ import {
   FileReviewConflictDialog,
   type ConflictDialogState,
 } from "./FileReviewConflictDialog";
+import { DiffCodeView } from "./DiffCodeView";
 
 export interface InlineDiffCardProps {
   diff: MessageInlineDiffCard;
@@ -277,7 +278,7 @@ export function InlineDiffCard({
           />
         </button>
         <FileDiff
-          className="size-[13px] shrink-0 text-muted-ink"
+          className="size-[13px] shrink-0 text-code-type"
           aria-hidden="true"
         />
         <TechFileBadge path={diff.file} className="size-3.5" />
@@ -289,14 +290,14 @@ export function InlineDiffCard({
         >
           {diff.file}
         </button>
-        <span className="shrink-0 font-mono text-[11px] tabular-nums">
-          <span className="text-brand-text">+{diff.additions}</span>{" "}
-          <span className="text-danger">−{diff.deletions}</span>
+        <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums">
+          <span className="text-diff-add-fg">+{diff.additions}</span>{" "}
+          <span className="text-diff-del-fg">−{diff.deletions}</span>
         </span>
         {isLive && (
-          <span className="inline-flex items-center gap-1.5 text-muted-ink">
+          <span className="inline-flex items-center gap-1.5 text-code-type">
             <span
-              className="size-1.5 shrink-0 animate-pulse rounded-full bg-brand"
+              className="size-1.5 shrink-0 animate-pulse rounded-full bg-code-type"
               aria-hidden="true"
             />
             <span>Editing</span>
@@ -307,8 +308,8 @@ export function InlineDiffCard({
             className={cn(
               "shrink-0 rounded-full px-1.5 py-px text-[10px] font-medium",
               decision === "accepted"
-                ? "bg-brand-soft text-brand-text"
-                : "bg-danger-soft text-danger",
+                ? "bg-diff-add text-diff-add-fg"
+                : "bg-danger-soft text-diff-del-fg",
             )}
           >
             {decision === "accepted" ? "Accepted" : "Reverted"}
@@ -337,62 +338,12 @@ export function InlineDiffCard({
       {isExpanded && (
         <div id={bodyId}>
           {diff.lines.length > 0 && (
-        <div
-          data-slot="inline-diff-body"
-          className="overflow-x-auto bg-inset p-1.5 font-mono text-xs leading-[1.6] tabular-nums"
-        >
-          {diff.lines.map((line, index) => {
-            const lineNum = line.newLine ?? line.oldLine ?? line.lineNumber ?? "";
-            const mark =
-              line.mark ??
-              (line.kind === "add"
-                ? "+"
-                : line.kind === "del"
-                  ? "−"
-                  : line.kind === "hunk"
-                    ? ""
-                    : " ");
-            return (
-              <div
-                key={`${diff.id}-line-${index}`}
-                data-line-type={line.kind}
-                className={cn(
-                  "flex min-w-max border-l-2 px-2.5 py-0.5",
-                  line.kind === "hunk" &&
-                    "border-l-transparent bg-pane py-1 text-muted-ink",
-                  line.kind === "add" && "border-l-diff-add-rail bg-diff-add",
-                  line.kind === "del" && "border-l-diff-del-rail bg-diff-del",
-                  line.kind === "context" && "border-l-transparent",
-                )}
-              >
-                <span className="w-[38px] shrink-0 pr-2 text-right text-muted-ink select-none">
-                  {lineNum}
-                </span>
-                <span
-                  className={cn(
-                    "w-4 shrink-0 text-center select-none",
-                    line.kind === "add" && "text-brand-text",
-                    line.kind === "del" && "text-danger",
-                  )}
-                >
-                  {mark}
-                </span>
-                <span
-                  className={cn(
-                    "whitespace-pre",
-                    line.kind === "hunk" && "text-muted-ink",
-                    line.kind === "add" && "text-ink",
-                    line.kind === "del" && "text-body",
-                    line.kind === "context" && "text-body",
-                  )}
-                >
-                  {line.text}
-                </span>
-              </div>
-            );
-          })}
-        </div>
-      )}
+            <DiffCodeView
+              lines={diff.lines}
+              keyPrefix={diff.id}
+              dataSlot="inline-diff-body"
+            />
+          )}
 
       <div
         className={cn(
@@ -404,8 +355,8 @@ export function InlineDiffCard({
           data-slot="inline-diff-hint"
           className={cn(
             "text-[11px] text-muted-ink",
-            decision === "accepted" && "text-brand-text",
-            decision === "rejected" && "text-danger",
+            decision === "accepted" && "text-diff-add-fg",
+            decision === "rejected" && "text-diff-del-fg",
           )}
         >
           {decision === "accepted"

@@ -13,7 +13,6 @@ import {
 
 import { useMessageHost } from "../adapter/MessageHostContext";
 import { basenameOf, cn } from "../helpers/cn";
-import { tokenizeCodeLine } from "../helpers/file-icon-theme";
 import { TechFileBadge } from "../helpers/TechFileBadge";
 import { UiButton, UiTooltip } from "../primitives";
 import type {
@@ -23,7 +22,9 @@ import type {
   MessageFileChangeHunk,
   MessageFileChangeKind,
   MessageFileChangesSnapshot,
+  MessageInlineDiffLine,
 } from "../types";
+import { DiffCodeView } from "./DiffCodeView";
 import {
   FileReviewConflictDialog,
   type ConflictDialogState,
@@ -39,14 +40,6 @@ export interface TurnFileSummaryCardProps {
   defaultExpanded?: boolean;
   onSnapshotUpdated?: (snapshot: MessageFileChangesSnapshot) => void;
   className?: string;
-}
-
-interface ParsedHunkRow {
-  key: string;
-  kind: "hunk" | "add" | "del" | "ctx";
-  lineNumber: number | null;
-  mark: string;
-  text: string;
 }
 
 function relativeDirOf(filePath: string): string {
@@ -72,8 +65,8 @@ export function firstChangedLineOf(entry: MessageFileChangeEntry): number {
 function buildPreviewLines(
   hunks: MessageFileChangeHunk[],
   maxLines = MAX_INLINE_PREVIEW_LINES,
-): { lines: ParsedHunkRow[]; capped: boolean; firstChangedLine: number } {
-  const all: ParsedHunkRow[] = [];
+): { lines: MessageInlineDiffLine[]; capped: boolean; firstChangedLine: number } {
+  const all: MessageInlineDiffLine[] = [];
   let firstChangedLine = 1;
   let foundChangedLine = false;
 
@@ -81,7 +74,6 @@ function buildPreviewLines(
     const hunk = hunks[hIdx]!;
     if (hunk.header) {
       all.push({
-        key: `hunk-${hIdx}`,
         kind: "hunk",
         lineNumber: null,
         mark: "",
@@ -102,8 +94,8 @@ function buildPreviewLines(
           foundChangedLine = true;
         }
         all.push({
-          key: `h-${hIdx}-l-${lIdx}`,
           kind: "add",
+          newLine: ln,
           lineNumber: ln,
           mark: "+",
           text: raw.slice(1),
@@ -116,8 +108,8 @@ function buildPreviewLines(
           foundChangedLine = true;
         }
         all.push({
-          key: `h-${hIdx}-l-${lIdx}`,
           kind: "del",
+          oldLine: ln,
           lineNumber: ln,
           mark: "−",
           text: raw.slice(1),
@@ -127,8 +119,9 @@ function buildPreviewLines(
         oldLine += 1;
         newLine += 1;
         all.push({
-          key: `h-${hIdx}-l-${lIdx}`,
-          kind: "ctx",
+          kind: "context",
+          oldLine: oldLine - 1,
+          newLine: ln,
           lineNumber: ln,
           mark: " ",
           text: raw.startsWith(" ") ? raw.slice(1) : raw,
@@ -155,17 +148,17 @@ function kindBadgeSpec(
     case "created":
       return {
         label: isDesktop ? "new" : "New",
-        className: "border-brand/30 bg-brand-soft text-brand-text",
+        className: "border-diff-add-rail/35 bg-diff-add text-diff-add-fg",
       };
     case "deleted":
       return {
         label: isDesktop ? "deleted" : "Del",
-        className: "border-danger/30 bg-danger-soft text-danger",
+        className: "border-diff-del-rail/35 bg-diff-del text-diff-del-fg",
       };
     case "renamed":
       return {
         label: isDesktop ? "moved" : "Ren",
-        className: "border-info/30 bg-info-soft text-info",
+        className: "border-info/35 bg-info-soft text-info",
       };
     default:
       return null;
@@ -521,20 +514,20 @@ function TurnFileSummaryCardInner({
         >
           {isAllUndone ? (
             <RotateCcw
-              className="size-3.5 shrink-0 text-muted-ink"
+              className="size-3.5 shrink-0 text-warn"
               aria-hidden="true"
             />
           ) : (
             <Check
-              className="size-3.5 shrink-0 text-brand-text"
+              className="size-3.5 shrink-0 text-diff-add-fg"
               aria-hidden="true"
             />
           )}
           <span className="font-medium text-ink">{receiptText}</span>
           {!isAllUndone && (keptAdditions > 0 || keptDeletions > 0) && (
-            <span className="font-mono text-[11px] tabular-nums">
-              <span className="text-brand-text">(+{keptAdditions}</span>{" "}
-              <span className="text-danger">−{keptDeletions})</span>
+            <span className="font-mono text-[11px] font-medium tabular-nums">
+              <span className="text-diff-add-fg">(+{keptAdditions}</span>{" "}
+              <span className="text-diff-del-fg">−{keptDeletions})</span>
             </span>
           )}
           <span className="flex-1" />
@@ -627,7 +620,7 @@ function TurnFileSummaryCardInner({
               aria-hidden="true"
             />
             <FileDiff
-              className="size-3.5 shrink-0 text-muted-ink"
+              className="size-3.5 shrink-0 text-code-type"
               aria-hidden="true"
             />
             <span
@@ -637,9 +630,9 @@ function TurnFileSummaryCardInner({
               {fileCountLabel}
             </span>
             {isLive && (
-              <span className="inline-flex items-center gap-1.5 text-muted-ink">
+              <span className="inline-flex items-center gap-1.5 text-code-type">
                 <span
-                  className="size-1.5 shrink-0 animate-pulse rounded-full bg-brand"
+                  className="size-1.5 shrink-0 animate-pulse rounded-full bg-code-type"
                   aria-hidden="true"
                 />
                 <span>Live session changes</span>
@@ -663,8 +656,8 @@ function TurnFileSummaryCardInner({
               }
               className="font-mono text-[11.5px] font-medium tabular-nums"
             >
-              <span className="text-brand-text">+{displayAdditions}</span>{" "}
-              <span className="text-danger">−{displayDeletions}</span>
+              <span className="text-diff-add-fg">+{displayAdditions}</span>{" "}
+              <span className="text-diff-del-fg">−{displayDeletions}</span>
             </span>
           </button>
 
@@ -865,7 +858,7 @@ function TurnFileSummaryCardInner({
                             ? `file-status-badge-${entry.displayPath}`
                             : `file-summary-status-${entry.displayPath}`
                         }
-                        className="shrink-0 rounded-full bg-brand-soft px-1.5 py-px text-[10px] font-medium text-brand-text"
+                        className="shrink-0 rounded-full bg-diff-add px-1.5 py-px text-[10px] font-medium text-diff-add-fg"
                       >
                         Kept
                       </span>
@@ -885,19 +878,19 @@ function TurnFileSummaryCardInner({
                   </div>
 
                   <div className="flex flex-wrap items-center justify-between gap-2 pl-6 @min-[480px]/file-summary:justify-end @min-[480px]/file-summary:pl-0">
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums">
+                    <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums">
                       {entry.isBinary ? (
                         <span className="text-muted-ink">binary</span>
                       ) : (
                         <>
                           {entry.additions > 0 && (
-                            <span className="text-brand-text">
+                            <span className="text-diff-add-fg">
                               +{entry.additions}
                             </span>
                           )}
                           {entry.additions > 0 && entry.deletions > 0 && " "}
                           {entry.deletions > 0 && (
-                            <span className="text-danger">
+                            <span className="text-diff-del-fg">
                               −{entry.deletions}
                             </span>
                           )}
@@ -964,7 +957,7 @@ function TurnFileSummaryCardInner({
                               }
                             >
                               <RotateCcw
-                                className="size-3 text-danger"
+                                className="size-3 text-diff-del-fg"
                                 aria-hidden="true"
                               />
                               <span>Undo</span>
@@ -987,7 +980,7 @@ function TurnFileSummaryCardInner({
                               }
                             >
                               <Check
-                                className="size-3 text-brand-text"
+                                className="size-3 text-diff-add-fg"
                                 aria-hidden="true"
                               />
                               <span>Keep</span>
@@ -1013,7 +1006,7 @@ function TurnFileSummaryCardInner({
                             }
                           >
                             <Redo2
-                              className="size-3 text-brand-text"
+                              className="size-3 text-diff-add-fg"
                               aria-hidden="true"
                             />
                             <span>Redo</span>
@@ -1056,49 +1049,12 @@ function TurnFileSummaryCardInner({
                         inspect contents.
                       </div>
                     ) : (
-                      <div className="max-h-[280px] overflow-auto p-1.5 font-mono text-xs leading-[1.55] tabular-nums">
-                        {lines.map((row) => (
-                          <div
-                            key={row.key}
-                            data-line-type={row.kind}
-                            className={cn(
-                              "flex min-w-max border-l-2 px-2 py-px",
-                              row.kind === "hunk" &&
-                                "border-l-transparent bg-pane/70 py-0.5 text-[11px] text-muted-ink",
-                              row.kind === "add" &&
-                                "border-l-diff-add-rail bg-diff-add",
-                              row.kind === "del" &&
-                                "border-l-diff-del-rail bg-diff-del",
-                              row.kind === "ctx" && "border-l-transparent",
-                            )}
-                          >
-                            <span className="w-9 shrink-0 pr-2 text-right text-faint select-none">
-                              {row.lineNumber ?? ""}
-                            </span>
-                            <span
-                              className={cn(
-                                "w-4 shrink-0 text-center select-none",
-                                row.kind === "add" && "text-brand-text",
-                                row.kind === "del" && "text-danger",
-                                row.kind === "ctx" && "text-muted-ink",
-                              )}
-                            >
-                              {row.mark}
-                            </span>
-                            <span className="whitespace-pre">
-                              {row.kind === "hunk" ? (
-                                row.text
-                              ) : (
-                                tokenizeCodeLine(row.text).map((tok, tIdx) => (
-                                  <span key={tIdx} className={tok.className}>
-                                    {tok.text}
-                                  </span>
-                                ))
-                              )}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
+                      <DiffCodeView
+                        lines={lines}
+                        keyPrefix={entry.path}
+                        compact
+                        className="max-h-[280px] overflow-y-auto"
+                      />
                     )}
 
                     <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline-soft bg-pane/70 px-3 py-1.5 text-[11px]">

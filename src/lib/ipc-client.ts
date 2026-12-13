@@ -326,6 +326,16 @@ export interface PermissionModeOption {
   iconName: "lock" | "shield-outline" | "eye" | "shield-alert" | "swarm"
 }
 
+export interface StepDiffLine {
+  kind: "hunk" | "context" | "add" | "del"
+  lineNumber?: number | null
+  oldLine?: number
+  newLine?: number
+  mark?: string
+  text: string
+  filePath?: string
+}
+
 export interface ShellCommandStep {
   id: string
   kind: "command"
@@ -336,7 +346,13 @@ export interface ShellCommandStep {
   statusLabel: string
   isFailed?: boolean
   isMono?: boolean
+  toolName?: string
+  intent?: string
   durationMs?: number
+  filePath?: string
+  additions?: number
+  deletions?: number
+  diffLines?: StepDiffLine[]
 }
 
 export interface FileReadStep {
@@ -345,6 +361,10 @@ export interface FileReadStep {
   kind: "read"
   label: string
   files: Array<{ file: string; path: string; line: number; rangeLabel: string }>
+  toolName?: string
+  additions?: number
+  deletions?: number
+  diffLines?: StepDiffLine[]
 }
 
 export interface ListStep {

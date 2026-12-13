@@ -187,10 +187,16 @@
   --office-ppt: #e9b9a2;
   --office-ppt-soft: rgba(223, 168, 143, 0.15);
 
-  --diff-add-bg: rgba(61, 189, 132, 0.14);
-  --diff-del-bg: rgba(207, 45, 86, 0.16);
+  --diff-add-bg: rgba(61, 189, 132, 0.16);
+  --diff-add-word-bg: rgba(61, 189, 132, 0.34);
   --diff-add-rail: #3dbd84;
-  --diff-del-rail: #cf2d56;
+  --diff-add-fg: #5fd19c;
+  --diff-del-bg: rgba(207, 45, 86, 0.17);
+  --diff-del-word-bg: rgba(207, 45, 86, 0.36);
+  --diff-del-rail: #e0466c;
+  --diff-del-fg: #f07190;
+  --diff-hunk-bg: rgba(138, 180, 248, 0.1);
+  --diff-hunk-fg: #a9c4ea;
 
   /* Syntax & Chromatic Semantic Layer (Warm Editorial Dark) */
   --folder: #e0b366;
@@ -336,10 +342,16 @@
   --office-ppt: #9a4d24;
   --office-ppt-soft: #f1d9cd;
 
-  --diff-add-bg: rgba(15, 123, 79, 0.09);
-  --diff-del-bg: rgba(207, 45, 86, 0.08);
+  --diff-add-bg: rgba(15, 123, 79, 0.11);
+  --diff-add-word-bg: rgba(15, 123, 79, 0.25);
   --diff-add-rail: #0f7b4f;
+  --diff-add-fg: #0d7449;
+  --diff-del-bg: rgba(207, 45, 86, 0.1);
+  --diff-del-word-bg: rgba(207, 45, 86, 0.24);
   --diff-del-rail: #cf2d56;
+  --diff-del-fg: #b91c47;
+  --diff-hunk-bg: rgba(30, 90, 158, 0.08);
+  --diff-hunk-fg: #1e5a9e;
 
   /* Syntax & Chromatic Semantic Layer (Warm Paper Light) */
   --folder: #b4690e;
@@ -418,6 +430,58 @@
   --text-2: var(--vscode-editor-foreground, #d4d0c5);
   --text-3: var(--vscode-descriptionForeground, #8f8b80);
   --text-4: var(--vscode-disabledForeground, #68645b);
+}
+
+/* Light-polarity chromatic & diff tokens when Match VS Code Theme runs on a Light VS Code theme */
+[data-theme="vscode"][data-resolved-theme="light"] {
+  color-scheme: light;
+
+  --pk-think: #f1d9cd;
+  --pf-think: #26251e;
+  --pk-grep: #d6e9d7;
+  --pf-grep: #26251e;
+  --pk-read: #d6e2f2;
+  --pf-read: #26251e;
+  --pk-edit: #e4d9f0;
+  --pf-edit: #26251e;
+  --pk-done: #ecd7b6;
+  --pf-done: #26251e;
+
+  --danger: #cf2d56;
+  --danger-soft: rgba(207, 45, 86, 0.08);
+  --warn: #9a6414;
+  --warn-soft: #ecd7b6;
+  --info: #1e5a9e;
+  --info-soft: #d6e2f2;
+
+  --office-word: #1e5a9e;
+  --office-word-soft: #d6e2f2;
+  --office-excel: #0d7449;
+  --office-excel-soft: #d6e9d7;
+  --office-ppt: #9a4d24;
+  --office-ppt-soft: #f1d9cd;
+
+  --diff-add-bg: rgba(15, 123, 79, 0.11);
+  --diff-add-word-bg: rgba(15, 123, 79, 0.25);
+  --diff-add-rail: #0f7b4f;
+  --diff-add-fg: #0d7449;
+  --diff-del-bg: rgba(207, 45, 86, 0.1);
+  --diff-del-word-bg: rgba(207, 45, 86, 0.24);
+  --diff-del-rail: #cf2d56;
+  --diff-del-fg: #b91c47;
+  --diff-hunk-bg: rgba(30, 90, 158, 0.08);
+  --diff-hunk-fg: #1e5a9e;
+
+  --folder: #b4690e;
+  --folder-soft: rgba(180, 105, 14, 0.11);
+  --code-kw: #b5472a;
+  --code-str: #9a6414;
+  --code-fn: #1e5a9e;
+  --code-type: #6a3fa0;
+  --code-num: #b04a2a;
+  --code-prop: #27568b;
+  --code-com: #77736a;
+  --code-plain: #26251e;
 }
 
 /* ============ High Contrast Accessibility Override ============ */
@@ -536,9 +600,15 @@
   --color-info: var(--info);
   --color-info-soft: var(--info-soft);
   --color-diff-add: var(--diff-add-bg);
-  --color-diff-del: var(--diff-del-bg);
+  --color-diff-add-word: var(--diff-add-word-bg);
   --color-diff-add-rail: var(--diff-add-rail);
+  --color-diff-add-fg: var(--diff-add-fg);
+  --color-diff-del: var(--diff-del-bg);
+  --color-diff-del-word: var(--diff-del-word-bg);
   --color-diff-del-rail: var(--diff-del-rail);
+  --color-diff-del-fg: var(--diff-del-fg);
+  --color-diff-hunk: var(--diff-hunk-bg);
+  --color-diff-hunk-fg: var(--diff-hunk-fg);
   --color-selection: var(--selection-bg);
 
   --color-pill-think-bg: var(--pk-think);
@@ -858,5 +928,19 @@
   .rayu-animate-fade,
   .rayu-animate-pop {
     animation: none;
+  }
+}
+
+/* Forced Colors (Windows High Contrast) structural diff cues */
+@media (forced-colors: active) {
+  [data-line-type="add"] {
+    border-inline-start: 3px solid Highlight;
+  }
+  [data-line-type="del"] {
+    border-inline-start: 3px dashed CanvasText;
+  }
+  [data-word-diff="add"],
+  [data-word-diff="del"] {
+    outline: 1px solid CanvasText;
   }
 }

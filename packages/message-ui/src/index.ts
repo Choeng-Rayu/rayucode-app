@@ -22,6 +22,10 @@ export {
   type ClarifyingQuestionCardProps,
 } from "./components/ClarifyingQuestionCard";
 export {
+  DiffCodeView,
+  type DiffCodeViewProps,
+} from "./components/DiffCodeView";
+export {
   EditorialMarkdown,
   type EditorialMarkdownProps,
 } from "./components/EditorialMarkdown";
@@ -46,6 +50,14 @@ export {
   type MidTurnQueueStripProps,
 } from "./components/MidTurnQueueStrip";
 export { ShellCard, type ShellCardProps } from "./components/ShellCard";
+export {
+  ToolOutputView,
+  type ToolOutputViewProps,
+} from "./components/ToolOutputView";
+export {
+  ToolVisualIcon,
+  type ToolVisualIconProps,
+} from "./components/ToolVisualIcon";
 export {
   ALL_45_RUST_TOOLS,
   classifyRustTool,

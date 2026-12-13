@@ -29,6 +29,7 @@ import {
   type MessageHostAdapter,
 } from "../adapter/MessageHostContext";
 import { cn } from "../helpers/cn";
+import { parseDiffLinesFromText } from "../helpers/diff-highlight";
 import {
   extractFirstMermaidSource,
   splitStableMarkdownBlocks,
@@ -49,6 +50,7 @@ import { layoutMermaidFlowchart } from "../helpers/mermaid-flowchart";
 import { MermaidDiagramSvg } from "../helpers/MermaidDiagramSvg";
 import type { MessageCitationKind } from "../types";
 import { CiteLink } from "./CiteLink";
+import { DiffCodeView } from "./DiffCodeView";
 
 interface MdastNode {
   type: string;
@@ -74,11 +76,55 @@ function getInlineCodeClasses(category: InlineCodeCategory): string {
     case "file-media":
       return "text-brand-text hover:bg-brand-soft/60";
     case "command":
+      return "bg-brand-softer text-brand-text";
     case "component":
+      return "bg-pill-edit-bg/60 text-code-type";
     case "symbol":
+      return "bg-info-soft/55 text-code-fn";
     default:
       return "bg-hover/55 text-ink";
   }
+}
+
+function getCodeLangBadgeClasses(lang: string): string {
+  const lower = lang.trim().toLowerCase();
+  if (lower === "diff" || lower === "patch") {
+    return "bg-pill-edit-bg text-pill-edit-fg";
+  }
+  if (lower === "ts" || lower === "typescript" || lower === "tsx") {
+    return "bg-tech-ts-bg text-tech-ts-fg";
+  }
+  if (lower === "js" || lower === "javascript" || lower === "jsx") {
+    return "bg-tech-js-bg text-tech-js-fg";
+  }
+  if (lower === "rs" || lower === "rust" || lower === "toml") {
+    return "bg-tech-rs-bg text-tech-rs-fg";
+  }
+  if (lower === "py" || lower === "python") {
+    return "bg-tech-py-bg text-tech-py-fg";
+  }
+  if (lower === "go" || lower === "golang") {
+    return "bg-tech-go-bg text-tech-go-fg";
+  }
+  if (lower === "json" || lower === "jsonc" || lower === "yaml" || lower === "yml") {
+    return "bg-tech-json-bg text-tech-json-fg";
+  }
+  if (lower === "sh" || lower === "bash" || lower === "zsh" || lower === "shell") {
+    return "bg-tech-sh-bg text-tech-sh-fg";
+  }
+  if (lower === "css" || lower === "scss") {
+    return "bg-tech-css-bg text-tech-css-fg";
+  }
+  if (lower === "html" || lower === "xml") {
+    return "bg-tech-html-bg text-tech-html-fg";
+  }
+  if (lower === "sql") {
+    return "bg-tech-sql-bg text-tech-sql-fg";
+  }
+  if (lower === "md" || lower === "markdown") {
+    return "bg-tech-md-bg text-tech-md-fg";
+  }
+  return "bg-active/70 text-muted-ink";
 }
 
 function FileCategoryInlineIcon({
@@ -136,6 +182,43 @@ const CodeBlockView = React.memo(function CodeBlockView({
   const [copied, setCopied] = React.useState(false);
   const lines = React.useMemo(() => value.split(/\r?\n/), [value]);
   const langLabel = lang?.trim() || "code";
+  const lowerLang = langLabel.toLowerCase();
+  const parsedDiff = React.useMemo(() => {
+    if (lowerLang === "diff" || lowerLang === "patch") {
+      const parsed = parseDiffLinesFromText(value);
+      if (parsed) return parsed;
+      // Even a minimal +/- snippet explicitly tagged ```diff gets green/red diff rendering
+      let additions = 0;
+      let deletions = 0;
+      const simpleLines = lines.map((raw) => {
+        if (raw.startsWith("@@")) {
+          return { kind: "hunk" as const, lineNumber: null, mark: "", text: raw };
+        }
+        if (raw.startsWith("+") && !raw.startsWith("+++")) {
+          additions += 1;
+          return { kind: "add" as const, lineNumber: null, mark: "+", text: raw.slice(1) };
+        }
+        if (raw.startsWith("-") && !raw.startsWith("---")) {
+          deletions += 1;
+          return { kind: "del" as const, lineNumber: null, mark: "−", text: raw.slice(1) };
+        }
+        return {
+          kind: "context" as const,
+          lineNumber: null,
+          mark: " ",
+          text: raw.startsWith(" ") ? raw.slice(1) : raw,
+        };
+      });
+      return additions > 0 || deletions > 0
+        ? { lines: simpleLines, additions, deletions, files: [] }
+        : null;
+    }
+    if (!lang) {
+      return parseDiffLinesFromText(value);
+    }
+    return null;
+  }, [lang, lines, lowerLang, value]);
+
   const highlightKey = `${langLabel}\0${value}`;
   const [highlightedState, setHighlightedState] = React.useState<{
     key: string;
@@ -143,6 +226,7 @@ const CodeBlockView = React.memo(function CodeBlockView({
   } | null>(null);
 
   React.useEffect(() => {
+    if (parsedDiff) return;
     const highlighter = host.highlightCodeLines;
     if (!highlighter) return;
     let cancelled = false;
@@ -172,10 +256,10 @@ const CodeBlockView = React.memo(function CodeBlockView({
     return () => {
       cancelled = true;
     };
-  }, [host.highlightCodeLines, highlightKey, isStreaming, lines, langLabel]);
+  }, [host.highlightCodeLines, highlightKey, isStreaming, lines, langLabel, parsedDiff]);
 
   const highlighted =
-    host.highlightCodeLines && highlightedState?.key === highlightKey
+    !parsedDiff && host.highlightCodeLines && highlightedState?.key === highlightKey
       ? highlightedState.tokens
       : null;
 
@@ -190,12 +274,31 @@ const CodeBlockView = React.memo(function CodeBlockView({
   return (
     <div
       data-slot="markdown-code-block"
+      data-code-lang={parsedDiff ? "diff" : lowerLang}
       className="my-1.5 overflow-hidden rounded-xl border border-hairline bg-inset/80"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft bg-pane/50 px-3 py-1.5">
-        <span className="rounded bg-active/70 px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-ink">
-          {langLabel}
-        </span>
+        <div className="flex items-center gap-2">
+          <span
+            className={cn(
+              "rounded px-1.5 py-0.5 font-mono text-[11px] font-medium",
+              getCodeLangBadgeClasses(parsedDiff ? "diff" : langLabel),
+            )}
+          >
+            {parsedDiff && !lang ? "diff" : langLabel}
+          </span>
+          {parsedDiff ? (
+            <span className="font-mono text-[11px] font-medium tabular-nums">
+              {parsedDiff.additions > 0 ? (
+                <span className="text-diff-add-fg">+{parsedDiff.additions}</span>
+              ) : null}
+              {parsedDiff.additions > 0 && parsedDiff.deletions > 0 ? " " : null}
+              {parsedDiff.deletions > 0 ? (
+                <span className="text-diff-del-fg">−{parsedDiff.deletions}</span>
+              ) : null}
+            </span>
+          ) : null}
+        </div>
 
         <div className="flex flex-wrap items-center gap-1">
           {showEditorActions && host.onInsertCodeAtCursor && (
@@ -249,37 +352,46 @@ const CodeBlockView = React.memo(function CodeBlockView({
         </div>
       </div>
 
-      <pre className="m-0 max-h-[320px] overflow-auto px-3.5 py-3 font-mono text-[12.2px] leading-[1.6] tabular-nums">
-        <code>
-          {lines.map((line, lineIdx) => {
-            const asyncLine = highlighted?.[lineIdx];
-            if (asyncLine) {
+      {parsedDiff ? (
+        <DiffCodeView
+          lines={parsedDiff.lines}
+          showFileHeaders
+          dataSlot="markdown-diff-block"
+          className="max-h-[360px] overflow-y-auto"
+        />
+      ) : (
+        <pre className="m-0 max-h-[320px] overflow-auto px-3.5 py-3 font-mono text-[12.2px] leading-[1.6] tabular-nums">
+          <code>
+            {lines.map((line, lineIdx) => {
+              const asyncLine = highlighted?.[lineIdx];
+              if (asyncLine) {
+                return (
+                  <span key={lineIdx} className="block">
+                    {asyncLine.map((tok, tokIdx) => (
+                      <span
+                        key={tokIdx}
+                        className={tok.tokenClass}
+                        style={tok.color ? { color: tok.color } : undefined}
+                      >
+                        {tok.content}
+                      </span>
+                    ))}
+                  </span>
+                );
+              }
               return (
                 <span key={lineIdx} className="block">
-                  {asyncLine.map((tok, tokIdx) => (
-                    <span
-                      key={tokIdx}
-                      className={tok.tokenClass}
-                      style={tok.color ? { color: tok.color } : undefined}
-                    >
-                      {tok.content}
+                  {tokenizeCodeLine(line).map((tok, tokIdx) => (
+                    <span key={tokIdx} className={tok.className}>
+                      {tok.text}
                     </span>
                   ))}
                 </span>
               );
-            }
-            return (
-              <span key={lineIdx} className="block">
-                {tokenizeCodeLine(line).map((tok, tokIdx) => (
-                  <span key={tokIdx} className={tok.className}>
-                    {tok.text}
-                  </span>
-                ))}
-              </span>
-            );
-          })}
-        </code>
-      </pre>
+            })}
+          </code>
+        </pre>
+      )}
     </div>
   );
 });

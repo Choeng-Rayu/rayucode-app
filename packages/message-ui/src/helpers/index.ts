@@ -1,5 +1,25 @@
 export { basenameOf, cn } from "./cn";
 export {
+  buildAnnotatedDiffRows,
+  classifyStructuredOutput,
+  computeLineDiffFromStrings,
+  extractApplyPatchPrimaryFile,
+  extractDiffPreviewFromToolCall,
+  parseDiffLinesFromText,
+  type AnnotatedDiffRow,
+  type AnnotatedDiffSpan,
+  type ParsedDiffResult,
+  type StructuredOutputKind,
+} from "./diff-highlight";
+export {
+  isEditStepLabel,
+  isEditToolName,
+  resolveToolVisual,
+  type ToolVisualCategory,
+  type ToolVisualIconKind,
+  type ToolVisualSpec,
+} from "./tool-visuals";
+export {
   classifyInlineCode,
   getFileColorClass,
   tokenizeCodeLine,

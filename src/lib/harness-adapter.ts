@@ -1,5 +1,7 @@
 import {
   extractActiveEditorSelectionFromPrompt,
+  extractApplyPatchPrimaryFile,
+  extractDiffPreviewFromToolCall,
   extractModelFallbackFromFrame,
   readToolDurationMs,
   splitBatchOutputSections,
@@ -373,16 +375,29 @@ function describeActiveTool(
   if (
     lower === "edit" ||
     lower === "edit_file" ||
+    lower === "multiedit" ||
+    lower === "multi_edit" ||
     lower === "write" ||
     lower === "write_file" ||
-    lower === "apply_patch"
+    lower === "apply_patch" ||
+    lower === "patch"
   ) {
+    const patchRaw =
+      typeof args.patch_text === "string"
+        ? args.patch_text
+        : typeof args.patch === "string"
+          ? args.patch
+          : typeof args.input === "string"
+            ? args.input
+            : ""
     const p =
       typeof args.file_path === "string"
         ? args.file_path
         : typeof args.path === "string"
           ? args.path
-          : ""
+          : patchRaw
+            ? (extractApplyPatchPrimaryFile(patchRaw) ?? "")
+            : ""
     return p ? `Updating ${basenameOf(p)}...` : "Updating files..."
   }
   if (lower === "webfetch" || lower === "websearch") {
@@ -904,17 +919,34 @@ function summarizeToolAction(
   if (
     lower === "edit" ||
     lower === "edit_file" ||
+    lower === "multiedit" ||
+    lower === "multi_edit" ||
     lower === "write" ||
     lower === "write_file" ||
-    lower === "apply_patch"
+    lower === "apply_patch" ||
+    lower === "patch"
   ) {
+    const patchText =
+      args &&
+      (typeof args.patch_text === "string"
+        ? args.patch_text
+        : typeof args.patch === "string"
+          ? args.patch
+          : typeof args.input === "string"
+            ? args.input
+            : "")
     const target =
-      args && typeof args.file_path === "string"
+      (args && typeof args.file_path === "string"
         ? args.file_path
         : args && typeof args.path === "string"
           ? args.path
-          : ""
-    const verb = lower === "write" || lower === "write_file" ? "Wrote" : "Edited"
+          : "") || (patchText ? (extractApplyPatchPrimaryFile(patchText) ?? "") : "")
+    const verb =
+      lower === "write" || lower === "write_file"
+        ? "Wrote"
+        : lower === "apply_patch" || lower === "patch"
+          ? "Patched"
+          : "Edited"
     return target ? `${verb} ${basenameOf(target)}` : `${verb} file`
   }
   if (
@@ -1400,15 +1432,37 @@ export function mapHistoryMessagesToTurns(
           filePath: rawPath || undefined,
         }
       }
+      const historyToolName = msg.tool?.name ?? undefined
+      const historyDiff = historyToolName
+        ? extractDiffPreviewFromToolCall(historyToolName, toolInput, msg.content)
+        : null
+      const historyFilePath =
+        historyDiff?.file ??
+        (toolInput && typeof toolInput.file_path === "string"
+          ? toolInput.file_path
+          : toolInput && typeof toolInput.path === "string"
+            ? toolInput.path
+            : toolInput && typeof toolInput.notebook_path === "string"
+              ? toolInput.notebook_path
+              : undefined)
       const step: ShellCommandStep = {
         id: `tool_${turns.length}_${toolSteps.length}`,
         kind: "command",
         command: summary.command,
         displayCommand: summary.displayCommand,
-        output: msg.content.slice(0, 1200),
+        output: msg.content.slice(0, 2400),
         exitCode: 0,
         statusLabel: "Success",
         isMono: false,
+        ...(historyToolName ? { toolName: historyToolName } : {}),
+        ...(historyFilePath ? { filePath: historyFilePath } : {}),
+        ...(historyDiff
+          ? {
+              additions: historyDiff.additions,
+              deletions: historyDiff.deletions,
+              diffLines: historyDiff.lines,
+            }
+          : {}),
       }
       appendTimelineToolStep(step)
     } else if (msg.role === "assistant") {
@@ -1671,9 +1725,12 @@ function mapSingleWorkStep(
     !error && (
     lower === "edit" ||
     lower === "edit_file" ||
+    lower === "multiedit" ||
+    lower === "multi_edit" ||
     lower === "write" ||
     lower === "write_file" ||
     lower === "apply_patch" ||
+    lower === "patch" ||
     lower === "notebook_edit" ||
     lower === "notebookedit"
     )
@@ -1681,6 +1738,15 @@ function mapSingleWorkStep(
     tracker.phaseHasReads = true
     const isNotebookEdit =
       lower === "notebook_edit" || lower === "notebookedit"
+    const diffPreview = extractDiffPreviewFromToolCall(name, args, output)
+    const patchRaw =
+      typeof args.patch_text === "string"
+        ? args.patch_text
+        : typeof args.patch === "string"
+          ? args.patch
+          : typeof args.input === "string"
+            ? args.input
+            : ""
     const relPath =
       typeof args.notebook_path === "string"
         ? args.notebook_path
@@ -1688,9 +1754,9 @@ function mapSingleWorkStep(
           ? args.file_path
           : typeof args.path === "string"
             ? args.path
-            : isNotebookEdit
-              ? "notebook.ipynb"
-              : "file"
+            : diffPreview?.file ??
+              (patchRaw ? extractApplyPatchPrimaryFile(patchRaw) : null) ??
+              (isNotebookEdit ? "notebook.ipynb" : "file")
     const cellId =
       isNotebookEdit &&
       typeof args.cell_id === "string" &&
@@ -1701,7 +1767,13 @@ function mapSingleWorkStep(
       id: callId,
       ...timing,
       kind: "read",
-      label: lower === "write" || lower === "write_file" ? "Wrote" : "Edited",
+      label:
+        lower === "write" || lower === "write_file"
+          ? "Wrote"
+          : lower === "apply_patch" || lower === "patch"
+            ? "Patched"
+            : "Edited",
+      toolName: name,
       files: [
         {
           file: basenameOf(relPath),
@@ -1710,6 +1782,13 @@ function mapSingleWorkStep(
           rangeLabel: cellId ? `${relPath}@${cellId}` : relPath,
         },
       ],
+      ...(diffPreview
+        ? {
+            additions: diffPreview.additions,
+            deletions: diffPreview.deletions,
+            diffLines: diffPreview.lines,
+          }
+        : {}),
     }
     return fileStep
   }
@@ -1795,6 +1874,9 @@ function mapSingleWorkStep(
 
   const actionLabel = summarizeToolAction(name, args, intent)
   const displayCommand = error ? `${actionLabel} (failed)` : actionLabel
+  const commandDiff = !error
+    ? extractDiffPreviewFromToolCall(name, args, output)
+    : null
 
   const shellStep: ShellCommandStep = {
     id: callId,
@@ -1806,6 +1888,16 @@ function mapSingleWorkStep(
     statusLabel: error ? "Failed" : "Success",
     isFailed: Boolean(error),
     isMono: false,
+    toolName: name,
+    ...(intent && !isJsonLikeText(intent) ? { intent } : {}),
+    ...(commandDiff?.file ? { filePath: commandDiff.file } : {}),
+    ...(commandDiff
+      ? {
+          additions: commandDiff.additions,
+          deletions: commandDiff.deletions,
+          diffLines: commandDiff.lines,
+        }
+      : {}),
     ...timing,
   }
   return shellStep

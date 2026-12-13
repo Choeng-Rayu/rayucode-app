@@ -1,5 +1,15 @@
 import { z } from "zod"
 
+export const stepDiffLineSchema = z.object({
+  kind: z.enum(["hunk", "context", "add", "del"]),
+  lineNumber: z.number().int().nullable().optional(),
+  oldLine: z.number().int().optional(),
+  newLine: z.number().int().optional(),
+  mark: z.string().optional(),
+  text: z.string(),
+  filePath: z.string().optional(),
+})
+
 export const shellCommandStepSchema = z.object({
   durationMs: z.number().int().nonnegative().optional(),
   id: z.string().min(1),
@@ -11,6 +21,12 @@ export const shellCommandStepSchema = z.object({
   statusLabel: z.string(),
   isFailed: z.boolean().optional(),
   isMono: z.boolean().optional(),
+  toolName: z.string().optional(),
+  intent: z.string().optional(),
+  filePath: z.string().optional(),
+  additions: z.number().int().nonnegative().optional(),
+  deletions: z.number().int().nonnegative().optional(),
+  diffLines: z.array(stepDiffLineSchema).optional(),
 })
 
 export const fileReadTargetSchema = z.object({
@@ -26,6 +42,10 @@ export const fileReadStepSchema = z.object({
   kind: z.literal("read"),
   label: z.string(),
   files: z.array(fileReadTargetSchema),
+  toolName: z.string().optional(),
+  additions: z.number().int().nonnegative().optional(),
+  deletions: z.number().int().nonnegative().optional(),
+  diffLines: z.array(stepDiffLineSchema).optional(),
 })
 
 export const previewThumbSchema = z.object({

@@ -2,6 +2,7 @@ import * as React from "react";
 import {
   BookOpen,
   ChevronRight,
+  FileDiff,
   FileSpreadsheet,
   FileText,
   Folder,
@@ -22,8 +23,15 @@ import {
   useMessageSessionId,
 } from "../adapter/MessageHostContext";
 import { cn } from "../helpers/cn";
+import { getFileColorClass } from "../helpers/file-icon-theme";
 import { classifyFilePreviewCategory } from "../helpers/file-preview-classifier";
 import { RayuProcessingMark } from "../helpers/RayuProcessingMark";
+import { TechFileBadge } from "../helpers/TechFileBadge";
+import {
+  isEditStepLabel,
+  isEditToolName,
+  resolveToolVisual,
+} from "../helpers/tool-visuals";
 import type {
   MessageFileReadStep,
   MessageFileReadTarget,
@@ -34,12 +42,14 @@ import type {
   MessageTraceStepItem,
   MessageTraceTimelineItem,
 } from "../types";
+import { DiffCodeView } from "./DiffCodeView";
 import { EditorialMarkdown } from "./EditorialMarkdown";
 import { InlineDiffCard } from "./InlineDiffCard";
 import { LiveElapsedClock } from "./LiveElapsedClock";
 import { ShellCard } from "./ShellCard";
 import { ToolDuration } from "./ToolDuration";
 import { ToolStepCard } from "./ToolStepCard";
+import { ToolVisualIcon } from "./ToolVisualIcon";
 
 export interface WorkTraceSummaryMetrics {
   fileCount: number;
@@ -48,9 +58,23 @@ export interface WorkTraceSummaryMetrics {
   summaryText: string;
 }
 
+function isCoalesceableReadStep(
+  step: MessageTraceStepItem | undefined,
+): step is MessageFileReadStep {
+  return Boolean(
+    step &&
+      step.kind === "read" &&
+      step.durationMs === undefined &&
+      !isEditStepLabel(step.label) &&
+      !isEditToolName(step.toolName) &&
+      !(step.diffLines && step.diffLines.length > 0),
+  );
+}
+
 /**
  * Coalesces consecutive `read` steps within a step list so consecutive file reads
  * render as a single "Explored N files" step with deduplicated file targets.
+ * Edit/write/patch steps are never swallowed into read groups.
  */
 export function coalesceTraceSteps(
   steps: MessageTraceStepItem[],
@@ -59,10 +83,7 @@ export function coalesceTraceSteps(
 
   for (const step of steps) {
     const prev = out[out.length - 1];
-    if (
-      step.kind === "read" && step.durationMs === undefined &&
-      prev?.kind === "read" && prev.durationMs === undefined
-    ) {
+    if (isCoalesceableReadStep(step) && isCoalesceableReadStep(prev)) {
       const existingKeys = new Set(
         prev.files.map((f) => `${f.path}:${f.line}`),
       );
@@ -82,7 +103,12 @@ export function coalesceTraceSteps(
             : prev.label,
         files: mergedFiles,
       };
-    } else if (step.kind === "read" && step.files.length > 1) {
+    } else if (
+      step.kind === "read" &&
+      !isEditStepLabel(step.label) &&
+      !isEditToolName(step.toolName) &&
+      step.files.length > 1
+    ) {
       out.push({
         ...step,
         label:
@@ -98,6 +124,18 @@ export function coalesceTraceSteps(
   return out;
 }
 
+function isReadSearchOrListStep(s: MessageTraceStepItem): boolean {
+  if (s.kind === "search" || s.kind === "list") return true;
+  if (s.kind === "read") {
+    return (
+      !isEditStepLabel(s.label) &&
+      !isEditToolName(s.toolName) &&
+      !(s.diffLines && s.diffLines.length > 0)
+    );
+  }
+  return false;
+}
+
 /**
  * Coalesces consecutive read/search/list groups and merges consecutive FileReadSteps.
  */
@@ -111,18 +149,14 @@ export function coalesceTraceGroups(
     const prev = mergedGroups[mergedGroups.length - 1];
     const isReadOrSearchGroup =
       group.steps.length > 0 &&
-      group.steps.every(
-        (s) => s.kind === "read" || s.kind === "search" || s.kind === "list",
-      ) &&
+      group.steps.every(isReadSearchOrListStep) &&
       (!group.toolSteps || group.toolSteps.length === 0) &&
       (!group.diffCards || group.diffCards.length === 0);
 
     const prevIsReadOrSearchGroup =
       prev &&
       prev.steps.length > 0 &&
-      prev.steps.every(
-        (s) => s.kind === "read" || s.kind === "search" || s.kind === "list",
-      ) &&
+      prev.steps.every(isReadSearchOrListStep) &&
       (!prev.toolSteps || prev.toolSteps.length === 0) &&
       (!prev.diffCards || prev.diffCards.length === 0);
 
@@ -238,28 +272,70 @@ export interface WorkTraceProps {
 
 function TraceGroupIcon({ title }: { title: string }) {
   const lower = title.toLowerCase();
-  const iconClass = "size-[15px] shrink-0 text-muted-ink";
-  if (lower.includes("loaded a tool") || lower.includes("skill")) {
-    return <Wrench className={iconClass} aria-hidden="true" />;
+  if (
+    lower.includes("edited") ||
+    lower.includes("wrote") ||
+    lower.includes("patch") ||
+    lower.includes("diff")
+  ) {
+    return (
+      <FileDiff
+        className="size-[15px] shrink-0 text-code-type"
+        aria-hidden="true"
+      />
+    );
   }
-  if (lower.includes("read files")) {
-    return <Folder className={iconClass} aria-hidden="true" />;
+  if (lower.includes("loaded a tool") || lower.includes("skill")) {
+    return (
+      <Wrench
+        className="size-[15px] shrink-0 text-code-str"
+        aria-hidden="true"
+      />
+    );
+  }
+  if (lower.includes("read files") || lower.includes("explored")) {
+    return (
+      <Folder
+        className="size-[15px] shrink-0 text-folder"
+        aria-hidden="true"
+      />
+    );
   }
   if (lower.includes("searched")) {
-    return <Search className={iconClass} aria-hidden="true" />;
+    return (
+      <Search
+        className="size-[15px] shrink-0 text-office-excel"
+        aria-hidden="true"
+      />
+    );
   }
   if (
     lower.includes("viewed an image") ||
     lower.includes("viewed ") ||
     lower.includes("preview")
   ) {
-    return <ImageIcon className={iconClass} aria-hidden="true" />;
+    return (
+      <ImageIcon
+        className="size-[15px] shrink-0 text-code-num"
+        aria-hidden="true"
+      />
+    );
   }
   if (lower.includes("browser") || lower.includes("computer use")) {
-    return <Monitor className={iconClass} aria-hidden="true" />;
+    return (
+      <Monitor
+        className="size-[15px] shrink-0 text-info"
+        aria-hidden="true"
+      />
+    );
   }
   if (lower.includes("permission")) {
-    return <Hand className={iconClass} aria-hidden="true" />;
+    return (
+      <Hand
+        className="size-[15px] shrink-0 text-warn"
+        aria-hidden="true"
+      />
+    );
   }
   if (
     lower.includes("inspect") ||
@@ -267,12 +343,221 @@ function TraceGroupIcon({ title }: { title: string }) {
     lower.includes("artifact") ||
     lower.includes("integration")
   ) {
-    return <LayoutGrid className={iconClass} aria-hidden="true" />;
+    return (
+      <LayoutGrid
+        className="size-[15px] shrink-0 text-code-type"
+        aria-hidden="true"
+      />
+    );
   }
-  if (lower.includes("ran a command") || lower.includes("ran command")) {
-    return <Terminal className={iconClass} aria-hidden="true" />;
+  if (
+    lower.includes("ran a command") ||
+    lower.includes("ran command") ||
+    lower.includes("ran ")
+  ) {
+    return (
+      <Terminal
+        className="size-[15px] shrink-0 text-brand-text"
+        aria-hidden="true"
+      />
+    );
   }
-  return <BookOpen className={iconClass} aria-hidden="true" />;
+  return (
+    <BookOpen
+      className="size-[15px] shrink-0 text-code-fn"
+      aria-hidden="true"
+    />
+  );
+}
+
+interface FileReadStepRowProps {
+  step: MessageFileReadStep;
+  sessionId?: string;
+  onOpenCodeFile: (file: string, line?: number | null, path?: string) => void;
+  onOpenDocPreview: (
+    kind: MessagePreviewDocKind,
+    pillLabel: string,
+    filePath?: string,
+  ) => void;
+}
+
+function FileReadStepRow({
+  step,
+  sessionId,
+  onOpenCodeFile,
+  onOpenDocPreview,
+}: FileReadStepRowProps) {
+  const host = useMessageHost();
+  const isSkillStep = step.label.toLowerCase().includes("skill");
+  const isEditStep =
+    isEditStepLabel(step.label) ||
+    isEditToolName(step.toolName) ||
+    Boolean(step.diffLines && step.diffLines.length > 0);
+  const hasDiffLines = Boolean(step.diffLines && step.diffLines.length > 0);
+  const hasDiffStats =
+    (step.additions !== undefined && step.additions > 0) ||
+    (step.deletions !== undefined && step.deletions > 0);
+  const [diffOpen, setDiffOpen] = React.useState(true);
+  const diffBodyId = React.useId();
+
+  return (
+    <div
+      data-slot={isEditStep ? "work-step-edit" : "work-step-read"}
+      data-testid={`work-step-read-${step.id}`}
+      data-tool-category={isEditStep ? "edit" : isSkillStep ? "docs" : "read"}
+      className="flex flex-col gap-1 text-[13px] leading-[1.4]"
+    >
+      <div className="-ml-2 flex w-full flex-wrap items-center gap-1.5 rounded-[9px] px-2 py-1 text-muted-ink">
+        {isEditStep ? (
+          <FileDiff
+            className="size-3.5 shrink-0 text-code-type"
+            aria-hidden="true"
+          />
+        ) : isSkillStep ? (
+          <Wrench
+            className="size-3.5 shrink-0 text-code-str"
+            aria-hidden="true"
+          />
+        ) : (
+          <BookOpen
+            className="size-3.5 shrink-0 text-code-fn"
+            aria-hidden="true"
+          />
+        )}
+
+        <span className="inline-flex flex-wrap items-center gap-1.5">
+          {isEditStep ? (
+            <span className="rounded px-1.5 py-px text-[11px] font-medium bg-pill-edit-bg text-pill-edit-fg">
+              {step.label}
+            </span>
+          ) : (
+            <span className="text-muted-ink">{step.label}</span>
+          )}
+          {step.files.map((target, idx) => {
+            const targetPath = target.path || target.file;
+            const category = classifyFilePreviewCategory(targetPath);
+            const isExplicitSlideLabel = target.file
+              .toLowerCase()
+              .includes("slide");
+            return (
+              <React.Fragment key={`${step.id}-${target.path}-${target.line}`}>
+                {idx > 0 && <span className="text-faint">,</span>}
+                <span className="inline-flex items-center gap-1">
+                  <TechFileBadge path={targetPath} className="size-3.5" />
+                  <button
+                    type="button"
+                    data-testid={`trace-file-link-${target.path}`}
+                    onClick={() => {
+                      if (
+                        category === "slide" &&
+                        targetPath.toLowerCase().endsWith(".pptx")
+                      ) {
+                        host.onOpenFile({
+                          path: targetPath,
+                          kind: "slide",
+                          pillLabel: target.file,
+                          sessionId,
+                        });
+                      } else if (category === "slide" || isExplicitSlideLabel) {
+                        onOpenDocPreview("slide", "Slide", targetPath);
+                      } else if (category === "markdown") {
+                        if (onOpenDocPreview) {
+                          onOpenDocPreview("markdown", target.file, targetPath);
+                        } else {
+                          host.onOpenFile({
+                            path: targetPath,
+                            kind: "markdown",
+                            pillLabel: target.file,
+                            sessionId,
+                          });
+                        }
+                      } else if (
+                        category === "excel" ||
+                        category === "word" ||
+                        category === "video" ||
+                        category === "audio" ||
+                        category === "image" ||
+                        category === "pdf" ||
+                        category === "data" ||
+                        category === "notebook"
+                      ) {
+                        host.onOpenFile({
+                          path: targetPath,
+                          kind: category,
+                          pillLabel: target.file,
+                          sessionId,
+                        });
+                      } else {
+                        onOpenCodeFile(target.file, target.line, target.path);
+                      }
+                    }}
+                    className={cn(
+                      "cursor-pointer font-mono text-[12.2px] underline decoration-hairline-strong underline-offset-[3px] transition-colors hover:text-ink hover:decoration-current focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      getFileColorClass(targetPath),
+                    )}
+                  >
+                    {target.rangeLabel}
+                  </button>
+                </span>
+              </React.Fragment>
+            );
+          })}
+        </span>
+
+        {hasDiffStats ? (
+          <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums">
+            {step.additions ? (
+              <span className="text-diff-add-fg">+{step.additions}</span>
+            ) : null}
+            {step.additions && step.deletions ? " " : null}
+            {step.deletions ? (
+              <span className="text-diff-del-fg">−{step.deletions}</span>
+            ) : null}
+          </span>
+        ) : null}
+
+        <ToolDuration durationMs={step.durationMs} />
+
+        {hasDiffLines ? (
+          <button
+            type="button"
+            data-testid={`trace-step-diff-toggle-${step.id}`}
+            aria-expanded={diffOpen}
+            aria-controls={diffBodyId}
+            onClick={() => setDiffOpen((prev) => !prev)}
+            title={diffOpen ? "Hide inline diff" : "Show inline diff"}
+            className="ml-0.5 inline-flex cursor-pointer items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-muted-ink transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span>{diffOpen ? "Hide diff" : "View diff"}</span>
+            <ChevronRight
+              className={cn(
+                "size-3 shrink-0 transition-transform duration-150",
+                diffOpen && "rotate-90 text-ink",
+              )}
+              aria-hidden="true"
+            />
+          </button>
+        ) : null}
+      </div>
+
+      {hasDiffLines && diffOpen && step.diffLines ? (
+        <div
+          id={diffBodyId}
+          data-slot="work-step-diff-preview"
+          data-testid={`work-step-diff-${step.id}`}
+          className="overflow-hidden rounded-[10px] border border-hairline bg-inset shadow-bevel-surface"
+        >
+          <DiffCodeView
+            lines={step.diffLines}
+            keyPrefix={step.id}
+            maxVisibleLines={12}
+            showFileHeaders
+            compact
+          />
+        </div>
+      ) : null}
+    </div>
+  );
 }
 
 interface TraceGroupSectionProps {
@@ -308,96 +593,15 @@ function TraceGroupSection({
     (group.toolSteps?.length ?? 0) > 0 ||
     (group.diffCards?.length ?? 0) > 0;
 
-  const renderFileReadStep = (step: MessageFileReadStep) => {
-    const isSkillStep = step.label.toLowerCase().includes("skill");
-    return (
-      <div
-        key={step.id}
-        data-slot="work-step-read"
-        data-testid={`work-step-read-${step.id}`}
-        className="-ml-2 flex w-full flex-wrap items-center gap-1.5 rounded-[9px] px-2 py-1 text-[13px] leading-[1.4] text-muted-ink"
-      >
-        {isSkillStep ? (
-          <Wrench
-            className="size-3.5 shrink-0 text-muted-ink"
-            aria-hidden="true"
-          />
-        ) : (
-          <BookOpen
-            className="size-3.5 shrink-0 text-muted-ink"
-            aria-hidden="true"
-          />
-        )}
-        <span>
-          {step.label}{" "}
-          {step.files.map((target, idx) => {
-            const targetPath = target.path || target.file;
-            const category = classifyFilePreviewCategory(targetPath);
-            const isExplicitSlideLabel = target.file
-              .toLowerCase()
-              .includes("slide");
-            return (
-              <React.Fragment key={`${step.id}-${target.path}-${target.line}`}>
-                {idx > 0 && ", "}
-                <button
-                  type="button"
-                  data-testid={`trace-file-link-${target.path}`}
-                  onClick={() => {
-                    if (
-                      category === "slide" &&
-                      targetPath.toLowerCase().endsWith(".pptx")
-                    ) {
-                      host.onOpenFile({
-                        path: targetPath,
-                        kind: "slide",
-                        pillLabel: target.file,
-                        sessionId,
-                      });
-                    } else if (category === "slide" || isExplicitSlideLabel) {
-                      onOpenDocPreview("slide", "Slide", targetPath);
-                    } else if (category === "markdown") {
-                      if (onOpenDocPreview) {
-                        onOpenDocPreview("markdown", target.file, targetPath);
-                      } else {
-                        host.onOpenFile({
-                          path: targetPath,
-                          kind: "markdown",
-                          pillLabel: target.file,
-                          sessionId,
-                        });
-                      }
-                    } else if (
-                      category === "excel" ||
-                      category === "word" ||
-                      category === "video" ||
-                      category === "audio" ||
-                      category === "image" ||
-                      category === "pdf" ||
-                      category === "data" ||
-                      category === "notebook"
-                    ) {
-                      host.onOpenFile({
-                        path: targetPath,
-                        kind: category,
-                        pillLabel: target.file,
-                        sessionId,
-                      });
-                    } else {
-                      onOpenCodeFile(target.file, target.line, target.path);
-                    }
-                  }}
-                  className="cursor-pointer text-body underline decoration-hairline-strong underline-offset-[3px] transition-colors hover:text-ink hover:decoration-current focus-visible:rounded-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {target.rangeLabel}
-                </button>
-              </React.Fragment>
-            );
-          })}
-        </span>
-        <ToolDuration durationMs={step.durationMs} />
-      </div>
-    );
-  };
+  const renderFileReadStep = (step: MessageFileReadStep) => (
+    <FileReadStepRow
+      key={step.id}
+      step={step}
+      sessionId={sessionId}
+      onOpenCodeFile={onOpenCodeFile}
+      onOpenDocPreview={onOpenDocPreview}
+    />
+  );
 
   const renderListOrPreviewStep = (step: MessageListStep) => {
     if (step.kind === "previews") {
@@ -410,7 +614,7 @@ function TraceGroupSection({
           {step.text || step.durationMs !== undefined ? (
             <div className="-ml-2 flex w-full items-center gap-2 rounded-[9px] px-2 py-1 text-[13px] leading-[1.4] text-muted-ink">
               <ImageIcon
-                className="size-3.5 shrink-0 text-muted-ink"
+                className="size-3.5 shrink-0 text-code-num"
                 aria-hidden="true"
               />
               {step.text && <span>{step.text}</span>}
@@ -484,7 +688,7 @@ function TraceGroupSection({
                     <span className="flex items-center gap-1 font-mono text-[10px] text-muted-ink">
                       {thumb.kind === "browser" && (
                         <Globe
-                          className="size-[11px] shrink-0 text-muted-ink"
+                          className="size-[11px] shrink-0 text-info"
                           aria-hidden="true"
                         />
                       )}
@@ -536,16 +740,17 @@ function TraceGroupSection({
       <div
         key={step.id}
         data-slot={`work-step-${step.kind}`}
+        data-tool-category={step.kind === "search" ? "search" : "list"}
         className="-ml-2 flex w-full items-center gap-2 rounded-[9px] px-2 py-1 text-[13px] leading-[1.4] text-muted-ink"
       >
         {step.kind === "search" ? (
           <Search
-            className="size-3.5 shrink-0 text-muted-ink"
+            className="size-3.5 shrink-0 text-office-excel"
             aria-hidden="true"
           />
         ) : (
           <Folder
-            className="size-3.5 shrink-0 text-muted-ink"
+            className="size-3.5 shrink-0 text-folder"
             aria-hidden="true"
           />
         )}
@@ -554,7 +759,14 @@ function TraceGroupSection({
           {step.highlight ? (
             <>
               {" "}
-              <strong className="font-semibold text-body">
+              <strong
+                className={cn(
+                  "rounded px-1.5 py-px font-mono text-[12px] font-medium",
+                  step.kind === "search"
+                    ? "bg-pill-grep-bg text-pill-grep-fg"
+                    : "bg-folder-soft text-folder",
+                )}
+              >
                 {step.highlight}
               </strong>
             </>
@@ -758,8 +970,8 @@ function ThinkingDisclosure({
       >
         <Sparkles
           className={cn(
-            "size-3.5 shrink-0 text-muted-ink",
-            isStreaming && "animate-pulse text-brand-text",
+            "size-3.5 shrink-0",
+            isStreaming ? "animate-pulse text-brand-text" : "text-code-num",
           )}
           aria-hidden="true"
         />
@@ -1106,16 +1318,28 @@ export const WorkTrace = React.memo(function WorkTrace({
               })}
 
           {!hideLiveHeader && isLive && activeToolStatus ? (
-            <div
-              data-testid="work-active-tool-status"
-              className="inline-flex items-center gap-2 py-0.5 text-[13px] text-muted-ink"
-            >
-              <LayoutGrid
-                className="size-[15px] shrink-0 animate-pulse text-muted-ink"
-                aria-hidden="true"
-              />
-              <span className="animate-pulse">{activeToolStatus}</span>
-            </div>
+            (() => {
+              const activeVisual = resolveToolVisual(undefined, {
+                label: activeToolStatus,
+              });
+              return (
+                <div
+                  data-testid="work-active-tool-status"
+                  className="inline-flex items-center gap-2 py-0.5 text-[13px] text-muted-ink"
+                >
+                  <ToolVisualIcon
+                    kind={activeVisual.iconKind}
+                    className={cn(
+                      "size-[15px] animate-pulse",
+                      activeVisual.iconClass,
+                    )}
+                  />
+                  <span className={cn("animate-pulse", activeVisual.accentTextClass)}>
+                    {activeToolStatus}
+                  </span>
+                </div>
+              );
+            })()
           ) : !hideLiveHeader &&
             isLive &&
             notes.length === 0 &&

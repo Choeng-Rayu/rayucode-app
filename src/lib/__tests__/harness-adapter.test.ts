@@ -1058,4 +1058,96 @@ describe("harness-adapter", () => {
     })
     expect(idle.activeProducts).toBeUndefined()
   })
+
+  it("attaches colored diff lines and stats for live and historical edit, multiedit, and apply_patch tools", () => {
+    const tracker = createHarnessStreamTracker()
+    const editDone = mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_done",
+        call_id: "edit_1",
+        name: "edit",
+        input: {
+          file_path: "src/theme.ts",
+          old_string: "const mode = 'mono';",
+          new_string: "const mode = 'chromatic';",
+        },
+        output: "Edited src/theme.ts",
+      },
+      tracker
+    )
+    expect(editDone).toContainEqual(
+      expect.objectContaining({
+        type: "step",
+        step: expect.objectContaining({
+          id: "edit_1",
+          kind: "read",
+          label: "Edited",
+          toolName: "edit",
+          additions: 1,
+          deletions: 1,
+          diffLines: expect.arrayContaining([
+            expect.objectContaining({ kind: "del", text: "const mode = 'mono';" }),
+            expect.objectContaining({ kind: "add", text: "const mode = 'chromatic';" }),
+          ]),
+        }),
+      })
+    )
+
+    const patchDone = mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_done",
+        call_id: "patch_1",
+        name: "apply_patch",
+        input: {
+          patch_text:
+            "*** Begin Patch\n*** Update File: src/palette.ts\n@@\n-old()\n+new()\n*** End Patch",
+        },
+        output: "Patched",
+      },
+      tracker
+    )
+    expect(patchDone).toContainEqual(
+      expect.objectContaining({
+        type: "step",
+        step: expect.objectContaining({
+          id: "patch_1",
+          kind: "read",
+          label: "Patched",
+          toolName: "apply_patch",
+          additions: 1,
+          deletions: 1,
+          files: [expect.objectContaining({ path: "src/palette.ts" })],
+        }),
+      })
+    )
+
+    const historyTurns = mapHistoryMessagesToTurns("s_diff_hist", [
+      { role: "user", content: "Colorize diffs" },
+      {
+        role: "tool",
+        content: "Edited src/theme.ts",
+        tool: {
+          id: "hist_edit_1",
+          name: "edit_file",
+          input: {
+            file_path: "src/theme.ts",
+            old_string: "color: gray;",
+            new_string: "color: emerald;",
+          },
+        },
+      },
+      { role: "assistant", content: "Done." },
+    ])
+    expect(historyTurns[0]?.groups[0]?.steps[0]).toMatchObject({
+      kind: "command",
+      toolName: "edit_file",
+      filePath: "src/theme.ts",
+      additions: 1,
+      deletions: 1,
+      diffLines: expect.arrayContaining([
+        expect.objectContaining({ kind: "del", text: "color: gray;" }),
+        expect.objectContaining({ kind: "add", text: "color: emerald;" }),
+      ]),
+    })
+  })
 })

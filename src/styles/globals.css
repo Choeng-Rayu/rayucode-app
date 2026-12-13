@@ -172,10 +172,16 @@
   --office-ppt: #e9b9a2;
   --office-ppt-soft: rgba(223, 168, 143, 0.15);
 
-  --diff-add-bg: rgba(61, 189, 132, 0.14);
-  --diff-del-bg: rgba(207, 45, 86, 0.16);
+  --diff-add-bg: rgba(61, 189, 132, 0.16);
+  --diff-add-word-bg: rgba(61, 189, 132, 0.34);
   --diff-add-rail: #3dbd84;
-  --diff-del-rail: #cf2d56;
+  --diff-add-fg: #5fd19c;
+  --diff-del-bg: rgba(207, 45, 86, 0.17);
+  --diff-del-word-bg: rgba(207, 45, 86, 0.36);
+  --diff-del-rail: #e0466c;
+  --diff-del-fg: #f07190;
+  --diff-hunk-bg: rgba(138, 180, 248, 0.1);
+  --diff-hunk-fg: #a9c4ea;
 
   /* Syntax & Chromatic Semantic Layer (Warm Editorial Dark — matches Claude Code diff palette) */
   --folder: #e0b366;
@@ -316,10 +322,16 @@
   --office-ppt: #9a4d24;
   --office-ppt-soft: #f1d9cd;
 
-  --diff-add-bg: rgba(15, 123, 79, 0.09);
-  --diff-del-bg: rgba(207, 45, 86, 0.08);
+  --diff-add-bg: rgba(15, 123, 79, 0.11);
+  --diff-add-word-bg: rgba(15, 123, 79, 0.25);
   --diff-add-rail: #0f7b4f;
+  --diff-add-fg: #0d7449;
+  --diff-del-bg: rgba(207, 45, 86, 0.1);
+  --diff-del-word-bg: rgba(207, 45, 86, 0.24);
   --diff-del-rail: #cf2d56;
+  --diff-del-fg: #b91c47;
+  --diff-hunk-bg: rgba(30, 90, 158, 0.08);
+  --diff-hunk-fg: #1e5a9e;
 
   /* Syntax & Chromatic Semantic Layer (Warm Paper Light) */
   --folder: #b4690e;
@@ -445,9 +457,15 @@
   --color-info: var(--info);
   --color-info-soft: var(--info-soft);
   --color-diff-add: var(--diff-add-bg);
-  --color-diff-del: var(--diff-del-bg);
+  --color-diff-add-word: var(--diff-add-word-bg);
   --color-diff-add-rail: var(--diff-add-rail);
+  --color-diff-add-fg: var(--diff-add-fg);
+  --color-diff-del: var(--diff-del-bg);
+  --color-diff-del-word: var(--diff-del-word-bg);
   --color-diff-del-rail: var(--diff-del-rail);
+  --color-diff-del-fg: var(--diff-del-fg);
+  --color-diff-hunk: var(--diff-hunk-bg);
+  --color-diff-hunk-fg: var(--diff-hunk-fg);
   --color-selection: var(--selection-bg);
 
   --color-pill-think-bg: var(--pk-think);
@@ -748,4 +766,18 @@
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;
   scroll-behavior: auto !important;
+}
+
+/* Forced Colors (Windows High Contrast) structural diff cues */
+@media (forced-colors: active) {
+  [data-line-type="add"] {
+    border-inline-start: 3px solid Highlight;
+  }
+  [data-line-type="del"] {
+    border-inline-start: 3px dashed CanvasText;
+  }
+  [data-word-diff="add"],
+  [data-word-diff="del"] {
+    outline: 1px solid CanvasText;
+  }
 }

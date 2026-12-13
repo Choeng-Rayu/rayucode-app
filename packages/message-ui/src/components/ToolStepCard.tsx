@@ -1,39 +1,18 @@
 import * as React from "react";
-import {
-  BookOpen,
-  Box,
-  Brain,
-  Calendar,
-  ChevronRight,
-  Clock,
-  Code2,
-  ExternalLink,
-  FileDiff,
-  FileSearch,
-  FileText,
-  Globe,
-  Layers,
-  LayoutPanelLeft,
-  ListTodo,
-  Mail,
-  MessageSquare,
-  Monitor,
-  Network,
-  Plug,
-  Search,
-  Sparkles,
-  Terminal,
-  Wrench,
-} from "lucide-react";
+import { ChevronRight, ExternalLink } from "lucide-react";
 
 import {
   useMessageHost,
   useMessageSessionId,
 } from "../adapter/MessageHostContext";
 import { basenameOf, cn } from "../helpers/cn";
+import { getFileColorClass } from "../helpers/file-icon-theme";
 import { TechFileBadge } from "../helpers/TechFileBadge";
+import { isEditToolName, resolveToolVisual } from "../helpers/tool-visuals";
 import { UiBadge, UiButton } from "../primitives";
 import type { MessageToolStepData } from "../types";
+import { ToolOutputView } from "./ToolOutputView";
+import { ToolVisualIcon } from "./ToolVisualIcon";
 
 /**
  * Complete catalog of all 45 Rust built-in engine tools grouped into the 8
@@ -114,9 +93,12 @@ export function classifyRustTool(toolName: string): ToolDomainMeta {
     lower === "read_file" ||
     lower === "edit" ||
     lower === "edit_file" ||
+    lower === "multiedit" ||
+    lower === "multi_edit" ||
     lower === "write" ||
     lower === "write_file" ||
     lower === "apply_patch" ||
+    lower === "patch" ||
     lower === "notebook_edit" ||
     lower === "notebookedit" ||
     lower === "agentgrep" ||
@@ -125,20 +107,23 @@ export function classifyRustTool(toolName: string): ToolDomainMeta {
     lower === "grep" ||
     lower === "rg"
   ) {
+    const isEdit = isEditToolName(lower);
+    const isSearch =
+      lower === "agentgrep" ||
+      lower === "search_files" ||
+      lower === "grep" ||
+      lower === "rg";
     return {
       group: "files_edit_patch_grep",
       groupLabel: "Files & Patch",
-      pillClass: "bg-pill-read-bg text-pill-read-fg",
-      actionLabel:
-        lower === "edit" ||
-        lower === "edit_file" ||
-        lower === "write" ||
-        lower === "write_file" ||
-        lower === "apply_patch" ||
-        lower === "notebook_edit" ||
-        lower === "notebookedit"
-          ? "Open Diff"
-          : "Open File",
+      pillClass: isEdit
+        ? "bg-pill-edit-bg text-pill-edit-fg"
+        : isSearch
+          ? "bg-pill-grep-bg text-pill-grep-fg"
+          : lower === "list_files"
+            ? "bg-folder-soft text-folder"
+            : "bg-pill-read-bg text-pill-read-fg",
+      actionLabel: isEdit ? "Open Diff" : "Open File",
     };
   }
 
@@ -251,98 +236,6 @@ export function classifyRustTool(toolName: string): ToolDomainMeta {
   };
 }
 
-function ToolIcon({ toolName }: { toolName: string }) {
-  const lower = toolName.trim().toLowerCase();
-  const cls = "size-3.5 shrink-0 text-muted-ink";
-
-  if (
-    lower === "edit" ||
-    lower === "edit_file" ||
-    lower === "write" ||
-    lower === "write_file" ||
-    lower === "apply_patch" ||
-    lower === "notebook_edit" ||
-    lower === "notebookedit"
-  ) {
-    return <FileDiff className={cls} aria-hidden="true" />;
-  }
-  if (lower === "read" || lower === "read_file") {
-    return <BookOpen className={cls} aria-hidden="true" />;
-  }
-  if (
-    lower === "agentgrep" ||
-    lower === "search_files" ||
-    lower === "grep" ||
-    lower === "rg"
-  ) {
-    return <Search className={cls} aria-hidden="true" />;
-  }
-  if (lower === "session_search" || lower === "conversation_search") {
-    return <FileSearch className={cls} aria-hidden="true" />;
-  }
-  if (lower === "bash" || lower === "run_command" || lower === "shell") {
-    return <Terminal className={cls} aria-hidden="true" />;
-  }
-  if (lower === "bg") {
-    return <Layers className={cls} aria-hidden="true" />;
-  }
-  if (
-    lower === "browser" ||
-    lower === "webfetch" ||
-    lower === "websearch" ||
-    lower === "open"
-  ) {
-    return <Globe className={cls} aria-hidden="true" />;
-  }
-  if (lower === "macos_computer_use" || lower === "view_image") {
-    return <Monitor className={cls} aria-hidden="true" />;
-  }
-  if (lower === "todo") {
-    return <ListTodo className={cls} aria-hidden="true" />;
-  }
-  if (lower === "memory") {
-    return <Brain className={cls} aria-hidden="true" />;
-  }
-  if (lower === "panel" || lower === "side_panel" || lower === "applet") {
-    return <LayoutPanelLeft className={cls} aria-hidden="true" />;
-  }
-  if (lower === "ask_user_question" || lower === "user_response") {
-    return <MessageSquare className={cls} aria-hidden="true" />;
-  }
-  if (lower === "gmail") {
-    return <Mail className={cls} aria-hidden="true" />;
-  }
-  if (lower === "calendar") {
-    return <Calendar className={cls} aria-hidden="true" />;
-  }
-  if (lower === "schedule" || lower === "overnight" || lower === "ambient") {
-    return <Clock className={cls} aria-hidden="true" />;
-  }
-  if (lower === "swarm") {
-    return <Network className={cls} aria-hidden="true" />;
-  }
-  if (lower === "codemode" || lower === "batch") {
-    return <Code2 className={cls} aria-hidden="true" />;
-  }
-  if (lower.startsWith("mcp")) {
-    return <Plug className={cls} aria-hidden="true" />;
-  }
-  if (lower === "rayu_docs") {
-    return <FileText className={cls} aria-hidden="true" />;
-  }
-  if (lower === "skill_manage") {
-    return <Box className={cls} aria-hidden="true" />;
-  }
-  if (
-    lower === "selfdev" ||
-    lower === "desktop_selfdev" ||
-    lower === "maintainer_feedback"
-  ) {
-    return <Wrench className={cls} aria-hidden="true" />;
-  }
-  return <Sparkles className={cls} aria-hidden="true" />;
-}
-
 export interface ToolStepCardProps {
   step: MessageToolStepData;
   sessionId?: string;
@@ -365,15 +258,15 @@ export function ToolStepCard({
   );
 
   const status = step.status ?? "completed";
-  const lowerToolName = step.toolName.trim().toLowerCase();
-  const isEditTool =
-    lowerToolName === "edit" ||
-    lowerToolName === "edit_file" ||
-    lowerToolName === "write" ||
-    lowerToolName === "write_file" ||
-    lowerToolName === "apply_patch" ||
-    lowerToolName === "notebook_edit" ||
-    lowerToolName === "notebookedit";
+  const isEditTool = isEditToolName(step.toolName);
+  const visual = React.useMemo(
+    () =>
+      resolveToolVisual(step.toolName, {
+        label: step.intent,
+        isFailed: status === "failed",
+      }),
+    [status, step.intent, step.toolName],
+  );
 
   const handleContextualJump = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -409,9 +302,15 @@ export function ToolStepCard({
       data-testid={`tool-step-${step.id}`}
       data-tool-name={step.toolName}
       data-tool-group={meta.group}
+      data-tool-category={visual.category}
       className={cn("flex flex-col", className)}
     >
-      <div className="-ml-2 flex items-center gap-2 rounded-[9px] px-2 py-1 text-[13px] leading-[1.4] transition-colors hover:bg-hover/70">
+      <div
+        className={cn(
+          "-ml-2 flex items-center gap-2 rounded-[9px] px-2 py-1 text-[13px] leading-[1.4] transition-colors hover:bg-hover/70",
+          status === "failed" && "bg-danger-soft/30",
+        )}
+      >
         <button
           type="button"
           aria-expanded={expanded}
@@ -425,27 +324,37 @@ export function ToolStepCard({
                 ? "bg-danger"
                 : status === "running"
                   ? "animate-pulse bg-brand"
-                  : "bg-muted-ink/70",
+                  : visual.dotClass,
             )}
             aria-hidden="true"
           />
-          <ToolIcon toolName={step.toolName} />
+          <ToolVisualIcon kind={visual.iconKind} className={visual.iconClass} />
           {step.filePath && (
             <TechFileBadge path={step.filePath} className="size-3.5" />
           )}
-          <span className="min-w-0 flex-1 truncate text-body">
+          <span
+            className={cn(
+              "min-w-0 flex-1 truncate",
+              status === "failed" ? "text-diff-del-fg" : "text-body",
+            )}
+          >
             {step.intent}
           </span>
           {step.filePath && (
-            <span className="shrink-0 font-mono text-xs text-ink">
+            <span
+              className={cn(
+                "shrink-0 font-mono text-xs font-medium",
+                getFileColorClass(step.filePath),
+              )}
+            >
               {basenameOf(step.filePath)}
               {step.line ? `:${step.line}` : ""}
             </span>
           )}
           {(step.additions !== undefined || step.deletions !== undefined) && (
-            <span className="shrink-0 font-mono text-[11px] tabular-nums">
-              <span className="text-brand-text">+{step.additions ?? 0}</span>{" "}
-              <span className="text-danger">-{step.deletions ?? 0}</span>
+            <span className="shrink-0 font-mono text-[11px] font-medium tabular-nums">
+              <span className="text-diff-add-fg">+{step.additions ?? 0}</span>{" "}
+              <span className="text-diff-del-fg">-{step.deletions ?? 0}</span>
             </span>
           )}
           {step.durationLabel && (
@@ -477,10 +386,14 @@ export function ToolStepCard({
       {expanded && (
         <div
           data-testid={`tool-step-detail-${step.id}`}
-          className="my-1.5 overflow-hidden rounded-xl border border-hairline bg-inset p-3 text-xs shadow-bevel-surface"
+          className={cn(
+            "my-1.5 overflow-hidden rounded-xl border bg-inset text-xs shadow-bevel-surface",
+            status === "failed" ? "border-danger/35" : "border-hairline",
+          )}
         >
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline-soft bg-pane/55 px-3 py-2">
             <div className="flex items-center gap-2">
+              <ToolVisualIcon kind={visual.iconKind} className={visual.iconClass} />
               <UiBadge variant="outline" className="font-mono text-[10.5px]">
                 {step.toolName}
               </UiBadge>
@@ -508,7 +421,7 @@ export function ToolStepCard({
           </div>
 
           {step.subSteps && step.subSteps.length > 0 && (
-            <div className="mb-2 flex flex-col gap-1 border-l border-hairline pl-3">
+            <div className="mx-3 my-2 flex flex-col gap-1 border-l border-hairline pl-3">
               {step.subSteps.map((sub) => (
                 <div
                   key={sub.id}
@@ -520,8 +433,8 @@ export function ToolStepCard({
                       sub.status === "failed"
                         ? "bg-danger"
                         : sub.status === "running"
-                          ? "bg-brand"
-                          : "bg-brand-text",
+                          ? "animate-pulse bg-brand"
+                          : "bg-diff-add-rail",
                     )}
                   />
                   <span>{sub.label}</span>
@@ -530,12 +443,20 @@ export function ToolStepCard({
             </div>
           )}
 
-          {step.output ? (
-            <pre className="m-0 max-h-48 overflow-auto font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-body">
-              {step.output}
-            </pre>
+          {step.output || (step.diffLines && step.diffLines.length > 0) ? (
+            <ToolOutputView
+              output={step.output ?? ""}
+              toolName={step.toolName}
+              diffLines={step.diffLines}
+              additions={step.additions}
+              deletions={step.deletions}
+              maxHeightClass="max-h-56"
+              compact
+            />
           ) : (
-            <p className="m-0 text-[11.5px] text-muted-ink">{step.intent}</p>
+            <p className="m-0 px-3 py-2.5 text-[11.5px] text-muted-ink">
+              {step.intent}
+            </p>
           )}
         </div>
       )}

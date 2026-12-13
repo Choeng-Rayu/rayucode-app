@@ -397,4 +397,63 @@ describe("vscode harness-adapter", () => {
       displayCommand: "Edited explore.ipynb@cell-3",
     });
   });
+
+  it("attaches colored diff lines and stats for live and historical edit and apply_patch tools", () => {
+    const tracker = createHarnessStreamTracker();
+    const editDone = mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_done",
+        call_id: "vsc_edit_1",
+        name: "edit_file",
+        input: {
+          file_path: "src/view.tsx",
+          old_string: "return null;",
+          new_string: "return <DiffCodeView />;",
+        },
+        output: "Edited src/view.tsx",
+      },
+      tracker,
+    );
+    expect(editDone).toContainEqual(
+      expect.objectContaining({
+        type: "step",
+        step: expect.objectContaining({
+          id: "vsc_edit_1",
+          kind: "read",
+          label: "Edited",
+          toolName: "edit_file",
+          additions: 1,
+          deletions: 1,
+          diffLines: expect.arrayContaining([
+            expect.objectContaining({ kind: "del", text: "return null;" }),
+            expect.objectContaining({ kind: "add", text: "return <DiffCodeView />;" }),
+          ]),
+        }),
+      }),
+    );
+
+    const historyTurns = mapHistoryMessagesToTurns("ses_vsc_diff", [
+      { role: "user", content: "Patch file" },
+      {
+        role: "tool",
+        content: "Patch applied",
+        tool: {
+          id: "vsc_patch_hist",
+          name: "apply_patch",
+          input: {
+            patch_text:
+              "*** Begin Patch\n*** Update File: src/view.tsx\n@@\n-const a = 1;\n+const a = 2;\n*** End Patch",
+          },
+        },
+      },
+      { role: "assistant", content: "Patched." },
+    ]);
+    expect(historyTurns[0]?.groups[0]?.steps[0]).toMatchObject({
+      kind: "command",
+      toolName: "apply_patch",
+      filePath: "src/view.tsx",
+      additions: 1,
+      deletions: 1,
+    });
+  });
 });

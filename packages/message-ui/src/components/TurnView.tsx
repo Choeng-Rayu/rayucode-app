@@ -28,6 +28,7 @@ import {
 } from "../helpers/file-preview-classifier";
 import { RayuProcessingMark } from "../helpers/RayuProcessingMark";
 import { TechFileBadge } from "../helpers/TechFileBadge";
+import { resolveToolVisual } from "../helpers/tool-visuals";
 import { UiDropdownMenu, type UiDropdownItem } from "../primitives";
 import type {
   MessageFileChangesSnapshot,
@@ -38,6 +39,7 @@ import { CiteLink } from "./CiteLink";
 import { EditorialMarkdown } from "./EditorialMarkdown";
 import { InlineDiffCard } from "./InlineDiffCard";
 import { LiveElapsedClock } from "./LiveElapsedClock";
+import { ToolVisualIcon } from "./ToolVisualIcon";
 import { TurnActions } from "./TurnActions";
 import { TurnFileSummaryCard } from "./TurnFileSummaryCard";
 import { WorkTrace } from "./WorkTrace";
@@ -651,19 +653,38 @@ export const TurnView = React.memo(function TurnView({
                 </span>
               </span>
 
-              {liveProgressStatus && (
-                <>
-                  <span className="text-faint" aria-hidden="true">
-                    ·
-                  </span>
-                  <span
-                    data-testid="turn-live-status"
-                    className="min-w-0 truncate text-[12.5px] text-muted-ink animate-pulse"
-                  >
-                    {liveProgressStatus}
-                  </span>
-                </>
-              )}
+              {liveProgressStatus &&
+                (() => {
+                  const statusVisual = turn.activeToolStatus
+                    ? resolveToolVisual(undefined, {
+                        label: turn.activeToolStatus,
+                      })
+                    : null;
+                  return (
+                    <>
+                      <span className="text-faint" aria-hidden="true">
+                        ·
+                      </span>
+                      <span
+                        data-testid="turn-live-status"
+                        className={cn(
+                          "inline-flex min-w-0 items-center gap-1.5 truncate text-[12.5px] animate-pulse",
+                          statusVisual
+                            ? statusVisual.accentTextClass
+                            : "text-muted-ink",
+                        )}
+                      >
+                        {statusVisual ? (
+                          <ToolVisualIcon
+                            kind={statusVisual.iconKind}
+                            className={cn("size-3", statusVisual.iconClass)}
+                          />
+                        ) : null}
+                        <span className="truncate">{liveProgressStatus}</span>
+                      </span>
+                    </>
+                  );
+                })()}
 
               {turn.showLiveBackgroundPill && (
                 <button
