@@ -420,6 +420,38 @@ test("second-product reuse adopts running shared daemon with zero download, defe
   }
 });
 
+test("recovers the same shared socket after rejecting a transient legacy handshake", async () => {
+  const before = makeFakeClient();
+  const legacy = makeFakeClient({ capabilities: ["product:cli"] });
+  const recovered = makeFakeClient();
+  const clients = [before, legacy, recovered];
+  const originalConnect = RayucodeClient.connect;
+  const socket = path.join(os.tmpdir(), "rayu-recover-handshake.sock");
+  RayucodeClient.connect = async (opts) => {
+    assert.equal(opts?.socketPath, socket);
+    const client = clients.shift();
+    assert.ok(client);
+    return client;
+  };
+  const manager = new BridgeManagerCore(createFakeHost({
+    globalConfig: { apiSocketPath: socket, autoStartBridge: false, autoUpdateEngine: false },
+  }));
+  try {
+    assert.equal(await manager.ensureConnected(), before);
+    before.emit("close");
+    await assert.rejects(
+      manager.ensureConnected({ manual: true, recoveryAttempt: true }),
+      /did not confirm shared daemon support/,
+    );
+    assert.ok(legacy.isClosed);
+    assert.equal(await manager.ensureConnected({ manual: true, recoveryAttempt: true }), recovered);
+    assert.equal(manager.getStatus().socketPath, socket);
+  } finally {
+    manager.dispose();
+    RayucodeClient.connect = originalConnect;
+  }
+});
+
 test("falls back cleanly to legacy isolated vscode socket when a < v1.21 CLI daemon occupies shared socket", async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-vsc-legacy-fallback-"));
   const origConnect = RayucodeClient.connect;

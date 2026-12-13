@@ -163,14 +163,17 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     vi.useFakeTimers()
     const createClient = () => Object.assign(new EventEmitter(), {
       server: "rayu",
-      close: vi.fn(),
+      capabilities: [SHARED_DAEMON_CAPABILITY, "product:desktop"],
+      close: vi.fn().mockResolvedValue(undefined),
       attachSession: vi.fn().mockResolvedValue({ session_id: "resume_me", status: "idle" }),
       sendMessage: vi.fn(),
     })
+    const legacy = Object.assign(createClient(), { capabilities: ["product:cli"] })
     const first = createClient()
     const recovered = createClient()
     const connect = vi.spyOn(RayucodeClient, "connect")
       .mockResolvedValueOnce(first as unknown as RayucodeClient)
+      .mockResolvedValueOnce(legacy as unknown as RayucodeClient)
       .mockRejectedValue(new Error("socket unavailable"))
     const launch = vi.spyOn(RayucodeClient, "launch")
     const socketPath = "/tmp/rayu-reconnect-test.sock"
@@ -184,6 +187,7 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
       await expect(daemon.connect()).rejects.toMatchObject({ code: "disconnected" })
       await vi.advanceTimersByTimeAsync(180_000)
       expect(connect).toHaveBeenCalledTimes(11)
+      expect(legacy.close).toHaveBeenCalledOnce()
       expect(connect.mock.calls.every(([options]) => options.socketPath === socketPath)).toBe(true)
       expect(launch).not.toHaveBeenCalled()
       expect(daemon.getStatus().reconnect).toEqual({ attempt: 10, exhausted: true })

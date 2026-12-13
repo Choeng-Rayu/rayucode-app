@@ -24,6 +24,8 @@ import { inspectEngineCapabilities } from "../../../electron/shared/engine-compa
 import { ReconnectLoop, reconnectMessage } from "../../../electron/shared/reconnect.js";
 import {
   extractEngineSemver as extractServerSemver,
+  requestIdleRuntimeUpgrade,
+  requireSharedBridge,
   SharedBridgeLegacyCliError,
   SharedBridgeSpawnError,
   sharedEngineSpawnEnv,
@@ -386,6 +388,7 @@ export class BridgeManagerCore extends EventEmitter {
   private pendingRestartVersion?: string;
   private pendingRestartBinaryPath?: string;
   private connectedToSharedDaemon = false;
+  private lastSharedSocketPath?: string;
   private activeSocketPath: string;
   private disposed = false;
   private readonly host: BridgeHostAdapter;
@@ -789,7 +792,7 @@ export class BridgeManagerCore extends EventEmitter {
    */
   async dialClient(customSocketPath?: string): Promise<RayucodeClient> {
     const socketPath = customSocketPath ?? this.activeSocketPath ?? this.getConfiguredSocketPath();
-    return RayucodeClient.connect({
+    const client = await RayucodeClient.connect({
       socketPath,
       clientName: `rayucode-vscode/${this.extensionVersion?.trim() || "3.0.10"}`,
       product: VSCODE_PRODUCT,
@@ -798,6 +801,9 @@ export class BridgeManagerCore extends EventEmitter {
       supportsUserQuestions: true,
       requestTimeoutMs: 45_000,
     });
+    return this.lastSharedSocketPath && isSameSocketPath(socketPath, this.lastSharedSocketPath)
+      ? requireSharedBridge(client)
+      : client;
   }
 
   /**
@@ -893,7 +899,7 @@ export class BridgeManagerCore extends EventEmitter {
                   managedVersion: installed.version,
                 };
               }
-              const upgradeRes = await connected.upgradeRuntime(candidate.path);
+              const upgradeRes = await requestIdleRuntimeUpgrade(connected, candidate.path, this.engineStorageDir);
               if (upgradeRes.status === "upgrading") {
                 this.client = null;
                 await connected.close().catch(() => {});
@@ -1119,6 +1125,7 @@ export class BridgeManagerCore extends EventEmitter {
       ? [...client.capabilities]
       : [];
     this.connectedToSharedDaemon = capabilities.includes(SHARED_DAEMON_CAPABILITY);
+    this.lastSharedSocketPath = this.connectedToSharedDaemon ? socketPath : undefined;
     if (previous && previous !== client) {
       void previous.close();
     }
@@ -1456,7 +1463,7 @@ export class BridgeManagerCore extends EventEmitter {
         });
       }
 
-      const upgradeRes = await activeClient.upgradeRuntime(candidatePath);
+      const upgradeRes = await requestIdleRuntimeUpgrade(activeClient, candidatePath, this.engineStorageDir);
       if (upgradeRes.status === "busy") {
         // NEVER kill the shared daemon while Desktop, CLI, or VS Code has an active turn!
         this.pendingRestartVersion = expectedVersion ?? this.managedVersion;

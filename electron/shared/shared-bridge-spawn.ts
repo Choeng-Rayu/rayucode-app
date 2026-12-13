@@ -16,7 +16,12 @@ import {
   isWindowsApplicationControlError,
   terminatePidsBestEffort,
 } from "./bridge-process-cleanup.js"
-import { compareReleaseVersions, isValidReleaseTag } from "./engine-binary-installer.js"
+import {
+  compareReleaseVersions,
+  isValidReleaseTag,
+  prepareRuntimeUpgradeCandidate,
+  resolveSharedEngineStoreDir,
+} from "./engine-binary-installer.js"
 
 export function extractEngineSemver(raw?: string): string | undefined {
   const match = /(?:^|[\s/])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(raw?.trim() ?? "")
@@ -27,6 +32,27 @@ export function supportsIdleRuntimeUpgrade(client: RayucodeClient): boolean {
   return Array.isArray(client.capabilities) &&
     client.capabilities.includes(UPGRADE_RUNTIME_CAPABILITY) &&
     typeof client.upgradeRuntime === "function"
+}
+
+export async function requestIdleRuntimeUpgrade(
+  client: RayucodeClient,
+  binaryPath: string,
+  storageDir = resolveSharedEngineStoreDir(),
+) {
+  const candidate = await prepareRuntimeUpgradeCandidate(binaryPath, { storageDir })
+  return client.upgradeRuntime(candidate)
+}
+
+function isSharedBridge(client: RayucodeClient): boolean {
+  return Array.isArray(client.capabilities) &&
+    client.capabilities.includes(SHARED_DAEMON_CAPABILITY)
+}
+
+/** A previously shared socket can briefly look legacy while an old daemon restarts. */
+export async function requireSharedBridge(client: RayucodeClient): Promise<RayucodeClient> {
+  if (isSharedBridge(client)) return client
+  await client.close().catch(() => {})
+  throw new Error("Bridge did not confirm shared daemon support")
 }
 
 export async function waitForUpgradedBridge(
@@ -53,8 +79,7 @@ export async function waitForUpgradedBridge(
         const client = await dial()
         const latencyMs = Math.max(1, Date.now() - startedAt)
         const version = extractEngineSemver(client.server)
-        const shared = Array.isArray(client.capabilities) &&
-          client.capabilities.includes(SHARED_DAEMON_CAPABILITY)
+        const shared = isSharedBridge(client)
         if (shared && Date.now() < deadline && !isClosing() &&
           (!target || (version && compareReleaseVersions(version, target) >= 0))) {
           return { client, latencyMs }

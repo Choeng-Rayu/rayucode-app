@@ -25,6 +25,8 @@ import {
 } from "./shared/engine-binary-installer.js"
 import {
   extractEngineSemver as readEngineSemver,
+  requestIdleRuntimeUpgrade,
+  requireSharedBridge,
   SharedBridgeLegacyCliError,
   sharedEngineSpawnEnv,
   spawnSharedApiBridge,
@@ -1372,7 +1374,7 @@ export class RayuDaemonClient extends EventEmitter {
           error: "Upgraded Rust engine binary path is unavailable.",
         }
       }
-      const upgradeRes = await activeClient.upgradeRuntime(candidatePath)
+      const upgradeRes = await requestIdleRuntimeUpgrade(activeClient, candidatePath, this.engineStorageDir)
       if (upgradeRes.status === "busy") {
         // NEVER force-kill the shared daemon while VS Code, CLI, or Desktop has an active turn.
         this.pendingEngineUpgradeVersion =
@@ -2219,7 +2221,10 @@ export class RayuDaemonClient extends EventEmitter {
       supportsPermissions: true,
       requestTimeoutMs: 45_000,
     } as ConnectOptions & { supportsPermissions?: boolean }
-    return RayucodeClient.connect(connectOptions)
+    const client = await RayucodeClient.connect(connectOptions)
+    return this.connectedToSharedDaemon && isSameSocketPath(targetSocket, this.socketPath)
+      ? requireSharedBridge(client)
+      : client
   }
 
   private async dialSocket(targetSocket: string): Promise<RayucodeClient> {
@@ -2556,7 +2561,7 @@ export class RayuDaemonClient extends EventEmitter {
           if (supportsIdleRuntimeUpgrade(connected)) {
             try {
               const { resolved } = await this.resolveVerifiedBinaryForLaunch()
-              const upgradeRes = await connected.upgradeRuntime(resolved.path)
+              const upgradeRes = await requestIdleRuntimeUpgrade(connected, resolved.path, this.engineStorageDir)
               if (upgradeRes.status === "upgrading") {
                 this.client = null
                 this.attachedSessionId = null

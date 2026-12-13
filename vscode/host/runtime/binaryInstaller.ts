@@ -20,6 +20,7 @@ export {
   normalizeBareReleaseVersion,
   parseDeltaAssetName,
   parseSha256Sums,
+  prepareRuntimeUpgradeCandidate,
   readInstallerState,
   readManagedBinaryInfo,
   resolveReleaseTarget,

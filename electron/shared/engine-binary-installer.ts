@@ -712,7 +712,7 @@ async function extractBinaryFromTarArchive(
   targetBinaryName: string,
   destPath: string,
   kind: TarDecompressorKind,
-): Promise<void> {
+): Promise<string[]> {
   const destDir = path.dirname(destPath);
   ensurePrivateNonSymlinkDir(destDir, "version install directory");
   const stageDir = fs.mkdtempSync(path.join(destDir, ".stage-"));
@@ -896,6 +896,7 @@ async function extractBinaryFromTarArchive(
       atomicRenameSync(comp.src, path.join(destDir, comp.destName));
     }
     atomicRenameSync(primaryStagePath, destPath);
+    return companionStageFiles.map(({ destName }) => path.join(destDir, destName));
   } finally {
     if (outFd !== null) {
       try {
@@ -914,23 +915,23 @@ async function extractBinaryFromTarArchive(
   }
 }
 
-export function extractBinaryFromTarGz(
+export async function extractBinaryFromTarGz(
   archivePath: string,
   targetBinaryName: string,
   destPath: string,
 ): Promise<void> {
-  return extractBinaryFromTarArchive(archivePath, targetBinaryName, destPath, {
+  await extractBinaryFromTarArchive(archivePath, targetBinaryName, destPath, {
     format: "tar.gz",
   });
 }
 
-export function extractBinaryFromTarZst(
+export async function extractBinaryFromTarZst(
   archivePath: string,
   targetBinaryName: string,
   destPath: string,
   baseBinaryPath?: string,
 ): Promise<void> {
-  return extractBinaryFromTarArchive(
+  await extractBinaryFromTarArchive(
     archivePath,
     targetBinaryName,
     destPath,
@@ -984,10 +985,44 @@ function writeVersionSha256ManifestSync(
   versionDir: string,
   binaryPath: string,
   sha256: string,
+  companion?: { path: string; sha256: string },
 ): void {
-  const manifestPath = path.join(versionDir, VERSION_SHA256_FILENAME);
-  const baseName = path.basename(binaryPath);
-  atomicWriteTextSync(manifestPath, `${sha256.toLowerCase()}  ${baseName}\n`, 0o600);
+  const entries = [{ path: binaryPath, sha256 }];
+  if (companion) entries.push(companion);
+  const content = entries.map((entry) =>
+    `${entry.sha256.toLowerCase()}  ${path.basename(entry.path)}\n`
+  ).join("");
+  atomicWriteTextSync(path.join(versionDir, VERSION_SHA256_FILENAME), content, 0o600);
+}
+
+const ELF_HEADER = Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+const SCRIPT_HEADER = Buffer.from("#!");
+
+function hasExecutableHeader(filePath: string, header: Buffer): boolean {
+  try {
+    const fd = fs.openSync(filePath, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    try {
+      const actual = Buffer.alloc(header.length);
+      return fs.readSync(fd, actual) === actual.length && actual.equals(header);
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return false;
+  }
+}
+
+function hasManifestedLinuxCompanion(storageDir: string, companion: string): boolean {
+  if (!validateRunnableBinaryInRoot(storageDir, companion, "linux") ||
+    !hasExecutableHeader(companion, ELF_HEADER)) return false;
+  const manifest = path.join(path.dirname(companion), VERSION_SHA256_FILENAME);
+  try {
+    const stat = fs.lstatSync(manifest);
+    return stat.isFile() && (stat.mode & 0o022) === 0 &&
+      parseSha256Sums(fs.readFileSync(manifest, "utf8")).has(path.basename(companion));
+  } catch {
+    return false;
+  }
 }
 
 function readJsonSafe<T>(filePath: string): T | null {
@@ -2120,6 +2155,7 @@ async function installVersionLocked(options: {
   userAgent?: string;
   fetchImpl: FetchLike;
   onProgress?: (event: InstallProgressEvent) => void;
+  repairUpgradeCandidate?: boolean;
 }): Promise<ManagedBinaryInfo> {
   const {
     storageDir,
@@ -2154,9 +2190,11 @@ async function installVersionLocked(options: {
     target.platform,
     target.arch,
   );
-  if (preExisting) {
+  if (preExisting && !options.repairUpgradeCandidate) {
     const existingSha = await computeSha256(preExisting);
-    writeVersionSha256ManifestSync(versionDir, preExisting, existingSha);
+    if (!fs.existsSync(path.join(versionDir, VERSION_SHA256_FILENAME))) {
+      writeVersionSha256ManifestSync(versionDir, preExisting, existingSha);
+    }
     const info: ManagedBinaryInfo = {
       version,
       binaryPath: preExisting,
@@ -2233,7 +2271,7 @@ async function installVersionLocked(options: {
   pruneStalePartialDownloads(tempDownloadDir);
 
   let installedAssetName: string | undefined;
-  let installedSha: string | undefined;
+  let extractedCompanions: string[] = [];
   let lastError: unknown;
 
   for (const candidate of candidates) {
@@ -2338,7 +2376,7 @@ async function installVersionLocked(options: {
             : candidate.archiveFormat === "tar.zst"
               ? { format: "tar.zst" }
               : { format: "tar.gz" };
-        await extractBinaryFromTarArchive(
+        extractedCompanions = await extractBinaryFromTarArchive(
           partPath,
           target.binaryName,
           finalBinaryPath,
@@ -2351,7 +2389,6 @@ async function installVersionLocked(options: {
         fs.chmodSync(finalBinaryPath, 0o755);
       }
       installedAssetName = candidate.assetName;
-      installedSha = candidate.expectedSha;
       break;
     } catch (err) {
       removePartOnExit = true;
@@ -2367,7 +2404,7 @@ async function installVersionLocked(options: {
     }
   }
 
-  if (!installedAssetName || !installedSha) {
+  if (!installedAssetName) {
     throw new Error(
       `Failed to install Rayu engine ${version}: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
     );
@@ -2376,7 +2413,12 @@ async function installVersionLocked(options: {
   // SEC-1: compute and persist the extracted binary's SHA-256 in `<versionDir>/.sha256`
   // (`0o600`) and `managed-binary.json` so `runtime_upgrade.rs` verifies it before exec.
   const binarySha256 = await computeSha256(finalBinaryPath);
-  writeVersionSha256ManifestSync(versionDir, finalBinaryPath, binarySha256);
+  const payload = extractedCompanions.find((file) =>
+    target.platform === "linux" && path.basename(file) === `${target.binaryName}.bin` &&
+    hasExecutableHeader(file, ELF_HEADER)
+  );
+  const companion = payload ? { path: payload, sha256: await computeSha256(payload) } : undefined;
+  writeVersionSha256ManifestSync(versionDir, finalBinaryPath, binarySha256, companion);
 
   const info: ManagedBinaryInfo = {
     version,
@@ -2386,9 +2428,11 @@ async function installVersionLocked(options: {
     assetName: installedAssetName,
     sha256: binarySha256,
   };
-  atomicWriteJsonSync(path.join(storageDir, MANAGED_BINARY_METADATA_FILENAME), info);
-  updateChannelMarkersForRelease(storageDir, bareVersion, target.platform);
-  cleanupOldVersions(storageDir, [bareVersion, previousVersion ?? ""]);
+  if (!options.repairUpgradeCandidate) {
+    atomicWriteJsonSync(path.join(storageDir, MANAGED_BINARY_METADATA_FILENAME), info);
+    updateChannelMarkersForRelease(storageDir, bareVersion, target.platform);
+    cleanupOldVersions(storageDir, [bareVersion, previousVersion ?? ""]);
+  }
 
   onProgress?.({
     phase: "ready",
@@ -2397,6 +2441,50 @@ async function installVersionLocked(options: {
     message: `Rayu engine ${version} installed — starting daemon...`,
   });
   return info;
+}
+
+/**
+ * Portable Linux releases keep their startup launcher and native engine side by side.
+ * The daemon upgrades using the native engine covered by the verified release archive.
+ */
+export async function prepareRuntimeUpgradeCandidate(
+  binaryPath: string,
+  options: Pick<InstallerOptions, "storageDir" | "platform" | "arch" | "repo" | "fetchImpl">,
+): Promise<string> {
+  const { storageDir } = options;
+  const target = resolveReleaseTarget(options.platform ?? process.platform, options.arch ?? process.arch);
+  if (target?.platform !== "linux") {
+    return binaryPath;
+  }
+
+  const versionDir = path.dirname(binaryPath);
+  const version = path.basename(versionDir);
+  if (!isStrictReleaseVersionDir(version) ||
+    path.dirname(versionDir) !== path.resolve(storageDir, "versions") ||
+    !validateRunnableBinaryInRoot(storageDir, binaryPath, target.platform) ||
+    !hasExecutableHeader(binaryPath, SCRIPT_HEADER)) {
+    return binaryPath;
+  }
+
+  const companion = path.join(versionDir, `${target.binaryName}.bin`);
+  if (hasManifestedLinuxCompanion(storageDir, companion)) return companion;
+
+  return withInstallLock(storageDir, async () => {
+    if (hasManifestedLinuxCompanion(storageDir, companion)) return companion;
+    // Older manifests covered only the wrapper. Get the companion digest from a
+    // checksum-verified archive so the existing local payload cannot vouch for itself.
+    const installed = await installVersionLocked({
+      storageDir,
+      version: `v${version}`,
+      target,
+      repo: options.repo ?? DEFAULT_GITHUB_REPO,
+      fetchImpl: options.fetchImpl ?? fetch,
+      repairUpgradeCandidate: true,
+    });
+    if (hasManifestedLinuxCompanion(storageDir, companion)) return companion;
+    if (hasExecutableHeader(installed.binaryPath, ELF_HEADER)) return installed.binaryPath;
+    throw new Error(`Rayu engine ${version} has no checksum-verified Linux executable for daemon upgrade.`);
+  });
 }
 
 function writeInstallerStateSafe(storageDir: string, state: InstallerState): void {

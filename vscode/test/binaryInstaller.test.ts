@@ -21,6 +21,7 @@ import {
   isValidRustEngineBinary,
   parseDeltaAssetName,
   parseSha256Sums,
+  prepareRuntimeUpgradeCandidate,
   readInstallerState,
   readManagedBinaryInfo,
   resolveReleaseTarget,
@@ -530,6 +531,69 @@ test("extractBinaryFromTarGz extracts portable wrapper, companion .bin, and Open
       const out = execFileSync(destPath, ["--version"], { encoding: "utf8" });
       assert.equal(out.trim(), "rayu v3.0.9");
     }
+  });
+});
+
+test("portable Linux upgrade selects a verified ELF and repairs older wrapper-only manifests once", {
+  skip: process.platform === "win32",
+}, async () => {
+  await withTempDir(async (storageDir) => {
+    const version = "3.0.79";
+    const name = "rayu-linux-x86_64";
+    const payloadName = `${name}.bin`;
+    const wrapper = Buffer.from(`#!/bin/sh\nexec "$(dirname "$0")/${payloadName}" "$@"\n`);
+    const payload = Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x01]);
+    const archive = buildTarGzBuffer([
+      { name, content: wrapper },
+      { name: payloadName, content: payload },
+    ]);
+
+    let downloads = 0;
+    let archiveAvailable = true;
+    const options = {
+      storageDir, platform: "linux" as const, arch: "x64",
+      fetchImpl: (async (input) => {
+        const url = String(input);
+        if (url.endsWith("/releases/latest/version")) return new Response(`v${version}\n`);
+        if (url.endsWith(`/v${version}/SHA256SUMS`)) {
+          return new Response(`${sha256Hex(archive)}  ${name}.tar.gz\n`);
+        }
+        if (url.endsWith(`/v${version}/${name}.tar.gz`)) {
+          downloads += 1;
+          return new Response(archiveAvailable ? Uint8Array.from(archive) : new Uint8Array(), {
+            status: archiveAvailable ? 200 : 503,
+          });
+        }
+        return new Response(null, { status: 404 });
+      }) satisfies typeof fetch,
+    };
+
+    const { binaryPath } = await ensureManagedBinary(options);
+    const companion = path.join(path.dirname(binaryPath), payloadName);
+    const manifest = path.join(path.dirname(binaryPath), VERSION_SHA256_FILENAME);
+    assert.equal(await prepareRuntimeUpgradeCandidate(binaryPath, options), companion);
+    assert.equal(downloads, 1);
+    assert.equal(fs.readFileSync(manifest, "utf8"),
+      `${sha256Hex(wrapper)}  rayu\n${sha256Hex(payload)}  ${payloadName}\n`);
+
+    const oldManifest = `${sha256Hex(wrapper)}  rayu\n`;
+    fs.writeFileSync(manifest, oldManifest);
+    const unverified = Buffer.concat([payload, Buffer.from("modified")]);
+    fs.writeFileSync(companion, unverified);
+    archiveAvailable = false;
+    await assert.rejects(prepareRuntimeUpgradeCandidate(binaryPath, options), /Failed to install/);
+    assert.equal(fs.readFileSync(manifest, "utf8"), oldManifest);
+    assert.deepEqual(fs.readFileSync(companion), unverified);
+
+    archiveAvailable = true;
+    downloads = 0;
+    assert.deepEqual(await Promise.all([
+      prepareRuntimeUpgradeCandidate(binaryPath, options),
+      prepareRuntimeUpgradeCandidate(binaryPath, options),
+    ]), [companion, companion]);
+    assert.equal(downloads, 1);
+    assert.deepEqual(fs.readFileSync(companion), payload);
+    assert.equal(readManagedBinaryInfo(storageDir)?.binaryPath, binaryPath);
   });
 });
 
