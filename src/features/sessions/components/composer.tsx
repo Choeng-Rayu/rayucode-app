@@ -1,4 +1,4 @@
-import { formatSlashResult, inferencePickerStage, parseSessionSlashRequest, prioritizeExactSlashMatch } from "../../../../electron/shared/session-slash-requests.js"
+import { formatSlashResult, inferencePickerStage, isSkillDispatchCommand, mergeBuiltinSlashCommands, parseSessionSlashRequest, prioritizeExactSlashMatch } from "../../../../electron/shared/session-slash-requests.js"
 import { isGlobalRuntimeCommand } from "../../../../electron/shared/runtime-commands.js"
 import { traceKeys } from "@/features/execution-trace"
 import * as React from "react"
@@ -563,7 +563,9 @@ export function SessionComposer({
   const slashRequestPending = React.useRef(false)
   const [modelPickerRequest, setModelPickerRequest] = React.useState<{ stage: "effort" | "list" }>()
   const liveCommands = React.useMemo<readonly CommandDescriptor[]>(
-    () => controlledCommands ?? capabilitiesQuery.data?.commands ?? [],
+    () =>
+      controlledCommands ??
+      mergeBuiltinSlashCommands(capabilitiesQuery.data?.commands ?? []),
     [capabilitiesQuery.data?.commands, controlledCommands]
   )
 
@@ -1869,6 +1871,7 @@ export function SessionComposer({
       const replacement = `/${item.name} `
 
       const opensPicker = Boolean(inferencePickerStage(item.descriptor.dispatch))
+      const isSkillCommand = isSkillDispatchCommand(item.descriptor.dispatch)
       if (item.requiresSession && !activeSessionId && !opensPicker) {
         setSlashOpen(false)
         setCommandFeedback({
@@ -1879,9 +1882,10 @@ export function SessionComposer({
       }
 
       // Dispatch immediately on Enter/click if the command takes no required args
+      // (or is a built-in AI skill command like `/claude-code` / `/claude-desktop`).
       if (
         interaction !== "tab" &&
-        (!item.argHint || opensPicker) &&
+        (!item.argHint || opensPicker || isSkillCommand) &&
         attachments.length === 0 &&
         !hasPromptSkillTokens &&
         (trigger
@@ -1889,7 +1893,13 @@ export function SessionComposer({
           : !textValue.trim())
       ) {
         setSlashOpen(false)
-        void executeSlashInput(`/${item.name}`)
+        if (isSkillCommand) {
+          void submitComposedPayload(`/${item.name}`, undefined, {
+            skipSlashCheck: true,
+          })
+        } else {
+          void executeSlashInput(`/${item.name}`)
+        }
         return
       }
 

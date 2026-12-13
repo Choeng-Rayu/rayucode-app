@@ -20,6 +20,49 @@ export function inferencePickerStage(
   if (dispatch.req === "set_reasoning_effort") return "effort"
 }
 
+export function isSkillDispatchCommand(
+  dispatch: SlashCommandDescriptor["dispatch"] | undefined
+): boolean {
+  return dispatch?.kind === "skill"
+}
+
+/**
+ * Built-in AI-guided Claude integration setup commands shared by Desktop App
+ * and VS Code Extension. Live engine capabilities override these entries when
+ * present; merging prevents drift and guarantees zero duplicates.
+ */
+export const BUILTIN_CLAUDE_SETUP_COMMANDS: readonly SlashCommandDescriptor[] = [
+  {
+    name: "claude-code",
+    description: "Set up Claude Code CLI with Rayu (permanent API key or local bridge)",
+    category: "tools",
+    arg_hint: "[restore | <model>]",
+    requires_session: false,
+    dispatch: { kind: "skill", name: "claude-code" },
+  },
+  {
+    name: "claude-desktop",
+    description: "Set up Claude Desktop app with Rayu (local bridge or direct gateway)",
+    category: "tools",
+    arg_hint: "[restore]",
+    requires_session: false,
+    dispatch: { kind: "skill", name: "claude-desktop" },
+  },
+]
+
+export function mergeBuiltinSlashCommands<T extends SlashCommandDescriptor>(
+  commands: readonly T[]
+): readonly T[] {
+  const existing = new Set(
+    commands.map((cmd) => cmd.name.trim().replace(/^\/+/, "").toLowerCase())
+  )
+  const missing = BUILTIN_CLAUDE_SETUP_COMMANDS.filter(
+    (cmd) => !existing.has(cmd.name.toLowerCase())
+  )
+  if (missing.length === 0) return commands
+  return [...commands, ...(missing as unknown as readonly T[])]
+}
+
 export function prioritizeExactSlashMatch<T>(
   items: T[],
   query: string,

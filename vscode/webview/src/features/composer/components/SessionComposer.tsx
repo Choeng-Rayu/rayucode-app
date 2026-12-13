@@ -1,4 +1,4 @@
-import { formatSlashResult, inferencePickerStage, parseSessionSlashRequest } from "../../../../../../electron/shared/session-slash-requests.js";
+import { formatSlashResult, inferencePickerStage, isSkillDispatchCommand, parseSessionSlashRequest } from "../../../../../../electron/shared/session-slash-requests.js";
 import { chatHistoryQueryKey, discardCompletedTurns } from "@/features/chat";
 import { useAttachmentTasks } from "../../../../../../src/lib/use-attachment-tasks.js";
 import {
@@ -1077,6 +1077,21 @@ export function SessionComposer({
     ],
   );
 
+  const submitWithTextRef = React.useRef<
+    | ((
+        rawText: string,
+        useAlternateMidTurnMode?: boolean,
+        overrides?: {
+          editorSelection?: EditorSelectionView | null;
+          selectionIncluded?: boolean;
+          permissionMode?: PermissionModeId;
+          preserveDraft?: boolean;
+          skipSlashCheck?: boolean;
+        },
+      ) => void)
+    | null
+  >(null);
+
   const handleSelectSlashCommand = React.useCallback(
     (item: SlashCommandItem, options?: { completeOnly?: boolean }) => {
       const insertSlashToken = () => {
@@ -1104,13 +1119,14 @@ export function SessionComposer({
       };
 
       const opensPicker = Boolean(inferencePickerStage(item.dispatch));
+      const isSkillCommand = isSkillDispatchCommand(item.dispatch);
       // Mid-sentence completion (e.g. "Please /rev") or Tab completion always splices the token
       if (
         options?.completeOnly ||
         images.length > 0 ||
         (slashTrigger && slashTrigger.slashIndex > 0) ||
         item.kind === "skill" ||
-        Boolean(item.argHint && !opensPicker) ||
+        Boolean(item.argHint && !opensPicker && !isSkillCommand) ||
         Boolean(slashTrigger && textValue.slice(slashTrigger.endIndex).trim())
       ) {
         insertSlashToken();
@@ -1122,6 +1138,15 @@ export function SessionComposer({
         setCommandBanner({
           tone: "error",
           message: `${item.command} requires an active chat session.`,
+        });
+        return;
+      }
+
+      // Built-in AI workflow commands (e.g. `/claude-code`, `/claude-desktop`)
+      // submit straight to the agent as a prompt turn so setup begins immediately.
+      if (isSkillCommand) {
+        submitWithTextRef.current?.(item.command, false, {
+          skipSlashCheck: true,
         });
         return;
       }
@@ -1569,6 +1594,7 @@ export function SessionComposer({
       storeProjectPath,
     ],
   );
+  submitWithTextRef.current = submitWithText;
 
   const triggerSubmit = React.useCallback(
     (useAlternateMidTurnMode = false) => {
