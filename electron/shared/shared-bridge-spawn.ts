@@ -3,6 +3,7 @@ import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import type { RayucodeClient } from "@rayu-dev/rayucode-sdk"
 import {
   findBridgePidsForSocket,
   formatWindowsApplicationControlMessage,
@@ -11,6 +12,60 @@ import {
   isWindowsApplicationControlError,
   terminatePidsBestEffort,
 } from "./bridge-process-cleanup.js"
+import { compareReleaseVersions, isValidReleaseTag } from "./engine-binary-installer.js"
+
+export function extractEngineSemver(raw?: string): string | undefined {
+  const match = /(?:^|[\s/])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(raw?.trim() ?? "")
+  return match?.[1]
+}
+
+export async function waitForUpgradedBridge(
+  dial: () => Promise<RayucodeClient>,
+  isClosing: () => boolean,
+  expectedVersion: string | undefined,
+  timeoutMs: number
+): Promise<{ client: RayucodeClient; latencyMs: number }> {
+  const deadline = Date.now() + timeoutMs
+  const target = expectedVersion && isValidReleaseTag(expectedVersion) ? expectedVersion : undefined
+  let lastError: unknown
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(timeoutError()), timeoutMs)
+  })
+  function timeoutError() {
+    return new Error(`Timed out waiting for the shared Rayu engine${target ? ` ${target}` : ""}`, { cause: lastError })
+  }
+
+  async function poll() {
+    while (Date.now() < deadline && !isClosing()) {
+      try {
+        const startedAt = Date.now()
+        const client = await dial()
+        const latencyMs = Math.max(1, Date.now() - startedAt)
+        const version = extractEngineSemver(client.server)
+        if (Date.now() < deadline && !isClosing() &&
+          (!target || (version && compareReleaseVersions(version, target) >= 0))) {
+          return { client, latencyMs }
+        }
+        // A handshake may finish after the overall wait times out.
+        await client.close().catch(() => {})
+        lastError = new Error(`Bridge reported ${client.server || "an unknown version"}`)
+      } catch (error) {
+        lastError = error
+      }
+      const remaining = deadline - Date.now()
+      if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(150, remaining)))
+    }
+    if (isClosing()) throw new Error("RayuCode is shutting down.")
+    throw timeoutError()
+  }
+
+  try {
+    return await Promise.race([poll(), timeout])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 export const SHARED_BRIDGE_SPAWN_LOCK_STALE_MS = 60_000
 const MALFORMED_LOCK_STALE_MS = 20_000
@@ -365,22 +420,13 @@ export async function spawnSharedApiBridge(
 
   let logFd: number | undefined
   try {
-    // Clean up a stale Unix socket ONLY if nothing is listening on it.
-    if (process.platform !== "win32" && fs.existsSync(socketPath)) {
-      const listening = await isBridgeEndpointListening(socketPath)
-      if (listening) {
-        try {
-          await dialProbe(socketPath)
-          return {}
-        } catch {
-          await waitForSharedSocketConnectable(socketPath, dialProbe, 5_000)
-          return {}
-        }
-      }
+    if (process.platform === "win32" || fs.existsSync(socketPath)) {
       try {
-        fs.unlinkSync(socketPath)
+        await dialProbe(socketPath)
+        return {}
       } catch {
-        // ignore
+        // The API socket can outlive its daemon. The Rust launcher starts the
+        // daemon first and handles stale API sockets under its listener lock.
       }
     }
 

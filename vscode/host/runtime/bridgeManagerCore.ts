@@ -24,10 +24,12 @@ import {
 import { inspectEngineCapabilities } from "../../../electron/shared/engine-compat.js";
 import { ReconnectLoop, reconnectMessage } from "../../../electron/shared/reconnect.js";
 import {
+  extractEngineSemver as extractServerSemver,
   SharedBridgeLegacyCliError,
   SharedBridgeSpawnError,
   sharedEngineSpawnEnv,
   spawnSharedApiBridge,
+  waitForUpgradedBridge,
 } from "../../../electron/shared/shared-bridge-spawn.js";
 import type { DaemonStatusView } from "../../shared/vscodeProtocol.js";
 import {
@@ -74,14 +76,6 @@ export interface BridgeHostAdapter {
       report(value: { message?: string; increment?: number }): void;
     }) => Promise<void>,
   ): void;
-}
-
-function extractServerSemver(rawServer?: string): string | undefined {
-  if (!rawServer) return undefined;
-  const match = /(?:^|[\s/])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(
-    rawServer.trim(),
-  );
-  return match?.[1];
 }
 
 function probeBinarySemver(binaryPath: string): Promise<string | undefined> {
@@ -908,7 +902,7 @@ export class BridgeManagerCore extends EventEmitter {
                 await connected.close().catch(() => {});
                 const upgraded = await this.waitForSharedBridgeReconnect(
                   configuredSocket,
-                  candidate.managedVersion,
+                  upgradeRes.version ?? candidate.managedVersion,
                   10_000,
                 );
                 if (
@@ -1257,39 +1251,14 @@ export class BridgeManagerCore extends EventEmitter {
     expectedVersion?: string,
     timeoutMs = 12_000,
   ): Promise<RayucodeClient> {
-    const deadline = Date.now() + timeoutMs;
-    let lastError: unknown;
-    while (Date.now() < deadline) {
-      if (this.disposed) {
-        throw new Error("RayuCode is shutting down.");
-      }
-      try {
-        const startedAt = Date.now();
-        const client = await this.dialClient(socketPath);
-        const liveSemver = extractServerSemver(client.server);
-        const stillOldVersion =
-          Boolean(
-            expectedVersion &&
-              isValidReleaseTag(expectedVersion) &&
-              liveSemver &&
-              compareReleaseVersions(liveSemver, expectedVersion) < 0,
-          ) && Date.now() + 500 < deadline;
-        if (stillOldVersion) {
-          await client.close().catch(() => {});
-          await new Promise((resolve) => setTimeout(resolve, 150));
-          continue;
-        }
-        const latencyMs = Math.max(1, Date.now() - startedAt);
-        this.attachPrimaryClient(client, socketPath, latencyMs);
-        return client;
-      } catch (err) {
-        lastError = err;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    }
-    throw lastError instanceof Error
-      ? lastError
-      : new Error(`Timed out waiting for upgraded Rayu api-bridge at ${socketPath}`);
+    const { client, latencyMs } = await waitForUpgradedBridge(
+      () => this.dialClient(socketPath),
+      () => this.disposed,
+      expectedVersion,
+      timeoutMs,
+    );
+    this.attachPrimaryClient(client, socketPath, latencyMs);
+    return client;
   }
 
   private startReconnect(): void {
@@ -1560,12 +1529,13 @@ export class BridgeManagerCore extends EventEmitter {
       try {
         await this.waitForSharedBridgeReconnect(
           targetSocket,
-          expectedVersion,
+          upgradeRes.version ?? expectedVersion,
           12_000,
         );
         return this.getStatus();
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
+        this.startReconnect();
         return this.updateStatus({
           state: "disconnected",
           error: message,

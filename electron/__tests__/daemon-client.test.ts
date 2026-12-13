@@ -207,6 +207,42 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     }
   })
 
+  it("restarts the default shared runtime after disconnect and reattaches the session", async () => {
+    vi.useFakeTimers()
+    process.env.RAYU_RUNTIME_DIR = tmpHome
+    delete process.env.RAYU_API_SOCKET
+    const createClient = () => Object.assign(new EventEmitter(), {
+      server: "rayu-harness-api-bridge/3.0.77",
+      capabilities: [SHARED_DAEMON_CAPABILITY, "product:desktop"],
+      close: vi.fn().mockResolvedValue(undefined),
+      attachSession: vi.fn().mockResolvedValue({ session_id: "resume_me", status: "idle" }),
+    })
+    const initial = createClient()
+    const recovered = createClient()
+    const connect = vi.spyOn(RayucodeClient, "connect")
+      .mockResolvedValueOnce(initial as unknown as RayucodeClient)
+      .mockRejectedValue(new Error("native daemon unavailable"))
+    const spawnSharedBridgeImpl = vi.fn(async () => {
+      connect.mockResolvedValue(recovered as unknown as RayucodeClient)
+      return {}
+    })
+    const daemon = new RayuDaemonClient(undefined, {
+      resolveBinary: () => process.execPath,
+      spawnSharedBridgeImpl,
+    })
+    try {
+      await daemon.attachSession("resume_me")
+      initial.emit("close")
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(spawnSharedBridgeImpl).toHaveBeenCalledTimes(1)
+      expect(daemon.getStatus()).toMatchObject({ connected: true, socketPath: sharedApiSocketPath() })
+      expect(recovered.attachSession).toHaveBeenCalledWith("resume_me")
+    } finally {
+      await daemon.shutdown()
+      vi.useRealTimers()
+    }
+  })
+
   it("allows a later launch if the binary was unavailable when the first launch failed", async () => {
     const resolveBinary = vi.fn<() => string | undefined>()
       .mockReturnValueOnce(undefined)

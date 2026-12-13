@@ -24,9 +24,11 @@ import {
   type InstallProgressEvent,
 } from "./shared/engine-binary-installer.js"
 import {
+  extractEngineSemver as readEngineSemver,
   SharedBridgeLegacyCliError,
   sharedEngineSpawnEnv,
   spawnSharedApiBridge,
+  waitForUpgradedBridge,
 } from "./shared/shared-bridge-spawn.js"
 import fs from "node:fs"
 import os from "node:os"
@@ -390,9 +392,8 @@ export function getDesktopManagedEngineDir(): string {
 }
 
 export function extractEngineSemver(raw?: string): string | undefined {
-  if (!raw) return undefined
-  const match = /(?:^|[\s/])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(raw.trim())
-  return match?.[1] ? `v${match[1]}` : undefined
+  const version = readEngineSemver(raw)
+  return version ? `v${version}` : undefined
 }
 
 function readBundledManifestVersion(binaryPath: string): string | undefined {
@@ -1325,39 +1326,14 @@ export class RayuDaemonClient extends EventEmitter {
     expectedVersion?: string,
     timeoutMs = 12_000
   ): Promise<RayucodeClient> {
-    const deadline = Date.now() + timeoutMs
-    let lastError: unknown
-    while (Date.now() < deadline) {
-      if (this.shuttingDown) {
-        throw new Error("RayuCode is shutting down.")
-      }
-      try {
-        const startedAt = Date.now()
-        const client = await this.connectRawSocket(targetSocket)
-        const liveSemver = extractEngineSemver(client.server)
-        const stillOldVersion =
-          Boolean(
-            expectedVersion &&
-              isValidReleaseTag(expectedVersion) &&
-              liveSemver &&
-              compareReleaseVersions(liveSemver, expectedVersion) < 0
-          ) && Date.now() + 500 < deadline
-        if (stillOldVersion) {
-          await client.close().catch(() => {})
-          await new Promise((resolve) => setTimeout(resolve, 150))
-          continue
-        }
-        const latencyMs = Math.max(1, Date.now() - startedAt)
-        this.attachClient(client, latencyMs, targetSocket)
-        return client
-      } catch (err) {
-        lastError = err
-      }
-      await new Promise((resolve) => setTimeout(resolve, 150))
-    }
-    throw lastError instanceof Error
-      ? lastError
-      : new Error(`Timed out waiting for upgraded shared Rayu engine at ${targetSocket}`)
+    const { client, latencyMs } = await waitForUpgradedBridge(
+      () => this.connectRawSocket(targetSocket),
+      () => this.shuttingDown,
+      expectedVersion,
+      timeoutMs
+    )
+    this.attachClient(client, latencyMs, targetSocket)
+    return client
   }
 
   private async restartForEngineUpgrade(
@@ -1452,12 +1428,13 @@ export class RayuDaemonClient extends EventEmitter {
       try {
         await this.waitForSharedBridgeReconnect(
           this.socketPath,
-          expectedVersion,
+          upgradeRes.version ?? expectedVersion,
           12_000
         )
         return { status: this.getStatus(), deferred: false }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err)
+        this.startReconnect()
         return {
           status: this.updateStatus({
             connected: false,
@@ -2492,7 +2469,8 @@ export class RayuDaemonClient extends EventEmitter {
 
     if (this.shuttingDown) throw new Error("RayuCode is shutting down.")
     const allowFallback = !options?.recoveryAttempt || this.ownsLaunchedDaemon
-    const allowAutoLaunch = allowFallback && (options?.autoLaunch ?? true)
+    const canRecoverShared = !this.hasCustomSocketPath && this.connectedToSharedDaemon
+    const allowAutoLaunch = (allowFallback || canRecoverShared) && (options?.autoLaunch ?? true)
 
     if (this.hasConnectedOnce) {
       this.updateStatus({
@@ -2589,7 +2567,7 @@ export class RayuDaemonClient extends EventEmitter {
                 await connected.close().catch(() => {})
                 const upgraded = await this.waitForSharedBridgeReconnect(
                   sharedSocket,
-                  resolved.version,
+                  upgradeRes.version ?? resolved.version,
                   10_000
                 )
                 if (readClientCapabilities(upgraded).includes(SHARED_DAEMON_CAPABILITY)) {
