@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Built-in `/claude-code` & `/claude-desktop` Setup Commands:** Added separated AI-guided slash commands in the composer (available both on Home and inside active sessions, with Tab completion for optional args like `restore` or `<model>`) to configure Claude Code CLI or Claude Desktop with Rayu's live gateway models and API key preference flow.
 - **Semantic Diff & Tool Colors in Message UI:** Added high-contrast semantic colors across all AI tool usages and code diffs in chat, including green/red row highlights, left accent rails, syntax-preserving intra-line word-diff highlights, multi-file diff headers, collapsible inline edit previews in `WorkTrace`, colored Markdown `diff`/`patch` blocks, and structured semantic coloring for diffstat, `git status`, `grep`, JSON, code, and terminal/test logs.
 - **Light VS Code Theme Token Parity:** Added dedicated light-polarity chromatic and diff tokens when "Match VS Code Theme" runs on a light VS Code theme, plus Windows Forced Colors structural diff borders.
 
