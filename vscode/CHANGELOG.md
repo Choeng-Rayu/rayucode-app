@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.0.18
+
+### Added
+
+- **Semantic Diff & Tool Colors in Message UI:** Added high-contrast semantic colors across all AI tool usages and code diffs in chat, including green/red row highlights, left accent rails, syntax-preserving intra-line word-diff highlights, multi-file diff headers, collapsible inline edit previews in `WorkTrace`, colored Markdown `diff`/`patch` blocks, and structured semantic coloring for diffstat, `git status`, `grep`, JSON, code, and terminal/test logs.
+- **Light VS Code Theme Token Parity:** Added dedicated light-polarity chromatic and diff tokens when "Match VS Code Theme" runs on a light VS Code theme, plus Windows Forced Colors structural diff borders.
+
+### Fixed
+
+- **Edit Trace Accuracy & Scroll Polish:** Kept edit/write/patch steps distinct from read-group coalescing, labeled live edit phases as `Edited files`, avoided fabricating diffs for failed historical edit tool calls, normalized `functions.*` tool names, extracted `batch` edit diffs, and prevented horizontal scroll clipping on wide diff rows.
+- **Shared Daemon Reconnects & Portable Upgrades:** Included runtime recovery and portable binary upgrade verification fixes on top of `3.0.17`.
+
+## 3.0.17
+
+### Fixed
+
+- **Windows Smart App Control & bridge spawn diagnostics:** Expanded shared Application Control / WDAC policy detection (`Smart App Control`, `Application Control / WDAC policy`, `0x800711c7`, `4551`) and preserved the underlying spawn `cause` on `SharedBridgeSpawnError` so `rayu api-bridge` startup failures surface accurate recovery guidance.
+
+### Changed
+
+- **Deployment release:** Repackaged the VS Code extension at `3.0.17` with shared engine v1.21 compatibility and verified bundle assets.
+
 ## 3.0.16
 
 ### Changed
