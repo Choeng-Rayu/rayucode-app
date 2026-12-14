@@ -1,4 +1,5 @@
 import * as React from "react";
+import { isBuiltinClaudeSetupInput } from "../../../../../../electron/shared/session-slash-requests.js";
 import { useQueryClient } from "@tanstack/react-query";
 import type { SessionSummaryView } from "@shared/vscodeProtocol";
 import {
@@ -82,7 +83,9 @@ export function useSubmitComposer() {
         state.setPendingSessionPrefs(sessionId, pendingPatch);
       }
 
-      const selected = payload.editorSelection;
+      const selected = isBuiltinClaudeSetupInput(payload.prompt)
+        ? null
+        : payload.editorSelection;
       const selectionContext = selected
         ? `\n\n[Active Editor Selection: ${selected.relativePath}#L${selected.lineStart}-L${selected.lineEnd}]`
         : "";

@@ -26,6 +26,38 @@ export function isSkillDispatchCommand(
   return dispatch?.kind === "skill"
 }
 
+const BUILTIN_CLAUDE_SETUP_NAMES = new Set(["claude-code", "claude-desktop"])
+const RAYU_DIRECT_KEY_RE = /rayu_sk_(?:live|test)_[A-Za-z0-9_-]{8,}/g
+const RAYU_ENV_KEY_RE = /(^\s*RAYU_API_KEY\s*=\s*)[^\r\n]+/gm
+
+/**
+ * Matches an unescaped leading `/claude-code` or `/claude-desktop` invocation,
+ * mirroring `rayucode_base::claude_setup::parse_builtin_claude_command`.
+ */
+export function isBuiltinClaudeSetupInput(input: string): boolean {
+  const trimmedEnd = input.trimEnd()
+  if (!trimmedEnd.startsWith("/")) return false
+  const rest = trimmedEnd.slice(1)
+  if (!rest || /^\s/.test(rest)) return false
+  const token = rest.split(/\s/, 1)[0] ?? ""
+  if (!token || token.includes("/")) return false
+  return BUILTIN_CLAUDE_SETUP_NAMES.has(token.toLowerCase())
+}
+
+/**
+ * Redacts pasted Rayu API keys (`rayu_sk_live_...`, `rayu_sk_test_...`, or
+ * `RAYU_API_KEY=...`) before displaying a user prompt in live chat UIs while
+ * leaving the transmitted IPC payload intact for the engine setup turn.
+ */
+export function redactRayuSecretsForDisplay(text: string): string {
+  if (!text.includes("rayu_sk_") && !text.includes("RAYU_API_KEY")) {
+    return text
+  }
+  return text
+    .replace(RAYU_DIRECT_KEY_RE, "[REDACTED_SECRET]")
+    .replace(RAYU_ENV_KEY_RE, "$1[REDACTED_SECRET]")
+}
+
 /**
  * Built-in AI-guided Claude integration setup commands shared by Desktop App
  * and VS Code Extension. Live engine capabilities override these entries when

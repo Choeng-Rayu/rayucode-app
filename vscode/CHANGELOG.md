@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.19
+
+### Fixed
+
+- **Claude Setup Commands & Secret Protection:** Prevented active VS Code editor selections from being appended to `/claude-code` or `/claude-desktop` invocations, and redacted pasted `rayu_sk_live_...` / `RAYU_API_KEY=...` credentials from live chat bubbles while still delivering the key to the local setup engine turn.
+
 ## 3.0.18
 
 ### Added

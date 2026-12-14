@@ -1,4 +1,5 @@
 import * as React from "react";
+import { redactRayuSecretsForDisplay } from "../../../../../../electron/shared/session-slash-requests.js";
 import {
   extractActiveEditorSelectionFromPrompt,
   extractTodosFromHarnessFrame,
@@ -482,7 +483,7 @@ export function startSessionLiveTurn(
   const turn: ChatTurnView = {
     id: `live_turn_${Date.now()}_${turnSequence++}`,
     sessionId: input.sessionId,
-    userPrompt: input.userPrompt,
+    userPrompt: redactRayuSecretsForDisplay(input.userPrompt),
     userRefFiles: input.userRefFiles,
     userImages: input.userImages,
     ...(resolvedBaseHistoryTurnCount !== undefined

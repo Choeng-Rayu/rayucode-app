@@ -1,4 +1,4 @@
-import { formatSlashResult, inferencePickerStage, isSkillDispatchCommand, parseSessionSlashRequest } from "../../../../../../electron/shared/session-slash-requests.js";
+import { formatSlashResult, inferencePickerStage, isBuiltinClaudeSetupInput, isSkillDispatchCommand, parseSessionSlashRequest } from "../../../../../../electron/shared/session-slash-requests.js";
 import { chatHistoryQueryKey, discardCompletedTurns } from "@/features/chat";
 import { useAttachmentTasks } from "../../../../../../src/lib/use-attachment-tasks.js";
 import {
@@ -1143,10 +1143,11 @@ export function SessionComposer({
       }
 
       // Built-in AI workflow commands (e.g. `/claude-code`, `/claude-desktop`)
-      // submit straight to the agent as a prompt turn so setup begins immediately.
+      // submit straight to the agent as a prompt turn without attaching editor selection.
       if (isSkillCommand) {
         submitWithTextRef.current?.(item.command, false, {
           skipSlashCheck: true,
+          selectionIncluded: false,
         });
         return;
       }
@@ -1407,12 +1408,15 @@ export function SessionComposer({
 
       const resolvedPermissionMode =
         overrides?.permissionMode ?? activePermissionMode;
-      const resolvedSelection =
-        overrides?.editorSelection !== undefined
+      const suppressEditorSelection = isBuiltinClaudeSetupInput(rawText);
+      const resolvedSelection = suppressEditorSelection
+        ? null
+        : overrides?.editorSelection !== undefined
           ? overrides.editorSelection
           : activeSelection;
-      const resolvedSelectionIncluded =
-        overrides?.selectionIncluded !== undefined
+      const resolvedSelectionIncluded = suppressEditorSelection
+        ? false
+        : overrides?.selectionIncluded !== undefined
           ? overrides.selectionIncluded
           : selectionIncluded;
 

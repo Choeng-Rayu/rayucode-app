@@ -3,6 +3,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { startSessionLiveTurn } from "@/features/chat";
 import {
   __resetMockV116StateForTest,
   __setMockV116StateForTest,
@@ -10,6 +11,7 @@ import {
   createQueryClient,
   mapHarnessFrameToLiveEvents,
   mapHistoryMessagesToTurns,
+  useAppStore,
 } from "@/lib";
 
 import { ModelEffortPopover } from "../components/ModelEffortPopover";
@@ -390,5 +392,62 @@ describe("SessionComposer mid-sentence /skill autocomplete", () => {
         expect.objectContaining({ prompt: "/claude-code" }),
       );
     });
+  });
+
+  it("omits editor selection for /claude-code and redacts pasted Rayu API keys in VS Code live turns", async () => {
+    useAppStore.setState({
+      editorSelection: {
+        filePath: "/repo/src/app.ts",
+        relativePath: "src/app.ts",
+        lineStart: 10,
+        lineEnd: 20,
+        lineCount: 11,
+        selectedText: "const x = 1;",
+      },
+    });
+    const onSubmit = vi.fn().mockResolvedValue(undefined);
+    const Wrapper = () => {
+      const [val, setVal] = React.useState("");
+      return (
+        <SessionComposer
+          sessionId="ses_vscode_selection"
+          value={val}
+          onValueChange={setVal}
+          onSubmit={onSubmit}
+        />
+      );
+    };
+
+    renderComposer(<Wrapper />);
+    const textarea = screen.getByTestId(
+      "composer-textarea",
+    ) as HTMLTextAreaElement;
+
+    fireEvent.change(textarea, {
+      target: {
+        value: "/claude-code restore",
+        selectionStart: 20,
+        selectionEnd: 20,
+      },
+    });
+    fireEvent.keyDown(textarea, { key: "Enter" });
+    await waitFor(() => {
+      expect(onSubmit).toHaveBeenCalledWith(
+        expect.objectContaining({
+          prompt: "/claude-code restore",
+          editorSelection: null,
+          selectionIncluded: false,
+        }),
+      );
+    });
+    useAppStore.setState({ editorSelection: null });
+
+    const secret = ["rayu_sk_live_", "0123456789abcdefABCDEF"].join("");
+    const liveTurn = startSessionLiveTurn({
+      sessionId: "ses_vscode_secret",
+      userPrompt: secret,
+      startedAtMs: Date.now(),
+    });
+    expect(liveTurn.userPrompt).toBe("[REDACTED_SECRET]");
   });
 });

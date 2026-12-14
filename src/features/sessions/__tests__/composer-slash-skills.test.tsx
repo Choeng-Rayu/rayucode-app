@@ -19,9 +19,14 @@ import {
 } from "vitest"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
+import { startSessionLiveTurn } from "@/features/execution-trace"
 import { useAppStore } from "@/lib/app-store"
 import { ipcClient, type CommandDescriptor } from "@/lib/ipc-client"
 import { createQueryClient } from "@/lib/query-client"
+import {
+  isBuiltinClaudeSetupInput,
+  redactRayuSecretsForDisplay,
+} from "../../../../electron/shared/session-slash-requests.js"
 
 import { SessionComposer } from "../index"
 
@@ -540,5 +545,27 @@ describe("SessionComposer v1.16 live slash commands & skills", () => {
         expect.objectContaining({ prompt: "/claude-desktop" })
       )
     })
+  })
+
+  it("redacts pasted Rayu API keys in live Desktop chat turns and enforces Claude setup command boundaries", () => {
+    expect(isBuiltinClaudeSetupInput("/claude-code")).toBe(true)
+    expect(isBuiltinClaudeSetupInput("/CLAUDE-DESKTOP restore")).toBe(true)
+    expect(isBuiltinClaudeSetupInput(" /claude-code")).toBe(false)
+    expect(isBuiltinClaudeSetupInput("/claude-code/settings.json")).toBe(false)
+    expect(isBuiltinClaudeSetupInput("/claude-coder")).toBe(false)
+
+    const secret = ["rayu_sk_live_", "0123456789abcdefABCDEF"].join("")
+    expect(redactRayuSecretsForDisplay(secret)).toBe("[REDACTED_SECRET]")
+    expect(redactRayuSecretsForDisplay(`RAYU_API_KEY=${secret}`)).toBe(
+      "RAYU_API_KEY=[REDACTED_SECRET]"
+    )
+    expect(redactRayuSecretsForDisplay("hello world")).toBe("hello world")
+
+    const liveTurn = startSessionLiveTurn({
+      sessionId: "ses_secret_redact",
+      userPrompt: `Use this key: ${secret}`,
+      startedAtMs: Date.now(),
+    })
+    expect(liveTurn.userPrompt).toBe("Use this key: [REDACTED_SECRET]")
   })
 })

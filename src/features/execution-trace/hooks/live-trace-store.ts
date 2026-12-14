@@ -1,4 +1,5 @@
 import * as React from "react"
+import { redactRayuSecretsForDisplay } from "../../../../electron/shared/session-slash-requests.js"
 import { reconcileChatTurns } from "@rayu-dev/rayucode-message-ui/helpers"
 import {
   extractActiveEditorSelectionFromPrompt,
@@ -343,7 +344,7 @@ export function startSessionLiveTurn(input: StartLiveTurnInput): ExecutionTurn {
     id: `live_turn_${Date.now()}_${turnSequence++}`,
     sessionId: input.sessionId,
     userRefFiles: input.userRefFiles,
-    userPrompt: input.userPrompt,
+    userPrompt: redactRayuSecretsForDisplay(input.userPrompt),
     userImages: input.userImages,
     ...(resolvedBaseHistoryTurnCount !== undefined
       ? { baseHistoryTurnCount: resolvedBaseHistoryTurnCount }
