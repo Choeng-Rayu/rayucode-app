@@ -1,3 +1,4 @@
+import type { SwarmActivityModel } from "@rayu-dev/rayucode-session-core/client";
 import type { MessageShellCommandStep } from "../types";
 
 export type SharedSwarmAgentState =
@@ -11,10 +12,29 @@ export type SharedSwarmAgentState =
 
 export type SharedSwarmTodoStatus = "done" | "now" | "pending";
 
+export type SharedSwarmAgentKind =
+  | "coordinator"
+  | "worker"
+  | "subagent"
+  | "review"
+  | "judge";
+
+export interface SharedSwarmToolIntent {
+  toolName: string;
+  intent: string;
+  status: "running" | "completed" | "error";
+  progress?: {
+    current: number;
+    total: number;
+    unit?: string;
+  };
+}
+
 export interface SharedSwarmTodoItem {
   id: string;
   text: string;
   status: SharedSwarmTodoStatus;
+  toolIntents?: SharedSwarmToolIntent[];
 }
 
 export interface SharedSwarmAgent {
@@ -33,6 +53,24 @@ export interface SharedSwarmAgent {
   readFiles?: string[];
   note?: string;
   /** Optional host enrichments (rendered cleanly when provided). */
+  kind?: SharedSwarmAgentKind;
+  parentId?: string;
+  prompt?: string;
+  livePhase?: string;
+  activeToolName?: string;
+  activeToolIntent?: string;
+  toolIntents?: SharedSwarmToolIntent[];
+  elapsedSecs?: number;
+  startedAtMs?: number;
+  outputTokens?: number;
+  outputTps?: number;
+  contextTokens?: number;
+  contextLimit?: number;
+  stalledSecs?: number;
+  pendingAttention?: string;
+  waitReason?: string;
+  completionReport?: string;
+  effort?: string;
   isCoordinator?: boolean;
   sessionId?: string;
   branch?: string;
@@ -43,7 +81,16 @@ export interface SharedSwarmAgent {
   canResume?: boolean;
 }
 
-export type SharedSwarmBoardKind = "dm" | "broadcast" | "channel" | "lifecycle";
+export type SharedSwarmBoardKind =
+  | "spawn"
+  | "dm"
+  | "broadcast"
+  | "channel"
+  | "report"
+  | "subagent"
+  | "lifecycle"
+  | "file_touch"
+  | "plan";
 
 export interface SharedSwarmBoardMessage {
   id: string;
@@ -55,6 +102,18 @@ export interface SharedSwarmBoardMessage {
   isOk?: boolean;
   kind?: SharedSwarmBoardKind;
   seq?: number;
+  fromId?: string;
+  toId?: string;
+  tldr?: string;
+  channel?: string;
+  timestampMs?: number;
+}
+
+export interface SharedSwarmConflict {
+  id: string;
+  file: string;
+  agentIds: string[];
+  agentNames: string[];
 }
 
 export interface SharedSwarmPlanScope {
@@ -103,9 +162,22 @@ export interface SharedSwarmState {
   planScopes: SharedSwarmPlanScope[];
   worktrees: SharedSwarmWorktree[];
   pendingProposals?: SharedSwarmPlanProposal[];
+  conflicts?: SharedSwarmConflict[];
   conflictCount?: number;
   available?: boolean;
   unavailableReason?: string;
+  updatedAtMs?: number;
+}
+
+export type SharedSwarmViewMode = "virtual" | "roster";
+
+export interface SwarmTabOpenOptions {
+  swarmId?: string;
+  sessionId?: string;
+  focusAgentId?: string;
+  preserveFocus?: boolean;
+  /** Optional turn-scoped subagent/swarm activity snapshot for instant hydration. */
+  activity?: SwarmActivityModel;
 }
 
 export type SharedSwarmLedgerTab = "board" | "plan" | "worktrees";

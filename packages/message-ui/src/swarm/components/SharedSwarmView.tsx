@@ -1,5 +1,15 @@
 import * as React from "react";
-import { ChevronDown, Network, Pause, Play, Plus, Square } from "lucide-react";
+import {
+  ChevronDown,
+  LayoutGrid,
+  List,
+  Network,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  Square,
+} from "lucide-react";
 
 import { cn } from "../../helpers/cn";
 import { UiButton, UiDropdownMenu } from "../../primitives";
@@ -15,6 +25,7 @@ import type {
   SharedSwarmState,
   SharedSwarmSummary,
   SharedSwarmTelemetry,
+  SharedSwarmViewMode,
   SharedSwarmWorktree,
 } from "../types";
 import { SharedAgentInspector } from "./SharedAgentInspector";
@@ -22,6 +33,8 @@ import { SharedAgentRoster } from "./SharedAgentRoster";
 import { SharedCoordinationLedger } from "./SharedCoordinationLedger";
 import { SharedSpawnWorkerBar } from "./SharedSpawnWorkerBar";
 import { SharedSwarmLaunchpad } from "./SharedSwarmLaunchpad";
+import { VirtualSwarmCanvas } from "./VirtualSwarmCanvas";
+import { VirtualTalkStream } from "./VirtualTalkStream";
 
 export interface SharedSwarmViewProps {
   swarm: SharedSwarmState | null | undefined;
@@ -48,6 +61,10 @@ export interface SharedSwarmViewProps {
   unavailableActionsSlot?: React.ReactNode;
   compactHeaderSlot?: React.ReactNode;
   headerExtraSlot?: React.ReactNode;
+  defaultViewMode?: SharedSwarmViewMode;
+  autoOpenSwarmTab?: boolean;
+  onToggleAutoOpenSwarmTab?: (enabled: boolean) => void;
+  onRenameSwarm?: (label: string) => Promise<SharedSwarmActionResult>;
   onRefetch?: () => void;
   onSelectSwarm?: (swarmId: string) => void;
   onShowLaunchpad?: (show: boolean) => void;
@@ -105,6 +122,10 @@ export function SharedSwarmView({
   unavailableActionsSlot,
   compactHeaderSlot,
   headerExtraSlot,
+  defaultViewMode = "virtual",
+  autoOpenSwarmTab,
+  onToggleAutoOpenSwarmTab,
+  onRenameSwarm,
   onRefetch,
   onSelectSwarm,
   onShowLaunchpad,
@@ -133,6 +154,26 @@ export function SharedSwarmView({
     null,
   );
   const [ledgerTab, setLedgerTab] = React.useState<SharedSwarmLedgerTab>("board");
+  const [viewMode, setViewMode] =
+    React.useState<SharedSwarmViewMode>(defaultViewMode);
+  const [spotlightPair, setSpotlightPair] = React.useState<{
+    fromId: string;
+    toId: string;
+  } | null>(null);
+  const [focusedMessageId, setFocusedMessageId] = React.useState<string | null>(
+    null,
+  );
+  const [renameState, setRenameState] = React.useState<{
+    swarmId: string;
+    open: boolean;
+    draft: string;
+    error: string | null;
+  }>({ swarmId: activeSwarmId, open: false, draft: "", error: null });
+  const isRenaming = renameState.open && renameState.swarmId === activeSwarmId;
+  const renameDraft =
+    renameState.swarmId === activeSwarmId ? renameState.draft : "";
+  const renameError =
+    renameState.swarmId === activeSwarmId ? renameState.error : null;
   const [compactPanelState, setCompactPanelState] = React.useState<{
     swarmId: string;
     panel: SharedSwarmCompactPanel;
@@ -376,9 +417,120 @@ export function SharedSwarmView({
               className="size-4 shrink-0 text-brand-text"
               aria-hidden="true"
             />
-            <h1 className="m-0 truncate text-[16px] font-semibold tracking-tight text-ink">
-              {swarm.title}
-            </h1>
+            {isRenaming && onRenameSwarm ? (
+              <div className="flex flex-col gap-1">
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    const trimmed = renameDraft.trim();
+                    if (!trimmed) {
+                      setRenameState({
+                        swarmId: activeSwarmId,
+                        open: false,
+                        draft: "",
+                        error: null,
+                      });
+                      return;
+                    }
+                    try {
+                      const res = await onRenameSwarm(trimmed);
+                      if (res.ok) {
+                        setRenameState({
+                          swarmId: activeSwarmId,
+                          open: false,
+                          draft: "",
+                          error: null,
+                        });
+                      } else {
+                        setRenameState((prev) => ({
+                          ...prev,
+                          swarmId: activeSwarmId,
+                          error: res.error || "Failed to rename swarm",
+                        }));
+                      }
+                    } catch (err) {
+                      setRenameState((prev) => ({
+                        ...prev,
+                        swarmId: activeSwarmId,
+                        error:
+                          err instanceof Error
+                            ? err.message
+                            : "Failed to rename swarm",
+                      }));
+                    }
+                  }}
+                  className="flex items-center gap-1.5"
+                >
+                  <input
+                    type="text"
+                    autoFocus
+                    data-testid="swarm-rename-input"
+                    value={renameDraft}
+                    onChange={(e) =>
+                      setRenameState({
+                        swarmId: activeSwarmId,
+                        open: true,
+                        draft: e.target.value,
+                        error: null,
+                      })
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        setRenameState({
+                          swarmId: activeSwarmId,
+                          open: false,
+                          draft: "",
+                          error: null,
+                        });
+                      }
+                    }}
+                    aria-label="Rename swarm label"
+                    aria-invalid={Boolean(renameError)}
+                    className={cn(
+                      "h-7 rounded-md border bg-inset px-2 text-[14px] font-semibold text-ink focus:outline-none",
+                      renameError ? "border-danger" : "border-brand",
+                    )}
+                  />
+                  <UiButton type="submit" variant="primary" size="sm">
+                    Save
+                  </UiButton>
+                </form>
+                {renameError && (
+                  <span
+                    role="alert"
+                    data-testid="swarm-rename-error"
+                    className="text-[11px] text-danger"
+                  >
+                    {renameError}
+                  </span>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <h1 className="m-0 truncate text-[16px] font-semibold tracking-tight text-ink">
+                  {swarm.title}
+                </h1>
+                {onRenameSwarm && (
+                  <button
+                    type="button"
+                    data-testid="swarm-rename-btn"
+                    aria-label="Rename swarm"
+                    title="Rename swarm"
+                    onClick={() =>
+                      setRenameState({
+                        swarmId: activeSwarmId,
+                        open: true,
+                        draft: swarm.title,
+                        error: null,
+                      })
+                    }
+                    className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+                  >
+                    <Pencil className="size-3" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {hasMultiSwarmMenu && (
@@ -440,6 +592,63 @@ export function SharedSwarmView({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {!compact && (
+            <div
+              role="group"
+              aria-label="Swarm layout view"
+              className="inline-flex h-7 items-center rounded-[8px] border border-hairline bg-pane p-0.5"
+            >
+              <button
+                type="button"
+                data-testid="swarm-mode-virtual"
+                aria-pressed={viewMode === "virtual"}
+                onClick={() => setViewMode("virtual")}
+                className={cn(
+                  "inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium transition-colors",
+                  viewMode === "virtual"
+                    ? "bg-active text-ink"
+                    : "text-muted-ink hover:text-ink",
+                )}
+              >
+                <LayoutGrid className="size-3" aria-hidden="true" />
+                <span>Virtual Floor</span>
+              </button>
+              <button
+                type="button"
+                data-testid="swarm-mode-roster"
+                aria-pressed={viewMode === "roster"}
+                onClick={() => setViewMode("roster")}
+                className={cn(
+                  "inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium transition-colors",
+                  viewMode === "roster"
+                    ? "bg-active text-ink"
+                    : "text-muted-ink hover:text-ink",
+                )}
+              >
+                <List className="size-3" aria-hidden="true" />
+                <span>Split Roster</span>
+              </button>
+            </div>
+          )}
+
+          {typeof autoOpenSwarmTab === "boolean" && onToggleAutoOpenSwarmTab && (
+            <button
+              type="button"
+              data-testid="swarm-auto-open-toggle"
+              aria-pressed={autoOpenSwarmTab}
+              onClick={() => onToggleAutoOpenSwarmTab(!autoOpenSwarmTab)}
+              title="Automatically open Swarm tab when subagents or swarm workers start"
+              className={cn(
+                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] border px-2 text-[11px] font-medium transition-colors",
+                autoOpenSwarmTab
+                  ? "border-brand/40 bg-brand-softer text-brand-text"
+                  : "border-hairline bg-pane text-muted-ink hover:text-ink",
+              )}
+            >
+              <span>Auto-open: {autoOpenSwarmTab ? "On" : "Off"}</span>
+            </button>
+          )}
+
           {headerExtraSlot}
 
           <UiButton
@@ -725,6 +934,71 @@ export function SharedSwarmView({
             />
           )}
         </div>
+      ) : viewMode === "virtual" ? (
+        <>
+          {/* Virtual Agent Floor + Slide-Over / Docked Inspector */}
+          <div className="grid grid-cols-1 items-start gap-4 @min-[860px]/swarm:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]">
+            <VirtualSwarmCanvas
+              swarm={swarm}
+              selectedAgentId={selectedAgentId}
+              spotlightPair={spotlightPair}
+              onSelectAgent={handleSelectAgent}
+              onHoverAgent={onHoverAgent}
+              onSelectTalkMessage={(messageId, fromId, toId) => {
+                setFocusedMessageId(messageId);
+                setSpotlightPair({ fromId, toId });
+                setLedgerTab("board");
+              }}
+            />
+
+            <SharedAgentInspector
+              agent={selectedAgent}
+              planVersion={swarm.planVersion}
+              planSummary={activePlanSummary}
+              capabilities={capabilities}
+              isTogglingAgent={isTogglingAgent}
+              isSendingDm={isSendingDm}
+              isBroadcasting={isBroadcasting}
+              openWorktreeLabel={openWorktreeLabel}
+              onToggleAgentState={onToggleAgentState}
+              onStopAgent={onStopAgent}
+              onSalvageAgent={onSalvageAgent}
+              onSendDm={onSendDm ? handleSendDm : undefined}
+              onBroadcast={
+                onBroadcastPlan && canBroadcast ? handleBroadcast : undefined
+              }
+              onOpenReadFile={onOpenReadFile}
+              onOpenWorktree={onOpenAgentWorktree}
+              onOpenChat={onOpenAgentChat}
+            />
+          </div>
+
+          {/* Interactive Inter-Agent Talk Stream & Coordination Dock */}
+          <VirtualTalkStream
+            agents={swarm.agents}
+            messages={swarm.messages}
+            planScopes={swarm.planScopes}
+            pendingProposals={swarm.pendingProposals}
+            worktrees={swarm.worktrees}
+            conflicts={swarm.conflicts}
+            planVersionShort={telemetry.planVersionShort}
+            activeTab={ledgerTab}
+            focusedMessageId={focusedMessageId}
+            onTabChange={setLedgerTab}
+            onHoverPair={setSpotlightPair}
+            onSelectAgent={handleSelectAgent}
+            onInspectWorktreeDiff={onInspectWorktreeDiff}
+            onOpenWorktreeWindow={onOpenWorktreeWindow}
+            onDecidePlan={
+              onDecidePlan && canDecidePlan ? onDecidePlan : undefined
+            }
+            isDecidingPlan={isDecidingPlan}
+            onSendBroadcast={
+              onBroadcastPlan && canBroadcast ? handleBroadcast : undefined
+            }
+            isSendingBroadcast={isBroadcasting}
+          />
+        </>
       ) : (
         <>
           {/* Two-Column Agent Roster + Live Worker Inspector */}

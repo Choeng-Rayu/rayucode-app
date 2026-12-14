@@ -1,5 +1,6 @@
 import * as React from "react";
 import {
+  AlertTriangle,
   ArrowLeft,
   BookOpen,
   ChevronRight,
@@ -10,6 +11,7 @@ import {
   RotateCcw,
   Send,
   Square,
+  Wrench,
 } from "lucide-react";
 
 import { ShellCard } from "../../components/ShellCard";
@@ -227,7 +229,11 @@ export function SharedAgentInspector({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {onOpenChat && agent.sessionId && (
+          {onOpenChat &&
+            agent.sessionId &&
+            agent.kind !== "subagent" &&
+            agent.kind !== "review" &&
+            agent.kind !== "judge" && (
             <UiButton
               type="button"
               variant="ghost"
@@ -361,6 +367,52 @@ export function SharedAgentInspector({
 
       {/* Inspector Body */}
       <div className="flex flex-col gap-3.5 px-4 py-3.5">
+        {/* Stall / Attention Banner + Live Context Telemetry */}
+        {((agent.stalledSecs ?? 0) >= 60 ||
+          agent.pendingAttention ||
+          agent.contextTokens ||
+          agent.outputTps) && (
+          <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+            {((agent.stalledSecs ?? 0) >= 60 || agent.pendingAttention) && (
+              <div
+                data-slot="agent-attention-banner"
+                className="flex items-center gap-1.5 rounded-lg border border-warn/40 bg-warn-soft px-2.5 py-1 text-warn"
+              >
+                <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {agent.pendingAttention ||
+                    `No activity for ${agent.stalledSecs}s`}
+                </span>
+              </div>
+            )}
+            {agent.contextTokens && agent.contextLimit ? (
+              <span className="rounded-md border border-hairline bg-inset px-2 py-0.5 font-mono text-[10.5px] text-muted-ink tabular-nums">
+                ctx {Math.round((agent.contextTokens / agent.contextLimit) * 100)}%
+              </span>
+            ) : null}
+            {agent.outputTps && agent.outputTps > 0 ? (
+              <span className="rounded-md border border-hairline bg-inset px-2 py-0.5 font-mono text-[10.5px] text-brand-text tabular-nums">
+                {Math.round(agent.outputTps)} tok/s
+              </span>
+            ) : null}
+          </div>
+        )}
+
+        {/* Delegated Subagent Prompt */}
+        {agent.prompt && agent.prompt !== agent.task && (
+          <div
+            data-slot="agent-delegated-prompt"
+            className="rounded-[10px] border border-info/30 bg-info-soft/20 px-3 py-2 text-[12px] text-body"
+          >
+            <div className="mb-1 font-mono text-[10.5px] font-semibold text-info uppercase">
+              Delegated Prompt
+            </div>
+            <p className="m-0 line-clamp-4 whitespace-pre-wrap leading-relaxed">
+              {agent.prompt}
+            </p>
+          </div>
+        )}
+
         {/* Assigned Todo Lane */}
         <div
           data-slot="agent-todo-lane"
@@ -389,24 +441,62 @@ export function SharedAgentInspector({
                 <li
                   key={item.id}
                   data-status={item.status}
-                  className={cn(
-                    "flex items-center gap-2 text-[12.5px] leading-snug",
-                    item.status === "done" && "text-muted-ink line-through",
-                    item.status === "now" && "font-medium text-ink",
-                    item.status === "pending" && "text-body",
-                  )}
+                  className="flex flex-col gap-1"
                 >
-                  <span
-                    aria-hidden="true"
+                  <div
                     className={cn(
-                      "size-1.5 shrink-0 rounded-full",
-                      item.status === "done" && "bg-brand",
-                      item.status === "now" &&
-                        "bg-brand-bright shadow-[0_0_0_3px_var(--accent-soft)]",
-                      item.status === "pending" && "bg-hairline-strong",
+                      "flex items-center gap-2 text-[12.5px] leading-snug",
+                      item.status === "done" && "text-muted-ink line-through",
+                      item.status === "now" && "font-medium text-ink",
+                      item.status === "pending" && "text-body",
                     )}
-                  />
-                  <span>{item.text}</span>
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "size-1.5 shrink-0 rounded-full",
+                        item.status === "done" && "bg-brand",
+                        item.status === "now" &&
+                          "bg-brand-bright shadow-[0_0_0_3px_var(--accent-soft)]",
+                        item.status === "pending" && "bg-hairline-strong",
+                      )}
+                    />
+                    <span>{item.text}</span>
+                  </div>
+
+                  {item.toolIntents && item.toolIntents.length > 0 && (
+                    <div className="ml-3.5 flex flex-col gap-0.5 border-l border-hairline pl-2.5">
+                      {item.toolIntents.map((intent, idx) => (
+                        <div
+                          key={`${item.id}-ti-${idx}`}
+                          data-slot="agent-tool-intent"
+                          data-intent-status={intent.status}
+                          className="flex items-center gap-1.5 font-mono text-[11px] text-muted-ink"
+                        >
+                          <Wrench
+                            className={cn(
+                              "size-2.5 shrink-0",
+                              intent.status === "running"
+                                ? "text-brand-text"
+                                : intent.status === "error"
+                                  ? "text-danger"
+                                  : "text-faint",
+                            )}
+                            aria-hidden="true"
+                          />
+                          <span className="truncate">{intent.intent}</span>
+                          {intent.progress && (
+                            <span className="ml-auto shrink-0 text-[10px] text-faint tabular-nums">
+                              {intent.progress.current}/{intent.progress.total}
+                              {intent.progress.unit
+                                ? ` ${intent.progress.unit}`
+                                : ""}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </li>
               ))}
             </ul>

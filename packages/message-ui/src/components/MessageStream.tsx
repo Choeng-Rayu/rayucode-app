@@ -7,6 +7,7 @@ import { ArrowDown } from "lucide-react";
 
 import { cn } from "../helpers/cn";
 import { UiScrollArea } from "../primitives";
+import type { SwarmTabOpenOptions } from "../swarm/types";
 import type {
   MessageApprovalRequest,
   MessageClarifyingQuestionRequest,
@@ -34,6 +35,7 @@ export interface MessageStreamProps {
   onStopSwarmAgent?: (agent: SwarmAgentNode) => void;
   onResumeSwarmAgent?: (agent: SwarmAgentNode) => void;
   onOpenSwarmFile?: (filePath: string) => void;
+  onOpenSwarmTab?: (options?: SwarmTabOpenOptions) => void;
   onOpenSwarmView?: () => void;
   onFileChangesUpdated?: (snapshot: MessageFileChangesSnapshot) => void;
   pendingPermission?: MessageApprovalRequest | null;
@@ -89,6 +91,7 @@ export function MessageStream({
   onStopSwarmAgent,
   onResumeSwarmAgent,
   onOpenSwarmFile,
+  onOpenSwarmTab,
   onOpenSwarmView,
   onFileChangesUpdated,
   pendingPermission,
@@ -449,6 +452,7 @@ export function MessageStream({
                   onStopSwarmAgent={onStopSwarmAgent}
                   onResumeSwarmAgent={onResumeSwarmAgent}
                   onOpenSwarmFile={onOpenSwarmFile}
+                  onOpenSwarmTab={onOpenSwarmTab}
                   onOpenSwarmView={onOpenSwarmView}
                   onFileChangesUpdated={onFileChangesUpdated}
                   onPinToggled={onPinToggled}

@@ -2,9 +2,10 @@ import type {
   SwarmActivityModel,
   SwarmAgentNode,
 } from "@rayu-dev/rayucode-session-core/client";
-import { SwarmLiveDock } from "@rayu-dev/rayucode-ui/swarm";
 
 import { cn } from "../../helpers/cn";
+import type { SwarmTabOpenOptions } from "../types";
+import { SwarmChatTriggerStrip } from "./SwarmChatTriggerStrip";
 
 export interface SharedChatSwarmDockProps {
   sessionId?: string | null;
@@ -14,23 +15,22 @@ export interface SharedChatSwarmDockProps {
   onStopAgent?: (agent: SwarmAgentNode) => void | Promise<void>;
   onResumeAgent?: (agent: SwarmAgentNode) => void | Promise<void>;
   onOpenFile?: (filePath: string) => void;
+  onOpenSwarmTab?: (options?: SwarmTabOpenOptions) => void;
   onOpenSwarmView?: () => void;
   slotName?: string;
   className?: string;
 }
 
 /**
- * Shared bottom chat dock for active subagent/swarm activity, consumed by both
- * RayuCode Desktop (`ChatStream`) and RayuCode for VS Code (`ChatWorkspaceView`).
+ * Lightweight bottom chat dock for active subagent/swarm activity, consumed by
+ * both RayuCode Desktop (`ChatStream`) and RayuCode for VS Code (`ChatWorkspaceView`).
+ * Keeps chat light and fast (~40px single strip) while opening the full
+ * Virtual Swarm Studio in a dedicated tab on click.
  */
 export function SharedChatSwarmDock({
   sessionId,
   model,
-  canControlLifecycle = true,
-  isMutating = false,
-  onStopAgent,
-  onResumeAgent,
-  onOpenFile,
+  onOpenSwarmTab,
   onOpenSwarmView,
   slotName = "chat-swarm-dock-slot",
   className,
@@ -44,14 +44,11 @@ export function SharedChatSwarmDock({
       data-slot={slotName}
       className={cn("mx-auto w-full shrink-0 pb-2", className)}
     >
-      <SwarmLiveDock
+      <SwarmChatTriggerStrip
         sessionId={sessionId}
         model={model}
-        canControlLifecycle={canControlLifecycle}
-        isMutating={isMutating}
-        onStopAgent={onStopAgent}
-        onResumeAgent={onResumeAgent}
-        onOpenFile={onOpenFile}
+        variant="dock"
+        onOpenSwarmTab={onOpenSwarmTab}
         onOpenSwarmView={onOpenSwarmView}
       />
     </div>

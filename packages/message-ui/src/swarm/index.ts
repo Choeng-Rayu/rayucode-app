@@ -27,10 +27,31 @@ export {
   type SharedSwarmViewProps,
 } from "./components/SharedSwarmView";
 export {
+  SwarmChatTriggerStrip,
+  type SwarmChatTriggerStripProps,
+} from "./components/SwarmChatTriggerStrip";
+export {
   SwarmSelect,
   type SwarmSelectOption,
   type SwarmSelectProps,
 } from "./components/SwarmSelect";
+export {
+  VirtualAgentNode,
+  type VirtualAgentNodeProps,
+  type VirtualAgentWhisper,
+} from "./components/VirtualAgentNode";
+export {
+  VirtualEdgeLayer,
+  type VirtualEdgeLayerProps,
+} from "./components/VirtualEdgeLayer";
+export {
+  VirtualSwarmCanvas,
+  type VirtualSwarmCanvasProps,
+} from "./components/VirtualSwarmCanvas";
+export {
+  VirtualTalkStream,
+  type VirtualTalkStreamProps,
+} from "./components/VirtualTalkStream";
 export {
   basenameOfPath,
   computeSharedSwarmTelemetry,
@@ -53,14 +74,42 @@ export {
   type ChatSwarmTurnLike,
   type DerivedChatSwarmState,
 } from "./helpers";
+export {
+  computeVirtualSwarmLayout,
+  computeVirtualSwarmStructureKey,
+  VIRTUAL_NODE_HEIGHT,
+  VIRTUAL_NODE_WIDTH,
+  VIRTUAL_SUBAGENT_HEIGHT,
+  VIRTUAL_SUBAGENT_WIDTH,
+  type VirtualEdgeKind,
+  type VirtualEdgeLayout,
+  type VirtualNodeLayout,
+  type VirtualSwarmLayout,
+  type VirtualWorktreeIsland,
+} from "./layout/computeVirtualSwarmLayout";
+export {
+  canResumeRustStatus,
+  canSalvageRustStatus,
+  computeAgentFileConflicts,
+  computeSwarmRunKey,
+  formatRustRoleLabel,
+  mapRustStatusToSharedAgentState,
+  mergeSwarmActivityIntoSharedState,
+  normalizeRustBoardEvent,
+  normalizeRustSwarmStatus,
+  normalizeRustToolIntents,
+  type NormalizedRustSwarmResult,
+} from "./normalize";
 export type {
   SharedSwarmActionResult,
   SharedSwarmAgent,
+  SharedSwarmAgentKind,
   SharedSwarmAgentState,
   SharedSwarmBoardKind,
   SharedSwarmBoardMessage,
   SharedSwarmCapabilities,
   SharedSwarmCompactPanel,
+  SharedSwarmConflict,
   SharedSwarmLedgerTab,
   SharedSwarmModelOption,
   SharedSwarmPlanProposal,
@@ -75,5 +124,8 @@ export type {
   SharedSwarmTelemetry,
   SharedSwarmTodoItem,
   SharedSwarmTodoStatus,
+  SharedSwarmToolIntent,
+  SharedSwarmViewMode,
   SharedSwarmWorktree,
+  SwarmTabOpenOptions,
 } from "./types";
