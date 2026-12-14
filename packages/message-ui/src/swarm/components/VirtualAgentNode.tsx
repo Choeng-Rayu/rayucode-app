@@ -1,6 +1,13 @@
 import * as React from "react";
 import { formatSwarmElapsed } from "@rayu-dev/rayucode-session-core/client";
-import { AlertTriangle, Cpu, GitBranch, Sparkles, Wrench } from "lucide-react";
+import {
+  AlertTriangle,
+  Cpu,
+  GitBranch,
+  GripVertical,
+  Sparkles,
+  Wrench,
+} from "lucide-react";
 
 import { cn } from "../../helpers/cn";
 import { RayuProcessingMark } from "../../helpers/RayuProcessingMark";
@@ -20,11 +27,19 @@ export interface VirtualAgentNodeProps {
   isSelected: boolean;
   isSpotlit: boolean;
   isDimmed: boolean;
+  isDragging?: boolean;
   motionPaused: boolean;
   clockTickOffsetSecs?: number;
+  animalEmoji?: string;
+  animalLabel?: string;
   whisper?: VirtualAgentWhisper;
   onSelect: (agentId: string) => void;
   onHover?: (agentId: string | null) => void;
+  onNodePointerDown?: (
+    agentId: string,
+    event: React.PointerEvent<HTMLDivElement>,
+  ) => void;
+  onRegisterNodeEl?: (agentId: string, el: HTMLDivElement | null) => void;
 }
 
 // Single shared 1-second clock across all mounted running agent timers so ticks
@@ -74,8 +89,11 @@ function LiveElapsedTicker({ baseElapsedSecs }: { baseElapsedSecs: number }) {
 }
 
 function getAccentBarClass(agent: SharedSwarmAgent): string {
-  if (agent.state === "failed" || agent.state === "stopped") return "bg-danger";
-  if (agent.state === "blocked" || (agent.stalledSecs ?? 0) >= 60) return "bg-warn";
+  if (agent.state === "failed") return "bg-danger";
+  if (agent.state === "stopped") return "bg-hairline-strong";
+  if (agent.state === "blocked" || agent.state === "paused" || (agent.stalledSecs ?? 0) >= 60) {
+    return "bg-warn";
+  }
   if (isCoordinatorAgent(agent)) return "bg-brand";
   if (agent.kind === "subagent" || agent.kind === "review" || agent.kind === "judge") {
     return "bg-info";
@@ -93,9 +111,9 @@ function formatCompactTokens(tokens?: number): string {
 }
 
 /**
- * Per-agent memoized node rendered on the Virtual Agent Floor.
+ * Per-agent memoized draggable node rendered on the Virtual Agent Floor.
  * Positioned purely with GPU-composited `translate3d(...)` and tightly
- * memoized so updates to one agent never re-render its siblings.
+ * memoized so updates or dragging of one agent never re-renders its siblings.
  */
 export const VirtualAgentNode = React.memo(
   function VirtualAgentNode({
@@ -104,11 +122,16 @@ export const VirtualAgentNode = React.memo(
     isSelected,
     isSpotlit,
     isDimmed,
+    isDragging = false,
     motionPaused,
     clockTickOffsetSecs,
+    animalEmoji,
+    animalLabel,
     whisper,
     onSelect,
     onHover,
+    onNodePointerDown,
+    onRegisterNodeEl,
   }: VirtualAgentNodeProps) {
     const isCoord = isCoordinatorAgent(agent);
     const isSubagent =
@@ -117,6 +140,7 @@ export const VirtualAgentNode = React.memo(
       agent.kind === "judge" ||
       agent.worktree === "in-process";
     const isRunning = agent.state === "running";
+    const isStopped = agent.state === "stopped";
     const isStalled = isRunning && (agent.stalledSecs ?? 0) >= 60;
 
     const doneTodos = agent.todoLane.filter((t) => t.status === "done").length;
@@ -137,16 +161,28 @@ export const VirtualAgentNode = React.memo(
 
     return (
       <div
+        ref={(el) => onRegisterNodeEl?.(agent.id, el)}
         data-slot="virtual-agent-node-wrapper"
+        data-dragging={isDragging ? "true" : "false"}
+        onPointerDown={(e) => onNodePointerDown?.(agent.id, e)}
         style={{
           width: layout.width,
           height: layout.height,
-          transform: `translate3d(${layout.x}px, ${layout.y}px, 0)`,
+          transform: isDragging
+            ? `translate3d(${layout.x}px, ${layout.y}px, 0) scale(1.02)`
+            : `translate3d(${layout.x}px, ${layout.y}px, 0)`,
           contain: "layout style",
+          willChange: isDragging ? "transform" : undefined,
         }}
         className={cn(
-          "absolute top-0 left-0 transition-opacity duration-150",
-          isDimmed ? "opacity-40" : "opacity-100",
+          "group/card absolute top-0 left-0 touch-none transition-opacity duration-150 data-[dragging=true]:z-30 data-[dragging=true]:opacity-100",
+          isDragging
+            ? "z-30 opacity-100"
+            : isDimmed
+              ? "opacity-40"
+              : isStopped && !isSelected
+                ? "opacity-75 hover:opacity-100"
+                : "opacity-100",
         )}
       >
         {/* Live Speech Whisper pill floating above active speaker */}
@@ -182,13 +218,16 @@ export const VirtualAgentNode = React.memo(
           onFocus={() => onHover?.(agent.id)}
           onBlur={() => onHover?.(null)}
           className={cn(
-            "group relative flex h-full w-full cursor-pointer flex-col justify-between overflow-hidden rounded-[12px] border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "group relative flex h-full w-full flex-col justify-between overflow-hidden rounded-[12px] border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-data-[dragging=true]/card:cursor-grabbing group-data-[dragging=true]/card:border-brand group-data-[dragging=true]/card:bg-raised group-data-[dragging=true]/card:shadow-rayu-2 group-data-[dragging=true]/card:ring-2 group-data-[dragging=true]/card:ring-brand/45",
+            isDragging ? "cursor-grabbing" : "cursor-grab active:cursor-grabbing",
             isSubagent ? "bg-raised/90" : "bg-pane",
-            isSelected
-              ? "border-brand bg-active shadow-[0_0_0_2px_var(--accent-soft)]"
-              : isSpotlit
-                ? "border-brand/70 bg-raised shadow-[0_0_0_2px_var(--accent-softer)]"
-                : "border-hairline hover:border-premium hover:bg-raised",
+            isDragging
+              ? "border-brand bg-raised shadow-rayu-2 ring-2 ring-brand/45"
+              : isSelected
+                ? "border-brand bg-active shadow-[0_0_0_2px_var(--accent-soft)]"
+                : isSpotlit
+                  ? "border-brand/70 bg-raised shadow-[0_0_0_2px_var(--accent-softer)]"
+                  : "border-hairline hover:border-premium hover:bg-raised",
           )}
         >
           {/* Top 2px semantic accent bar */}
@@ -201,7 +240,7 @@ export const VirtualAgentNode = React.memo(
           />
 
           <div className="flex min-h-0 flex-1 flex-col justify-between px-3 py-2">
-            {/* Row 1: Status mark + @name + role + elapsed */}
+            {/* Row 1: Status mark + animal emoji + @name + elapsed + drag grip */}
             <div className="flex items-center gap-1.5">
               {isRunning ? (
                 <RayuProcessingMark
@@ -218,23 +257,48 @@ export const VirtualAgentNode = React.memo(
                 />
               )}
 
+              {animalEmoji && (
+                <span
+                  aria-hidden="true"
+                  data-slot="agent-animal-emoji"
+                  data-animal={animalLabel?.toLowerCase()}
+                  title={
+                    animalLabel ? `${animalLabel} · @${agent.name}` : undefined
+                  }
+                  className="inline-flex shrink-0 items-center text-[13px] leading-none"
+                >
+                  {animalEmoji}
+                </span>
+              )}
+
               <span className="truncate font-mono text-[12.5px] font-semibold text-ink">
                 @{agent.name}
               </span>
 
-              <span className="ml-auto shrink-0 font-mono text-[10px] text-faint tabular-nums">
-                {isRunning && agent.elapsedSecs !== undefined ? (
-                  clockTickOffsetSecs !== undefined ? (
-                    formatSwarmElapsed(agent.elapsedSecs + clockTickOffsetSecs)
+              <span className="ml-auto inline-flex shrink-0 items-center gap-1 font-mono text-[10px] text-faint tabular-nums">
+                <span>
+                  {isRunning && agent.elapsedSecs !== undefined ? (
+                    clockTickOffsetSecs !== undefined ? (
+                      formatSwarmElapsed(agent.elapsedSecs + clockTickOffsetSecs)
+                    ) : (
+                      <LiveElapsedTicker
+                        key={agent.elapsedSecs}
+                        baseElapsedSecs={agent.elapsedSecs}
+                      />
+                    )
                   ) : (
-                    <LiveElapsedTicker
-                      key={agent.elapsedSecs}
-                      baseElapsedSecs={agent.elapsedSecs}
-                    />
-                  )
-                ) : (
-                  agent.duration
-                )}
+                    agent.duration
+                  )}
+                </span>
+                <GripVertical
+                  aria-hidden="true"
+                  className={cn(
+                    "size-3 shrink-0 text-faint transition-opacity group-data-[dragging=true]/card:opacity-90",
+                    isDragging
+                      ? "opacity-90"
+                      : "opacity-0 group-hover:opacity-65",
+                  )}
+                />
               </span>
             </div>
 
@@ -334,6 +398,7 @@ export const VirtualAgentNode = React.memo(
     prev.agent.name === next.agent.name &&
     prev.agent.role === next.agent.role &&
     prev.agent.kind === next.agent.kind &&
+    prev.agent.isCoordinator === next.agent.isCoordinator &&
     prev.agent.model === next.agent.model &&
     prev.agent.worktree === next.agent.worktree &&
     prev.agent.state === next.agent.state &&
@@ -360,10 +425,17 @@ export const VirtualAgentNode = React.memo(
     prev.isSelected === next.isSelected &&
     prev.isSpotlit === next.isSpotlit &&
     prev.isDimmed === next.isDimmed &&
+    prev.isDragging === next.isDragging &&
     prev.motionPaused === next.motionPaused &&
+    prev.animalEmoji === next.animalEmoji &&
+    prev.animalLabel === next.animalLabel &&
     (prev.agent.state !== "running" ||
       prev.clockTickOffsetSecs === next.clockTickOffsetSecs) &&
     prev.whisper?.messageId === next.whisper?.messageId &&
     prev.whisper?.text === next.whisper?.text &&
-    prev.whisper?.to === next.whisper?.to,
+    prev.whisper?.to === next.whisper?.to &&
+    prev.onSelect === next.onSelect &&
+    prev.onHover === next.onHover &&
+    prev.onNodePointerDown === next.onNodePointerDown &&
+    prev.onRegisterNodeEl === next.onRegisterNodeEl,
 );

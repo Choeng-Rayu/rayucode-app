@@ -7,20 +7,31 @@ import {
   Pause,
   Play,
   Plus,
+  RotateCcw,
 } from "lucide-react";
 
 import { cn } from "../../helpers/cn";
+import { resolveAgentAnimalIdentity } from "../animalIdentity";
 import {
+  applyNodeOffsetsToLayout,
+  computeDynamicEdgePath,
+  computeIslandBoundsForNodes,
   computeVirtualSwarmLayout,
   computeVirtualSwarmStructureKey,
   type VirtualEdgeLayout,
+  type VirtualNodeLayout,
+  type VirtualNodeOffset,
+  type VirtualWorktreeIsland,
 } from "../layout/computeVirtualSwarmLayout";
 import type { SharedSwarmAgent, SharedSwarmState } from "../types";
 import {
   VirtualAgentNode,
   type VirtualAgentWhisper,
 } from "./VirtualAgentNode";
-import { VirtualEdgeLayer } from "./VirtualEdgeLayer";
+import {
+  VirtualEdgeLayer,
+  type VirtualEdgeDomHandle,
+} from "./VirtualEdgeLayer";
 
 export interface VirtualSwarmCanvasProps {
   swarm: SharedSwarmState;
@@ -37,6 +48,103 @@ export interface VirtualSwarmCanvasProps {
 
 const MIN_ZOOM = 0.55;
 const MAX_ZOOM = 1.65;
+const NODE_DRAG_THRESHOLD_PX = 4;
+const NODE_OFFSETS_STORAGE_KEY = "rayu-swarm-node-offsets-v1";
+const MAX_STORED_SWARM_LAYOUTS = 8;
+
+type SwarmOffsetsMap = Record<string, Record<string, VirtualNodeOffset>>;
+const EMPTY_OFFSETS: Readonly<Record<string, VirtualNodeOffset>> = Object.freeze({});
+const FORBIDDEN_STORAGE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function sanitizeSwarmOffsetsMap(raw: unknown): SwarmOffsetsMap {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const entries = Object.entries(raw as Record<string, unknown>);
+  const cleaned: SwarmOffsetsMap = {};
+  for (const [swarmKey, rawSwarm] of entries.slice(-MAX_STORED_SWARM_LAYOUTS)) {
+    if (
+      FORBIDDEN_STORAGE_KEYS.has(swarmKey) ||
+      !rawSwarm ||
+      typeof rawSwarm !== "object" ||
+      Array.isArray(rawSwarm)
+    ) {
+      continue;
+    }
+    const cleanedSwarm: Record<string, VirtualNodeOffset> = {};
+    let count = 0;
+    for (const [agentKey, rawOffset] of Object.entries(
+      rawSwarm as Record<string, unknown>,
+    )) {
+      if (
+        FORBIDDEN_STORAGE_KEYS.has(agentKey) ||
+        !rawOffset ||
+        typeof rawOffset !== "object" ||
+        Array.isArray(rawOffset)
+      ) {
+        continue;
+      }
+      const candidate = rawOffset as { dx?: unknown; dy?: unknown };
+      if (
+        typeof candidate.dx === "number" &&
+        typeof candidate.dy === "number" &&
+        Number.isFinite(candidate.dx) &&
+        Number.isFinite(candidate.dy) &&
+        (candidate.dx !== 0 || candidate.dy !== 0)
+      ) {
+        cleanedSwarm[agentKey] = {
+          dx: Math.round(candidate.dx),
+          dy: Math.round(candidate.dy),
+        };
+        count += 1;
+      }
+    }
+    if (count > 0) {
+      cleaned[swarmKey] = cleanedSwarm;
+    }
+  }
+  return cleaned;
+}
+
+function readStoredSwarmOffsets(): SwarmOffsetsMap {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.sessionStorage.getItem(NODE_OFFSETS_STORAGE_KEY);
+    if (!raw) return {};
+    return sanitizeSwarmOffsetsMap(JSON.parse(raw) as unknown);
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredSwarmOffsets(next: SwarmOffsetsMap): void {
+  if (typeof window === "undefined") return;
+  try {
+    const bounded = sanitizeSwarmOffsetsMap(next);
+    window.sessionStorage.setItem(
+      NODE_OFFSETS_STORAGE_KEY,
+      JSON.stringify(bounded),
+    );
+  } catch {
+    // Storage may be unavailable in sandboxed webviews
+  }
+}
+
+function getOwnValidOffset(
+  offsets: Readonly<Record<string, VirtualNodeOffset>>,
+  agentId: string,
+): VirtualNodeOffset | undefined {
+  if (!Object.prototype.hasOwnProperty.call(offsets, agentId)) return undefined;
+  const off = offsets[agentId];
+  if (
+    !off ||
+    typeof off.dx !== "number" ||
+    typeof off.dy !== "number" ||
+    !Number.isFinite(off.dx) ||
+    !Number.isFinite(off.dy)
+  ) {
+    return undefined;
+  }
+  return off;
+}
 
 function subscribeDocumentVisibility(listener: () => void): () => void {
   if (typeof document === "undefined") return () => {};
@@ -52,10 +160,10 @@ function getDocumentHiddenSnapshot(): boolean {
 
 /**
  * Lightweight, zero-dependency 2D Virtual Agent Floor.
- * Supports direct-DOM rAF pointer panning (zero React renders during drag),
- * Ctrl/Cmd + wheel zoom, Fit-to-View, WCAG 2.2.2 Pause Motion + auto visibility
- * pause, Worktree Island grouping, static SVG edges + isolated HTML signal
- * packets, live speaker whispers, and keyboard navigation.
+ * Supports direct-DOM 60fps rAF canvas panning AND individual agent card
+ * dragging (0 React renders during drag, O(degree) live edge & island re-routing),
+ * Ctrl/Cmd + wheel zoom, Fit-to-View, Reset Layout, WCAG 2.2.2 Pause Motion +
+ * visibility auto-pause, Worktree Islands, status-aware edges, and keyboard navigation.
  */
 export function VirtualSwarmCanvas({
   swarm,
@@ -72,8 +180,15 @@ export function VirtualSwarmCanvas({
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const stageRef = React.useRef<HTMLDivElement | null>(null);
   const [viewport, setViewport] = React.useState({ x: 0, y: 0, zoom: 1 });
+  const viewportRef = React.useRef(viewport);
+  React.useEffect(() => {
+    viewportRef.current = viewport;
+  }, [viewport]);
+
+  // Canvas background pan state
   const [isDragging, setIsDragging] = React.useState(false);
   const dragOriginRef = React.useRef<{
+    pointerId: number;
     clientX: number;
     clientY: number;
     startX: number;
@@ -84,6 +199,33 @@ export function VirtualSwarmCanvas({
     moved: boolean;
   } | null>(null);
   const dragRafRef = React.useRef<number | null>(null);
+
+  // Per-agent draggable card state (60fps direct-DOM rAF, 0 React renders during drag, 1 commit on drop)
+  const [nodeOffsetsBySwarm, setNodeOffsetsBySwarm] =
+    React.useState<SwarmOffsetsMap>(readStoredSwarmOffsets);
+  const didMountOffsetsRef = React.useRef(false);
+  React.useEffect(() => {
+    if (!didMountOffsetsRef.current) {
+      didMountOffsetsRef.current = true;
+      return;
+    }
+    writeStoredSwarmOffsets(nodeOffsetsBySwarm);
+  }, [nodeOffsetsBySwarm]);
+
+  const nodeElementsRef = React.useRef<Map<string, HTMLDivElement>>(new Map());
+  const islandElementsRef = React.useRef<Map<string, HTMLDivElement>>(new Map());
+  const edgeElementsRef = React.useRef<Map<string, VirtualEdgeDomHandle>>(
+    new Map(),
+  );
+  const nodeDragRafRef = React.useRef<number | null>(null);
+  const nodeDragCleanupRef = React.useRef<(() => void) | null>(null);
+  const isNodeDraggingRef = React.useRef(false);
+  const activeDragResyncRef = React.useRef<(() => void) | null>(null);
+  const suppressNextClickRef = React.useRef<{
+    agentId: string;
+    atMs: number;
+  } | null>(null);
+
   const [hoveredAgentId, setHoveredAgentId] = React.useState<string | null>(null);
   const [hoveredEdge, setHoveredEdge] = React.useState<VirtualEdgeLayout | null>(
     null,
@@ -102,12 +244,94 @@ export function VirtualSwarmCanvas({
     swarm.conflicts,
   );
 
-  // Structural layout memo: never recomputes on token/timer ticks unless topology changes
-  const layout = React.useMemo(
+  // Stage 1: Structural base layout (never recomputes on token/timer ticks)
+  const baseLayout = React.useMemo(
     () => computeVirtualSwarmLayout(swarm),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [structureKey],
   );
+
+  const swarmStorageKey = swarm.swarmId || "default";
+  const activeOffsets = Object.prototype.hasOwnProperty.call(
+    nodeOffsetsBySwarm,
+    swarmStorageKey,
+  )
+    ? (nodeOffsetsBySwarm[swarmStorageKey] ?? EMPTY_OFFSETS)
+    : EMPTY_OFFSETS;
+
+  // Stage 2: Apply user-dragged card offsets in O(N + E)
+  const layout = React.useMemo(
+    () => applyNodeOffsetsToLayout(baseLayout, activeOffsets),
+    [activeOffsets, baseLayout],
+  );
+
+  const hasCustomOffsets = React.useMemo(
+    () =>
+      baseLayout.nodes.some((n) => {
+        const off = getOwnValidOffset(activeOffsets, n.agentId);
+        return Boolean(off && (off.dx !== 0 || off.dy !== 0));
+      }),
+    [activeOffsets, baseLayout.nodes],
+  );
+
+  // Pre-indexed adjacency maps for O(degree) live DOM updates during card drag
+  const edgesByAgentId = React.useMemo(() => {
+    const map = new Map<string, VirtualEdgeLayout[]>();
+    for (const edge of layout.edges) {
+      const fromList = map.get(edge.fromId);
+      if (fromList) fromList.push(edge);
+      else map.set(edge.fromId, [edge]);
+
+      if (edge.toId !== edge.fromId) {
+        const toList = map.get(edge.toId);
+        if (toList) toList.push(edge);
+        else map.set(edge.toId, [edge]);
+      }
+    }
+    return map;
+  }, [layout.edges]);
+
+  const islandByAgentId = React.useMemo(() => {
+    const map = new Map<string, VirtualWorktreeIsland>();
+    for (const island of layout.islands) {
+      for (const agentId of island.agentIds) {
+        map.set(agentId, island);
+      }
+    }
+    return map;
+  }, [layout.islands]);
+
+  // Keep latest layout & adjacency refs for window drag listeners without re-binding
+  const liveDragContextRef = React.useRef({
+    baseLayout,
+    layout,
+    activeOffsets,
+    edgesByAgentId,
+    islandByAgentId,
+    swarmStorageKey,
+  });
+  React.useLayoutEffect(() => {
+    liveDragContextRef.current = {
+      baseLayout,
+      layout,
+      activeOffsets,
+      edgesByAgentId,
+      islandByAgentId,
+      swarmStorageKey,
+    };
+    // If a live snapshot reconciled while dragging a card, re-apply live drag DOM
+    // positions synchronously before paint so card, edges, and packets never flicker.
+    if (isNodeDraggingRef.current) {
+      activeDragResyncRef.current?.();
+    }
+  }, [
+    activeOffsets,
+    baseLayout,
+    edgesByAgentId,
+    islandByAgentId,
+    layout,
+    swarmStorageKey,
+  ]);
 
   const userAdjustedViewportRef = React.useRef(false);
 
@@ -141,27 +365,44 @@ export function VirtualSwarmCanvas({
     return map;
   }, [swarm.agents, swarm.messages]);
 
-  const fitToView = React.useCallback(() => {
-    const el = containerRef.current;
-    if (!el) {
-      setViewport({ x: 0, y: 0, zoom: 1 });
-      return;
-    }
-    const rect = el.getBoundingClientRect();
-    const cw = Math.max(rect.width, 320);
-    const ch = Math.max(rect.height, 260);
-    const scaleX = (cw - 24) / Math.max(layout.bounds.width, 1);
-    const scaleY = (ch - 24) / Math.max(layout.bounds.height, 1);
-    const zoom = Math.max(MIN_ZOOM, Math.min(1, Math.min(scaleX, scaleY)));
-    const x = Math.round((cw - layout.bounds.width * zoom) / 2);
-    const y = Math.max(12, Math.round((ch - layout.bounds.height * zoom) / 2));
-    setViewport({ x, y, zoom: Number(zoom.toFixed(2)) });
-  }, [layout.bounds.height, layout.bounds.width]);
+  const fitToView = React.useCallback(
+    (overrideBounds?: {
+      minX?: number;
+      minY?: number;
+      width: number;
+      height: number;
+    }) => {
+      const targetBounds =
+        overrideBounds ?? liveDragContextRef.current.layout.bounds;
+      const el = containerRef.current;
+      if (!el) {
+        setViewport({ x: 0, y: 0, zoom: 1 });
+        return;
+      }
+      const rect = el.getBoundingClientRect();
+      const cw = Math.max(rect.width, 320);
+      const ch = Math.max(rect.height, 260);
+      const minX = targetBounds.minX ?? 0;
+      const minY = targetBounds.minY ?? 0;
+      const spanW = Math.max(targetBounds.width - minX, 1);
+      const spanH = Math.max(targetBounds.height - minY, 1);
+      const scaleX = (cw - 24) / spanW;
+      const scaleY = (ch - 24) / spanH;
+      const zoom = Math.max(MIN_ZOOM, Math.min(1, Math.min(scaleX, scaleY)));
+      const x = Math.round((cw - spanW * zoom) / 2 - minX * zoom);
+      const y = Math.round(
+        Math.max(12, (ch - spanH * zoom) / 2) - minY * zoom,
+      );
+      setViewport({ x, y, zoom: Number(zoom.toFixed(2)) });
+    },
+    [],
+  );
 
   // Fit on initial mount, when swarm/agent count changes, and when container resizes
-  // (e.g. split drawer animating open) until the user manually pans or zooms.
+  // until the user manually pans, zooms, or drags a card.
   const autoFitKey = `${swarm.swarmId}:${swarm.agents.length}`;
   React.useEffect(() => {
+    if (isNodeDraggingRef.current) return;
     userAdjustedViewportRef.current = false;
     fitToView();
   }, [autoFitKey, fitToView]);
@@ -194,8 +435,339 @@ export function VirtualSwarmCanvas({
         window.cancelAnimationFrame(dragRafRef.current);
         dragRafRef.current = null;
       }
+      if (nodeDragRafRef.current !== null) {
+        window.cancelAnimationFrame(nodeDragRafRef.current);
+        nodeDragRafRef.current = null;
+      }
+      nodeDragCleanupRef.current?.();
+      nodeDragCleanupRef.current = null;
     };
   }, []);
+
+  const handleRegisterNodeEl = React.useCallback(
+    (agentId: string, el: HTMLDivElement | null) => {
+      if (el) nodeElementsRef.current.set(agentId, el);
+      else nodeElementsRef.current.delete(agentId);
+    },
+    [],
+  );
+
+  const handleRegisterEdgeDom = React.useCallback(
+    (
+      edgeId: string,
+      slot: keyof VirtualEdgeDomHandle,
+      el:
+        | SVGPathElement
+        | SVGCircleElement
+        | HTMLSpanElement
+        | HTMLButtonElement
+        | null,
+    ) => {
+      const map = edgeElementsRef.current;
+      let handle = map.get(edgeId);
+      if (el) {
+        if (!handle) {
+          handle = {};
+          map.set(edgeId, handle);
+        }
+        if (slot === "pathEl") handle.pathEl = el as SVGPathElement;
+        else if (slot === "stoppedMarkerEl") {
+          handle.stoppedMarkerEl = el as SVGCircleElement;
+        } else if (slot === "packetEl") handle.packetEl = el as HTMLSpanElement;
+        else if (slot === "pillEl") handle.pillEl = el as HTMLButtonElement;
+      } else if (handle) {
+        handle[slot] = null;
+        if (
+          !handle.pathEl &&
+          !handle.stoppedMarkerEl &&
+          !handle.packetEl &&
+          !handle.pillEl
+        ) {
+          map.delete(edgeId);
+        }
+      }
+    },
+    [],
+  );
+
+  const handleSelectAgentGuarded = React.useCallback(
+    (agentId: string) => {
+      const suppressed = suppressNextClickRef.current;
+      if (
+        suppressed &&
+        suppressed.agentId === agentId &&
+        Date.now() - suppressed.atMs < 250
+      ) {
+        suppressNextClickRef.current = null;
+        return;
+      }
+      onSelectAgent(agentId);
+    },
+    [onSelectAgent],
+  );
+
+  const handleNodePointerDown = React.useCallback(
+    (agentId: string, e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 || (e.pointerType === "touch" && e.isPrimary === false)) return;
+      e.stopPropagation();
+
+      // Restore & clean up any interrupted drag cleanly before starting a new drag
+      nodeDragCleanupRef.current?.();
+      nodeDragCleanupRef.current = null;
+      suppressNextClickRef.current = null;
+
+      const ctx = liveDragContextRef.current;
+      const baseNode = ctx.baseLayout.nodeById.get(agentId);
+      if (!baseNode) return;
+
+      const pointerId = e.pointerId;
+      const captureTarget = e.currentTarget;
+      const startSwarmKey = ctx.swarmStorageKey;
+      const existingOff = getOwnValidOffset(ctx.activeOffsets, agentId) ?? {
+        dx: 0,
+        dy: 0,
+      };
+      const startClientX = e.clientX;
+      const startClientY = e.clientY;
+      let currentDx = existingOff.dx;
+      let currentDy = existingOff.dy;
+      let moved = false;
+      let captured = false;
+      let finished = false;
+
+      const setDragDomActive = (active: boolean) => {
+        isNodeDraggingRef.current = active;
+        const nodeEl = nodeElementsRef.current.get(agentId);
+        if (nodeEl) {
+          nodeEl.dataset.dragging = active ? "true" : "false";
+          nodeEl.style.willChange = active ? "transform" : "";
+        }
+        if (containerRef.current) {
+          containerRef.current.dataset.nodeDragging = active ? "true" : "false";
+        }
+      };
+
+      const applyNodePositionToDom = (
+        dx: number,
+        dy: number,
+        activeDrag: boolean,
+      ) => {
+        const latestCtx = liveDragContextRef.current;
+        const latestBaseNode =
+          latestCtx.baseLayout.nodeById.get(agentId) ?? baseNode;
+        const nodeEl = nodeElementsRef.current.get(agentId);
+        const liveX = Math.round(latestBaseNode.x + dx);
+        const liveY = Math.round(latestBaseNode.y + dy);
+
+        if (nodeEl) {
+          nodeEl.style.transform = activeDrag
+            ? `translate3d(${liveX}px, ${liveY}px, 0) scale(1.02)`
+            : `translate3d(${liveX}px, ${liveY}px, 0)`;
+        }
+
+        const liveNode: VirtualNodeLayout = {
+          ...latestBaseNode,
+          x: liveX,
+          y: liveY,
+          centerX: liveX + latestBaseNode.width / 2,
+          centerY: liveY + latestBaseNode.height / 2,
+        };
+
+        // O(degree) update ONLY for edges connected to this dragged card
+        const connectedEdges = latestCtx.edgesByAgentId.get(agentId);
+        if (connectedEdges) {
+          for (const edge of connectedEdges) {
+            const src =
+              edge.fromId === agentId
+                ? liveNode
+                : latestCtx.layout.nodeById.get(edge.fromId);
+            const dst =
+              edge.toId === agentId
+                ? liveNode
+                : latestCtx.layout.nodeById.get(edge.toId);
+            if (!src || !dst) continue;
+            const curve = computeDynamicEdgePath(
+              src,
+              dst,
+              edge.kind,
+              Boolean(edge.hasReverse),
+            );
+            const dom = edgeElementsRef.current.get(edge.id);
+            if (!dom) continue;
+            if (dom.pathEl) {
+              dom.pathEl.setAttribute("d", curve.path);
+            }
+            if (dom.stoppedMarkerEl) {
+              dom.stoppedMarkerEl.setAttribute("cx", String(curve.midX));
+              dom.stoppedMarkerEl.setAttribute("cy", String(curve.midY));
+            }
+            if (dom.pillEl) {
+              dom.pillEl.style.transform = `translate3d(${curve.midX}px, ${curve.midY}px, 0) translate(-50%, -50%)`;
+            }
+            if (dom.packetEl) {
+              dom.packetEl.style.offsetPath = `path("${curve.path}")`;
+            }
+          }
+        }
+
+        // Keep Worktree Island hugging its member nodes smoothly (0 Map allocations per frame)
+        const island = latestCtx.islandByAgentId.get(agentId);
+        if (island) {
+          const islandEl = islandElementsRef.current.get(island.id);
+          if (islandEl) {
+            const box = computeIslandBoundsForNodes(
+              island,
+              latestCtx.layout.nodeById,
+              liveNode,
+            );
+            if (box) {
+              islandEl.style.transform = `translate3d(${box.x}px, ${box.y}px, 0)`;
+              islandEl.style.width = `${box.width}px`;
+              islandEl.style.height = `${box.height}px`;
+            }
+          }
+        }
+      };
+
+      const applyLiveDragFrame = () => {
+        nodeDragRafRef.current = null;
+        if (finished) return;
+        applyNodePositionToDom(currentDx, currentDy, true);
+      };
+
+      const onWindowPointerMove = (moveEvent: PointerEvent) => {
+        if (finished || moveEvent.pointerId !== pointerId) return;
+        // Recover cleanly if a mouse release happened outside an iframe/webview boundary
+        if (
+          moved &&
+          moveEvent.pointerType === "mouse" &&
+          (moveEvent.buttons & 1) === 0
+        ) {
+          commitOrRestore(true);
+          return;
+        }
+        const screenDx = moveEvent.clientX - startClientX;
+        const screenDy = moveEvent.clientY - startClientY;
+        if (!moved && Math.hypot(screenDx, screenDy) <= NODE_DRAG_THRESHOLD_PX) {
+          return;
+        }
+        if (!moved) {
+          moved = true;
+          userAdjustedViewportRef.current = true;
+          setDragDomActive(true);
+          activeDragResyncRef.current = () => {
+            applyNodePositionToDom(currentDx, currentDy, true);
+          };
+          try {
+            captureTarget.setPointerCapture?.(pointerId);
+            captured = true;
+          } catch {
+            // Some synthetic/detached environments do not support pointer capture
+          }
+        }
+        const liveZoom = viewportRef.current.zoom || 1;
+        currentDx = Math.round(existingOff.dx + screenDx / liveZoom);
+        currentDy = Math.round(existingOff.dy + screenDy / liveZoom);
+
+        if (nodeDragRafRef.current === null && typeof window !== "undefined") {
+          nodeDragRafRef.current = window.requestAnimationFrame(applyLiveDragFrame);
+        }
+      };
+
+      const detach = () => {
+        window.removeEventListener("pointermove", onWindowPointerMove);
+        window.removeEventListener("pointerup", onWindowPointerUp);
+        window.removeEventListener("pointercancel", onWindowPointerCancel);
+        window.removeEventListener("blur", onWindowBlur);
+        if (nodeDragRafRef.current !== null && typeof window !== "undefined") {
+          window.cancelAnimationFrame(nodeDragRafRef.current);
+          nodeDragRafRef.current = null;
+        }
+        if (captured) {
+          captured = false;
+          try {
+            captureTarget.releasePointerCapture?.(pointerId);
+          } catch {
+            // Ignore if already released
+          }
+        }
+        activeDragResyncRef.current = null;
+        setDragDomActive(false);
+        nodeDragCleanupRef.current = null;
+      };
+
+      const commitOrRestore = (commit: boolean, suppressClick = false) => {
+        if (finished) return;
+        finished = true;
+        detach();
+        if (!moved) return;
+
+        const switchedSwarm =
+          liveDragContextRef.current.swarmStorageKey !== startSwarmKey;
+        if (commit && !switchedSwarm) {
+          if (suppressClick) {
+            suppressNextClickRef.current = { agentId, atMs: Date.now() };
+          }
+          // Flush final DOM transform/edges immediately (in case pointerup raced rAF)
+          applyNodePositionToDom(currentDx, currentDy, false);
+          setNodeOffsetsBySwarm((prev) => {
+            const prevSwarm = Object.prototype.hasOwnProperty.call(
+              prev,
+              startSwarmKey,
+            )
+              ? (prev[startSwarmKey] ?? {})
+              : {};
+            const nextSwarm = { ...prevSwarm };
+            if (currentDx === 0 && currentDy === 0) {
+              delete nextSwarm[agentId];
+            } else {
+              nextSwarm[agentId] = { dx: currentDx, dy: currentDy };
+            }
+            const nextMap = { ...prev };
+            if (Object.keys(nextSwarm).length === 0) {
+              delete nextMap[startSwarmKey];
+            } else {
+              nextMap[startSwarmKey] = nextSwarm;
+            }
+            return sanitizeSwarmOffsetsMap(nextMap);
+          });
+        } else {
+          // Pointer cancelled or swarm switched mid-drag: restore pre-drag DOM state
+          applyNodePositionToDom(existingOff.dx, existingOff.dy, false);
+        }
+      };
+
+      const onWindowPointerUp = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        commitOrRestore(true, true);
+      };
+      const onWindowPointerCancel = (ev: PointerEvent) => {
+        if (ev.pointerId !== pointerId) return;
+        commitOrRestore(false, false);
+      };
+      const onWindowBlur = () => commitOrRestore(true, false);
+
+      window.addEventListener("pointermove", onWindowPointerMove);
+      window.addEventListener("pointerup", onWindowPointerUp);
+      window.addEventListener("pointercancel", onWindowPointerCancel);
+      window.addEventListener("blur", onWindowBlur);
+      nodeDragCleanupRef.current = () => commitOrRestore(false);
+    },
+    [],
+  );
+
+  const handleResetLayout = React.useCallback(() => {
+    setNodeOffsetsBySwarm((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, swarmStorageKey)) {
+        return prev;
+      }
+      const next = { ...prev };
+      delete next[swarmStorageKey];
+      return next;
+    });
+    userAdjustedViewportRef.current = false;
+    fitToView(baseLayout.bounds);
+  }, [baseLayout.bounds, fitToView, swarmStorageKey]);
 
   const handleSelectEdge = React.useCallback(
     (edge: VirtualEdgeLayout) => {
@@ -210,23 +782,32 @@ export function VirtualSwarmCanvas({
 
   const handleHoverAgent = React.useCallback(
     (id: string | null) => {
+      if (isNodeDraggingRef.current) return;
       setHoveredAgentId(id);
       if (id) onHoverAgent?.(id);
     },
     [onHoverAgent],
   );
 
+  const handleHoverEdge = React.useCallback((edge: VirtualEdgeLayout | null) => {
+    if (isNodeDraggingRef.current) return;
+    setHoveredEdge(edge);
+  }, []);
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    // Only drag on canvas background (not on agent buttons or HUD controls)
+    // Only pan on canvas background (not on agent cards, pills, or HUD controls)
     if (
-      (e.target as HTMLElement).closest('button, [data-slot="virtual-canvas-hud"]')
+      (e.target as HTMLElement).closest(
+        'button, [data-slot="virtual-canvas-hud"], [data-slot="virtual-agent-node-wrapper"]',
+      )
     ) {
       return;
     }
-    if (e.button !== 0) return;
+    if (e.button !== 0 || (e.pointerType === "touch" && e.isPrimary === false)) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     setIsDragging(true);
     dragOriginRef.current = {
+      pointerId: e.pointerId,
       clientX: e.clientX,
       clientY: e.clientY,
       startX: viewport.x,
@@ -240,7 +821,7 @@ export function VirtualSwarmCanvas({
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     const origin = dragOriginRef.current;
-    if (!origin) return;
+    if (!origin || e.pointerId !== origin.pointerId) return;
     const dx = e.clientX - origin.clientX;
     const dy = e.clientY - origin.clientY;
     if (!origin.moved && Math.abs(dx) <= 3 && Math.abs(dy) <= 3) {
@@ -262,12 +843,15 @@ export function VirtualSwarmCanvas({
     }
   };
 
-  const finishPointerDrag = (allowClickDismiss: boolean) => {
+  const finishPointerDrag = (allowClickDismiss: boolean, pointerId?: number) => {
+    const origin = dragOriginRef.current;
+    if (pointerId !== undefined && origin && origin.pointerId !== pointerId) {
+      return;
+    }
     if (dragRafRef.current !== null && typeof window !== "undefined") {
       window.cancelAnimationFrame(dragRafRef.current);
       dragRafRef.current = null;
     }
-    const origin = dragOriginRef.current;
     dragOriginRef.current = null;
     setIsDragging(false);
     if (!origin) return;
@@ -286,8 +870,12 @@ export function VirtualSwarmCanvas({
     }
   };
 
-  const handlePointerUp = () => finishPointerDrag(true);
-  const handlePointerCancel = () => finishPointerDrag(false);
+  const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) =>
+    finishPointerDrag(true, e.pointerId);
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) =>
+    finishPointerDrag(false, e.pointerId);
+  const handleLostPointerCapture = (e: React.PointerEvent<HTMLDivElement>) =>
+    finishPointerDrag(false, e.pointerId);
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!e.ctrlKey && !e.metaKey) return;
@@ -334,6 +922,7 @@ export function VirtualSwarmCanvas({
       data-slot="virtual-swarm-canvas"
       data-testid="virtual-swarm-canvas"
       data-swarm-motion-paused={effectiveMotionPaused ? "true" : "false"}
+      data-node-dragging="false"
       aria-label="Virtual agent floor"
       tabIndex={0}
       onKeyDown={handleKeyDown}
@@ -341,14 +930,15 @@ export function VirtualSwarmCanvas({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerCancel}
+      onLostPointerCapture={handleLostPointerCapture}
       onWheel={handleWheel}
       style={{ contain: "layout paint style" }}
       className={cn(
-        "relative flex-1 overflow-hidden bg-inset select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "relative flex-1 touch-none overflow-hidden bg-inset select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         fullBleed
           ? "h-full min-h-0 w-full rounded-none border-0"
           : "min-h-[340px] rounded-[14px] border border-hairline",
-        isDragging ? "cursor-grabbing" : "cursor-grab",
+        isDragging ? "cursor-grabbing" : "cursor-grab data-[node-dragging=true]:cursor-grabbing",
         className,
       )}
     >
@@ -379,6 +969,10 @@ export function VirtualSwarmCanvas({
         {layout.islands.map((island) => (
           <div
             key={island.id}
+            ref={(el) => {
+              if (el) islandElementsRef.current.set(island.id, el);
+              else islandElementsRef.current.delete(island.id);
+            }}
             data-slot="virtual-worktree-island"
             style={{
               width: island.width,
@@ -405,7 +999,7 @@ export function VirtualSwarmCanvas({
           </div>
         ))}
 
-        {/* Directional Hierarchy, Subagent Tether, Talk, and Conflict Edges */}
+        {/* Status-Aware Directional Hierarchy, Subagent Tether, Talk, and Conflict Edges */}
         <VirtualEdgeLayer
           edges={layout.edges}
           width={layout.bounds.width}
@@ -413,11 +1007,12 @@ export function VirtualSwarmCanvas({
           highlightedAgentId={activeHoverAgent}
           highlightedPair={activePair}
           motionPaused={effectiveMotionPaused}
-          onHoverEdge={setHoveredEdge}
+          onHoverEdge={handleHoverEdge}
           onSelectEdge={handleSelectEdge}
+          onRegisterEdgeDom={handleRegisterEdgeDom}
         />
 
-        {/* Per-Node Memoized Agent Cards */}
+        {/* Per-Node Memoized Draggable Agent Cards */}
         {layout.nodes.map((nodeLayout) => {
           const agent = agentById.get(nodeLayout.agentId);
           if (!agent) return null;
@@ -427,7 +1022,11 @@ export function VirtualSwarmCanvas({
                 agent.id === activePair.toId)) ||
               activeHoverAgent === agent.id,
           );
-          const isDimmed = hasSpotlight && !isSpotlit && agent.id !== selectedAgentId;
+          const isDimmed =
+            hasSpotlight &&
+            !isSpotlit &&
+            agent.id !== selectedAgentId;
+          const animal = resolveAgentAnimalIdentity(agent);
 
           return (
             <VirtualAgentNode
@@ -438,9 +1037,13 @@ export function VirtualSwarmCanvas({
               isSpotlit={isSpotlit}
               isDimmed={isDimmed}
               motionPaused={effectiveMotionPaused}
+              animalEmoji={animal?.emoji}
+              animalLabel={animal?.label}
               whisper={whisperByAgentId.get(agent.id)}
-              onSelect={onSelectAgent}
+              onSelect={handleSelectAgentGuarded}
               onHover={handleHoverAgent}
+              onNodePointerDown={handleNodePointerDown}
+              onRegisterNodeEl={handleRegisterNodeEl}
             />
           );
         })}
@@ -453,7 +1056,7 @@ export function VirtualSwarmCanvas({
       >
         <span className="inline-flex items-center gap-1">
           <span className="size-1.5 rounded-full bg-brand" />
-          <span>Report / Active</span>
+          <span>Active</span>
         </span>
         <span className="inline-flex items-center gap-1">
           <span className="size-1.5 rounded-full bg-info" />
@@ -461,17 +1064,23 @@ export function VirtualSwarmCanvas({
         </span>
         <span className="inline-flex items-center gap-1">
           <span className="size-1.5 rounded-full bg-warn" />
-          <span>Broadcast / Attn</span>
+          <span>Paused</span>
+        </span>
+        <span className="inline-flex items-center gap-1">
+          <span className="size-1.5 rounded-full border border-hairline-strong bg-inset" />
+          <span>Stopped</span>
         </span>
         {!inspectorOpen && (
           <>
             <span className="text-hairline-strong">·</span>
-            <span className="text-body">Click any agent to inspect &amp; DM</span>
+            <span className="text-body">
+              Drag cards · Click to inspect &amp; DM
+            </span>
           </>
         )}
       </div>
 
-      {/* Bottom-right Compact HUD Controls (Zoom, Fit, WCAG 2.2.2 Pause Motion) */}
+      {/* Bottom-right Compact HUD Controls (Zoom, Fit, Reset Layout, WCAG 2.2.2 Pause Motion) */}
       <div
         data-slot="virtual-canvas-hud"
         data-inspector-offset={inspectorOpen ? "true" : "false"}
@@ -532,6 +1141,20 @@ export function VirtualSwarmCanvas({
         >
           <Maximize2 className="size-3" aria-hidden="true" />
         </button>
+
+        {hasCustomOffsets && (
+          <button
+            type="button"
+            data-testid="virtual-reset-layout-btn"
+            aria-label="Reset card positions"
+            title="Reset card positions to auto-layout"
+            onClick={handleResetLayout}
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+          >
+            <RotateCcw className="size-3" aria-hidden="true" />
+            <span className="hidden sm:inline">Reset</span>
+          </button>
+        )}
 
         <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-hairline" />
 

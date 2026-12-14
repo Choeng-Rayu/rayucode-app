@@ -10,6 +10,7 @@ import { ArrowUpRight, MessageSquare, Network, Sparkles } from "lucide-react";
 
 import { cn } from "../../helpers/cn";
 import { RayuProcessingMark } from "../../helpers/RayuProcessingMark";
+import { resolveAgentAnimalIdentity } from "../animalIdentity";
 import type { SwarmTabOpenOptions } from "../types";
 
 export interface SwarmChatTriggerStripProps {
@@ -139,21 +140,34 @@ export const SwarmChatTriggerStrip = React.memo(function SwarmChatTriggerStrip({
 
       {/* Up to 3 clickable agent/subagent chips */}
       <div className="flex min-w-0 flex-wrap items-center gap-1">
-        {visibleChips.map((agent) => (
-          <button
-            key={agent.id || agent.name}
-            type="button"
-            data-testid={`swarm-trigger-agent-${agent.name}`}
-            onClick={() => openTab(agent.id || agent.sessionId || agent.name)}
-            title={`Open ${agent.name} in Swarm tab`}
-            className={cn(
-              "inline-flex max-w-[140px] cursor-pointer items-center gap-1 rounded-full border px-2 py-px font-mono text-[11px] transition-colors hover:border-premium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              getAgentChipTone(agent),
-            )}
-          >
-            <span className="truncate">@{agent.name}</span>
-          </button>
-        ))}
+        {visibleChips.map((agent) => {
+          const animal = resolveAgentAnimalIdentity(agent);
+          return (
+            <button
+              key={agent.id || agent.name}
+              type="button"
+              data-testid={`swarm-trigger-agent-${agent.name}`}
+              onClick={() => openTab(agent.id || agent.sessionId || agent.name)}
+              title={`Open ${agent.name} in Swarm tab`}
+              className={cn(
+                "inline-flex max-w-[140px] cursor-pointer items-center gap-1 rounded-full border px-2 py-px font-mono text-[11px] transition-colors hover:border-premium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                getAgentChipTone(agent),
+              )}
+            >
+              {animal && (
+                <span
+                  aria-hidden="true"
+                  data-slot="chip-animal-emoji"
+                  data-animal={animal.key}
+                  className="inline-flex shrink-0 items-center text-[11.5px] leading-none"
+                >
+                  {animal.emoji}
+                </span>
+              )}
+              <span className="truncate">@{agent.name}</span>
+            </button>
+          );
+        })}
         {extraCount > 0 && (
           <span className="font-mono text-[10.5px] text-muted-ink">
             +{extraCount}

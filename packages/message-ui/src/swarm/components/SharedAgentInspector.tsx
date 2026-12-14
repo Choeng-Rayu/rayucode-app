@@ -18,6 +18,7 @@ import {
 import { ShellCard } from "../../components/ShellCard";
 import { cn } from "../../helpers/cn";
 import { UiButton, UiTooltip } from "../../primitives";
+import { resolveAgentAnimalIdentity } from "../animalIdentity";
 import {
   basenameOfPath,
   getAgentStateDotClass,
@@ -122,6 +123,7 @@ export const SharedAgentInspector = React.memo(function SharedAgentInspector({
       : null;
 
   const isCoordinator = isCoordinatorAgent(agent);
+  const animal = resolveAgentAnimalIdentity(agent);
   const isWakeable =
     agent.canResume !== undefined
       ? agent.canResume
@@ -213,6 +215,17 @@ export const SharedAgentInspector = React.memo(function SharedAgentInspector({
               getAgentStateDotClass(agent.state),
             )}
           />
+          {animal && (
+            <span
+              aria-hidden="true"
+              data-slot="inspector-animal-emoji"
+              data-animal={animal.key}
+              title={`${animal.label} · @${agent.name}`}
+              className="inline-flex shrink-0 items-center text-[14px] leading-none"
+            >
+              {animal.emoji}
+            </span>
+          )}
           <strong
             data-testid="inspector-agent-label"
             className="font-mono text-[13.5px] font-semibold text-ink"

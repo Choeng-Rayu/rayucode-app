@@ -5,12 +5,20 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import * as layoutModule from "../swarm/layout/computeVirtualSwarmLayout";
 import {
+  applyNodeOffsetsToLayout,
   compactSwarmActivityForSync,
+  computeDynamicEdgePath,
   computeSwarmActivityDigest,
   computeVirtualSwarmLayout,
+  computeVirtualSwarmStructureKey,
+  extractSessionAnimalName,
   mergeSwarmActivityIntoSharedState,
   normalizeRustSwarmStatus,
   normalizeRustToolIntents,
+  resolveAgentAnimalIdentity,
+  RUST_SESSION_ANIMAL_CODEPOINTS,
+  SharedAgentInspector,
+  SharedAgentRoster,
   SharedSwarmView,
   SwarmChatTriggerStrip,
   VirtualAgentNode,
@@ -1224,5 +1232,710 @@ describe("Virtual Swarm Floor normalizer, layout engine, and performance contrac
     expect(compacted.agents[0]!.prompt!.length).toBeLessThanOrEqual(601);
     expect(compacted.agents[0]!.outputTail!.length).toBeLessThanOrEqual(801);
     expect(compacted.agents[0]!.filesTouched.length).toBeLessThanOrEqual(30);
+  });
+
+  it("resolves all 125 Rust SESSION_NAMES animal emojis cleanly and matches CLI parity (null for non-animal custom names)", () => {
+    // 1:1 parity with rayucode-core/src/id.rs SESSION_NAMES (125 entries)
+    expect(Object.keys(RUST_SESSION_ANIMAL_CODEPOINTS)).toHaveLength(125);
+
+    const fox = resolveAgentAnimalIdentity({ name: "fox" });
+    expect(fox).toEqual({
+      key: "fox",
+      emoji: String.fromCodePoint(0x1f98a),
+      label: "Fox",
+    });
+
+    const otter = resolveAgentAnimalIdentity({ name: "otter-2" });
+    expect(otter).toEqual({
+      key: "otter",
+      emoji: String.fromCodePoint(0x1f9a6),
+      label: "Otter",
+    });
+
+    const trex = resolveAgentAnimalIdentity({ name: "t-rex" });
+    expect(trex).toEqual({
+      key: "t-rex",
+      emoji: String.fromCodePoint(0x1f996),
+      label: "T-Rex",
+    });
+
+    const compound = resolveAgentAnimalIdentity({ name: "claude-owl" });
+    expect(compound?.key).toBe("owl");
+    expect(compound?.emoji).toBe(String.fromCodePoint(0x1f989));
+
+    // Extract animal from Rust session_<animal>_<hex> ID when friendly name is custom
+    expect(extractSessionAnimalName("session_panda_99a1")).toBe("panda");
+    expect(extractSessionAnimalName("session_t-rex_ab12")).toBe("t-rex");
+    const fromSessionId = resolveAgentAnimalIdentity({
+      name: "worker-1",
+      sessionId: "session_penguin_4f8b",
+    });
+    expect(fromSessionId).toEqual({
+      key: "penguin",
+      emoji: String.fromCodePoint(0x1f427),
+      label: "Penguin",
+    });
+
+    // Common animal alias support
+    const falcon = resolveAgentAnimalIdentity({ name: "falcon-1" });
+    expect(falcon?.key).toBe("falcon");
+    expect(falcon?.emoji).toBe(String.fromCodePoint(0x1f985));
+
+    // Exact CLI TUI member_icon() parity: non-animal custom names return null (no fake fallback)
+    expect(resolveAgentAnimalIdentity({ name: "coordinator" })).toBeNull();
+    expect(resolveAgentAnimalIdentity({ name: "worker-1" })).toBeNull();
+    expect(resolveAgentAnimalIdentity({ name: "code-explorer" })).toBeNull();
+
+    // Renders across VirtualAgentNode, SharedAgentInspector, SharedAgentRoster, and SwarmChatTriggerStrip
+    const foxAgent: SharedSwarmAgent = {
+      id: "ses_fox",
+      sessionId: "session_fox_a1",
+      name: "fox",
+      role: "Worker",
+      worktree: "main",
+      state: "running",
+      task: "Patch auth middleware",
+      model: "sonnet",
+      laneProgressLabel: "1/2",
+      duration: "12s",
+      todoLane: [],
+      commands: [],
+    };
+    const customAgent: SharedSwarmAgent = {
+      id: "ses_custom",
+      name: "worker-1",
+      role: "Verifier",
+      worktree: "main",
+      state: "running",
+      task: "Run tests",
+      model: "sonnet",
+      laneProgressLabel: "0/1",
+      duration: "4s",
+      todoLane: [],
+      commands: [],
+    };
+
+    const { container } = render(
+      <>
+        <SharedAgentInspector agent={foxAgent} />
+        <SharedAgentRoster
+          agents={[foxAgent, customAgent]}
+          selectedAgentId="ses_fox"
+          onSelectAgent={vi.fn()}
+        />
+        <SwarmChatTriggerStrip
+          model={{
+            swarmId: "swm_animals",
+            agents: [
+              {
+                id: "ses_fox",
+                sessionId: "session_fox_a1",
+                name: "fox",
+                kind: "worker",
+                role: "worker",
+                status: "running",
+                todoItems: [],
+                todoCompleted: 0,
+                todoTotal: 0,
+                filesTouched: [],
+              },
+              {
+                id: "ses_custom",
+                sessionId: "ses_custom",
+                name: "worker-1",
+                kind: "subagent",
+                role: "verifier",
+                status: "running",
+                todoItems: [],
+                todoCompleted: 0,
+                todoTotal: 0,
+                filesTouched: [],
+              },
+            ],
+            messages: [],
+            planItems: [],
+            hasActiveWork: true,
+            updatedAtMs: 1,
+          }}
+        />
+      </>,
+    );
+
+    expect(
+      container.querySelector('[data-slot="inspector-animal-emoji"]'),
+    ).toHaveTextContent(String.fromCodePoint(0x1f98a));
+    // Inspector label itself stays clean agent.name
+    expect(screen.getByTestId("inspector-agent-label")).toHaveTextContent("fox");
+
+    const rosterEmojis = container.querySelectorAll(
+      '[data-slot="roster-animal-emoji"]',
+    );
+    expect(rosterEmojis).toHaveLength(1);
+    expect(rosterEmojis[0]).toHaveAttribute("data-animal", "fox");
+
+    const chipEmojis = container.querySelectorAll(
+      '[data-slot="chip-animal-emoji"]',
+    );
+    expect(chipEmojis).toHaveLength(1);
+    expect(chipEmojis[0]).toHaveAttribute("data-animal", "fox");
+  });
+
+  it("halts connecting lines and talk edges immediately when a subagent stops, pauses, completes, or fails", () => {
+    const makeAgents = (
+      subState: SharedSwarmAgent["state"],
+    ): SharedSwarmAgent[] => [
+      {
+        id: "coord",
+        name: "owl",
+        role: "Coordinator",
+        kind: "coordinator",
+        isCoordinator: true,
+        worktree: "root",
+        state: "coordinating",
+        task: "Coordinate swarm",
+        model: "opus",
+        laneProgressLabel: "coord",
+        duration: "30s",
+        todoLane: [],
+        commands: [],
+      },
+      {
+        id: "sub_1",
+        name: "fox",
+        role: "Subagent",
+        kind: "subagent",
+        parentId: "coord",
+        worktree: "in-process",
+        state: subState,
+        task: "Inspect routes",
+        model: "sonnet",
+        laneProgressLabel: subState,
+        duration: "8s",
+        todoLane: [],
+        commands: [],
+      },
+    ];
+
+    const messages = [
+      {
+        id: "m1",
+        time: "12:00:01",
+        from: "owl",
+        fromId: "coord",
+        to: "fox",
+        toId: "sub_1",
+        text: "Audit auth routes",
+        tag: "subagent",
+        kind: "subagent" as const,
+      },
+    ];
+
+    // Structure key tracks full lifecycle state transitions (not just running boolean)
+    const keyPaused = computeVirtualSwarmStructureKey(makeAgents("paused"), messages);
+    const keyStopped = computeVirtualSwarmStructureKey(makeAgents("stopped"), messages);
+    const keyCompleted = computeVirtualSwarmStructureKey(makeAgents("completed"), messages);
+    const keyFailed = computeVirtualSwarmStructureKey(makeAgents("failed"), messages);
+    expect(new Set([keyPaused, keyStopped, keyCompleted, keyFailed]).size).toBe(4);
+
+    // Running subagent: active structural tether + active talk edge + live animated packets
+    const runningSwarm: SharedSwarmState = {
+      swarmId: "swm_status",
+      title: "Status Lines",
+      planVersion: "plan v1",
+      agents: makeAgents("running"),
+      messages,
+      planScopes: [],
+      worktrees: [],
+    };
+    const runningLayout = computeVirtualSwarmLayout(runningSwarm);
+    const runningStruct = runningLayout.edges.find((e) => e.id === "struct:coord->sub_1")!;
+    const runningTalk = runningLayout.edges.find((e) => e.id === "talk:coord->sub_1")!;
+    expect(runningStruct.edgeStatus).toBe("active");
+    expect(runningStruct.isAnimated).toBe(true);
+    expect(runningTalk.edgeStatus).toBe("active");
+    expect(runningTalk.isAnimated).toBe(true);
+
+    const { container, rerender } = render(
+      <VirtualSwarmCanvas
+        swarm={runningSwarm}
+        selectedAgentId="coord"
+        onSelectAgent={vi.fn()}
+      />,
+    );
+    expect(
+      container.querySelectorAll('[data-slot="virtual-edge-packet"]').length,
+    ).toBeGreaterThan(0);
+    expect(
+      container.querySelector('[data-slot="virtual-edge-stopped-marker"]'),
+    ).toBeNull();
+    // Animal emojis rendered on both owl & fox cards
+    expect(
+      container.querySelectorAll('[data-slot="agent-animal-emoji"]'),
+    ).toHaveLength(2);
+
+    // Subagent transitions to STOPPED: BOTH structural & talk edges halt immediately (0 packets)
+    const stoppedSwarm: SharedSwarmState = {
+      ...runningSwarm,
+      agents: makeAgents("stopped"),
+    };
+    const stoppedLayout = computeVirtualSwarmLayout(stoppedSwarm);
+    const stoppedStruct = stoppedLayout.edges.find((e) => e.id === "struct:coord->sub_1")!;
+    const stoppedTalk = stoppedLayout.edges.find((e) => e.id === "talk:coord->sub_1")!;
+    expect(stoppedStruct.edgeStatus).toBe("stopped");
+    expect(stoppedStruct.isAnimated).toBe(false);
+    expect(stoppedTalk.edgeStatus).toBe("stopped");
+    expect(stoppedTalk.isAnimated).toBe(false);
+
+    rerender(
+      <VirtualSwarmCanvas
+        swarm={stoppedSwarm}
+        selectedAgentId="coord"
+        onSelectAgent={vi.fn()}
+      />,
+    );
+    expect(
+      container.querySelectorAll('[data-slot="virtual-edge-packet"]'),
+    ).toHaveLength(0);
+    const stoppedPath = container.querySelector(
+      'path[data-edge-id="struct:coord->sub_1"]',
+    );
+    expect(stoppedPath).toHaveAttribute("data-edge-status", "stopped");
+    expect(stoppedPath).toHaveAttribute("stroke-dasharray", "2 5");
+    expect(stoppedPath?.getAttribute("marker-end")).toBeNull();
+    expect(
+      container.querySelector('[data-slot="virtual-edge-stopped-marker"]'),
+    ).not.toBeNull();
+
+    // Paused, completed, and failed also stop all animations cleanly
+    for (const [state, expectedStatus] of [
+      ["paused", "paused"],
+      ["blocked", "paused"],
+      ["completed", "completed"],
+      ["failed", "failed"],
+    ] as const) {
+      const stateLayout = computeVirtualSwarmLayout({
+        agents: makeAgents(state),
+        messages,
+      });
+      for (const edge of stateLayout.edges) {
+        expect(edge.edgeStatus).toBe(expectedStatus);
+        expect(edge.isAnimated).toBe(false);
+      }
+    }
+  });
+
+  it("supports 60fps draggable agent cards with live edge/island re-routing, click-vs-drag disambiguation, cancel restore, and Reset Layout", () => {
+    window.sessionStorage.clear();
+
+    // Deterministic synchronous rAF queue so we can verify every frame cleanly
+    const rafQueue: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    const flushRaf = () => {
+      while (rafQueue.length > 0) {
+        const fn = rafQueue.shift();
+        fn?.(performance.now());
+      }
+    };
+
+    const swarm: SharedSwarmState = {
+      swarmId: "swm_drag_test",
+      title: "Draggable Floor",
+      planVersion: "plan v1",
+      agents: [
+        {
+          id: "coord",
+          name: "owl",
+          role: "Coordinator",
+          kind: "coordinator",
+          isCoordinator: true,
+          worktree: "root",
+          state: "coordinating",
+          task: "Orchestrate",
+          model: "opus",
+          laneProgressLabel: "coord",
+          duration: "20s",
+          todoLane: [],
+          commands: [],
+        },
+        {
+          id: "w_fox",
+          name: "fox",
+          role: "Worker",
+          kind: "worker",
+          parentId: "coord",
+          worktree: "wt/drag-lane",
+          state: "running",
+          task: "Build drag floor",
+          model: "sonnet",
+          laneProgressLabel: "1/2",
+          duration: "10s",
+          todoLane: [],
+          commands: [],
+        },
+      ],
+      messages: [
+        {
+          id: "m_drag",
+          time: "12:00:00",
+          from: "owl",
+          fromId: "coord",
+          to: "fox",
+          toId: "w_fox",
+          text: "Move card smoothly",
+          tag: "dm",
+          kind: "dm",
+        },
+      ],
+      planScopes: [],
+      worktrees: [],
+    };
+
+    const onSelectAgent = vi.fn();
+    const structureKeySpy = vi.spyOn(
+      layoutModule,
+      "computeVirtualSwarmStructureKey",
+    );
+
+    const { container } = render(
+      <VirtualSwarmCanvas
+        swarm={swarm}
+        selectedAgentId="coord"
+        onSelectAgent={onSelectAgent}
+      />,
+    );
+
+    const foxBtn = screen.getByTestId("select-agent-w_fox");
+    const foxWrapper = foxBtn.closest(
+      '[data-slot="virtual-agent-node-wrapper"]',
+    ) as HTMLDivElement;
+    const edgePath = container.querySelector(
+      'path[data-edge-id="struct:coord->w_fox"]',
+    ) as SVGPathElement;
+    const islandEl = container.querySelector(
+      '[data-slot="virtual-worktree-island"]',
+    ) as HTMLDivElement;
+    const stageEl = container.querySelector(
+      '[data-slot="virtual-swarm-stage"]',
+    ) as HTMLDivElement;
+
+    const initialTransform = foxWrapper.style.transform;
+    const initialEdgeD = edgePath.getAttribute("d")!;
+    const initialIslandTransform = islandEl.style.transform;
+    const initialStageTransform = stageEl.style.transform;
+
+    // 1. Short click (<=4px movement) still selects agent and does not show Reset button
+    fireEvent.pointerDown(foxWrapper, { button: 0, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(window, { clientX: 102, clientY: 101 });
+    fireEvent.pointerUp(window, { clientX: 102, clientY: 101 });
+    fireEvent.click(foxBtn);
+    expect(onSelectAgent).toHaveBeenCalledTimes(1);
+    expect(onSelectAgent).toHaveBeenCalledWith("w_fox");
+    expect(screen.queryByTestId("virtual-reset-layout-btn")).toBeNull();
+
+    // 2. Dragging >4px updates DOM directly with ZERO canvas React re-renders during drag
+    const rendersBeforeDrag = structureKeySpy.mock.calls.length;
+    fireEvent.pointerDown(foxWrapper, { button: 0, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(window, { clientX: 240, clientY: 180 });
+    flushRaf();
+    fireEvent.pointerMove(window, { clientX: 320, clientY: 220 });
+    flushRaf();
+
+    // Literally 0 React renders on the canvas across all drag pointermove frames!
+    expect(structureKeySpy.mock.calls.length).toBe(rendersBeforeDrag);
+    expect(foxWrapper.dataset.dragging).toBe("true");
+    expect(foxWrapper.style.willChange).toBe("transform");
+    expect(foxWrapper.style.transform).not.toBe(initialTransform);
+    expect(edgePath.getAttribute("d")).not.toBe(initialEdgeD);
+    expect(islandEl.style.transform).not.toBe(initialIslandTransform);
+
+    // Drop commits offset in 1 render, clears willChange, suppresses trailing click, and keeps viewport steady
+    fireEvent.pointerUp(window, { clientX: 320, clientY: 220 });
+    fireEvent.click(foxBtn);
+    expect(onSelectAgent).toHaveBeenCalledTimes(1); // still 1 (drag click suppressed!)
+    expect(foxWrapper.dataset.dragging).toBe("false");
+    expect(foxWrapper.style.willChange).toBe("");
+    expect(stageEl.style.transform).toBe(initialStageTransform);
+
+    // Reset Layout button appears and restores exact initial positions
+    const resetBtn = screen.getByTestId("virtual-reset-layout-btn");
+    expect(resetBtn).toBeInTheDocument();
+    fireEvent.click(resetBtn);
+    expect(screen.queryByTestId("virtual-reset-layout-btn")).toBeNull();
+    expect(foxWrapper.style.transform).toBe(initialTransform);
+    expect(edgePath.getAttribute("d")).toBe(initialEdgeD);
+
+    // 3. Pointer cancel cleanly restores node, connected edge path, and island box
+    fireEvent.pointerDown(foxWrapper, { button: 0, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(window, { clientX: 260, clientY: 200 });
+    flushRaf();
+    expect(edgePath.getAttribute("d")).not.toBe(initialEdgeD);
+    fireEvent.pointerCancel(window);
+    expect(foxWrapper.style.transform).toBe(initialTransform);
+    expect(edgePath.getAttribute("d")).toBe(initialEdgeD);
+    expect(islandEl.style.transform).toBe(initialIslandTransform);
+    expect(screen.queryByTestId("virtual-reset-layout-btn")).toBeNull();
+
+    // 4. Dynamic edge routing adapts ports when child is dragged beside or above parent
+    const baseLayout = computeVirtualSwarmLayout(swarm);
+    const coordNode = baseLayout.nodeById.get("coord")!;
+    const foxNode = baseLayout.nodeById.get("w_fox")!;
+    const aboveLayout = applyNodeOffsetsToLayout(baseLayout, {
+      w_fox: { dx: 0, dy: -(foxNode.y - coordNode.y + 180) },
+    });
+    const flippedFox = aboveLayout.nodeById.get("w_fox")!;
+    const flippedCurve = computeDynamicEdgePath(coordNode, flippedFox, "hierarchy", false);
+    // Child is now above parent -> path starts at parent's TOP border (coordNode.y)
+    expect(
+      flippedCurve.path.startsWith(
+        `M ${coordNode.centerX.toFixed(1)} ${coordNode.y.toFixed(1)}`,
+      ),
+    ).toBe(true);
+
+    const sideFox = {
+      ...foxNode,
+      x: coordNode.x + 360,
+      y: coordNode.y,
+      centerX: coordNode.x + 360 + foxNode.width / 2,
+      centerY: coordNode.y + foxNode.height / 2,
+    };
+    const sideCurve = computeDynamicEdgePath(coordNode, sideFox, "hierarchy", false);
+    // Child is far to the right -> path exits parent's RIGHT border (coordNode.x + coordNode.width)
+    expect(
+      sideCurve.path.startsWith(
+        `M ${(coordNode.x + coordNode.width).toFixed(1)} ${coordNode.centerY.toFixed(1)}`,
+      ),
+    ).toBe(true);
+  });
+
+  it("guards against prototype-key crashes, false-positive tech names, malformed sessionStorage, completed worker-subagent talk edges, negative Fit-to-View, and window blur stuck drags", () => {
+    // 1. Prototype-property names NEVER crash String.fromCodePoint
+    expect(resolveAgentAnimalIdentity({ name: "constructor" })).toBeNull();
+    expect(resolveAgentAnimalIdentity({ name: "toString" })).toBeNull();
+    expect(resolveAgentAnimalIdentity({ name: "__proto__" })).toBeNull();
+    expect(resolveAgentAnimalIdentity({ name: "constructor-audit" })).toBeNull();
+
+    // 2. Tech-word false positives blocked on compounds while exact Rust names & sessionId/id work
+    expect(resolveAgentAnimalIdentity({ name: "bug-fixer" })).toBeNull();
+    expect(resolveAgentAnimalIdentity({ name: "ram-profiler" })).toBeNull();
+    expect(resolveAgentAnimalIdentity({ name: "snake-case-linter" })).toBeNull();
+    expect(resolveAgentAnimalIdentity({ name: "retriever-eval" })).toBeNull();
+    expect(resolveAgentAnimalIdentity({ name: "bug" })?.key).toBe("bug");
+    expect(resolveAgentAnimalIdentity({ name: "ram" })?.key).toBe("ram");
+    expect(
+      resolveAgentAnimalIdentity({
+        name: "bug-fixer",
+        sessionId: "session_fox_99a1",
+      })?.key,
+    ).toBe("fox");
+    expect(
+      resolveAgentAnimalIdentity({
+        id: "session_otter_1700_abcd",
+        name: "builder-1",
+      })?.key,
+    ).toBe("otter");
+
+    // 3. Worker-parented COMPLETED subagent & STOPPED parent halt both structural & talk edges
+    const workerSubLayout = computeVirtualSwarmLayout({
+      agents: [
+        {
+          id: "coord",
+          name: "owl",
+          role: "Coordinator",
+          kind: "coordinator",
+          isCoordinator: true,
+          worktree: "root",
+          state: "coordinating",
+          task: "Coord",
+          model: "opus",
+          laneProgressLabel: "coord",
+          duration: "20s",
+          todoLane: [],
+          commands: [],
+        },
+        {
+          id: "w_run",
+          sessionId: "session_fox_1",
+          name: "fox",
+          role: "Worker",
+          kind: "worker",
+          parentId: "coord",
+          worktree: "main",
+          state: "running",
+          task: "Work",
+          model: "sonnet",
+          laneProgressLabel: "1/2",
+          duration: "10s",
+          todoLane: [],
+          commands: [],
+        },
+        {
+          id: "sub_done",
+          name: "otter",
+          role: "Subagent",
+          kind: "subagent",
+          parentId: "session_fox_1", // resolves via parent's sessionId!
+          worktree: "in-process",
+          state: "completed",
+          task: "Done research",
+          model: "sonnet",
+          laneProgressLabel: "done",
+          duration: "5s",
+          todoLane: [],
+          commands: [],
+        },
+        {
+          id: "w_stop",
+          name: "bear",
+          role: "Worker",
+          kind: "worker",
+          parentId: "coord",
+          worktree: "main",
+          state: "stopped",
+          task: "Stopped parent",
+          model: "sonnet",
+          laneProgressLabel: "stopped",
+          duration: "5s",
+          todoLane: [],
+          commands: [],
+        },
+        {
+          id: "sub_under_stopped",
+          name: "wolf",
+          role: "Subagent",
+          kind: "subagent",
+          parentId: "w_stop",
+          worktree: "in-process",
+          state: "running",
+          task: "Orphan child",
+          model: "sonnet",
+          laneProgressLabel: "running",
+          duration: "2s",
+          todoLane: [],
+          commands: [],
+        },
+      ],
+      messages: [
+        {
+          id: "m_ws",
+          time: "12:00:00",
+          from: "fox",
+          fromId: "w_run",
+          to: "otter",
+          toId: "sub_done",
+          text: "Check schema",
+          tag: "subagent",
+          kind: "subagent",
+        },
+      ],
+    });
+
+    // Subagent resolved via parent's sessionId attached to w_run (not coord)
+    const subStruct = workerSubLayout.edges.find(
+      (e) => e.id === "struct:w_run->sub_done",
+    )!;
+    const subTalk = workerSubLayout.edges.find(
+      (e) => e.id === "talk:w_run->sub_done",
+    )!;
+    expect(subStruct).toBeDefined();
+    expect(subStruct.edgeStatus).toBe("completed");
+    expect(subStruct.isAnimated).toBe(false);
+    expect(subTalk.edgeStatus).toBe("completed");
+    expect(subTalk.isAnimated).toBe(false);
+
+    // Stopped parent halts child's structural tether too
+    const stoppedParentEdge = workerSubLayout.edges.find(
+      (e) => e.id === "struct:w_stop->sub_under_stopped",
+    )!;
+    expect(stoppedParentEdge.edgeStatus).toBe("stopped");
+    expect(stoppedParentEdge.isAnimated).toBe(false);
+
+    // 4. Negative offset bounds & malformed offsets safety
+    const badApplied = applyNodeOffsetsToLayout(workerSubLayout, {
+      w_run: { dx: Number.NaN, dy: 20 },
+      sub_done: { dx: -500, dy: -450 },
+    });
+    expect(Number.isFinite(badApplied.nodeById.get("w_run")!.x)).toBe(true);
+    expect(badApplied.bounds.minX).toBeLessThan(0);
+    expect(badApplied.bounds.minY).toBeLessThan(0);
+
+    // 5. Malformed sessionStorage never produces NaN transforms + window blur commits drag cleanly
+    window.sessionStorage.setItem(
+      "rayu-swarm-node-offsets-v1",
+      JSON.stringify({
+        swm_corrupt: {
+          constructor: { dx: 10, dy: 10 },
+          w1: { dx: "100", dy: null },
+          w2: {},
+        },
+      }),
+    );
+
+    const onSelect = vi.fn();
+    const swarm: SharedSwarmState = {
+      swarmId: "swm_corrupt",
+      title: "Corrupt Storage Guard",
+      planVersion: "plan v1",
+      agents: [
+        {
+          id: "w1",
+          name: "fox",
+          role: "Worker",
+          worktree: "main",
+          state: "running",
+          task: "Safe render",
+          model: "sonnet",
+          laneProgressLabel: "running",
+          duration: "2s",
+          todoLane: [],
+          commands: [],
+        },
+      ],
+      messages: [],
+      planScopes: [],
+      worktrees: [],
+    };
+
+    const rafSpy = vi
+      .spyOn(window, "requestAnimationFrame")
+      .mockImplementation((cb) => {
+        cb(performance.now());
+        return 1;
+      });
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    render(
+      <VirtualSwarmCanvas
+        swarm={swarm}
+        selectedAgentId="w1"
+        onSelectAgent={onSelect}
+      />,
+    );
+
+    const w1Btn = screen.getByTestId("select-agent-w1");
+    const w1Wrapper = w1Btn.closest(
+      '[data-slot="virtual-agent-node-wrapper"]',
+    ) as HTMLDivElement;
+    expect(w1Wrapper.style.transform).not.toContain("NaN");
+
+    // Drag card then fire window blur -> drag commits & unsticks cleanly (no stuck data-dragging)
+    fireEvent.pointerDown(w1Wrapper, { button: 0, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(window, { clientX: 220, clientY: 160 });
+    expect(w1Wrapper.dataset.dragging).toBe("true");
+    fireEvent.blur(window);
+    expect(w1Wrapper.dataset.dragging).toBe("false");
+    expect(screen.getByTestId("virtual-reset-layout-btn")).toBeInTheDocument();
+
+    // Drag then pointerCancel -> does NOT swallow the next genuine click
+    fireEvent.pointerDown(w1Wrapper, { button: 0, clientX: 100, clientY: 100 });
+    fireEvent.pointerMove(window, { clientX: 180, clientY: 140 });
+    fireEvent.pointerCancel(window);
+    fireEvent.click(w1Btn);
+    expect(onSelect).toHaveBeenCalledWith("w1");
+
+    rafSpy.mockRestore();
   });
 });

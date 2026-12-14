@@ -1,5 +1,6 @@
 import { cn } from "../../helpers/cn";
 import { UiScrollArea } from "../../primitives";
+import { resolveAgentAnimalIdentity } from "../animalIdentity";
 import {
   getAgentStateDotClass,
   getAgentStateTextClass,
@@ -58,6 +59,7 @@ export function SharedAgentRoster({
           <div role="list" className="divide-y divide-hairline">
             {agents.map((agent) => {
               const isSelected = agent.id === selectedAgentId;
+              const animal = resolveAgentAnimalIdentity(agent);
               const showDistinctWorktree =
                 agent.worktree &&
                 agent.worktree !== "root" &&
@@ -90,6 +92,17 @@ export function SharedAgentRoster({
                         getAgentStateDotClass(agent.state),
                       )}
                     />
+                    {animal && (
+                      <span
+                        aria-hidden="true"
+                        data-slot="roster-animal-emoji"
+                        data-animal={animal.key}
+                        title={`${animal.label} · @${agent.name}`}
+                        className="inline-flex shrink-0 items-center text-[13px] leading-none"
+                      >
+                        {animal.emoji}
+                      </span>
+                    )}
                     <span className="truncate font-mono text-[13px] font-semibold text-ink">
                       {agent.name}
                     </span>

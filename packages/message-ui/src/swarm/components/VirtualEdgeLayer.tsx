@@ -4,7 +4,15 @@ import { cn } from "../../helpers/cn";
 import type {
   VirtualEdgeKind,
   VirtualEdgeLayout,
+  VirtualEdgeStatus,
 } from "../layout/computeVirtualSwarmLayout";
+
+export interface VirtualEdgeDomHandle {
+  pathEl?: SVGPathElement | null;
+  stoppedMarkerEl?: SVGCircleElement | null;
+  packetEl?: HTMLSpanElement | null;
+  pillEl?: HTMLButtonElement | null;
+}
 
 export interface VirtualEdgeLayerProps {
   edges: readonly VirtualEdgeLayout[];
@@ -15,9 +23,15 @@ export interface VirtualEdgeLayerProps {
   motionPaused: boolean;
   onSelectEdge?: (edge: VirtualEdgeLayout) => void;
   onHoverEdge?: (edge: VirtualEdgeLayout | null) => void;
+  /** Optional imperative registry for O(degree) 60fps direct-DOM edge updates during card drag. */
+  onRegisterEdgeDom?: (
+    edgeId: string,
+    slot: keyof VirtualEdgeDomHandle,
+    el: SVGPathElement | SVGCircleElement | HTMLSpanElement | HTMLButtonElement | null,
+  ) => void;
 }
 
-function getEdgeStrokeVar(kind: VirtualEdgeKind): string {
+function getBaseStrokeVar(kind: VirtualEdgeKind): string {
   switch (kind) {
     case "report":
       return "var(--accent)";
@@ -37,17 +51,84 @@ function getEdgeStrokeVar(kind: VirtualEdgeKind): string {
   }
 }
 
-function getEdgeDashArray(kind: VirtualEdgeKind): string | undefined {
+function getEdgeStrokeVar(
+  kind: VirtualEdgeKind,
+  status: VirtualEdgeStatus,
+): string {
+  if (kind === "conflict") return "var(--danger)";
+  switch (status) {
+    case "stopped":
+      return "var(--border-strong)";
+    case "failed":
+      return "var(--danger)";
+    case "paused":
+      return "var(--warn)";
+    case "completed":
+      return kind === "hierarchy" || kind === "subagent"
+        ? "var(--border-strong)"
+        : getBaseStrokeVar(kind);
+    case "active":
+    default:
+      return kind === "hierarchy" ? "var(--accent)" : getBaseStrokeVar(kind);
+  }
+}
+
+function getEdgeMarkerKey(
+  kind: VirtualEdgeKind,
+  status: VirtualEdgeStatus,
+): "accent" | "info" | "dm" | "warn" | "danger" | "muted" {
+  if (kind === "conflict" || status === "failed") return "danger";
+  if (status === "stopped") return "muted";
+  if (status === "paused") return "warn";
+  if (status === "completed" && (kind === "hierarchy" || kind === "subagent")) {
+    return "muted";
+  }
+  if (kind === "report" || (kind === "hierarchy" && status === "active")) {
+    return "accent";
+  }
+  if (kind === "subagent" || kind === "spawn") return "info";
+  if (kind === "dm") return "dm";
+  if (kind === "broadcast" || kind === "channel") return "warn";
+  return "muted";
+}
+
+function getEdgeDashArray(
+  kind: VirtualEdgeKind,
+  status: VirtualEdgeStatus,
+): string | undefined {
+  if (kind === "conflict") return "5 3";
+  if (status === "stopped") return "2 5";
+  if (status === "failed") return "3 5";
+  if (status === "paused") return "5 4";
+  if (status === "completed") return undefined;
   switch (kind) {
     case "subagent":
       return "4 4";
-    case "conflict":
-      return "5 3";
     case "broadcast":
     case "channel":
       return "6 4";
     default:
       return undefined;
+  }
+}
+
+function getEdgeBaseOpacity(
+  kind: VirtualEdgeKind,
+  status: VirtualEdgeStatus,
+): number {
+  const talk = isTalkEdge(kind);
+  switch (status) {
+    case "stopped":
+      return talk ? 0.28 : 0.32;
+    case "failed":
+      return talk ? 0.5 : 0.58;
+    case "paused":
+      return talk ? 0.56 : 0.65;
+    case "completed":
+      return talk ? 0.48 : 0.46;
+    case "active":
+    default:
+      return talk ? 0.84 : 0.82;
   }
 }
 
@@ -67,8 +148,8 @@ const MAX_ANIMATED_PACKETS = 3;
 /**
  * Lightweight inline SVG edge renderer for hierarchy links, subagent tethers,
  * directional inter-agent talk arcs, conflict alerts, and GPU-composited
- * HTML signal packets (keeps the SVG 100% static so Chromium caches it once
- * instead of software-re-rasterizing the full bounding box every frame).
+ * HTML signal packets. Every edge strictly mirrors its agent's lifecycle state:
+ * stopped, paused, completed, and failed links halt all signal motion cleanly.
  */
 export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
   edges,
@@ -79,25 +160,30 @@ export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
   motionPaused,
   onSelectEdge,
   onHoverEdge,
+  onRegisterEdgeDom,
 }: VirtualEdgeLayerProps) {
   const hasSpotlight = Boolean(highlightedAgentId || highlightedPair);
   const markerPrefix = React.useId().replace(/:/g, "");
 
   // Bound active CSS packet dots to at most 3 tiny GPU-composited HTML layers,
-  // prioritizing live inter-agent talk edges over passive hierarchy links.
+  // preferring the newest active talk edges (stopped/paused/completed/failed = 0 packets).
   const animatedPacketEdges = React.useMemo(() => {
     if (motionPaused) return [];
     const talkPackets: VirtualEdgeLayout[] = [];
     const otherPackets: VirtualEdgeLayout[] = [];
     for (const edge of edges) {
-      if (!edge.isAnimated) continue;
+      if (!edge.isAnimated || edge.edgeStatus !== "active") continue;
       if (isTalkEdge(edge.kind)) {
         talkPackets.push(edge);
       } else {
         otherPackets.push(edge);
       }
     }
-    return [...talkPackets, ...otherPackets].slice(0, MAX_ANIMATED_PACKETS);
+    const newestTalks = talkPackets.slice(-MAX_ANIMATED_PACKETS);
+    const remaining = MAX_ANIMATED_PACKETS - newestTalks.length;
+    return remaining > 0
+      ? [...newestTalks, ...otherPackets.slice(0, remaining)]
+      : newestTalks;
   }, [edges, motionPaused]);
 
   return (
@@ -137,8 +223,8 @@ export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
         </defs>
 
         {edges.map((edge) => {
-          const stroke = getEdgeStrokeVar(edge.kind);
-          const dash = getEdgeDashArray(edge.kind);
+          const stroke = getEdgeStrokeVar(edge.kind, edge.edgeStatus);
+          const dash = getEdgeDashArray(edge.kind, edge.edgeStatus);
           const talk = isTalkEdge(edge.kind);
           const matchesPair =
             highlightedPair &&
@@ -152,45 +238,69 @@ export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
           const opacity = hasSpotlight
             ? isEmphasized
               ? 0.96
-              : 0.16
-            : talk
-              ? 0.78
-              : 0.55;
+              : 0.14
+            : getEdgeBaseOpacity(edge.kind, edge.edgeStatus);
 
-          const markerKey =
-            edge.kind === "report"
-              ? "accent"
-              : edge.kind === "subagent" || edge.kind === "spawn"
-                ? "info"
-                : edge.kind === "dm"
-                  ? "dm"
-                  : edge.kind === "broadcast" || edge.kind === "channel"
-                    ? "warn"
-                    : edge.kind === "conflict"
-                      ? "danger"
-                      : "muted";
+          const markerKey = getEdgeMarkerKey(edge.kind, edge.edgeStatus);
+          const isStoppedStructural =
+            !talk && edge.edgeStatus === "stopped";
 
           return (
-            <g key={edge.id} style={{ opacity }}>
+            <g
+              key={edge.id}
+              data-edge-id={edge.id}
+              data-edge-status={edge.edgeStatus}
+              style={{ opacity }}
+            >
               <path
+                ref={(el) => onRegisterEdgeDom?.(edge.id, "pathEl", el)}
+                data-slot="virtual-edge-path"
+                data-edge-id={edge.id}
+                data-edge-kind={edge.kind}
+                data-edge-status={edge.edgeStatus}
+                data-edge-from={edge.fromId}
+                data-edge-to={edge.toId}
                 d={edge.path}
                 fill="none"
                 stroke={stroke}
-                strokeWidth={isEmphasized ? 2.2 : talk ? 1.7 : 1.25}
+                strokeWidth={
+                  isEmphasized
+                    ? 2.2
+                    : edge.edgeStatus === "active"
+                      ? talk
+                        ? 1.75
+                        : 1.5
+                      : 1.2
+                }
                 strokeDasharray={dash}
                 strokeLinecap="round"
                 markerEnd={
-                  edge.kind === "conflict"
+                  edge.kind === "conflict" || edge.edgeStatus === "stopped"
                     ? undefined
                     : `url(#${markerPrefix}-arrow-${markerKey})`
                 }
               />
+              {/* Non-color WCAG indicator for stopped structural links */}
+              {isStoppedStructural && (
+                <circle
+                  ref={(el) =>
+                    onRegisterEdgeDom?.(edge.id, "stoppedMarkerEl", el)
+                  }
+                  data-slot="virtual-edge-stopped-marker"
+                  cx={edge.midX}
+                  cy={edge.midY}
+                  r={3.5}
+                  fill="var(--bg-inset)"
+                  stroke={stroke}
+                  strokeWidth={1.3}
+                />
+              )}
             </g>
           );
         })}
       </svg>
 
-      {/* Tiny isolated HTML composited signal packets (keeps SVG texture 100% static) */}
+      {/* Tiny isolated HTML composited signal packets (only for active edges) */}
       {animatedPacketEdges.length > 0 && (
         <div
           aria-hidden="true"
@@ -199,12 +309,28 @@ export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
           style={{ width, height }}
         >
           {animatedPacketEdges.map((edge) => {
-            const stroke = getEdgeStrokeVar(edge.kind);
+            const stroke = getEdgeStrokeVar(edge.kind, edge.edgeStatus);
             const talk = isTalkEdge(edge.kind);
+            const matchesPair =
+              highlightedPair &&
+              edge.fromId === highlightedPair.fromId &&
+              edge.toId === highlightedPair.toId;
+            const matchesAgent =
+              highlightedAgentId &&
+              (edge.fromId === highlightedAgentId ||
+                edge.toId === highlightedAgentId);
+            const packetOpacity = hasSpotlight
+              ? matchesPair || matchesAgent
+                ? 0.96
+                : 0.14
+              : 1;
             return (
               <span
                 key={`packet-${edge.id}`}
+                ref={(el) => onRegisterEdgeDom?.(edge.id, "packetEl", el)}
                 data-slot="virtual-edge-packet"
+                data-edge-id={edge.id}
+                data-edge-status={edge.edgeStatus}
                 className={cn(
                   "rayu-swarm-packet pointer-events-none absolute top-0 left-0 rounded-full",
                   talk ? "size-[7px]" : "size-[5px]",
@@ -212,6 +338,7 @@ export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
                 style={
                   {
                     backgroundColor: stroke,
+                    opacity: packetOpacity,
                     offsetPath: `path("${edge.path}")`,
                     offsetRotate: "0deg",
                   } as React.CSSProperties
@@ -234,12 +361,16 @@ export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
           (edge.fromId === highlightedAgentId ||
             edge.toId === highlightedAgentId);
         const dimmed = hasSpotlight && !matchesPair && !matchesAgent;
+        const isStopped = edge.edgeStatus === "stopped";
 
         return (
           <button
             key={`pill-${edge.id}`}
+            ref={(el) => onRegisterEdgeDom?.(edge.id, "pillEl", el)}
             type="button"
             data-slot="virtual-edge-pill"
+            data-edge-id={edge.id}
+            data-edge-status={edge.edgeStatus}
             data-testid={`virtual-edge-pill-${edge.kind}`}
             style={{
               transform: `translate3d(${edge.midX}px, ${edge.midY}px, 0) translate(-50%, -50%)`,
@@ -252,14 +383,22 @@ export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
             onMouseLeave={() => onHoverEdge?.(null)}
             className={cn(
               "absolute top-0 left-0 z-10 inline-flex max-w-[180px] cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] leading-tight transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              edge.kind === "conflict"
+              edge.kind === "conflict" || edge.edgeStatus === "failed"
                 ? "border-danger/50 bg-danger-soft text-danger"
-                : edge.kind === "report"
-                  ? "border-brand/40 bg-popover-solid text-brand-text"
-                  : edge.kind === "dm"
-                    ? "border-premium bg-popover-solid text-ink"
-                    : "border-hairline bg-popover-solid text-muted-ink",
-              dimmed ? "opacity-25" : "opacity-95 hover:opacity-100",
+                : isStopped
+                  ? "border-hairline bg-inset/90 text-faint"
+                  : edge.edgeStatus === "paused"
+                    ? "border-warn/45 bg-popover-solid text-warn"
+                    : edge.kind === "report"
+                      ? "border-brand/40 bg-popover-solid text-brand-text"
+                      : edge.kind === "dm"
+                        ? "border-premium bg-popover-solid text-ink"
+                        : "border-hairline bg-popover-solid text-muted-ink",
+              dimmed
+                ? "opacity-25"
+                : isStopped
+                  ? "opacity-65 hover:opacity-95"
+                  : "opacity-95 hover:opacity-100",
             )}
           >
             <span className="truncate">{edge.label}</span>

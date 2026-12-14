@@ -1,4 +1,11 @@
 export {
+  extractSessionAnimalName,
+  resolveAgentAnimalIdentity,
+  RUST_SESSION_ANIMAL_CODEPOINTS,
+  type AgentAnimalIdentity,
+  type AgentAnimalInput,
+} from "./animalIdentity";
+export {
   SharedAgentInspector,
   type SharedAgentInspectorProps,
 } from "./components/SharedAgentInspector";
@@ -42,6 +49,7 @@ export {
 } from "./components/VirtualAgentNode";
 export {
   VirtualEdgeLayer,
+  type VirtualEdgeDomHandle,
   type VirtualEdgeLayerProps,
 } from "./components/VirtualEdgeLayer";
 export {
@@ -75,6 +83,9 @@ export {
   type DerivedChatSwarmState,
 } from "./helpers";
 export {
+  applyNodeOffsetsToLayout,
+  computeDynamicEdgePath,
+  computeIslandBoundsForNodes,
   computeVirtualSwarmLayout,
   computeVirtualSwarmStructureKey,
   VIRTUAL_NODE_HEIGHT,
@@ -83,7 +94,9 @@ export {
   VIRTUAL_SUBAGENT_WIDTH,
   type VirtualEdgeKind,
   type VirtualEdgeLayout,
+  type VirtualEdgeStatus,
   type VirtualNodeLayout,
+  type VirtualNodeOffset,
   type VirtualSwarmLayout,
   type VirtualWorktreeIsland,
 } from "./layout/computeVirtualSwarmLayout";
