@@ -3,6 +3,7 @@ import {
   ChevronDown,
   LayoutGrid,
   List,
+  MessageSquareText,
   Network,
   Pause,
   Pencil,
@@ -42,6 +43,12 @@ export interface SharedSwarmViewProps {
   telemetry?: SharedSwarmTelemetry;
   selectedAgentId: string;
   selectedAgent: SharedSwarmAgent | undefined;
+  /** Explicitly focused agent (e.g. clicked from chat chip) to auto-open the slide-over inspector. */
+  focusedAgentId?: string;
+  /** Monotonic sequence incremented on every explicit focus request so re-clicking the same chat chip re-opens the inspector. */
+  focusSeq?: number;
+  /** Notifies host hooks when the agent inspector becomes visible or hidden (lets hosts pause per-agent session polling). */
+  onInspectorOpenChange?: (open: boolean) => void;
   modelOptions?: readonly SharedSwarmModelOption[];
   capabilities?: SharedSwarmCapabilities;
   compact?: boolean;
@@ -103,6 +110,9 @@ export function SharedSwarmView({
   telemetry: telemetryProp,
   selectedAgentId,
   selectedAgent,
+  focusedAgentId,
+  focusSeq = 0,
+  onInspectorOpenChange,
   modelOptions,
   capabilities,
   compact = false,
@@ -156,6 +166,28 @@ export function SharedSwarmView({
   const [ledgerTab, setLedgerTab] = React.useState<SharedSwarmLedgerTab>("board");
   const [viewMode, setViewMode] =
     React.useState<SharedSwarmViewMode>(defaultViewMode);
+  const [talkDrawerOpen, setTalkDrawerOpen] = React.useState(false);
+  const focusKey = `${activeSwarmId}:${focusedAgentId ?? ""}:${focusSeq}`;
+  const [inspectorState, setInspectorState] = React.useState<{
+    focusKey: string;
+    open: boolean;
+  }>({
+    focusKey,
+    open: Boolean(focusedAgentId),
+  });
+  const inspectorOpen =
+    inspectorState.focusKey === focusKey
+      ? inspectorState.open
+      : Boolean(focusedAgentId);
+  const setInspectorOpen = React.useCallback(
+    (open: boolean) => {
+      setInspectorState({ focusKey, open });
+    },
+    [focusKey],
+  );
+  const handleCloseInspector = React.useCallback(() => {
+    setInspectorOpen(false);
+  }, [setInspectorOpen]);
   const [spotlightPair, setSpotlightPair] = React.useState<{
     fromId: string;
     toId: string;
@@ -225,9 +257,11 @@ export function SharedSwarmView({
       onSelectAgent(agentId);
       if (compact) {
         setCompactPanel("inspector");
+      } else {
+        setInspectorOpen(true);
       }
     },
-    [compact, onSelectAgent, setCompactPanel],
+    [compact, onSelectAgent, setCompactPanel, setInspectorOpen],
   );
 
   const handleSendDm = React.useCallback(
@@ -238,6 +272,7 @@ export function SharedSwarmView({
       const result = await onSendDm(agentId, message);
       if (result.ok) {
         setLedgerTab("board");
+        setTalkDrawerOpen(true);
       }
       return result;
     },
@@ -252,6 +287,7 @@ export function SharedSwarmView({
       const result = await onBroadcastPlan(message);
       if (result.ok) {
         setLedgerTab("board");
+        setTalkDrawerOpen(true);
       }
       return result;
     },
@@ -262,8 +298,51 @@ export function SharedSwarmView({
     setLedgerTab("plan");
     if (compact) {
       setCompactPanel("plan");
+    } else {
+      setTalkDrawerOpen(true);
     }
   }, [compact, setCompactPanel]);
+
+  const handleSelectTalkMessage = React.useCallback(
+    (messageId: string, fromId: string, toId: string) => {
+      setFocusedMessageId(messageId);
+      setSpotlightPair({ fromId, toId });
+      setLedgerTab("board");
+      setTalkDrawerOpen(true);
+    },
+    [],
+  );
+
+  const isInspectorVisible = compact
+    ? compactPanel === "inspector"
+    : viewMode === "roster" || inspectorOpen;
+
+  React.useEffect(() => {
+    onInspectorOpenChange?.(isInspectorVisible);
+  }, [isInspectorVisible, onInspectorOpenChange]);
+
+  // Escape smoothly dismisses open slide-over inspector or talk drawer on Virtual Floor
+  React.useEffect(() => {
+    if (compact || viewMode !== "virtual" || (!inspectorOpen && !talkDrawerOpen)) {
+      return;
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || isRenaming) return;
+      if (
+        typeof document !== "undefined" &&
+        document.querySelector('[role="menu"], [role="dialog"]')
+      ) {
+        return;
+      }
+      if (inspectorOpen) {
+        setInspectorOpen(false);
+      } else if (talkDrawerOpen) {
+        setTalkDrawerOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [compact, inspectorOpen, isRenaming, setInspectorOpen, talkDrawerOpen, viewMode]);
 
   if (isLoading) {
     return (
@@ -367,7 +446,10 @@ export function SharedSwarmView({
         data-slot="swarm-view"
         data-testid="swarm-view"
         data-surface={compact ? "compact" : "wide"}
-        className={cn("flex min-h-full w-full flex-col", className)}
+        className={cn(
+          "flex h-full min-h-0 w-full flex-col overflow-y-auto",
+          className,
+        )}
       >
         {compact && compactHeaderSlot}
         {!canSpawn ? (
@@ -393,24 +475,39 @@ export function SharedSwarmView({
   const hasMultiSwarmMenu = Boolean(
     onSelectSwarm && (swarms.length > 0 || onShowLaunchpad),
   );
+  const isFullVirtualMode = !compact && viewMode === "virtual";
 
   return (
     <div
       data-slot="swarm-view"
       data-testid="swarm-view"
       data-surface={compact ? "compact" : "wide"}
+      data-view-mode={isFullVirtualMode ? "virtual" : compact ? "compact" : "roster"}
       className={cn(
-        "@container/swarm mx-auto flex w-full max-w-[1120px] flex-col gap-4",
-        compact ? "px-3 py-3" : "px-[26px] pt-5 pb-8",
+        "@container/swarm flex min-h-0 w-full flex-col",
+        isFullVirtualMode
+          ? "h-full overflow-hidden bg-canvas"
+          : compact
+            ? "mx-auto h-full max-w-[1120px] gap-4 overflow-y-auto px-3 py-3"
+            : "mx-auto h-full max-w-[1120px] gap-4 overflow-y-auto px-[26px] pt-5 pb-8",
         className,
       )}
     >
-      {/* Swarm Header */}
+      {/* Top Chrome: Swarm Header + Slim Telemetry Strip (+ optional Spawn Bar) */}
       <div
-        data-slot="swarm-header"
-        data-testid="swarm-header"
-        className="flex flex-wrap items-center justify-between gap-3"
+        className={cn(
+          "flex shrink-0 flex-col",
+          isFullVirtualMode
+            ? "gap-2 border-b border-hairline bg-chrome/65 px-3.5 py-2"
+            : "gap-3",
+        )}
       >
+        {/* Swarm Header */}
+        <div
+          data-slot="swarm-header"
+          data-testid="swarm-header"
+          className="flex flex-wrap items-center justify-between gap-2.5"
+        >
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-2 text-ink">
             <Network
@@ -476,6 +573,8 @@ export function SharedSwarmView({
                     }
                     onKeyDown={(e) => {
                       if (e.key === "Escape") {
+                        e.preventDefault();
+                        e.stopPropagation();
                         setRenameState({
                           swarmId: activeSwarmId,
                           open: false,
@@ -631,6 +730,32 @@ export function SharedSwarmView({
             </div>
           )}
 
+          {isFullVirtualMode && (
+            <button
+              type="button"
+              data-testid="virtual-talk-drawer-toggle"
+              aria-expanded={talkDrawerOpen}
+              onClick={() => setTalkDrawerOpen((prev) => !prev)}
+              title={
+                talkDrawerOpen
+                  ? "Hide Talk Stream & Plan drawer"
+                  : "Show Talk Stream, Shared Plan & Worktrees"
+              }
+              className={cn(
+                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] border px-2 text-[11px] font-medium transition-colors",
+                talkDrawerOpen
+                  ? "border-brand/40 bg-brand-softer text-brand-text"
+                  : "border-hairline bg-pane text-muted-ink hover:border-premium hover:text-ink",
+              )}
+            >
+              <MessageSquareText className="size-3" aria-hidden="true" />
+              <span>Talk</span>
+              <span className="rounded-full bg-inset px-1.5 font-mono text-[10px] tabular-nums">
+                {swarm.messages.length}
+              </span>
+            </button>
+          )}
+
           {typeof autoOpenSwarmTab === "boolean" && onToggleAutoOpenSwarmTab && (
             <button
               type="button"
@@ -724,7 +849,12 @@ export function SharedSwarmView({
       <div
         data-slot="swarm-telemetry-strip"
         data-testid="swarm-telemetry-strip"
-        className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-[12px] border border-hairline bg-pane px-3.5 py-2 text-[12.5px] text-body"
+        className={cn(
+          "flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-body",
+          isFullVirtualMode
+            ? "rounded-[9px] border border-hairline/80 bg-pane/80 px-3 py-1.5 text-[11.5px]"
+            : "rounded-[12px] border border-hairline bg-pane px-3.5 py-2 text-[12.5px]",
+        )}
       >
         <span
           data-testid="telemetry-total-agents"
@@ -821,8 +951,9 @@ export function SharedSwarmView({
           onCancel={() => setSpawnBarOpen(false)}
         />
       )}
+      </div>
 
-      {/* Responsive Layout: Compact Sidebar Tabs vs Desktop Two-Column Split */}
+      {/* Responsive Layout: Compact Sidebar Tabs vs Full-Screen Virtual Floor vs Split Roster */}
       {compact ? (
         <div className="flex flex-col gap-3">
           <div
@@ -935,70 +1066,87 @@ export function SharedSwarmView({
           )}
         </div>
       ) : viewMode === "virtual" ? (
-        <>
-          {/* Virtual Agent Floor + Slide-Over / Docked Inspector */}
-          <div className="grid grid-cols-1 items-start gap-4 @min-[860px]/swarm:grid-cols-[minmax(0,1fr)_minmax(320px,380px)]">
+        <div
+          data-slot="virtual-swarm-stage-container"
+          className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          {/* Full-Screen Virtual Agent Floor */}
+          <div className="relative flex min-h-0 flex-1 overflow-hidden">
             <VirtualSwarmCanvas
               swarm={swarm}
-              selectedAgentId={selectedAgentId}
+              selectedAgentId={inspectorOpen ? selectedAgentId : ""}
               spotlightPair={spotlightPair}
+              fullBleed
+              inspectorOpen={inspectorOpen}
               onSelectAgent={handleSelectAgent}
+              onDismissSelection={handleCloseInspector}
               onHoverAgent={onHoverAgent}
-              onSelectTalkMessage={(messageId, fromId, toId) => {
-                setFocusedMessageId(messageId);
-                setSpotlightPair({ fromId, toId });
-                setLedgerTab("board");
-              }}
+              onSelectTalkMessage={handleSelectTalkMessage}
             />
 
-            <SharedAgentInspector
-              agent={selectedAgent}
-              planVersion={swarm.planVersion}
-              planSummary={activePlanSummary}
-              capabilities={capabilities}
-              isTogglingAgent={isTogglingAgent}
-              isSendingDm={isSendingDm}
-              isBroadcasting={isBroadcasting}
-              openWorktreeLabel={openWorktreeLabel}
-              onToggleAgentState={onToggleAgentState}
-              onStopAgent={onStopAgent}
-              onSalvageAgent={onSalvageAgent}
-              onSendDm={onSendDm ? handleSendDm : undefined}
-              onBroadcast={
-                onBroadcastPlan && canBroadcast ? handleBroadcast : undefined
-              }
-              onOpenReadFile={onOpenReadFile}
-              onOpenWorktree={onOpenAgentWorktree}
-              onOpenChat={onOpenAgentChat}
-            />
+            {/* Click-to-Open Floating Agent Progress & Direct Message Drawer */}
+            {inspectorOpen && selectedAgent && (
+              <div
+                data-slot="virtual-inspector-drawer"
+                data-testid="virtual-inspector-drawer"
+                className="rayu-panel-content-enter absolute top-3 right-3 bottom-3 z-30 flex w-[min(390px,calc(100%-24px))] flex-col overflow-hidden rounded-[14px] border border-premium bg-pane shadow-bevel-surface"
+              >
+                <SharedAgentInspector
+                  agent={selectedAgent}
+                  planVersion={swarm.planVersion}
+                  planSummary={activePlanSummary}
+                  capabilities={capabilities}
+                  isTogglingAgent={isTogglingAgent}
+                  isSendingDm={isSendingDm}
+                  isBroadcasting={isBroadcasting}
+                  openWorktreeLabel={openWorktreeLabel}
+                  onClose={handleCloseInspector}
+                  onToggleAgentState={onToggleAgentState}
+                  onStopAgent={onStopAgent}
+                  onSalvageAgent={onSalvageAgent}
+                  onSendDm={onSendDm ? handleSendDm : undefined}
+                  onBroadcast={
+                    onBroadcastPlan && canBroadcast ? handleBroadcast : undefined
+                  }
+                  onOpenReadFile={onOpenReadFile}
+                  onOpenWorktree={onOpenAgentWorktree}
+                  onOpenChat={onOpenAgentChat}
+                  className="h-full rounded-none border-0 shadow-none"
+                />
+              </div>
+            )}
           </div>
 
-          {/* Interactive Inter-Agent Talk Stream & Coordination Dock */}
-          <VirtualTalkStream
-            agents={swarm.agents}
-            messages={swarm.messages}
-            planScopes={swarm.planScopes}
-            pendingProposals={swarm.pendingProposals}
-            worktrees={swarm.worktrees}
-            conflicts={swarm.conflicts}
-            planVersionShort={telemetry.planVersionShort}
-            activeTab={ledgerTab}
-            focusedMessageId={focusedMessageId}
-            onTabChange={setLedgerTab}
-            onHoverPair={setSpotlightPair}
-            onSelectAgent={handleSelectAgent}
-            onInspectWorktreeDiff={onInspectWorktreeDiff}
-            onOpenWorktreeWindow={onOpenWorktreeWindow}
-            onDecidePlan={
-              onDecidePlan && canDecidePlan ? onDecidePlan : undefined
-            }
-            isDecidingPlan={isDecidingPlan}
-            onSendBroadcast={
-              onBroadcastPlan && canBroadcast ? handleBroadcast : undefined
-            }
-            isSendingBroadcast={isBroadcasting}
-          />
-        </>
+          {/* Collapsible Inter-Agent Talk Stream, Shared Plan & Worktrees Drawer */}
+          {talkDrawerOpen && (
+            <VirtualTalkStream
+              agents={swarm.agents}
+              messages={swarm.messages}
+              planScopes={swarm.planScopes}
+              pendingProposals={swarm.pendingProposals}
+              worktrees={swarm.worktrees}
+              conflicts={swarm.conflicts}
+              planVersionShort={telemetry.planVersionShort}
+              activeTab={ledgerTab}
+              focusedMessageId={focusedMessageId}
+              onTabChange={setLedgerTab}
+              onHoverPair={setSpotlightPair}
+              onSelectAgent={handleSelectAgent}
+              onInspectWorktreeDiff={onInspectWorktreeDiff}
+              onOpenWorktreeWindow={onOpenWorktreeWindow}
+              onDecidePlan={
+                onDecidePlan && canDecidePlan ? onDecidePlan : undefined
+              }
+              isDecidingPlan={isDecidingPlan}
+              onSendBroadcast={
+                onBroadcastPlan && canBroadcast ? handleBroadcast : undefined
+              }
+              isSendingBroadcast={isBroadcasting}
+              onClose={() => setTalkDrawerOpen(false)}
+              className="max-h-[42%] shrink-0 rounded-none border-x-0 border-b-0 shadow-none"
+            />
+          )}
+        </div>
       ) : (
         <>
           {/* Two-Column Agent Roster + Live Worker Inspector */}

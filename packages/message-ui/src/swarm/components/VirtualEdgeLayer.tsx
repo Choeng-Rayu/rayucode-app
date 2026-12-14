@@ -62,10 +62,13 @@ function isTalkEdge(kind: VirtualEdgeKind): boolean {
   );
 }
 
+const MAX_ANIMATED_PACKETS = 3;
+
 /**
  * Lightweight inline SVG edge renderer for hierarchy links, subagent tethers,
  * directional inter-agent talk arcs, conflict alerts, and GPU-composited
- * CSS signal packets (zero rAF loops, honors prefers-reduced-motion + Pause Motion).
+ * HTML signal packets (keeps the SVG 100% static so Chromium caches it once
+ * instead of software-re-rasterizing the full bounding box every frame).
  */
 export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
   edges,
@@ -79,6 +82,23 @@ export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
 }: VirtualEdgeLayerProps) {
   const hasSpotlight = Boolean(highlightedAgentId || highlightedPair);
   const markerPrefix = React.useId().replace(/:/g, "");
+
+  // Bound active CSS packet dots to at most 3 tiny GPU-composited HTML layers,
+  // prioritizing live inter-agent talk edges over passive hierarchy links.
+  const animatedPacketEdges = React.useMemo(() => {
+    if (motionPaused) return [];
+    const talkPackets: VirtualEdgeLayout[] = [];
+    const otherPackets: VirtualEdgeLayout[] = [];
+    for (const edge of edges) {
+      if (!edge.isAnimated) continue;
+      if (isTalkEdge(edge.kind)) {
+        talkPackets.push(edge);
+      } else {
+        otherPackets.push(edge);
+      }
+    }
+    return [...talkPackets, ...otherPackets].slice(0, MAX_ANIMATED_PACKETS);
+  }, [edges, motionPaused]);
 
   return (
     <>
@@ -165,24 +185,42 @@ export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
                     : `url(#${markerPrefix}-arrow-${markerKey})`
                 }
               />
-
-              {/* GPU-composited signal packet traveling along active edges */}
-              {edge.isAnimated && !motionPaused && (
-                <circle
-                  r={talk ? 3.5 : 2.5}
-                  fill={stroke}
-                  className="rayu-swarm-packet"
-                  style={
-                    {
-                      offsetPath: `path("${edge.path}")`,
-                    } as React.CSSProperties
-                  }
-                />
-              )}
             </g>
           );
         })}
       </svg>
+
+      {/* Tiny isolated HTML composited signal packets (keeps SVG texture 100% static) */}
+      {animatedPacketEdges.length > 0 && (
+        <div
+          aria-hidden="true"
+          data-slot="virtual-edge-packets"
+          className="pointer-events-none absolute top-0 left-0"
+          style={{ width, height }}
+        >
+          {animatedPacketEdges.map((edge) => {
+            const stroke = getEdgeStrokeVar(edge.kind);
+            const talk = isTalkEdge(edge.kind);
+            return (
+              <span
+                key={`packet-${edge.id}`}
+                data-slot="virtual-edge-packet"
+                className={cn(
+                  "rayu-swarm-packet pointer-events-none absolute top-0 left-0 rounded-full",
+                  talk ? "size-[7px]" : "size-[5px]",
+                )}
+                style={
+                  {
+                    backgroundColor: stroke,
+                    offsetPath: `path("${edge.path}")`,
+                    offsetRotate: "0deg",
+                  } as React.CSSProperties
+                }
+              />
+            );
+          })}
+        </div>
+      )}
 
       {/* Clickable midpoint talk pills (HTML layer for sharp crisp typography & focus) */}
       {edges.map((edge) => {

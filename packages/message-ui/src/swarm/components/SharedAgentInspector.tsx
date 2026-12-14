@@ -12,6 +12,7 @@ import {
   Send,
   Square,
   Wrench,
+  X,
 } from "lucide-react";
 
 import { ShellCard } from "../../components/ShellCard";
@@ -41,6 +42,7 @@ export interface SharedAgentInspectorProps {
   showBackButton?: boolean;
   openWorktreeLabel?: string;
   onBackToRoster?: () => void;
+  onClose?: () => void;
   onToggleAgentState?: (agentId: string) => Promise<SharedSwarmActionResult>;
   /** Explicit stop action for idle/wakeable workers so users can both Wake and Stop them. */
   onStopAgent?: (agentId: string) => Promise<SharedSwarmActionResult>;
@@ -56,7 +58,7 @@ export interface SharedAgentInspectorProps {
   className?: string;
 }
 
-export function SharedAgentInspector({
+export const SharedAgentInspector = React.memo(function SharedAgentInspector({
   agent,
   planVersion = "plan v3",
   planSummary,
@@ -67,6 +69,7 @@ export function SharedAgentInspector({
   showBackButton = false,
   openWorktreeLabel = "VS Code",
   onBackToRoster,
+  onClose,
   onToggleAgentState,
   onStopAgent,
   onSalvageAgent,
@@ -182,12 +185,12 @@ export function SharedAgentInspector({
       data-agent-id={agent.id}
       aria-label="Selected agent trace"
       className={cn(
-        "rayu-card-bevel flex flex-col overflow-hidden rounded-[14px] bg-pane",
+        "rayu-card-bevel flex min-h-0 flex-col overflow-hidden rounded-[14px] bg-pane",
         className,
       )}
     >
       {showBackButton && onBackToRoster && (
-        <div className="flex items-center border-b border-hairline bg-chrome px-3 py-2">
+        <div className="flex shrink-0 items-center border-b border-hairline bg-chrome px-3 py-2">
           <button
             type="button"
             data-testid="inspector-back-to-roster"
@@ -201,7 +204,7 @@ export function SharedAgentInspector({
       )}
 
       {/* Inspector Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-hairline bg-chrome px-4 py-3">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline bg-chrome px-4 py-2.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <span
             aria-hidden="true"
@@ -362,11 +365,24 @@ export function SharedAgentInspector({
               )}
             </>
           )}
+
+          {onClose && (
+            <button
+              type="button"
+              data-testid="inspector-close-btn"
+              aria-label="Close agent inspector"
+              title="Close (Esc)"
+              onClick={onClose}
+              className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </button>
+          )}
         </div>
       </div>
 
       {/* Inspector Body */}
-      <div className="flex flex-col gap-3.5 px-4 py-3.5">
+      <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-4 py-3.5">
         {/* Stall / Attention Banner + Live Context Telemetry */}
         {((agent.stalledSecs ?? 0) >= 60 ||
           agent.pendingAttention ||
@@ -593,7 +609,7 @@ export function SharedAgentInspector({
       <form
         data-slot="agent-dm-bar"
         onSubmit={(e) => void handleSendDmSubmit(e)}
-        className="flex flex-col gap-1.5 border-t border-hairline bg-chrome px-3.5 py-2.5"
+        className="flex shrink-0 flex-col gap-1.5 border-t border-hairline bg-chrome px-3.5 py-2.5"
       >
         <div className="flex items-center gap-2">
           <input
@@ -639,4 +655,4 @@ export function SharedAgentInspector({
       </form>
     </section>
   );
-}
+});

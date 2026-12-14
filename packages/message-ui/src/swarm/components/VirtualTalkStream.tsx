@@ -46,6 +46,7 @@ export interface VirtualTalkStreamProps {
   isDecidingPlan?: boolean;
   onSendBroadcast?: (message: string) => Promise<SharedSwarmActionResult>;
   isSendingBroadcast?: boolean;
+  onClose?: () => void;
   className?: string;
 }
 
@@ -85,7 +86,7 @@ const ROW_PERF_STYLE: React.CSSProperties = {
  * Listener edges on the Virtual Floor), Shared Plan & Proposals, and Worktrees
  * with file-overlap alerts. Preserves all canonical ledger test IDs.
  */
-export function VirtualTalkStream({
+export const VirtualTalkStream = React.memo(function VirtualTalkStream({
   agents,
   messages,
   planScopes,
@@ -104,6 +105,7 @@ export function VirtualTalkStream({
   isDecidingPlan = false,
   onSendBroadcast,
   isSendingBroadcast = false,
+  onClose,
   className,
 }: VirtualTalkStreamProps) {
   const [filter, setFilter] = React.useState<TalkFilter>("all");
@@ -190,7 +192,7 @@ export function VirtualTalkStream({
       )}
     >
       {/* Top Bar: Tabs + Talk Filters */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-chrome px-3 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-hairline bg-chrome px-3 py-2">
         <div
           role="tablist"
           aria-label="Swarm coordination views"
@@ -231,9 +233,9 @@ export function VirtualTalkStream({
           })}
         </div>
 
-        {activeTab === "board" && (
-          <div className="flex flex-wrap items-center gap-1">
-            {(
+        <div className="flex flex-wrap items-center gap-1">
+          {activeTab === "board" &&
+            (
               [
                 { id: "all", label: "All" },
                 { id: "dm", label: "DMs" },
@@ -257,14 +259,26 @@ export function VirtualTalkStream({
                 {item.label}
               </button>
             ))}
-          </div>
-        )}
+
+          {onClose && (
+            <button
+              type="button"
+              data-testid="virtual-talk-drawer-close"
+              aria-label="Hide coordination drawer"
+              title="Hide (Esc)"
+              onClick={onClose}
+              className="ml-1 grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <X className="size-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Tab 1: Inter-Agent Talk Stream */}
       {activeTab === "board" && (
-        <div data-slot="ledger-board" className="flex flex-col">
-          <div className="max-h-[240px] divide-y divide-hairline overflow-y-auto">
+        <div data-slot="ledger-board" className="flex min-h-0 flex-1 flex-col">
+          <div className="min-h-0 max-h-[240px] flex-1 divide-y divide-hairline overflow-y-auto">
             {boundedMessages.length === 0 ? (
               <div className="px-4 py-6 text-center text-xs text-muted-ink">
                 No inter-agent messages recorded yet. When agents delegate, DM,
@@ -373,7 +387,7 @@ export function VirtualTalkStream({
             <form
               data-testid="ledger-broadcast-form"
               onSubmit={(e) => void handleBroadcastSubmit(e)}
-              className="flex flex-col gap-1.5 border-t border-hairline bg-chrome px-3 py-2"
+              className="flex shrink-0 flex-col gap-1.5 border-t border-hairline bg-chrome px-3 py-2"
             >
               <div className="flex items-center gap-2">
                 <input
@@ -411,7 +425,7 @@ export function VirtualTalkStream({
 
       {/* Tab 2: Shared Plan & Pending Proposals */}
       {activeTab === "plan" && (
-        <div className="flex max-h-[260px] flex-col gap-3 overflow-y-auto p-3.5">
+        <div className="flex min-h-0 max-h-[260px] flex-1 flex-col gap-3 overflow-y-auto p-3.5">
           {pendingProposals.length > 0 && (
             <div
               data-testid="ledger-plan-proposals"
@@ -519,7 +533,7 @@ export function VirtualTalkStream({
 
       {/* Tab 3: Worktrees & File Conflicts */}
       {activeTab === "worktrees" && (
-        <div className="flex max-h-[260px] flex-col gap-2.5 overflow-y-auto p-3.5">
+        <div className="flex min-h-0 max-h-[260px] flex-1 flex-col gap-2.5 overflow-y-auto p-3.5">
           {conflicts.length > 0 && (
             <div
               data-testid="ledger-file-conflicts"
@@ -598,4 +612,4 @@ export function VirtualTalkStream({
       )}
     </section>
   );
-}
+});

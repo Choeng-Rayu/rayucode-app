@@ -3,7 +3,10 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import * as layoutModule from "../swarm/layout/computeVirtualSwarmLayout";
 import {
+  compactSwarmActivityForSync,
+  computeSwarmActivityDigest,
   computeVirtualSwarmLayout,
   mergeSwarmActivityIntoSharedState,
   normalizeRustSwarmStatus,
@@ -1007,5 +1010,219 @@ describe("Virtual Swarm Floor normalizer, layout engine, and performance contrac
     );
     expect(screen.queryByTestId("swarm-rename-input")).toBeNull();
     expect(screen.getByRole("heading", { name: "Swarm B" })).toBeInTheDocument();
+  });
+
+  it("keeps VirtualSwarmCanvas at 0 parent/SVG re-renders across 5s of 1Hz timer ticks and moves animated packets out of <svg> capped at <=3", () => {
+    vi.useFakeTimers();
+    try {
+      const agents: SharedSwarmAgent[] = [
+        {
+          id: "coord",
+          name: "coordinator",
+          role: "Coordinator",
+          kind: "coordinator",
+          isCoordinator: true,
+          worktree: "root",
+          state: "coordinating",
+          task: "Orchestrate",
+          model: "opus",
+          laneProgressLabel: "coord",
+          duration: "10s",
+          todoLane: [],
+          commands: [],
+        },
+        ...Array.from({ length: 6 }, (_, i) => ({
+          id: `w${i + 1}`,
+          name: `worker-${i + 1}`,
+          role: "Worker",
+          kind: "worker" as const,
+          parentId: "coord",
+          worktree: "main",
+          state: "running" as const,
+          task: `Build ${i + 1}`,
+          model: "sonnet",
+          laneProgressLabel: "running",
+          duration: "0s",
+          elapsedSecs: 0,
+          todoLane: [],
+          commands: [],
+        })),
+      ];
+      const messages = Array.from({ length: 6 }, (_, i) => ({
+        id: `m${i + 1}`,
+        time: "12:00:00",
+        from: `worker-${i + 1}`,
+        fromId: `w${i + 1}`,
+        to: "coordinator",
+        toId: "coord",
+        text: `Update ${i + 1}`,
+        tag: "report",
+        kind: "report" as const,
+      }));
+      const swarm: SharedSwarmState = {
+        swarmId: "swm_static_svg",
+        title: "Static SVG Perf",
+        planVersion: "plan v1",
+        agents,
+        messages,
+        planScopes: [],
+        worktrees: [],
+      };
+
+      const structureKeySpy = vi.spyOn(
+        layoutModule,
+        "computeVirtualSwarmStructureKey",
+      );
+      const { container } = render(
+        <VirtualSwarmCanvas
+          swarm={swarm}
+          selectedAgentId="w1"
+          onSelectAgent={vi.fn()}
+        />,
+      );
+
+      const initialCanvasRenders = structureKeySpy.mock.calls.length;
+      expect(initialCanvasRenders).toBeGreaterThan(0);
+      expect(screen.getByTestId("select-agent-w1")).toHaveTextContent("0s");
+
+      // Advance 5 full seconds: leaf LiveElapsedTicker ticks, while canvas & SVG never re-render
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(screen.getByTestId("select-agent-w1")).toHaveTextContent("5s");
+      expect(structureKeySpy.mock.calls.length).toBe(initialCanvasRenders);
+
+      // SVG contains 0 animated <circle> nodes (100% static GPU-cached vector texture)
+      const svg = container.querySelector('[data-slot="virtual-edge-svg"]');
+      expect(svg).not.toBeNull();
+      expect(svg!.querySelectorAll("circle").length).toBe(0);
+
+      // Isolated HTML packet dots are capped at <= 3 even with 6+ animated edges
+      const htmlPackets = container.querySelectorAll(
+        '[data-slot="virtual-edge-packet"]',
+      );
+      expect(htmlPackets.length).toBeGreaterThan(0);
+      expect(htmlPackets.length).toBeLessThanOrEqual(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds memory in normalizeRustSwarmStatus (>90% reduction on bloated snapshots) and stabilizes computeSwarmActivityDigest across 60Hz updatedAtMs churn", () => {
+    const bigTail = "x".repeat(20_000);
+    const bigReport = "r".repeat(10_000);
+    const bigBoard = Array.from({ length: 200 }, (_, i) => ({
+      id: i + 1,
+      swarm_id: "swm_heavy",
+      session_id: `ses_w_${i % 8}`,
+      session_name: `worker-${(i % 8) + 1}`,
+      timestamp_ms: 1700000000000 + i * 1000,
+      event: {
+        type: "notification",
+        notification_type: "dm",
+        to_session: "ses_coord",
+        to_name: "coordinator",
+        message: "m".repeat(2_000),
+      },
+    }));
+    const members = Array.from({ length: 8 }, (_, i) => ({
+      session_id: `ses_w_${i}`,
+      swarm_id: "swm_heavy",
+      friendly_name: `worker-${i + 1}`,
+      role: "worker",
+      status: "running",
+      output_tail: bigTail,
+      latest_completion_report: bigReport,
+      files_touched: Array.from({ length: 100 }, (__, f) => `src/file_${f}.ts`),
+    }));
+    const raw = {
+      enabled: true,
+      swarm_id: "swm_heavy",
+      label: "Heavy Swarm",
+      members,
+      swarms: [{ swarm_id: "swm_heavy", label: "Heavy Swarm", members }],
+      board: bigBoard,
+    };
+
+    const rawBytes = JSON.stringify(raw).length;
+    const normalized = normalizeRustSwarmStatus(raw);
+    const normalizedBytes = JSON.stringify(normalized.swarm).length;
+
+    expect(rawBytes).toBeGreaterThan(500_000);
+    expect(normalizedBytes).toBeLessThan(rawBytes * 0.25);
+    expect(normalized.swarm.messages.length).toBe(80);
+    for (const agent of normalized.swarm.agents) {
+      expect((agent.outputTail ?? "").length).toBeLessThanOrEqual(1201);
+      expect((agent.completionReport ?? "").length).toBeLessThanOrEqual(1501);
+      expect((agent.readFiles ?? []).length).toBeLessThanOrEqual(40);
+    }
+
+    // Semantic digest ignores volatile updatedAtMs & elapsedSecs (prevents 60Hz sync storms)
+    const baseActivity = {
+      swarmId: "swm_heavy",
+      label: "Heavy Swarm",
+      agents: [
+        {
+          id: "w1",
+          sessionId: "ses_w_0",
+          name: "worker-1",
+          kind: "worker" as const,
+          role: "worker",
+          status: "running" as const,
+          elapsedSecs: 10,
+          prompt: "p".repeat(3_000),
+          outputTail: "o".repeat(5_000),
+          todoItems: [],
+          todoCompleted: 1,
+          todoTotal: 4,
+          filesTouched: Array.from({ length: 60 }, (_, f) => `src/f${f}.ts`),
+          liveStatus: {
+            phase: "tool_exec",
+            toolName: "bash",
+            toolIntent: "Running vitest",
+          },
+        },
+      ],
+      messages: Array.from({ length: 80 }, (_, i) => ({
+        id: `d_${i}`,
+        kind: "dm" as const,
+        fromId: "w1",
+        fromName: "worker-1",
+        toName: "coordinator",
+        body: "b".repeat(3_000),
+      })),
+      planItems: [],
+      hasActiveWork: true,
+      updatedAtMs: 1000,
+    };
+
+    const digest1 = computeSwarmActivityDigest(baseActivity);
+    const digest2 = computeSwarmActivityDigest({
+      ...baseActivity,
+      updatedAtMs: 999999,
+      agents: [{ ...baseActivity.agents[0]!, elapsedSecs: 45 }],
+    });
+    const digest3 = computeSwarmActivityDigest({
+      ...baseActivity,
+      agents: [
+        {
+          ...baseActivity.agents[0]!,
+          liveStatus: {
+            phase: "tool_exec",
+            toolName: "edit",
+            toolIntent: "Patching auth.ts",
+          },
+        },
+      ],
+    });
+
+    expect(digest1).toBe(digest2);
+    expect(digest3).not.toBe(digest1);
+
+    const compacted = compactSwarmActivityForSync(baseActivity);
+    expect(compacted.messages.length).toBe(40);
+    expect(compacted.agents[0]!.prompt!.length).toBeLessThanOrEqual(601);
+    expect(compacted.agents[0]!.outputTail!.length).toBeLessThanOrEqual(801);
+    expect(compacted.agents[0]!.filesTouched.length).toBeLessThanOrEqual(30);
   });
 });

@@ -60,6 +60,29 @@ const SALVAGEABLE_RUST_STATUSES = new Set([
   "terminated",
 ]);
 
+const MAX_OUTPUT_TAIL_CHARS = 1_200;
+const MAX_TEXT_FIELD_CHARS = 1_500;
+const MAX_TLDR_CHARS = 280;
+const MAX_PROMPT_CHARS = 800;
+const MAX_FILES_PER_AGENT = 40;
+const MAX_BOARD_MESSAGES = 80;
+
+const MAX_SYNC_OUTPUT_TAIL_CHARS = 800;
+const MAX_SYNC_PROMPT_CHARS = 600;
+const MAX_SYNC_TEXT_CHARS = 1_000;
+const MAX_SYNC_FILES_PER_AGENT = 30;
+const MAX_SYNC_MESSAGES = 40;
+
+function truncateHead(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  return `${value.slice(0, maxChars)}…`;
+}
+
+function truncateTail(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  return `…${value.slice(value.length - maxChars)}`;
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -403,8 +426,14 @@ export function normalizeRustBoardEvent(
       const notifType = asString(payload.notification_type).toLowerCase();
       const rawMessage = asString(payload.message) || asString(payload.text);
       const unwrapped = unwrapSwarmTldrContent(rawMessage);
-      const tldr = asString(payload.tldr) || unwrapped.tldr;
-      const body = unwrapped.body || rawMessage;
+      const tldr = truncateHead(
+        asString(payload.tldr) || unwrapped.tldr || "",
+        MAX_TLDR_CHARS,
+      ) || undefined;
+      const body = truncateHead(
+        unwrapped.body || rawMessage,
+        MAX_TEXT_FIELD_CHARS,
+      );
       const toSession = asString(payload.to_session) || undefined;
       const channel = asString(payload.channel) || undefined;
       const to =
@@ -575,8 +604,12 @@ export function normalizeRustBoardEvent(
         from,
         fromId: fromSession || from,
         to: asString(entry.to) || asString(payload.to_name) || "all",
-        tldr: asString(payload.tldr) || unwrapped.tldr,
-        text: unwrapped.body || rawText,
+        tldr:
+          truncateHead(
+            asString(payload.tldr) || unwrapped.tldr || "",
+            MAX_TLDR_CHARS,
+          ) || undefined,
+        text: truncateHead(unwrapped.body || rawText, MAX_TEXT_FIELD_CHARS),
         tag: asString(entry.tag) || "board",
         kind: "broadcast",
       };
@@ -743,7 +776,10 @@ export function normalizeRustSwarmStatus(
     const role = formatRustRoleLabel(rawRole || (isCoord ? "coordinator" : "worker"));
 
     const rawStatus = asString(m.status);
-    const completionReport = asString(m.latest_completion_report) || undefined;
+    const rawCompletionReport = asString(m.latest_completion_report);
+    const completionReport = rawCompletionReport
+      ? truncateHead(rawCompletionReport, MAX_TEXT_FIELD_CHARS)
+      : undefined;
     const isLive =
       m.live !== false &&
       m.is_live !== false &&
@@ -797,6 +833,7 @@ export function normalizeRustSwarmStatus(
         ? runtime.files_touched
         : [];
     const readFiles = filesTouchedRaw
+      .slice(-MAX_FILES_PER_AGENT)
       .map((f) => asString(f).trim())
       .filter(Boolean);
 
@@ -862,8 +899,7 @@ export function normalizeRustSwarmStatus(
       readFiles: readFiles.length > 0 ? readFiles : undefined,
       note:
         completionReport ||
-        asString(m.detail) ||
-        statusDetail ||
+        truncateHead(asString(m.detail) || statusDetail || "", MAX_TEXT_FIELD_CHARS) ||
         undefined,
       completionReport,
       livePhase,
@@ -878,7 +914,10 @@ export function normalizeRustSwarmStatus(
       waitReason: asString(m.wait_reason) || asString(runtime?.wait_reason) || undefined,
       isCoordinator: isCoord,
       sessionId: sessionId || undefined,
-      outputTail: asString(m.output_tail) || undefined,
+      outputTail: (() => {
+        const rawTail = asString(m.output_tail);
+        return rawTail ? truncateTail(rawTail, MAX_OUTPUT_TAIL_CHARS) : undefined;
+      })(),
       canResume: canResumeRustStatus(rawStatus, isCoord, isLive),
       canSalvage: canSalvageRustStatus(rawStatus, isCoord),
     });
@@ -974,20 +1013,28 @@ export function normalizeRustSwarmStatus(
     });
   }
 
-  // Pass 4: Board events (all 7 Rust SwarmEventType variants, scoped to selected swarm)
+  // Pass 4: Board events (all 7 Rust SwarmEventType variants, scoped to selected swarm & bounded)
   const rawBoard = Array.isArray(root.board)
     ? root.board
     : Array.isArray(selectedSwarmRec?.board)
       ? selectedSwarmRec.board
       : [];
-  const messages: SharedSwarmBoardMessage[] = [];
+  const matchingBoardEntries: Array<{ entry: unknown; index: number }> = [];
   for (let i = 0; i < rawBoard.length; i += 1) {
     const entryRec = asRecord(rawBoard[i]);
     const entrySwarmId = asString(entryRec?.swarm_id).trim();
     if (requestedSwarmId && entrySwarmId && entrySwarmId !== requestedSwarmId) {
       continue;
     }
-    const parsed = normalizeRustBoardEvent(rawBoard[i], i, nameBySessionId);
+    matchingBoardEntries.push({ entry: rawBoard[i], index: i });
+  }
+  const boundedBoardEntries =
+    matchingBoardEntries.length > MAX_BOARD_MESSAGES
+      ? matchingBoardEntries.slice(matchingBoardEntries.length - MAX_BOARD_MESSAGES)
+      : matchingBoardEntries;
+  const messages: SharedSwarmBoardMessage[] = [];
+  for (const { entry, index } of boundedBoardEntries) {
+    const parsed = normalizeRustBoardEvent(entry, index, nameBySessionId);
     if (parsed) messages.push(parsed);
   }
 
@@ -1161,7 +1208,7 @@ function mapSwarmNodeToSharedAgent(
       node.detail ||
       node.prompt ||
       (isCoord ? "Orchestrating current turn" : "Running delegated task"),
-    prompt: node.prompt,
+    prompt: node.prompt ? truncateHead(node.prompt, MAX_PROMPT_CHARS) : undefined,
     model: node.model || (node.kind === "worker" ? "default" : node.kind),
     effort: node.effort,
     laneProgressLabel:
@@ -1175,10 +1222,20 @@ function mapSwarmNodeToSharedAgent(
     todoLane,
     toolIntents: toolIntents.length > 0 ? toolIntents : undefined,
     commands: [],
-    readFiles: node.filesTouched.length > 0 ? node.filesTouched : undefined,
-    note: node.completionReport || node.detail || undefined,
-    completionReport: node.completionReport,
-    outputTail: node.outputTail,
+    readFiles:
+      node.filesTouched.length > 0
+        ? node.filesTouched.slice(-MAX_FILES_PER_AGENT)
+        : undefined,
+    note: (() => {
+      const rawNote = node.completionReport || node.detail;
+      return rawNote ? truncateHead(rawNote, MAX_TEXT_FIELD_CHARS) : undefined;
+    })(),
+    completionReport: node.completionReport
+      ? truncateHead(node.completionReport, MAX_TEXT_FIELD_CHARS)
+      : undefined,
+    outputTail: node.outputTail
+      ? truncateTail(node.outputTail, MAX_OUTPUT_TAIL_CHARS)
+      : undefined,
     livePhase,
     activeToolName: node.liveStatus?.toolName,
     activeToolIntent: node.liveStatus?.toolIntent,
@@ -1208,8 +1265,8 @@ function mapDialogueToBoardMessage(
     to: msg.channel ? `#${msg.channel}` : msg.toName,
     toId: msg.toId,
     channel: msg.channel,
-    tldr: msg.tldr,
-    text: msg.body || msg.tldr || "",
+    tldr: msg.tldr ? truncateHead(msg.tldr, MAX_TLDR_CHARS) : undefined,
+    text: truncateHead(msg.body || msg.tldr || "", MAX_TEXT_FIELD_CHARS),
     tag: msg.kind,
     kind: mapDialogueKindToBoardKind(msg.kind),
     isOk: msg.status !== "error",
@@ -1294,9 +1351,11 @@ export function mergeSwarmActivityIntoSharedState(
     messages.push(mapDialogueToBoardMessage(msg));
   }
 
-  // Keep bounded for speed & predictable memory (newest 120 messages)
+  // Keep bounded for speed & predictable memory (newest 80 messages)
   const boundedMessages =
-    messages.length > 120 ? messages.slice(messages.length - 120) : messages;
+    messages.length > MAX_BOARD_MESSAGES
+      ? messages.slice(messages.length - MAX_BOARD_MESSAGES)
+      : messages;
 
   const conflicts = computeAgentFileConflicts(agents);
 
@@ -1351,4 +1410,67 @@ export function computeSwarmRunKey(
     .slice(0, 3)
     .join(",");
   return `subagents:${sessionId ?? "root"}:${firstIds}`;
+}
+
+/**
+ * Produces a semantic digest of a `SwarmActivityModel` excluding volatile
+ * timestamps (`updatedAtMs`) and ticking `elapsedSecs`. Used to suppress
+ * 60Hz token-streaming IPC/store sync storms when swarm topology & tool
+ * intents have not meaningfully changed.
+ */
+export function computeSwarmActivityDigest(
+  activity: SwarmActivityModel | null | undefined,
+): string {
+  if (!activity) return "";
+  const agentsSig = activity.agents
+    .map(
+      (a) =>
+        `${a.id}|${a.name}|${a.status}|${a.kind}|${a.liveStatus?.phase ?? ""}|${a.liveStatus?.toolName ?? ""}|${a.liveStatus?.toolIntent ?? ""}|${a.todoCompleted}/${a.todoTotal}|${a.filesTouched.length}|${a.outputTail?.length ?? 0}|${a.completionReport?.length ?? 0}`,
+    )
+    .join(";");
+  const lastMsg = activity.messages[activity.messages.length - 1];
+  const msgSig = lastMsg
+    ? `${activity.messages.length}:${lastMsg.id}:${lastMsg.seq ?? ""}:${(lastMsg.tldr ?? lastMsg.body ?? "").length}`
+    : "0";
+  return `${activity.swarmId ?? ""}|${activity.label ?? ""}|${activity.hasActiveWork ? 1 : 0}|${activity.planVersion ?? 0}|${activity.planItems.length}|${agentsSig}|${msgSig}`;
+}
+
+/**
+ * Returns a memory-bounded copy of `SwarmActivityModel` safe for cross-tab
+ * IPC and Zustand storage (trims verbose logs, prompts, files, and old messages).
+ */
+export function compactSwarmActivityForSync(
+  activity: SwarmActivityModel,
+): SwarmActivityModel {
+  const boundedMessages =
+    activity.messages.length > MAX_SYNC_MESSAGES
+      ? activity.messages.slice(activity.messages.length - MAX_SYNC_MESSAGES)
+      : activity.messages;
+  return {
+    ...activity,
+    agents: activity.agents.map((agent) => ({
+      ...agent,
+      prompt: agent.prompt
+        ? truncateHead(agent.prompt, MAX_SYNC_PROMPT_CHARS)
+        : undefined,
+      detail: agent.detail
+        ? truncateHead(agent.detail, MAX_SYNC_TEXT_CHARS)
+        : undefined,
+      completionReport: agent.completionReport
+        ? truncateHead(agent.completionReport, MAX_SYNC_TEXT_CHARS)
+        : undefined,
+      outputTail: agent.outputTail
+        ? truncateTail(agent.outputTail, MAX_SYNC_OUTPUT_TAIL_CHARS)
+        : undefined,
+      filesTouched:
+        agent.filesTouched.length > MAX_SYNC_FILES_PER_AGENT
+          ? agent.filesTouched.slice(-MAX_SYNC_FILES_PER_AGENT)
+          : agent.filesTouched,
+    })),
+    messages: boundedMessages.map((msg) => ({
+      ...msg,
+      tldr: msg.tldr ? truncateHead(msg.tldr, MAX_TLDR_CHARS) : undefined,
+      body: truncateHead(msg.body, MAX_SYNC_TEXT_CHARS),
+    })),
+  };
 }

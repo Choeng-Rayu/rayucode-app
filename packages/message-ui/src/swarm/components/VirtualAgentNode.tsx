@@ -21,10 +21,56 @@ export interface VirtualAgentNodeProps {
   isSpotlit: boolean;
   isDimmed: boolean;
   motionPaused: boolean;
-  clockTickOffsetSecs: number;
+  clockTickOffsetSecs?: number;
   whisper?: VirtualAgentWhisper;
   onSelect: (agentId: string) => void;
   onHover?: (agentId: string | null) => void;
+}
+
+// Single shared 1-second clock across all mounted running agent timers so ticks
+// only re-render the leaf elapsed text span (0 canvas / SVG / sibling renders).
+let floorClockTick = 0;
+let floorClockTimer: number | null = null;
+const floorClockListeners = new Set<() => void>();
+
+function subscribeFloorClock(listener: () => void): () => void {
+  floorClockListeners.add(listener);
+  if (floorClockTimer === null && typeof window !== "undefined") {
+    floorClockTimer = window.setInterval(() => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      ) {
+        return;
+      }
+      floorClockTick += 1;
+      for (const notify of floorClockListeners) {
+        notify();
+      }
+    }, 1000);
+  }
+  return () => {
+    floorClockListeners.delete(listener);
+    if (floorClockListeners.size === 0 && floorClockTimer !== null) {
+      window.clearInterval(floorClockTimer);
+      floorClockTimer = null;
+    }
+  };
+}
+
+function getFloorClockSnapshot(): number {
+  return floorClockTick;
+}
+
+function LiveElapsedTicker({ baseElapsedSecs }: { baseElapsedSecs: number }) {
+  const [mountTick] = React.useState(getFloorClockSnapshot);
+  const currentTick = React.useSyncExternalStore(
+    subscribeFloorClock,
+    getFloorClockSnapshot,
+    getFloorClockSnapshot,
+  );
+  const delta = Math.max(0, currentTick - mountTick);
+  return <>{formatSwarmElapsed(baseElapsedSecs + delta)}</>;
 }
 
 function getAccentBarClass(agent: SharedSwarmAgent): string {
@@ -83,11 +129,6 @@ export const VirtualAgentNode = React.memo(
         ? Math.min(100, Math.round((agent.contextTokens / agent.contextLimit) * 100))
         : null;
 
-    const displayedDuration =
-      isRunning && agent.elapsedSecs !== undefined
-        ? formatSwarmElapsed(agent.elapsedSecs + clockTickOffsetSecs)
-        : agent.duration;
-
     const activeTicker =
       agent.activeToolIntent ||
       (agent.activeToolName ? `Running ${agent.activeToolName}` : "") ||
@@ -101,6 +142,7 @@ export const VirtualAgentNode = React.memo(
           width: layout.width,
           height: layout.height,
           transform: `translate3d(${layout.x}px, ${layout.y}px, 0)`,
+          contain: "layout style",
         }}
         className={cn(
           "absolute top-0 left-0 transition-opacity duration-150",
@@ -155,7 +197,6 @@ export const VirtualAgentNode = React.memo(
             className={cn(
               "h-[2px] w-full shrink-0",
               getAccentBarClass(agent),
-              isRunning && !motionPaused && "rayu-swarm-active-bar",
             )}
           />
 
@@ -182,7 +223,18 @@ export const VirtualAgentNode = React.memo(
               </span>
 
               <span className="ml-auto shrink-0 font-mono text-[10px] text-faint tabular-nums">
-                {displayedDuration}
+                {isRunning && agent.elapsedSecs !== undefined ? (
+                  clockTickOffsetSecs !== undefined ? (
+                    formatSwarmElapsed(agent.elapsedSecs + clockTickOffsetSecs)
+                  ) : (
+                    <LiveElapsedTicker
+                      key={agent.elapsedSecs}
+                      baseElapsedSecs={agent.elapsedSecs}
+                    />
+                  )
+                ) : (
+                  agent.duration
+                )}
               </span>
             </div>
 

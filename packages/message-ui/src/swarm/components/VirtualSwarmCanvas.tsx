@@ -26,7 +26,10 @@ export interface VirtualSwarmCanvasProps {
   swarm: SharedSwarmState;
   selectedAgentId: string;
   spotlightPair?: { fromId: string; toId: string } | null;
+  fullBleed?: boolean;
+  inspectorOpen?: boolean;
   onSelectAgent: (agentId: string) => void;
+  onDismissSelection?: () => void;
   onHoverAgent?: (agentId: string) => void;
   onSelectTalkMessage?: (messageId: string, fromId: string, toId: string) => void;
   className?: string;
@@ -35,56 +38,39 @@ export interface VirtualSwarmCanvasProps {
 const MIN_ZOOM = 0.55;
 const MAX_ZOOM = 1.65;
 
-/**
- * Single shared 1-second tick for all running agent timers on the Virtual Floor.
- * Resets cleanly whenever authoritative `elapsedSecs` refreshes so timers always
- * advance at exact 1.0x speed (never double-counting engine elapsed values).
- * Automatically pauses when no agent is running or when the tab is backgrounded.
- */
-function useSwarmFloorClock(
-  hasRunningAgents: boolean,
-  snapshotResetKey: string,
-): number {
-  const [clock, setClock] = React.useState<{
-    snapshotKey: string;
-    elapsedDeltaSecs: number;
-  }>({ snapshotKey: snapshotResetKey, elapsedDeltaSecs: 0 });
+function subscribeDocumentVisibility(listener: () => void): () => void {
+  if (typeof document === "undefined") return () => {};
+  document.addEventListener("visibilitychange", listener);
+  return () => document.removeEventListener("visibilitychange", listener);
+}
 
-  React.useEffect(() => {
-    if (!hasRunningAgents) return;
-    let secs = 0;
-    const interval = window.setInterval(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") {
-        return;
-      }
-      secs += 1;
-      setClock({ snapshotKey: snapshotResetKey, elapsedDeltaSecs: secs });
-    }, 1000);
-    return () => window.clearInterval(interval);
-  }, [hasRunningAgents, snapshotResetKey]);
-
-  if (!hasRunningAgents || clock.snapshotKey !== snapshotResetKey) {
-    return 0;
-  }
-  return clock.elapsedDeltaSecs;
+function getDocumentHiddenSnapshot(): boolean {
+  return (
+    typeof document !== "undefined" && document.visibilityState === "hidden"
+  );
 }
 
 /**
  * Lightweight, zero-dependency 2D Virtual Agent Floor.
- * Supports smooth pointer panning, Ctrl/Cmd + wheel zoom, Fit-to-View,
- * WCAG 2.2.2 Pause Motion toggle, Worktree Island grouping, directional talk
- * arcs with animated packets, live speaker whispers, and keyboard navigation.
+ * Supports direct-DOM rAF pointer panning (zero React renders during drag),
+ * Ctrl/Cmd + wheel zoom, Fit-to-View, WCAG 2.2.2 Pause Motion + auto visibility
+ * pause, Worktree Island grouping, static SVG edges + isolated HTML signal
+ * packets, live speaker whispers, and keyboard navigation.
  */
 export function VirtualSwarmCanvas({
   swarm,
   selectedAgentId,
   spotlightPair = null,
+  fullBleed = false,
+  inspectorOpen = false,
   onSelectAgent,
+  onDismissSelection,
   onHoverAgent,
   onSelectTalkMessage,
   className,
 }: VirtualSwarmCanvasProps) {
   const containerRef = React.useRef<HTMLDivElement | null>(null);
+  const stageRef = React.useRef<HTMLDivElement | null>(null);
   const [viewport, setViewport] = React.useState({ x: 0, y: 0, zoom: 1 });
   const [isDragging, setIsDragging] = React.useState(false);
   const dragOriginRef = React.useRef<{
@@ -92,12 +78,23 @@ export function VirtualSwarmCanvas({
     clientY: number;
     startX: number;
     startY: number;
+    zoom: number;
+    nextX: number;
+    nextY: number;
+    moved: boolean;
   } | null>(null);
+  const dragRafRef = React.useRef<number | null>(null);
   const [hoveredAgentId, setHoveredAgentId] = React.useState<string | null>(null);
   const [hoveredEdge, setHoveredEdge] = React.useState<VirtualEdgeLayout | null>(
     null,
   );
   const [motionPaused, setMotionPaused] = React.useState(false);
+  const isDocHidden = React.useSyncExternalStore(
+    subscribeDocumentVisibility,
+    getDocumentHiddenSnapshot,
+    () => false,
+  );
+  const effectiveMotionPaused = motionPaused || isDocHidden;
 
   const structureKey = computeVirtualSwarmStructureKey(
     swarm.agents,
@@ -112,23 +109,6 @@ export function VirtualSwarmCanvas({
     [structureKey],
   );
 
-  const hasRunningAgents = React.useMemo(
-    () => swarm.agents.some((a) => a.state === "running"),
-    [swarm.agents],
-  );
-  const runningElapsedKey = React.useMemo(
-    () =>
-      swarm.agents
-        .filter((a) => a.state === "running")
-        .map((a) => `${a.id}=${a.elapsedSecs ?? ""}`)
-        .join("|"),
-    [swarm.agents],
-  );
-  const clockSnapshotKey = `${swarm.swarmId}:${swarm.updatedAtMs ?? 0}:${runningElapsedKey}`;
-  const clockTickOffsetSecs = useSwarmFloorClock(
-    hasRunningAgents,
-    clockSnapshotKey,
-  );
   const userAdjustedViewportRef = React.useRef(false);
 
   const agentById = React.useMemo(() => {
@@ -208,9 +188,41 @@ export function VirtualSwarmCanvas({
     return () => observer.disconnect();
   }, [fitToView]);
 
+  React.useEffect(() => {
+    return () => {
+      if (dragRafRef.current !== null) {
+        window.cancelAnimationFrame(dragRafRef.current);
+        dragRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleSelectEdge = React.useCallback(
+    (edge: VirtualEdgeLayout) => {
+      if (edge.messageId && onSelectTalkMessage) {
+        onSelectTalkMessage(edge.messageId, edge.fromId, edge.toId);
+      } else {
+        onSelectAgent(edge.toId);
+      }
+    },
+    [onSelectAgent, onSelectTalkMessage],
+  );
+
+  const handleHoverAgent = React.useCallback(
+    (id: string | null) => {
+      setHoveredAgentId(id);
+      if (id) onHoverAgent?.(id);
+    },
+    [onHoverAgent],
+  );
+
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     // Only drag on canvas background (not on agent buttons or HUD controls)
-    if ((e.target as HTMLElement).closest("button")) return;
+    if (
+      (e.target as HTMLElement).closest('button, [data-slot="virtual-canvas-hud"]')
+    ) {
+      return;
+    }
     if (e.button !== 0) return;
     e.currentTarget.setPointerCapture?.(e.pointerId);
     setIsDragging(true);
@@ -219,6 +231,10 @@ export function VirtualSwarmCanvas({
       clientY: e.clientY,
       startX: viewport.x,
       startY: viewport.y,
+      zoom: viewport.zoom,
+      nextX: viewport.x,
+      nextY: viewport.y,
+      moved: false,
     };
   };
 
@@ -227,20 +243,51 @@ export function VirtualSwarmCanvas({
     if (!origin) return;
     const dx = e.clientX - origin.clientX;
     const dy = e.clientY - origin.clientY;
-    if (Math.abs(dx) > 3 || Math.abs(dy) > 3) {
-      userAdjustedViewportRef.current = true;
+    if (!origin.moved && Math.abs(dx) <= 3 && Math.abs(dy) <= 3) {
+      return;
     }
-    setViewport((prev) => ({
-      ...prev,
-      x: origin.startX + dx,
-      y: origin.startY + dy,
-    }));
+    userAdjustedViewportRef.current = true;
+    origin.moved = true;
+    origin.nextX = origin.startX + dx;
+    origin.nextY = origin.startY + dy;
+    // Apply direct GPU transform on vsync without triggering React renders per pointermove
+    if (dragRafRef.current === null && typeof window !== "undefined") {
+      dragRafRef.current = window.requestAnimationFrame(() => {
+        dragRafRef.current = null;
+        const active = dragOriginRef.current;
+        const stage = stageRef.current;
+        if (!active || !stage) return;
+        stage.style.transform = `translate3d(${active.nextX}px, ${active.nextY}px, 0) scale(${active.zoom})`;
+      });
+    }
   };
 
-  const handlePointerUp = () => {
+  const finishPointerDrag = (allowClickDismiss: boolean) => {
+    if (dragRafRef.current !== null && typeof window !== "undefined") {
+      window.cancelAnimationFrame(dragRafRef.current);
+      dragRafRef.current = null;
+    }
+    const origin = dragOriginRef.current;
     dragOriginRef.current = null;
     setIsDragging(false);
+    if (!origin) return;
+    if (!origin.moved) {
+      if (allowClickDismiss) {
+        onDismissSelection?.();
+      }
+      return;
+    }
+    if (origin.nextX !== origin.startX || origin.nextY !== origin.startY) {
+      setViewport((prev) => ({
+        ...prev,
+        x: origin.nextX,
+        y: origin.nextY,
+      }));
+    }
   };
+
+  const handlePointerUp = () => finishPointerDrag(true);
+  const handlePointerCancel = () => finishPointerDrag(false);
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!e.ctrlKey && !e.metaKey) return;
@@ -260,13 +307,17 @@ export function VirtualSwarmCanvas({
     if (e.key === "ArrowRight" || e.key === "ArrowDown") {
       e.preventDefault();
       const idx = swarm.agents.findIndex((a) => a.id === selectedAgentId);
-      const next = swarm.agents[(idx + 1) % swarm.agents.length];
+      const nextIdx = idx < 0 ? 0 : (idx + 1) % swarm.agents.length;
+      const next = swarm.agents[nextIdx];
       if (next) onSelectAgent(next.id);
     } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
       e.preventDefault();
       const idx = swarm.agents.findIndex((a) => a.id === selectedAgentId);
-      const prev =
-        swarm.agents[(idx - 1 + swarm.agents.length) % swarm.agents.length];
+      const prevIdx =
+        idx < 0
+          ? swarm.agents.length - 1
+          : (idx - 1 + swarm.agents.length) % swarm.agents.length;
+      const prev = swarm.agents[prevIdx];
       if (prev) onSelectAgent(prev.id);
     }
   };
@@ -282,17 +333,21 @@ export function VirtualSwarmCanvas({
       ref={containerRef}
       data-slot="virtual-swarm-canvas"
       data-testid="virtual-swarm-canvas"
-      data-swarm-motion-paused={motionPaused ? "true" : "false"}
+      data-swarm-motion-paused={effectiveMotionPaused ? "true" : "false"}
       aria-label="Virtual agent floor"
       tabIndex={0}
       onKeyDown={handleKeyDown}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
-      onPointerCancel={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
       onWheel={handleWheel}
+      style={{ contain: "layout paint style" }}
       className={cn(
-        "relative min-h-[340px] flex-1 overflow-hidden rounded-[14px] border border-hairline bg-inset select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "relative flex-1 overflow-hidden bg-inset select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        fullBleed
+          ? "h-full min-h-0 w-full rounded-none border-0"
+          : "min-h-[340px] rounded-[14px] border border-hairline",
         isDragging ? "cursor-grabbing" : "cursor-grab",
         className,
       )}
@@ -310,6 +365,7 @@ export function VirtualSwarmCanvas({
 
       {/* Transformed 2D stage */}
       <div
+        ref={stageRef}
         data-slot="virtual-swarm-stage"
         style={{
           width: layout.bounds.width,
@@ -356,15 +412,9 @@ export function VirtualSwarmCanvas({
           height={layout.bounds.height}
           highlightedAgentId={activeHoverAgent}
           highlightedPair={activePair}
-          motionPaused={motionPaused}
+          motionPaused={effectiveMotionPaused}
           onHoverEdge={setHoveredEdge}
-          onSelectEdge={(edge) => {
-            if (edge.messageId && onSelectTalkMessage) {
-              onSelectTalkMessage(edge.messageId, edge.fromId, edge.toId);
-            } else {
-              onSelectAgent(edge.toId);
-            }
-          }}
+          onSelectEdge={handleSelectEdge}
         />
 
         {/* Per-Node Memoized Agent Cards */}
@@ -387,14 +437,10 @@ export function VirtualSwarmCanvas({
               isSelected={agent.id === selectedAgentId}
               isSpotlit={isSpotlit}
               isDimmed={isDimmed}
-              motionPaused={motionPaused}
-              clockTickOffsetSecs={clockTickOffsetSecs}
+              motionPaused={effectiveMotionPaused}
               whisper={whisperByAgentId.get(agent.id)}
               onSelect={onSelectAgent}
-              onHover={(id) => {
-                setHoveredAgentId(id);
-                if (id) onHoverAgent?.(id);
-              }}
+              onHover={handleHoverAgent}
             />
           );
         })}
@@ -417,12 +463,22 @@ export function VirtualSwarmCanvas({
           <span className="size-1.5 rounded-full bg-warn" />
           <span>Broadcast / Attn</span>
         </span>
+        {!inspectorOpen && (
+          <>
+            <span className="text-hairline-strong">·</span>
+            <span className="text-body">Click any agent to inspect &amp; DM</span>
+          </>
+        )}
       </div>
 
       {/* Bottom-right Compact HUD Controls (Zoom, Fit, WCAG 2.2.2 Pause Motion) */}
       <div
         data-slot="virtual-canvas-hud"
-        className="absolute right-3 bottom-2.5 z-20 flex items-center gap-1 rounded-[10px] border border-hairline bg-popover-solid/95 p-1 shadow-bevel-surface"
+        data-inspector-offset={inspectorOpen ? "true" : "false"}
+        className={cn(
+          "absolute bottom-2.5 z-20 flex items-center gap-1 rounded-[10px] border border-hairline bg-popover-solid/95 p-1 shadow-bevel-surface transition-[right] duration-150",
+          inspectorOpen ? "right-3 @min-[680px]/swarm:right-[414px]" : "right-3",
+        )}
       >
         <button
           type="button"

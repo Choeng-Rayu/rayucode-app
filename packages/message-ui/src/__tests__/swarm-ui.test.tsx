@@ -237,6 +237,16 @@ describe("@rayu-dev/rayucode-message-ui/swarm", () => {
     expect(strip).toHaveTextContent("1.42 cr");
     expect(strip).toHaveTextContent("94% KV warm");
 
+    // Full-screen Virtual Floor auto-hides Inspector & DM bar until an agent is clicked
+    expect(screen.queryByTestId("agent-inspector")).toBeNull();
+    expect(screen.queryByTestId("agent-dm-input")).toBeNull();
+    expect(screen.queryByTestId("coordination-ledger")).toBeNull();
+
+    // Clicking an agent node opens the slide-over progress + DM drawer
+    fireEvent.click(screen.getByTestId("select-agent-worker-1"));
+    expect(onSelectAgent).toHaveBeenCalledWith("worker-1");
+    expect(screen.getByTestId("virtual-inspector-drawer")).toBeInTheDocument();
+
     // Read-file pill parses line number and fires host callback
     fireEvent.click(screen.getByTestId("owned-file-index.ts"));
     expect(onOpenReadFile).toHaveBeenCalledWith(
@@ -254,7 +264,11 @@ describe("@rayu-dev/rayucode-message-ui/swarm", () => {
     });
     expect(dmInput.value).toBe("");
 
-    // Jump to pending plan proposal & approve
+    // Closing the inspector drawer returns to full-screen Virtual Floor
+    fireEvent.click(screen.getByTestId("inspector-close-btn"));
+    expect(screen.queryByTestId("agent-inspector")).toBeNull();
+
+    // Jump to pending plan proposal & approve (auto-opens collapsible ledger drawer)
     fireEvent.click(screen.getByTestId("telemetry-pending-proposals-btn"));
     expect(screen.getByTestId("ledger-plan-proposals")).toBeInTheDocument();
     fireEvent.click(screen.getByTestId("approve-proposal-prop_1"));
@@ -268,6 +282,10 @@ describe("@rayu-dev/rayucode-message-ui/swarm", () => {
     expect(onInspectWorktreeDiff).toHaveBeenCalledWith(fixture.worktrees[0]);
     fireEvent.click(screen.getByTestId("open-worktree-window-wt_1"));
     expect(onOpenWorktreeWindow).toHaveBeenCalledWith(fixture.worktrees[0]);
+
+    // Closing the Talk/Ledger drawer folds it back down cleanly
+    fireEvent.click(screen.getByTestId("virtual-talk-drawer-close"));
+    expect(screen.queryByTestId("coordination-ledger")).toBeNull();
   });
 
   it("supports compact sidebar tab mode and capability gating", () => {
@@ -487,6 +505,9 @@ describe("@rayu-dev/rayucode-message-ui/swarm", () => {
       />,
     );
 
+    // Click worker-1 on the Virtual Floor to open its detail & DM drawer
+    fireEvent.click(screen.getByTestId("select-agent-worker-1"));
+
     // Pause All + Stop Swarm wording avoids confusing duplicate "Stop All" + "Stop Swarm"
     expect(screen.getByTestId("swarm-pause-all-btn")).toHaveTextContent("Pause All");
     expect(screen.getByTestId("swarm-stop-btn")).toHaveTextContent("Stop Swarm");
@@ -587,7 +608,8 @@ describe("@rayu-dev/rayucode-message-ui/swarm", () => {
       />,
     );
 
-    // Failed worker shows Wake (not red Stop)
+    // Failed worker shows Wake (not red Stop) when inspected
+    fireEvent.click(screen.getByTestId("select-agent-worker-1"));
     expect(screen.getByTestId("inspector-kill-btn")).toHaveTextContent("Wake");
     fireEvent.click(screen.getByTestId("inspector-kill-btn"));
     await waitFor(() => {
@@ -708,6 +730,7 @@ describe("@rayu-dev/rayucode-message-ui/swarm", () => {
       />,
     );
 
+    fireEvent.click(screen.getByTestId("select-agent-worker-1"));
     expect(screen.getByTestId("inspector-kill-btn")).toHaveTextContent("Wake");
     const explicitStopBtn = screen.getByTestId("inspector-stop-btn");
     expect(explicitStopBtn).toHaveTextContent("Stop");
@@ -715,5 +738,82 @@ describe("@rayu-dev/rayucode-message-ui/swarm", () => {
     await waitFor(() => {
       expect(onStopAgent).toHaveBeenCalledWith("worker-1");
     });
+  });
+
+  it("re-opens closed floating inspector when focusSeq advances, shifts HUD, protects Escape with open dropdown, and handles ArrowLeft from empty selection", () => {
+    const fixture = createFixtureSwarm();
+    const onSelectAgent = vi.fn();
+    const onInspectorOpenChange = vi.fn();
+
+    const { rerender, container } = render(
+      <SharedSwarmView
+        swarm={fixture}
+        swarms={[
+          { swarmId: "swarm_01", title: "Swarm 1", memberCount: 2 },
+          { swarmId: "swarm_02", title: "Swarm 2", memberCount: 1 },
+        ]}
+        selectedAgentId="worker-1"
+        selectedAgent={fixture.agents[1]}
+        focusedAgentId="worker-1"
+        focusSeq={1}
+        onInspectorOpenChange={onInspectorOpenChange}
+        onSelectSwarm={vi.fn()}
+        onSelectAgent={onSelectAgent}
+        onSpawnWorker={vi.fn().mockResolvedValue({ ok: true })}
+      />,
+    );
+
+    // Inspector opens via focusedAgentId + HUD offsets out from under the drawer
+    expect(screen.getByTestId("virtual-inspector-drawer")).toBeInTheDocument();
+    expect(onInspectorOpenChange).toHaveBeenLastCalledWith(true);
+    const hud = container.querySelector('[data-slot="virtual-canvas-hud"]');
+    expect(hud?.getAttribute("data-inspector-offset")).toBe("true");
+
+    // Clicking the zoom percentage text inside HUD must NOT dismiss the inspector
+    const zoomPct = screen.getByTestId("virtual-zoom-pct");
+    fireEvent.pointerDown(zoomPct, { button: 0 });
+    fireEvent.pointerUp(zoomPct);
+    expect(screen.getByTestId("virtual-inspector-drawer")).toBeInTheDocument();
+
+    // Pressing Escape while Switch swarm dropdown is open closes ONLY the dropdown
+    fireEvent.click(screen.getByTestId("swarm-switcher-trigger"));
+    expect(screen.getByRole("menu")).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+    expect(screen.getByTestId("virtual-inspector-drawer")).toBeInTheDocument();
+
+    // Pressing Escape again dismisses the inspector drawer and notifies host
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByTestId("virtual-inspector-drawer")).not.toBeInTheDocument();
+    expect(onInspectorOpenChange).toHaveBeenLastCalledWith(false);
+    expect(hud?.getAttribute("data-inspector-offset")).toBe("false");
+
+    // ArrowLeft when inspector is closed (selectedAgentId="") selects the LAST agent
+    const canvas = screen.getByTestId("virtual-swarm-canvas");
+    fireEvent.keyDown(canvas, { key: "ArrowLeft" });
+    expect(onSelectAgent).toHaveBeenLastCalledWith(
+      fixture.agents[fixture.agents.length - 1]!.id,
+    );
+
+    // Re-clicking the SAME chat subagent chip bumps focusSeq and re-opens the drawer
+    rerender(
+      <SharedSwarmView
+        swarm={fixture}
+        swarms={[
+          { swarmId: "swarm_01", title: "Swarm 1", memberCount: 2 },
+          { swarmId: "swarm_02", title: "Swarm 2", memberCount: 1 },
+        ]}
+        selectedAgentId="worker-1"
+        selectedAgent={fixture.agents[1]}
+        focusedAgentId="worker-1"
+        focusSeq={2}
+        onInspectorOpenChange={onInspectorOpenChange}
+        onSelectSwarm={vi.fn()}
+        onSelectAgent={onSelectAgent}
+        onSpawnWorker={vi.fn().mockResolvedValue({ ok: true })}
+      />,
+    );
+    expect(screen.getByTestId("virtual-inspector-drawer")).toBeInTheDocument();
+    expect(onInspectorOpenChange).toHaveBeenLastCalledWith(true);
   });
 });

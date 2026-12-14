@@ -90,7 +90,9 @@ export {
 export {
   canResumeRustStatus,
   canSalvageRustStatus,
+  compactSwarmActivityForSync,
   computeAgentFileConflicts,
+  computeSwarmActivityDigest,
   computeSwarmRunKey,
   formatRustRoleLabel,
   mapRustStatusToSharedAgentState,
