@@ -1,5 +1,6 @@
 import {
   createOrReuseDraft,
+  normalizeLiveSwarmPushMessage,
   type ProvisionalDraftSession,
   type SwarmActivityModel,
   type SwarmDialogueMessage,
@@ -167,6 +168,14 @@ export interface AppStoreState {
   backgroundTasks: BackgroundProcessView[];
   activeSwarm: SwarmStatusView | null;
   activeSwarmRaw: Record<string, unknown> | null;
+  swarmFocus: {
+    swarmId?: string;
+    sessionId?: string;
+    focusAgentId?: string;
+    turnActivity?: SwarmActivityModel | null;
+  } | null;
+  autoOpenSwarmTab: boolean;
+  dismissedSwarmRunKey: string | null;
   sessionSwarmSnapshotBySession: Record<string, SwarmActivityModel | null>;
   sessionSwarmPushMessagesBySession: Record<string, SwarmDialogueMessage[]>;
   fileChangesBySession: Record<string, FileChangesSnapshotView>;
@@ -280,6 +289,16 @@ export interface AppStoreState {
   toggleBackgroundDrawer: () => void;
   setBackgroundTasks: (tasks: BackgroundProcessView[]) => void;
   setActiveSwarm: (swarm: SwarmStatusView | null) => void;
+  setSwarmFocus: (
+    focus: {
+      swarmId?: string;
+      sessionId?: string;
+      focusAgentId?: string;
+      turnActivity?: SwarmActivityModel | null;
+    } | null,
+  ) => void;
+  setAutoOpenSwarmTab: (enabled: boolean) => void;
+  setDismissedSwarmRunKey: (runKey: string | null) => void;
   setSessionSwarmSnapshot: (
     sessionId: string,
     snapshot: SwarmActivityModel | null,
@@ -449,10 +468,22 @@ export function installVsCodePolarityObserver(): () => void {
 }
 
 function detectInitialSurface(): SurfaceKind {
-  if (typeof window !== "undefined" && window.__RAYU_SURFACE__ === "sidebar") {
-    return "sidebar";
+  if (typeof window !== "undefined") {
+    const surface = window.__RAYU_SURFACE__;
+    if (surface === "sidebar" || surface === "swarmTab") {
+      return surface;
+    }
   }
   return "editorPanel";
+}
+
+function readInitialAutoOpenSwarmTab(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    return window.localStorage.getItem("rayu-vscode-swarm-auto-open") !== "false";
+  } catch {
+    return true;
+  }
 }
 
 function readInitialSessionPrefs(): Record<string, SessionComposerPrefs> {
@@ -561,6 +592,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   backgroundTasks: [],
   activeSwarm: null,
   activeSwarmRaw: null,
+  swarmFocus: null,
+  autoOpenSwarmTab: readInitialAutoOpenSwarmTab(),
+  dismissedSwarmRunKey: null,
   sessionSwarmSnapshotBySession: {},
   sessionSwarmPushMessagesBySession: {},
   fileChangesBySession: {},
@@ -1181,6 +1215,35 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setActiveSwarm: (activeSwarm) => set({ activeSwarm }),
 
+  setSwarmFocus: (swarmFocus) => set({ swarmFocus }),
+
+  setAutoOpenSwarmTab: (autoOpenSwarmTab) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(
+          "rayu-vscode-swarm-auto-open",
+          String(autoOpenSwarmTab),
+        );
+      } catch {
+        // Ignore storage errors in sandboxed webview tests
+      }
+    }
+    set((state) => ({
+      autoOpenSwarmTab,
+      workbench: {
+        ...state.workbench,
+        autoOpenSwarmTab,
+      },
+    }));
+    postToHost({
+      type: "rayucode.ui.setWorkbench",
+      autoOpenSwarmTab,
+    });
+  },
+
+  setDismissedSwarmRunKey: (dismissedSwarmRunKey) =>
+    set({ dismissedSwarmRunKey }),
+
   setSessionSwarmSnapshot: (sessionId, snapshot) => {
     if (!sessionId) return;
     set((state) => ({
@@ -1575,7 +1638,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             accent: msg.accent,
             density: msg.density ?? state.density,
             reduceMotion: msg.reduceMotion ?? state.reduceMotion,
-            ...(msg.workbench ? { workbench: msg.workbench } : {}),
+            ...(msg.workbench
+              ? {
+                  workbench: msg.workbench,
+                  ...(typeof msg.workbench.autoOpenSwarmTab === "boolean"
+                    ? { autoOpenSwarmTab: msg.workbench.autoOpenSwarmTab }
+                    : {}),
+                }
+              : {}),
             ...(msg.defaultPermissionMode
               ? { defaultPermissionMode: msg.defaultPermissionMode }
               : {}),
@@ -1610,6 +1680,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               : {}),
             ...(msg.activeSwarmRaw !== undefined
               ? { activeSwarmRaw: msg.activeSwarmRaw }
+              : {}),
+            ...(msg.swarmFocus
+              ? {
+                  swarmFocus: {
+                    swarmId: msg.swarmFocus.swarmId,
+                    sessionId: msg.swarmFocus.sessionId,
+                    focusAgentId: msg.swarmFocus.focusAgentId,
+                    ...(msg.swarmFocus.turnActivity
+                      ? {
+                          turnActivity: msg.swarmFocus
+                            .turnActivity as unknown as SwarmActivityModel,
+                        }
+                      : {}),
+                  },
+                }
               : {}),
             ...(msg.sessionId && msg.fileChanges
               ? {
@@ -1667,7 +1752,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return;
       }
       case "rayucode.ui.workbenchSync": {
-        set({ workbench: msg.workbench });
+        set((state) => ({
+          workbench: msg.workbench,
+          autoOpenSwarmTab:
+            typeof msg.workbench.autoOpenSwarmTab === "boolean"
+              ? msg.workbench.autoOpenSwarmTab
+              : state.autoOpenSwarmTab,
+        }));
         return;
       }
       case "rayucode.composer.inject": {
@@ -1775,6 +1866,44 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               : msg.swarm
                 ? state.activeSwarmRaw
                 : null,
+        }));
+        return;
+      case "rayucode.swarm.focus":
+        set((state) => ({
+          swarmFocus: {
+            swarmId: msg.swarmId ?? state.swarmFocus?.swarmId,
+            sessionId: msg.sessionId ?? state.swarmFocus?.sessionId,
+            focusAgentId: msg.focusAgentId ?? state.swarmFocus?.focusAgentId,
+            turnActivity:
+              msg.turnActivity !== undefined
+                ? (msg.turnActivity as unknown as SwarmActivityModel)
+                : state.swarmFocus?.turnActivity,
+          },
+        }));
+        return;
+      case "rayucode.swarm.message": {
+        const normalized = normalizeLiveSwarmPushMessage({
+          session_id: msg.sessionId,
+          swarm_id: msg.swarmId,
+          seq: msg.seq,
+          kind: msg.kind,
+          from_session: msg.fromSession,
+          from_name: msg.fromName,
+          to_session: msg.toSession,
+          to_name: msg.toName,
+          channel: msg.channel,
+          tldr: msg.tldr,
+          message: msg.message,
+          timestamp_ms: msg.timestampMs,
+        });
+        const targetSid =
+          msg.sessionId || get().activeSessionId || "global";
+        get().pushSessionSwarmMessage(targetSid, normalized);
+        return;
+      }
+      case "rayucode.ui.swarmTabClosed":
+        set((state) => ({
+          dismissedSwarmRunKey: msg.runKey ?? state.dismissedSwarmRunKey,
         }));
         return;
       case "rayucode.fileChanges.updated":

@@ -35,16 +35,22 @@ function getVscode(): typeof vscode {
 
 export const SIDEBAR_VIEW_ID = "rayucode.chat";
 export const WORKSPACE_PANEL_VIEW_TYPE = "rayucode.workspace";
+export const SWARM_PANEL_VIEW_TYPE = "rayucode.swarm";
 export const SIDEBAR_SURFACE_ID = "sidebar-main";
 export const EDITOR_PANEL_SURFACE_ID = "editor-panel-main";
+export const SWARM_TAB_SURFACE_ID = "swarm-tab-main";
 
-export type SurfaceId = typeof SIDEBAR_SURFACE_ID | typeof EDITOR_PANEL_SURFACE_ID;
+export type SurfaceId =
+  | typeof SIDEBAR_SURFACE_ID
+  | typeof EDITOR_PANEL_SURFACE_ID
+  | typeof SWARM_TAB_SURFACE_ID;
 
 const THEME_STATE_KEY = "rayucode.appearance.theme";
 const ACCENT_STATE_KEY = "rayucode.appearance.accent";
 const DENSITY_STATE_KEY = "rayucode.appearance.density";
 const REDUCE_MOTION_KEY = "rayucode.appearance.reduceMotion";
 const PROJECT_ICONS_KEY = "rayucode.workspace.projectIcons";
+const AUTO_OPEN_SWARM_TAB_KEY = "rayucode.swarm.autoOpenTab";
 
 export interface SurfaceCommandQueueOptions {
   maxPerSurface?: number;
@@ -263,6 +269,9 @@ export class WorkspacePanelManager
   private sidebarDisposable?: vscode.Disposable;
   private editorPanel?: vscode.WebviewPanel;
   private editorPanelDisposable?: vscode.Disposable;
+  private swarmPanel?: vscode.WebviewPanel;
+  private swarmPanelDisposable?: vscode.Disposable;
+  private activeSwarmRunKey?: string;
   private currentRoute: AppRoute = "home";
   private readonly disposables: vscode.Disposable[] = [];
   private readonly surfaceQueue = new SurfaceCommandQueue<HostToWebviewMessage>({
@@ -344,6 +353,8 @@ export class WorkspacePanelManager
       showEditorTitleIcon: Boolean(
         cfg.get<boolean>("showEditorTitleIcon", true),
       ),
+      autoOpenSwarmTab:
+        this.context.globalState.get<boolean>(AUTO_OPEN_SWARM_TAB_KEY) ?? true,
     };
   }
 
@@ -376,6 +387,14 @@ export class WorkspacePanelManager
           "showEditorTitleIcon",
           patch.showEditorTitleIcon,
           vscodeApi.ConfigurationTarget.Global,
+        ),
+      ).catch(() => {});
+    }
+    if (patch.autoOpenSwarmTab !== undefined) {
+      await Promise.resolve(
+        this.context.globalState.update(
+          AUTO_OPEN_SWARM_TAB_KEY,
+          patch.autoOpenSwarmTab,
         ),
       ).catch(() => {});
     }
@@ -552,7 +571,11 @@ export class WorkspacePanelManager
   }
 
   hasVisibleWebview(): boolean {
-    return Boolean(this.sidebarView?.visible || this.editorPanel?.visible);
+    return Boolean(
+      this.sidebarView?.visible ||
+        this.editorPanel?.visible ||
+        this.swarmPanel?.visible,
+    );
   }
 
   getPreferredNotificationSurface(): "editorPanel" | "sidebar" | undefined {
@@ -603,6 +626,35 @@ export class WorkspacePanelManager
       if (typeof rec.sessionId === "string" && rec.sessionId.trim()) {
         restoredSessionId = rec.sessionId.trim();
       }
+    }
+
+    if (panel.viewType === SWARM_PANEL_VIEW_TYPE) {
+      const mediaUri = vscodeApi.Uri.joinPath(this.context.extensionUri, "media");
+      panel.iconPath = this.buildPanelIconPath(mediaUri);
+      this.swarmPanel = panel;
+      this.swarmPanelDisposable?.dispose();
+      this.swarmPanelDisposable = this.attachWebviewSurface(
+        panel.webview,
+        "swarmTab",
+        SWARM_TAB_SURFACE_ID,
+        panel.onDidDispose,
+        () => {
+          if (this.swarmPanel === panel) {
+            this.swarmPanel = undefined;
+            const dismissedKey = this.activeSwarmRunKey;
+            this.activeSwarmRunKey = undefined;
+            this.sessionHub.broadcast({
+              type: "rayucode.ui.swarmTabClosed",
+              ...(dismissedKey ? { runKey: dismissedKey } : {}),
+            });
+          }
+        },
+        {
+          route: "swarm",
+          sessionId: restoredSessionId,
+        },
+      );
+      return;
     }
 
     if (restoredRoute) {
@@ -690,6 +742,85 @@ export class WorkspacePanelManager
         }
       },
       options,
+    );
+  }
+
+  async openSwarmTab(options: {
+    swarmId?: string;
+    sessionId?: string;
+    focusAgentId?: string;
+    preserveFocus?: boolean;
+    runKey?: string;
+    turnActivity?: Record<string, unknown>;
+    viewColumn?: vscode.ViewColumn;
+  } = {}): Promise<void> {
+    const vscodeApi = getVscode();
+    if (options.runKey) {
+      this.activeSwarmRunKey = options.runKey;
+    }
+    const preserveFocus = Boolean(options.preserveFocus);
+
+    if (this.swarmPanel) {
+      this.swarmPanel.reveal(
+        options.viewColumn ?? this.swarmPanel.viewColumn,
+        preserveFocus,
+      );
+      this.dispatchToSurface(SWARM_TAB_SURFACE_ID, {
+        type: "rayucode.swarm.focus",
+        ...(options.swarmId ? { swarmId: options.swarmId } : {}),
+        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+        ...(options.focusAgentId ? { focusAgentId: options.focusAgentId } : {}),
+        ...(options.turnActivity ? { turnActivity: options.turnActivity } : {}),
+      });
+      return;
+    }
+
+    const mediaUri = vscodeApi.Uri.joinPath(this.context.extensionUri, "media");
+    const targetColumn = options.viewColumn ?? vscodeApi.ViewColumn.Beside;
+
+    const panel = vscodeApi.window.createWebviewPanel(
+      SWARM_PANEL_VIEW_TYPE,
+      "RayuCode Swarm",
+      {
+        viewColumn: targetColumn,
+        preserveFocus,
+      },
+      {
+        enableScripts: true,
+        retainContextWhenHidden: true,
+        localResourceRoots: [mediaUri],
+      },
+    );
+    panel.iconPath = this.buildPanelIconPath(mediaUri);
+
+    this.swarmPanel = panel;
+    this.swarmPanelDisposable?.dispose();
+    this.swarmPanelDisposable = this.attachWebviewSurface(
+      panel.webview,
+      "swarmTab",
+      SWARM_TAB_SURFACE_ID,
+      panel.onDidDispose,
+      () => {
+        if (this.swarmPanel === panel) {
+          this.swarmPanel = undefined;
+          const dismissedKey = this.activeSwarmRunKey;
+          this.activeSwarmRunKey = undefined;
+          this.sessionHub.broadcast({
+            type: "rayucode.ui.swarmTabClosed",
+            ...(dismissedKey ? { runKey: dismissedKey } : {}),
+          });
+        }
+      },
+      {
+        route: "swarm",
+        sessionId: options.sessionId,
+        swarmFocus: {
+          ...(options.swarmId ? { swarmId: options.swarmId } : {}),
+          ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+          ...(options.focusAgentId ? { focusAgentId: options.focusAgentId } : {}),
+          ...(options.turnActivity ? { turnActivity: options.turnActivity } : {}),
+        },
+      },
     );
   }
 
@@ -790,6 +921,12 @@ export class WorkspacePanelManager
       route?: AppRoute;
       sessionId?: string;
       openProcessesDrawer?: boolean;
+      swarmFocus?: {
+        swarmId?: string;
+        sessionId?: string;
+        focusAgentId?: string;
+        turnActivity?: Record<string, unknown>;
+      };
     },
   ): vscode.Disposable {
     const vscodeApi = getVscode();
@@ -855,6 +992,7 @@ export class WorkspacePanelManager
           : [],
         activeSwarm: this.sessionHub.getActiveSwarm(),
         activeSwarmRaw: this.sessionHub.getActiveSwarmRaw(),
+        ...(initialNav?.swarmFocus ? { swarmFocus: initialNav.swarmFocus } : {}),
         ...(accountStatus ? { accountStatus } : {}),
         fileChanges,
         todos: sessionId ? this.sessionHub.getCachedTodos(sessionId) : [],
@@ -1026,6 +1164,28 @@ export class WorkspacePanelManager
         });
         break;
       }
+      case "rayucode.ui.openSwarmTab": {
+        await this.openSwarmTab({
+          swarmId: message.swarmId,
+          sessionId: message.sessionId,
+          focusAgentId: message.focusAgentId,
+          preserveFocus: message.preserveFocus,
+          runKey: message.runKey,
+          turnActivity: message.turnActivity,
+          viewColumn: vscodeApi.ViewColumn.Beside,
+        });
+        break;
+      }
+      case "rayucode.ui.syncSwarmActivity": {
+        if (this.swarmPanel) {
+          this.dispatchToSurface(SWARM_TAB_SURFACE_ID, {
+            type: "rayucode.swarm.focus",
+            sessionId: message.sessionId,
+            turnActivity: message.turnActivity,
+          });
+        }
+        break;
+      }
       case "rayucode.ui.focusSidebar": {
         await vscodeApi.commands.executeCommand(`${SIDEBAR_VIEW_ID}.focus`);
         break;
@@ -1044,6 +1204,7 @@ export class WorkspacePanelManager
           openLocation: message.openLocation,
           contextActionsAutoSubmit: message.contextActionsAutoSubmit,
           showEditorTitleIcon: message.showEditorTitleIcon,
+          autoOpenSwarmTab: message.autoOpenSwarmTab,
         });
         break;
       }
@@ -1243,6 +1404,8 @@ export class WorkspacePanelManager
     this.sidebarDisposable?.dispose();
     this.editorPanelDisposable?.dispose();
     this.editorPanel?.dispose();
+    this.swarmPanelDisposable?.dispose();
+    this.swarmPanel?.dispose();
     for (const d of this.disposables) d.dispose();
     this.disposables.length = 0;
   }

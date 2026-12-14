@@ -115,7 +115,7 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
     renderWithQuery(<SwarmView />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("agent-roster")).toBeTruthy();
+      expect(screen.getByTestId("virtual-swarm-canvas")).toBeTruthy();
     });
 
     fireEvent.click(screen.getByTestId("select-agent-coordinator"));
@@ -154,8 +154,9 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("Prioritize CompactTopBar accessibility attributes"),
-      ).toBeTruthy();
+        screen.getAllByText("Prioritize CompactTopBar accessibility attributes")
+          .length,
+      ).toBeGreaterThanOrEqual(1);
     });
   });
 
@@ -234,8 +235,8 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
     fireEvent.click(screen.getAllByTestId("swarm-expand-editor-btn")[0]);
     expect(postToHostSpy).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: "rayucode.ui.openEditorPanel",
-        route: "swarm",
+        type: "rayucode.ui.openSwarmTab",
+        preserveFocus: false,
       }),
     );
   });
@@ -269,7 +270,7 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
       renderWithQuery(<SwarmView />);
 
       await waitFor(() => {
-        expect(screen.getByTestId("agent-roster")).toBeTruthy();
+        expect(screen.getByTestId("virtual-swarm-canvas")).toBeTruthy();
       });
 
       // 1. Failed DM shows alert + toast.error, does not show ack, and retains DM input text
@@ -453,5 +454,110 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
       expect(screen.queryByTestId("swarm-launchpad")).toBeNull();
       expect(screen.getByTestId("swarm-header")).toBeTruthy();
     });
+  });
+
+  it("syncs Auto-open toggle via host workbenchSync, opens Chat from swarmTab via host message, hydrates turnActivity subagents, and skips peekSession for in-process subagents", async () => {
+    const postToHostSpy = vi.spyOn(rpcClient, "postToHost");
+    const callRpcSpy = vi.spyOn(rpcClient, "callRpc");
+    useAppStore.setState({ surface: "swarmTab", autoOpenSwarmTab: true });
+
+    renderWithQuery(<SwarmView />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("swarm-auto-open-toggle")).toBeTruthy();
+    });
+
+    // Toggling Auto-open: Off posts rayucode.ui.setWorkbench so sidebar Chat receives it
+    fireEvent.click(screen.getByTestId("swarm-auto-open-toggle"));
+    expect(postToHostSpy).toHaveBeenCalledWith({
+      type: "rayucode.ui.setWorkbench",
+      autoOpenSwarmTab: false,
+    });
+
+    // Receiving workbenchSync from another webview updates autoOpenSwarmTab reactively
+    useAppStore.getState().applyHostMessage({
+      type: "rayucode.ui.workbenchSync",
+      workbench: {
+        openLocation: "secondarySidebar",
+        contextActionsAutoSubmit: false,
+        showEditorTitleIcon: true,
+        autoOpenSwarmTab: true,
+      },
+    });
+    expect(useAppStore.getState().autoOpenSwarmTab).toBe(true);
+
+    // Clicking Chat on a worker inside swarmTab posts rayucode.ui.openEditorPanel (not a local no-op)
+    postToHostSpy.mockClear();
+    fireEvent.click(screen.getByTestId("inspector-open-chat-btn"));
+    expect(postToHostSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "rayucode.ui.openEditorPanel",
+        route: "workspace",
+        beside: false,
+      }),
+    );
+
+    // Hydrate standalone in-process subagent via swarmFocus.turnActivity when swarm.status returns null
+    callRpcSpy.mockImplementation((async (method: string) => {
+      if (method === "swarm.status") return { swarm: null };
+      if (method === "swarm.list") return { swarms: [] };
+      if (method === "settings.models.get") return { routes: [] };
+      return { entries: [], todos: [] };
+    }) as typeof rpcClient.callRpc);
+
+    useAppStore.setState({
+      activeSwarm: null,
+      swarmFocus: {
+        sessionId: "ses_sub_vs",
+        focusAgentId: "sub_review_vs",
+        turnActivity: {
+          rootSessionId: "ses_sub_vs",
+          agents: [
+            {
+              id: "ses_sub_vs",
+              sessionId: "ses_sub_vs",
+              name: "coordinator",
+              kind: "coordinator",
+              role: "coordinator",
+              status: "running",
+              todoItems: [],
+              todoCompleted: 0,
+              todoTotal: 0,
+              filesTouched: [],
+            },
+            {
+              id: "sub_review_vs",
+              sessionId: "sub_review_vs",
+              name: "diff-reviewer",
+              kind: "review",
+              role: "reviewer",
+              parentSessionId: "ses_sub_vs",
+              status: "running",
+              todoItems: [],
+              todoCompleted: 0,
+              todoTotal: 0,
+              filesTouched: [],
+            },
+          ],
+          messages: [],
+          planItems: [],
+          hasActiveWork: true,
+          updatedAtMs: Date.now(),
+        },
+      },
+    });
+
+    callRpcSpy.mockClear();
+    renderWithQuery(<SwarmView />, createQueryClient());
+
+    const subNode = await screen.findByTestId("select-agent-sub_review_vs");
+    expect(subNode).toBeTruthy();
+    // Must not spam swarm.peekSession for ephemeral in-process subagents
+    const peekCalls = callRpcSpy.mock.calls.filter(
+      ([method, params]) =>
+        method === "swarm.peekSession" &&
+        (params as { sessionId?: string })?.sessionId === "sub_review_vs",
+    );
+    expect(peekCalls).toHaveLength(0);
   });
 });

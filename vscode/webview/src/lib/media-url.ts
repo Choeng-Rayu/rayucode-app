@@ -7,7 +7,7 @@
 declare global {
   interface Window {
     __RAYU_MEDIA_BASE__?: string;
-    __RAYU_SURFACE__?: "sidebar" | "editorPanel";
+    __RAYU_SURFACE__?: "sidebar" | "editorPanel" | "swarmTab";
   }
 }
 

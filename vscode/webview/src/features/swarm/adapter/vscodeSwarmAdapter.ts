@@ -1,6 +1,7 @@
 import type { MessageShellCommandStep } from "@rayu-dev/rayucode-message-ui";
 import { presentModelRoute } from "../../../../../../electron/shared/model-presentation.js";
 import {
+  formatRustRoleLabel,
   INHERIT_MODEL_VALUE,
   type SharedSwarmActionResult,
   type SharedSwarmAgent,
@@ -37,7 +38,7 @@ function mapVsCodeAgentStatus(
   latestCompletionReport?: string,
 ): SharedSwarmAgentState {
   if (
-    role === "coordinator" &&
+    role.toLowerCase() === "coordinator" &&
     (status === "running" || status === "spawned" || status === "ready")
   ) {
     return "coordinating";
@@ -64,8 +65,11 @@ function mapAgentTodos(
   agent: SwarmAgentView,
   peekTodos: readonly TodoItemView[],
 ): SharedSwarmTodoItem[] {
-  const source: ReadonlyArray<{ content: string; status: string }> =
-    peekTodos.length > 0 ? peekTodos : (agent.todoItems ?? []);
+  const source: ReadonlyArray<{
+    content: string;
+    status: string;
+    toolIntents?: SharedSwarmTodoItem["toolIntents"];
+  }> = peekTodos.length > 0 ? peekTodos : (agent.todoItems ?? []);
 
   return source.map((item, index) => {
     const normalized = item.status.toLowerCase();
@@ -79,6 +83,9 @@ function mapAgentTodos(
       id: `${agent.agentId}_todo_${index}`,
       text: item.content,
       status,
+      ...(item.toolIntents && item.toolIntents.length > 0
+        ? { toolIntents: item.toolIntents }
+        : {}),
     };
   });
 }
@@ -150,18 +157,29 @@ function toSharedAgent(
   isSelected: boolean,
   selectedTodos: readonly TodoItemView[],
   selectedEntries: readonly unknown[],
+  agentLookup: ReadonlyMap<string, { id: string; label: string }>,
+  coordinatorId?: string,
 ): SharedSwarmAgent {
-  const isCoordinator = agent.role === "coordinator";
-  const worktreeLabel = agent.worktreePath
-    ? basenameOf(agent.worktreePath)
-    : agent.branch || (isCoordinator ? "root" : "local checkout");
+  const isCoordinator =
+    agent.role.toLowerCase() === "coordinator" || agent.kind === "coordinator";
+  const isSubagent =
+    agent.kind === "subagent" ||
+    agent.kind === "review" ||
+    agent.kind === "judge";
+  const worktreeLabel = isSubagent
+    ? "in-process"
+    : agent.worktreePath
+      ? basenameOf(agent.worktreePath)
+      : agent.branch || (isCoordinator ? "root" : "local checkout");
 
   const laneProgressLabel =
     typeof agent.todoTotal === "number" && agent.todoTotal > 0
       ? `${agent.todoCompleted ?? 0}/${agent.todoTotal} todos`
       : isCoordinator
         ? `depth ${agent.depth}`
-        : agent.status;
+        : isSubagent
+          ? agent.kind ?? "subagent"
+          : agent.status;
 
   const duration =
     typeof agent.elapsedSecs === "number"
@@ -182,10 +200,30 @@ function toSharedAgent(
     agent.latestCompletionReport || agent.waitReason || agent.liveStatus;
   const note = rawNote && rawNote !== resolvedTask ? rawNote : undefined;
 
+  const parentRef =
+    agent.parentId || agent.reportBackToSessionId || undefined;
+  const parentMatch = parentRef ? agentLookup.get(parentRef) : undefined;
+  const resolvedParentId = isCoordinator
+    ? undefined
+    : parentMatch?.id ?? coordinatorId;
+  const resolvedReportsTo = isCoordinator
+    ? undefined
+    : parentMatch?.label ??
+      (coordinatorId ? agentLookup.get(coordinatorId)?.label : undefined) ??
+      "coordinator";
+
+  const todoLane = mapAgentTodos(agent, isSelected ? selectedTodos : []);
+  const toolIntents = todoLane.flatMap((t) => t.toolIntents ?? []);
+
   return {
     id: agent.agentId,
     name: agent.label,
-    role: isCoordinator ? `Root · depth ${agent.depth}` : "Worker",
+    role: isCoordinator
+      ? `Root · depth ${agent.depth}`
+      : formatRustRoleLabel(agent.role, agent.kind),
+    kind: agent.kind ?? (isCoordinator ? "coordinator" : "worker"),
+    parentId: resolvedParentId,
+    prompt: agent.prompt,
     worktree: worktreeLabel,
     worktreePath: agent.worktreePath,
     branch: agent.branch,
@@ -195,26 +233,41 @@ function toSharedAgent(
       agent.latestCompletionReport,
     ),
     task: resolvedTask,
-    model: agent.model || "Inherit",
+    model: agent.model || (isSubagent ? "subagent" : "Inherit"),
+    effort: agent.effort,
     laneProgressLabel,
     duration,
-    reportsTo: isCoordinator ? undefined : "coordinator",
-    todoLane: mapAgentTodos(agent, isSelected ? selectedTodos : []),
+    elapsedSecs: agent.elapsedSecs,
+    reportsTo: resolvedReportsTo,
+    todoLane,
+    toolIntents: toolIntents.length > 0 ? toolIntents : undefined,
     commands: isSelected ? parseTraceCommands(selectedEntries) : [],
     readFiles: agent.filesTouched,
     note,
+    livePhase: agent.liveStatus,
     outputTail: agent.outputTail,
+    outputTokens: agent.outputTokens,
+    outputTps: agent.outputTps,
+    contextTokens: agent.contextTokens,
+    contextLimit: agent.contextLimit,
+    stalledSecs: agent.stalledSecs,
+    pendingAttention: agent.pendingAttention ?? agent.waitReason,
+    waitReason: agent.waitReason,
+    completionReport: agent.latestCompletionReport,
     isCoordinator,
     sessionId: agent.sessionId,
     canResume:
       !isCoordinator &&
+      !isSubagent &&
       (agent.status === "failed" ||
         agent.status === "crashed" ||
         agent.status === "ready"),
     canSalvage:
-      agent.status === "failed" ||
-      agent.status === "crashed" ||
-      agent.status === "blocked",
+      !isCoordinator &&
+      !isSubagent &&
+      (agent.status === "failed" ||
+        agent.status === "crashed" ||
+        agent.status === "stopped"),
   };
 }
 
@@ -229,7 +282,7 @@ function toSharedBoardMessages(
     text: msg.text,
     tag: msg.kind,
     isOk: msg.kind === "completion" || msg.kind === "dm",
-    kind: msg.kind === "completion" ? "lifecycle" : msg.kind,
+    kind: msg.kind === "completion" ? "report" : msg.kind,
     seq: msg.seq,
   }));
 }
@@ -286,6 +339,18 @@ export function toSharedSwarmState(
     selectedAgentEntries: readonly unknown[];
   },
 ): SharedSwarmState {
+  const agentLookup = new Map<string, { id: string; label: string }>();
+  let coordinatorId: string | undefined;
+  for (const a of swarm.agents) {
+    if (a.role.toLowerCase() === "coordinator" && !coordinatorId) {
+      coordinatorId = a.agentId;
+    }
+    agentLookup.set(a.agentId, { id: a.agentId, label: a.label });
+    if (a.sessionId) {
+      agentLookup.set(a.sessionId, { id: a.agentId, label: a.label });
+    }
+  }
+
   return {
     swarmId: swarm.swarmId,
     title: swarm.label,
@@ -296,12 +361,20 @@ export function toSharedSwarmState(
         : undefined,
     kvCachePct: swarm.kvWarmPercent,
     conflictCount: swarm.conflicts.length,
+    conflicts: swarm.conflicts.map((c, idx) => ({
+      id: `conflict_${idx}_${c.path}`,
+      file: c.path,
+      agentIds: c.agents.map((a) => agentLookup.get(a)?.id ?? a),
+      agentNames: c.agents.map((a) => agentLookup.get(a)?.label ?? a),
+    })),
     agents: swarm.agents.map((agent) =>
       toSharedAgent(
         agent,
         agent.agentId === options.selectedAgentId,
         options.selectedAgentTodos,
         options.selectedAgentEntries,
+        agentLookup,
+        coordinatorId,
       ),
     ),
     messages: toSharedBoardMessages(swarm.board),
@@ -355,6 +428,7 @@ export function fromSharedSpawnInput(
     label: input.name,
     role: input.role,
     model: input.model === INHERIT_MODEL_VALUE ? "inherit" : input.model,
+    ...(input.effort ? { effort: input.effort } : {}),
     useWorktree: input.worktree !== "local checkout",
     prompt: input.task,
     ...(input.swarmId ? { swarmId: input.swarmId } : {}),

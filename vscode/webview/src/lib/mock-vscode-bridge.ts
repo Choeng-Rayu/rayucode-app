@@ -3289,9 +3289,30 @@ export function handleMockHostMessage(
       if (msg.showEditorTitleIcon !== undefined) {
         mockState.workbench.showEditorTitleIcon = msg.showEditorTitleIcon;
       }
+      if (msg.autoOpenSwarmTab !== undefined) {
+        mockState.workbench.autoOpenSwarmTab = msg.autoOpenSwarmTab;
+      }
       dispatch({
         type: "rayucode.ui.workbenchSync",
         workbench: { ...mockState.workbench },
+      });
+      return;
+    }
+    case "rayucode.ui.openSwarmTab": {
+      dispatch({
+        type: "rayucode.swarm.focus",
+        ...(msg.swarmId ? { swarmId: msg.swarmId } : {}),
+        ...(msg.sessionId ? { sessionId: msg.sessionId } : {}),
+        ...(msg.focusAgentId ? { focusAgentId: msg.focusAgentId } : {}),
+        ...(msg.turnActivity ? { turnActivity: msg.turnActivity } : {}),
+      });
+      return;
+    }
+    case "rayucode.ui.syncSwarmActivity": {
+      dispatch({
+        type: "rayucode.swarm.focus",
+        sessionId: msg.sessionId,
+        turnActivity: msg.turnActivity,
       });
       return;
     }

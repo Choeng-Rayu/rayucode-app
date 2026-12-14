@@ -200,6 +200,12 @@
         "icon": "$(organization)"
       },
       {
+        "command": "rayucode.openSwarmTab",
+        "title": "Open Virtual Swarm Tab",
+        "category": "RayuCode",
+        "icon": "$(organization)"
+      },
+      {
         "command": "rayucode.openAgents",
         "title": "Open Agents & Personas",
         "category": "RayuCode",

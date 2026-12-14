@@ -39,13 +39,16 @@ function renderWorkspace(initialTurns?: ChatTurnView[]) {
   );
 }
 
-describe("VS Code Main Chat Subagent & Swarm Visualizer", () => {
+describe("VS Code Main Chat Subagent & Swarm Trigger + Native Swarm Editor Tab", () => {
   beforeEach(() => {
     resetAllLiveTraces();
     useAppStore.setState({
       activeSessionId: SESSION_ID,
       activeSwarm: null,
       activeSwarmRaw: null,
+      swarmFocus: null,
+      autoOpenSwarmTab: true,
+      dismissedSwarmRunKey: null,
       sessionSwarmSnapshotBySession: {},
       sessionSwarmPushMessagesBySession: {},
       todosBySession: {},
@@ -62,7 +65,8 @@ describe("VS Code Main Chat Subagent & Swarm Visualizer", () => {
     vi.restoreAllMocks();
   });
 
-  it("auto-expands Flow view during live swarm/subagent calls and auto-collapses on completion", async () => {
+  it("renders lightweight SwarmChatTriggerStrip during live subagent/swarm work, auto-opens native Swarm tab with preserveFocus:true once per run, and opens focused tab on chip click", async () => {
+    const postToHostSpy = vi.spyOn(rpcClient, "postToHost");
     renderWorkspace(undefined);
 
     act(() => {
@@ -138,145 +142,53 @@ describe("VS Code Main Chat Subagent & Swarm Visualizer", () => {
       });
     });
 
-    const card = await screen.findByTestId("swarm-inline-activity-card");
-    expect(card.getAttribute("data-expanded")).toBe("true");
-    expect(card.getAttribute("data-active")).toBe("true");
-    expect(screen.getAllByText("schema-worker").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Inspect webview styles").length).toBeGreaterThan(0);
-
-    fireEvent.click(screen.getByTestId("swarm-tab-messages"));
-    expect(screen.getByText("Check zod schemas")).toBeTruthy();
-
-    act(() => {
-      __dispatchHostMessageForTest({
-        type: "rayucode.harness.frame",
-        frame: {
-          ev: "tool_done",
-          session_id: SESSION_ID,
-          call_id: "vs_sub_1",
-          name: "subagent",
-          output: "Confirmed @source points to .engine/packages/ui.",
-        },
-      });
-      __dispatchHostMessageForTest({
-        type: "rayucode.harness.frame",
-        frame: {
-          ev: "swarm_status",
-          session_id: SESSION_ID,
-          swarm_id: "swm_vs",
-          members: [
-            {
-              session_id: SESSION_ID,
-              friendly_name: "coordinator",
-              role: "coordinator",
-              status: "completed",
-            },
-            {
-              session_id: "ses_vsw1",
-              friendly_name: "schema-worker",
-              role: "worker",
-              status: "completed",
-            },
-          ],
-          subagents: [],
-        },
-      });
-      __dispatchHostMessageForTest({
-        type: "rayucode.harness.frame",
-        frame: {
-          ev: "text_delta",
-          session_id: SESSION_ID,
-          text: "Both checks completed cleanly.",
-        },
-      });
-      __dispatchHostMessageForTest({
-        type: "rayucode.harness.frame",
-        frame: {
-          ev: "turn_done",
-          session_id: SESSION_ID,
-        },
-      });
-    });
-
-    await waitFor(() => {
-      expect(
-        screen
-          .getByTestId("swarm-inline-activity-card")
-          .getAttribute("data-expanded"),
-      ).toBe("false");
-    });
-  });
-
-  it("opens view-only agent inspector with Stop/Resume via swarm.kill RPC and NO DM input", async () => {
-    const origCallRpc = rpcClient.callRpc;
-    const rpcSpy = vi
-      .spyOn(rpcClient, "callRpc")
-      .mockImplementation((method, ...rest) => {
-        if (method === "swarm.kill") {
-          return Promise.resolve({
-            ok: true,
-            message: "Stopped worker-css.",
-          } as never);
-        }
-        return origCallRpc(method, ...(rest as [never]));
-      });
-
-    renderWorkspace([]);
-
-    act(() => {
-      __dispatchHostMessageForTest({
-        type: "rayucode.harness.frame",
-        frame: {
-          ev: "swarm_status",
-          session_id: SESSION_ID,
-          swarm_id: "swm_ctl_vs",
-          members: [
-            {
-              session_id: SESSION_ID,
-              friendly_name: "coordinator",
-              role: "coordinator",
-              status: "running",
-            },
-            {
-              session_id: "ses_worker_css",
-              friendly_name: "worker-css",
-              role: "worker",
-              status: "running",
-              detail: "Auditing token classes",
-            },
-          ],
-          subagents: [],
-        },
-      });
-    });
-
-    fireEvent.click(await screen.findByTestId("swarm-live-dock-toggle"));
-    fireEvent.click(await screen.findByTestId("swarm-agent-card-ses_worker_css"));
-
-    const inspector = await screen.findByTestId(
-      "swarm-agent-inspector-ses_worker_css",
+    const strip = await screen.findByTestId("swarm-chat-trigger-strip");
+    expect(strip.getAttribute("data-active")).toBe("true");
+    expect(screen.getByTestId("swarm-trigger-agent-schema-worker")).toBeTruthy();
+    expect(screen.getByTestId("swarm-trigger-latest-talk").textContent).toContain(
+      "Inspect webview styles",
     );
-    expect(inspector).toBeTruthy();
-    // Enforce user UX requirement: view-only Main Chat inspector (no DM steering input)
-    expect(inspector.querySelector("input")).toBeNull();
-    expect(inspector.querySelector("textarea")).toBeNull();
+    // No duplicate heavy dock mounted above composer
+    expect(screen.queryByTestId("swarm-live-dock")).toBeNull();
 
-    fireEvent.click(screen.getByTestId("swarm-stop-agent-ses_worker_css"));
-
+    // Auto-opened native VS Code Swarm editor tab with preserveFocus: true (never steals typing focus)
     await waitFor(() => {
-      expect(rpcSpy).toHaveBeenCalledWith(
-        "swarm.kill",
+      expect(postToHostSpy).toHaveBeenCalledWith(
         expect.objectContaining({
-          agentId: "ses_worker_css",
-          swarmId: "swm_ctl_vs",
-          resume: false,
+          type: "rayucode.ui.openSwarmTab",
+          sessionId: SESSION_ID,
+          preserveFocus: true,
         }),
       );
     });
+
+    // Clicking an agent chip explicitly opens & focuses the Swarm tab on that agent
+    postToHostSpy.mockClear();
+    fireEvent.click(screen.getByTestId("swarm-trigger-agent-schema-worker"));
+    expect(postToHostSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "rayucode.ui.openSwarmTab",
+        sessionId: SESSION_ID,
+        preserveFocus: false,
+      }),
+    );
+
+    // Host tab close notifies dismissal for current run
+    act(() => {
+      useAppStore.getState().applyHostMessage({
+        type: "rayucode.ui.swarmTabClosed",
+        runKey: "subagents:ses_vscode_swarm:schema-worker",
+      });
+    });
+    expect(useAppStore.getState().dismissedSwarmRunKey).toBe(
+      "subagents:ses_vscode_swarm:schema-worker",
+    );
   });
 
-  it("renders SwarmLiveDock directly above TaskChecklistCard and hydrates from rayucode.swarm.snapshot rawSnapshot", async () => {
+  it("renders compact bottom dock above TaskChecklistCard when daemon swarm is active without inline turn trigger", async () => {
+    const postToHostSpy = vi.spyOn(rpcClient, "postToHost");
     act(() => {
+      useAppStore.getState().setAutoOpenSwarmTab(false);
       useAppStore.getState().setSessionTodos(SESSION_ID, [
         {
           id: "vs_t1",
@@ -318,22 +230,19 @@ describe("VS Code Main Chat Subagent & Swarm Visualizer", () => {
           subagents: [],
         },
       });
-      __dispatchHostMessageForTest({
-        type: "rayucode.harness.frame",
-        frame: {
-          ev: "swarm_message",
-          session_id: SESSION_ID,
-          swarm_id: "swm_raw_vs",
-          seq: 2,
-          kind: "dm",
-          from_session: "ses_build_w",
-          from_name: "build-worker",
-          to_session: SESSION_ID,
-          to_name: "coordinator",
-          tldr: "Host compiled with 0 errors",
-          message: "Host bundle finished cleanly.",
-          timestamp_ms: 1700000001000,
-        },
+      useAppStore.getState().applyHostMessage({
+        type: "rayucode.swarm.message",
+        sessionId: SESSION_ID,
+        swarmId: "swm_raw_vs",
+        seq: 2,
+        kind: "dm",
+        fromSession: "ses_build_w",
+        fromName: "build-worker",
+        toSession: SESSION_ID,
+        toName: "coordinator",
+        tldr: "Host compiled with 0 errors",
+        message: "Host bundle finished cleanly.",
+        timestampMs: 1700000001000,
       });
     });
 
@@ -348,9 +257,26 @@ describe("VS Code Main Chat Subagent & Swarm Visualizer", () => {
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(dock.getAttribute("data-active")).toBe("true");
+    expect(screen.getByTestId("swarm-trigger-latest-talk").textContent).toContain(
+      "Host compiled with 0 errors",
+    );
+    // Auto-open is off, so no automatic postToHost happened
+    expect(postToHostSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "rayucode.ui.openSwarmTab" }),
+    );
+
+    fireEvent.click(screen.getByTestId("swarm-open-tab-btn"));
+    expect(postToHostSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: "rayucode.ui.openSwarmTab",
+        swarmId: "swm_raw_vs",
+        preserveFocus: false,
+      }),
+    );
   });
 
-  it("reconstructs collapsed swarmActivity from persisted history replay in VS Code", () => {
+  it("reconstructs lightweight trigger strip from persisted history replay without auto-opening tab", () => {
+    const postToHostSpy = vi.spyOn(rpcClient, "postToHost");
     const turns: ChatTurnView[] = mapHistoryMessagesToTurns(SESSION_ID, [
       {
         role: "user",
@@ -395,16 +321,14 @@ describe("VS Code Main Chat Subagent & Swarm Visualizer", () => {
 
     renderWorkspace(turns);
 
-    const card = screen.getByTestId("swarm-inline-activity-card");
-    expect(card.getAttribute("data-expanded")).toBe("false");
-    expect(screen.queryByTestId("swarm-live-dock")).toBeNull();
-
-    fireEvent.click(screen.getByTestId("swarm-inline-toggle"));
-    expect(card.getAttribute("data-expanded")).toBe("true");
-    expect(screen.getByText("ui-worker")).toBeTruthy();
-    expect(screen.getByText("Verify accessibility contrast")).toBeTruthy();
-
-    fireEvent.click(screen.getByTestId("swarm-tab-messages"));
-    expect(screen.getByText("Shared UI verified")).toBeTruthy();
+    const strip = screen.getByTestId("swarm-chat-trigger-strip");
+    expect(strip.getAttribute("data-active")).toBe("false");
+    expect(screen.getByTestId("swarm-trigger-agent-ui-worker")).toBeTruthy();
+    expect(screen.getByTestId("swarm-trigger-latest-talk").textContent).toContain(
+      "Shared UI verified",
+    );
+    expect(postToHostSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ type: "rayucode.ui.openSwarmTab" }),
+    );
   });
 });

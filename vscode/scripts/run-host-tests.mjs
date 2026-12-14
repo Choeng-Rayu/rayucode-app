@@ -20,6 +20,7 @@ const testEntries = isLiveRust
       "test/reversePatch.test.ts",
       "test/securityHardening.test.ts",
       "test/sessionHub.test.ts",
+      "test/swarmParity.test.ts",
       "test/workbenchPlacement.test.ts",
     ];
 

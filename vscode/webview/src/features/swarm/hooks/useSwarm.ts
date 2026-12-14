@@ -23,6 +23,7 @@ export interface SpawnWorkerInput {
   label: string;
   role?: string;
   model?: string;
+  effort?: string;
   useWorktree?: boolean;
   prompt: string;
   swarmId?: string;
@@ -104,6 +105,7 @@ export interface UseSwarmResult {
     reason?: string,
   ) => Promise<{ ok: boolean; error?: string }>;
   isDecidingPlan: boolean;
+  renameSwarm: (label: string) => Promise<{ ok: boolean; error?: string }>;
   openWorktreeWindow: (path: string) => Promise<void>;
   openFileInEditor: (path: string, line?: number) => void;
   openDiffInEditor: (path: string) => void;
@@ -112,13 +114,45 @@ export interface UseSwarmResult {
 
 export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
   const queryClient = useQueryClient();
-  const [activeSwarmId, setActiveSwarmId] = React.useState<string | undefined>(
-    options?.initialSwarm?.swarmId,
+  const swarmFocus = useAppStore((s) => s.swarmFocus);
+  const [swarmSelection, setSwarmSelection] = React.useState<{
+    focusSwarmId: string | undefined;
+    value: string | undefined;
+  }>({
+    focusSwarmId: swarmFocus?.swarmId,
+    value: options?.initialSwarm?.swarmId ?? swarmFocus?.swarmId,
+  });
+  const activeSwarmId =
+    swarmSelection.focusSwarmId === swarmFocus?.swarmId
+      ? swarmSelection.value
+      : swarmFocus?.swarmId ?? swarmSelection.value;
+  const setActiveSwarmId = React.useCallback(
+    (next: string | undefined) => {
+      setSwarmSelection({ focusSwarmId: swarmFocus?.swarmId, value: next });
+    },
+    [swarmFocus?.swarmId],
   );
+
   const [showLaunchpad, setShowLaunchpad] = React.useState<boolean>(
     Boolean(options?.startInLaunchpad),
   );
-  const [selectedAgentId, setSelectedAgentId] = React.useState<string>("");
+  const [agentSelection, setAgentSelection] = React.useState<{
+    focusAgentId: string | undefined;
+    value: string;
+  }>({
+    focusAgentId: swarmFocus?.focusAgentId,
+    value: swarmFocus?.focusAgentId ?? "",
+  });
+  const selectedAgentId =
+    agentSelection.focusAgentId === swarmFocus?.focusAgentId
+      ? agentSelection.value
+      : swarmFocus?.focusAgentId ?? agentSelection.value;
+  const setSelectedAgentId = React.useCallback(
+    (next: string) => {
+      setAgentSelection({ focusAgentId: swarmFocus?.focusAgentId, value: next });
+    },
+    [swarmFocus?.focusAgentId],
+  );
   const pushedActiveSwarm = useAppStore((s) => s.activeSwarm);
 
   const listQuery = useQuery({
@@ -216,12 +250,22 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     if (agents.length === 0) return undefined;
     return (
       (selectedAgentId
-        ? agents.find((a) => a.agentId === selectedAgentId)
+        ? agents.find(
+            (a) =>
+              a.agentId === selectedAgentId ||
+              a.sessionId === selectedAgentId ||
+              a.label === selectedAgentId,
+          )
         : undefined) ??
       agents.find((a) => a.role === "worker") ??
       agents[0]
     );
   }, [swarm, selectedAgentId]);
+
+  const isSelectedInProcessSubagent =
+    selectedAgent?.kind === "subagent" ||
+    selectedAgent?.kind === "review" ||
+    selectedAgent?.kind === "judge";
 
   const peekQuery = useQuery({
     queryKey: swarmQueryKeys.peek(selectedAgent?.sessionId),
@@ -233,10 +277,11 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
         sessionId: selectedAgent.sessionId,
       });
     },
-    enabled: Boolean(selectedAgent?.sessionId),
+    enabled: Boolean(selectedAgent?.sessionId) && !isSelectedInProcessSubagent,
     staleTime: 5_000,
     refetchInterval: () => {
       if (!rpcClient.isVsCodeWebview()) return false;
+      if (isSelectedInProcessSubagent) return false;
       const st = selectedAgent?.status;
       return st === "running" || st === "spawned" ? 3_000 : false;
     },
@@ -295,6 +340,9 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
         label: cleanLabel,
         ...(input.role?.trim() ? { role: input.role.trim() } : {}),
         model: input.model && input.model !== "inherit" ? input.model : undefined,
+        ...(input.effort?.trim() && input.effort.trim().toLowerCase() !== "auto"
+          ? { effort: input.effort.trim().toLowerCase() }
+          : {}),
         useWorktree: input.useWorktree,
         prompt: cleanPrompt,
       }));
@@ -382,20 +430,31 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
       }));
       return agentId;
     },
-    onSuccess: (agentId) => {
+    onSuccess: () => {
+      // Rust salvage requeues stranded tasks without reviving dead workers;
+      // refresh authoritative snapshot rather than faking status: "running".
+      void queryClient.invalidateQueries({ queryKey: swarmQueryKeys.all });
+    },
+  });
+
+  const renameMutation = useMutation({
+    mutationFn: async (label: string) => {
+      const targetSwarmId = swarm?.swarmId ?? activeSwarmId;
+      if (!targetSwarmId) throw new Error("No active swarm to rename.");
+      await requireOperation(
+        rpcClient.callRpc("swarm.setLabel", {
+          swarmId: targetSwarmId,
+          label: label.trim(),
+        }),
+      );
+      return label.trim();
+    },
+    onSuccess: (nextLabel) => {
       updateSwarmCache((current) => ({
         ...current,
-        agents: current.agents.map((agent) =>
-          agent.agentId === agentId
-            ? {
-                ...agent,
-                status: "running",
-                currentIntent: "Salvaged worktree & resumed task execution",
-                updatedAtMs: Date.now(),
-              }
-            : agent,
-        ),
+        label: nextLabel,
       }));
+      void queryClient.invalidateQueries({ queryKey: swarmQueryKeys.all });
     },
   });
 
@@ -676,6 +735,21 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     [decidePlanMutation],
   );
 
+  const renameSwarm = React.useCallback(
+    async (label: string) => {
+      try {
+        await renameMutation.mutateAsync(label);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : "Failed to rename swarm",
+        };
+      }
+    },
+    [renameMutation],
+  );
+
   const openWorktreeWindow = React.useCallback(async (path: string) => {
     if (!rpcClient.isVsCodeWebview()) {
       rpcClient.postToHost({
@@ -707,13 +781,26 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
   }, []);
 
   const openAgentSessionInChat = React.useCallback((agent: SwarmAgentView) => {
-    useAppStore.getState().setActiveSession(agent.sessionId, agent.label);
+    const store = useAppStore.getState();
+    if (store.surface === "swarmTab") {
+      rpcClient.postToHost({
+        type: "rayucode.ui.openEditorPanel",
+        route: "workspace",
+        sessionId: agent.sessionId,
+        beside: false,
+      });
+      return;
+    }
+    store.setActiveSession(agent.sessionId, agent.label);
   }, []);
 
-  const selectSwarm = React.useCallback((swarmId: string) => {
-    setActiveSwarmId(swarmId);
-    setShowLaunchpad(false);
-  }, []);
+  const selectSwarm = React.useCallback(
+    (swarmId: string) => {
+      setActiveSwarmId(swarmId);
+      setShowLaunchpad(false);
+    },
+    [setActiveSwarmId],
+  );
 
   const refetch = React.useCallback(() => {
     void statusQuery.refetch();
@@ -753,6 +840,7 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     isSendingBroadcast: broadcastMutation.isPending,
     decidePlan,
     isDecidingPlan: decidePlanMutation.isPending,
+    renameSwarm,
     openWorktreeWindow,
     openFileInEditor,
     openDiffInEditor,

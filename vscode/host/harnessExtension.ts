@@ -31,6 +31,7 @@ import {
 } from "./bridges/terminalBridge.js";
 import {
   SIDEBAR_VIEW_ID,
+  SWARM_PANEL_VIEW_TYPE,
   WORKSPACE_PANEL_VIEW_TYPE,
   WorkspacePanelManager,
 } from "./panel/workspacePanelManager.js";
@@ -557,6 +558,10 @@ export function activate(context: vscode.ExtensionContext): void {
       WORKSPACE_PANEL_VIEW_TYPE,
       panelManager,
     ),
+    vscode.window.registerWebviewPanelSerializer(
+      SWARM_PANEL_VIEW_TYPE,
+      panelManager,
+    ),
     vscode.languages.registerCodeActionsProvider(
       [{ scheme: "file" }, { scheme: "untitled" }],
       new RayuCodeActionProvider(),
@@ -593,9 +598,15 @@ export function activate(context: vscode.ExtensionContext): void {
       },
     ),
     vscode.commands.registerCommand("rayucode.openSwarm", async () => {
-      await panelManager.openWorkspacePanel({
-        route: "swarm",
+      await panelManager.openSwarmTab({
         viewColumn: vscode.ViewColumn.Beside,
+        preserveFocus: false,
+      });
+    }),
+    vscode.commands.registerCommand("rayucode.openSwarmTab", async () => {
+      await panelManager.openSwarmTab({
+        viewColumn: vscode.ViewColumn.Beside,
+        preserveFocus: false,
       });
     }),
     vscode.commands.registerCommand("rayucode.openAgents", async () => {

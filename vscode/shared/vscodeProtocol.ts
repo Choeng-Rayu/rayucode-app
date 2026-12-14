@@ -27,7 +27,7 @@ export const AppRouteSchema = z.enum([
 ]);
 export type AppRoute = z.infer<typeof AppRouteSchema>;
 
-export const SurfaceKindSchema = z.enum(["sidebar", "editorPanel"]);
+export const SurfaceKindSchema = z.enum(["sidebar", "editorPanel", "swarmTab"]);
 export type SurfaceKind = z.infer<typeof SurfaceKindSchema>;
 
 export const ThemePreferenceSchema = z.enum(["auto", "dark", "light", "vscode"]);
@@ -50,6 +50,7 @@ export const WorkbenchPreferencesSchema = z.object({
   openLocation: OpenLocationSchema,
   contextActionsAutoSubmit: z.boolean(),
   showEditorTitleIcon: z.boolean(),
+  autoOpenSwarmTab: z.boolean().optional(),
 });
 export type WorkbenchPreferences = z.infer<typeof WorkbenchPreferencesSchema>;
 
@@ -547,9 +548,24 @@ export const SwarmAgentStatusSchema = z.enum([
 ]);
 export type SwarmAgentStatus = z.infer<typeof SwarmAgentStatusSchema>;
 
+export const SwarmToolIntentViewSchema = z.object({
+  toolName: z.string(),
+  intent: z.string(),
+  status: z.enum(["running", "completed", "error"]),
+  progress: z
+    .object({
+      current: z.number(),
+      total: z.number(),
+      unit: z.string().optional(),
+    })
+    .optional(),
+});
+export type SwarmToolIntentView = z.infer<typeof SwarmToolIntentViewSchema>;
+
 export const SwarmTodoItemViewSchema = z.object({
   content: z.string(),
   status: z.string(),
+  toolIntents: z.array(SwarmToolIntentViewSchema).optional(),
 });
 export type SwarmTodoItemView = z.infer<typeof SwarmTodoItemViewSchema>;
 
@@ -559,7 +575,12 @@ export const SwarmAgentViewSchema = z.object({
   swarmId: z.string().optional(),
   label: z.string(),
   taskLabel: z.string().optional(),
-  role: z.enum(["coordinator", "worker"]),
+  role: z.string().min(1),
+  kind: z
+    .enum(["coordinator", "worker", "subagent", "review", "judge"])
+    .optional(),
+  parentId: z.string().optional(),
+  prompt: z.string().optional(),
   depth: z.number().int().nonnegative(),
   status: SwarmAgentStatusSchema,
   liveStatus: z.string().optional(),
@@ -580,9 +601,12 @@ export const SwarmAgentViewSchema = z.object({
   todoTotal: z.number().int().nonnegative().optional(),
   elapsedSecs: z.number().nonnegative().optional(),
   activityAgeSecs: z.number().nonnegative().optional(),
+  stalledSecs: z.number().nonnegative().optional(),
+  pendingAttention: z.string().optional(),
   contextTokens: z.number().nonnegative().optional(),
   contextLimit: z.number().nonnegative().optional(),
   outputTokens: z.number().nonnegative().optional(),
+  outputTps: z.number().nonnegative().optional(),
   isHeadless: z.boolean().optional(),
   reportBackToSessionId: z.string().optional(),
   updatedAtMs: z.number().optional(),
@@ -605,7 +629,7 @@ export const SwarmPlanItemViewSchema = z.object({
   phase: z.string().optional(),
   title: z.string(),
   assignee: z.string().optional(),
-  status: z.enum(["pending", "in_progress", "completed", "blocked"]),
+  status: z.enum(["pending", "queued", "in_progress", "completed", "blocked", "failed"]),
 });
 export type SwarmPlanItemView = z.infer<typeof SwarmPlanItemViewSchema>;
 
@@ -3049,6 +3073,20 @@ export const WebviewToHostMessageSchema = z.discriminatedUnion("type", [
     beside: z.boolean().optional(),
   }),
   z.object({
+    type: z.literal("rayucode.ui.openSwarmTab"),
+    swarmId: z.string().optional(),
+    sessionId: z.string().optional(),
+    focusAgentId: z.string().optional(),
+    preserveFocus: z.boolean().optional(),
+    runKey: z.string().optional(),
+    turnActivity: z.record(z.string(), z.unknown()).optional(),
+  }),
+  z.object({
+    type: z.literal("rayucode.ui.syncSwarmActivity"),
+    sessionId: z.string().min(1),
+    turnActivity: z.record(z.string(), z.unknown()),
+  }),
+  z.object({
     type: z.literal("rayucode.ui.focusSidebar"),
   }),
   z.object({
@@ -3063,6 +3101,7 @@ export const WebviewToHostMessageSchema = z.discriminatedUnion("type", [
     openLocation: OpenLocationSchema.optional(),
     contextActionsAutoSubmit: z.boolean().optional(),
     showEditorTitleIcon: z.boolean().optional(),
+    autoOpenSwarmTab: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("rayucode.editor.openFile"),
@@ -3176,6 +3215,14 @@ export const HostToWebviewMessageSchema = z.union([
     backgroundTasks: z.array(BackgroundProcessViewSchema).optional(),
     activeSwarm: SwarmStatusViewSchema.nullable().optional(),
     activeSwarmRaw: z.record(z.string(), z.unknown()).nullable().optional(),
+    swarmFocus: z
+      .object({
+        swarmId: z.string().optional(),
+        sessionId: z.string().optional(),
+        focusAgentId: z.string().optional(),
+        turnActivity: z.record(z.string(), z.unknown()).optional(),
+      })
+      .optional(),
     accountStatus: AccountStatusViewSchema.optional(),
     fileChanges: FileChangesSnapshotViewSchema.nullable().optional(),
     todos: z.array(TodoItemViewSchema).optional(),
@@ -3248,6 +3295,32 @@ export const HostToWebviewMessageSchema = z.union([
     type: z.literal("rayucode.swarm.snapshot"),
     swarm: SwarmStatusViewSchema.nullable(),
     rawSnapshot: z.record(z.string(), z.unknown()).nullable().optional(),
+  }),
+  z.object({
+    type: z.literal("rayucode.swarm.focus"),
+    swarmId: z.string().optional(),
+    sessionId: z.string().optional(),
+    focusAgentId: z.string().optional(),
+    turnActivity: z.record(z.string(), z.unknown()).optional(),
+  }),
+  z.object({
+    type: z.literal("rayucode.swarm.message"),
+    sessionId: z.string(),
+    swarmId: z.string().optional(),
+    seq: z.number().int().optional(),
+    kind: z.string(),
+    fromSession: z.string(),
+    fromName: z.string().optional(),
+    toSession: z.string().optional(),
+    toName: z.string().optional(),
+    channel: z.string().optional(),
+    tldr: z.string().optional(),
+    message: z.string(),
+    timestampMs: z.number(),
+  }),
+  z.object({
+    type: z.literal("rayucode.ui.swarmTabClosed"),
+    runKey: z.string().optional(),
   }),
   z.object({
     type: z.literal("rayucode.daemon.statusChanged"),

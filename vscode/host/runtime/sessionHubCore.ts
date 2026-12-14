@@ -1602,8 +1602,56 @@ export class SessionHubCore extends EventEmitter {
         break;
       }
       case "swarm_message": {
+        const msgSessionId =
+          typeof frame.session_id === "string" && frame.session_id.trim()
+            ? frame.session_id.trim()
+            : resolvedSessionId || this.activeSessionId || "";
+        const msgText =
+          typeof frame.message === "string"
+            ? frame.message
+            : typeof frame.text === "string"
+              ? frame.text
+              : "";
+        this.broadcast({
+          type: "rayucode.swarm.message",
+          sessionId: msgSessionId,
+          ...(typeof frame.swarm_id === "string" && frame.swarm_id.trim()
+            ? { swarmId: frame.swarm_id.trim() }
+            : {}),
+          ...(typeof frame.seq === "number" ? { seq: frame.seq } : {}),
+          kind:
+            typeof frame.kind === "string" && frame.kind.trim()
+              ? frame.kind.trim()
+              : "dm",
+          fromSession:
+            typeof frame.from_session === "string"
+              ? frame.from_session
+              : msgSessionId,
+          ...(typeof frame.from_name === "string" && frame.from_name.trim()
+            ? { fromName: frame.from_name.trim() }
+            : {}),
+          ...(typeof frame.to_session === "string" && frame.to_session.trim()
+            ? { toSession: frame.to_session.trim() }
+            : {}),
+          ...(typeof frame.to_name === "string" && frame.to_name.trim()
+            ? { toName: frame.to_name.trim() }
+            : {}),
+          ...(typeof frame.channel === "string" && frame.channel.trim()
+            ? { channel: frame.channel.trim() }
+            : {}),
+          ...(typeof frame.tldr === "string" && frame.tldr.trim()
+            ? { tldr: frame.tldr.trim() }
+            : {}),
+          message: msgText,
+          timestampMs:
+            typeof frame.timestamp_ms === "number"
+              ? frame.timestamp_ms
+              : Date.now(),
+        });
         if (!this.activeSwarm) {
           void this.refreshSwarmStatus().catch(() => {});
+        } else {
+          this.triggerSwarmRefreshFromEvent();
         }
         break;
       }
@@ -3401,7 +3449,7 @@ export class SessionHubCore extends EventEmitter {
       for (const a of swarm.agents) {
         const tailSlice = a.outputTail ? a.outputTail.slice(-64) : "";
         parts.push(
-          `${a.agentId}|${a.status}|${a.model ?? ""}|${a.taskLabel ?? ""}|${a.liveStatus ?? ""}|${a.currentIntent ?? ""}|${a.outputTail?.length ?? 0}:${tailSlice}|${a.filesTouched?.length ?? 0}|+${a.diffAdditions ?? 0}/-${a.diffDeletions ?? 0}|${a.todoItems?.length ?? 0}|${a.todoCompleted ?? 0}/${a.todoTotal ?? 0}|${a.updatedAtMs ?? 0}`,
+          `${a.agentId}|${a.status}|${a.model ?? ""}|${a.taskLabel ?? ""}|${a.liveStatus ?? ""}|${a.currentIntent ?? ""}|${a.stalledSecs ?? ""}|${a.pendingAttention ?? ""}|${a.outputTps ?? ""}|${a.outputTokens ?? ""}|${a.outputTail?.length ?? 0}:${tailSlice}|${a.filesTouched?.length ?? 0}|+${a.diffAdditions ?? 0}/-${a.diffDeletions ?? 0}|${a.todoItems?.length ?? 0}|${a.todoCompleted ?? 0}/${a.todoTotal ?? 0}|${a.updatedAtMs ?? 0}`,
         );
       }
     }
@@ -3412,8 +3460,12 @@ export class SessionHubCore extends EventEmitter {
       parts.push(`raw_sub:${subagents.length}`);
       for (const s of subagents) {
         const rawTail = String(s.output_tail ?? "");
+        const live =
+          s.live_status && typeof s.live_status === "object"
+            ? (s.live_status as Record<string, unknown>)
+            : null;
         parts.push(
-          `${String(s.id ?? s.session_id ?? "")}|${String(s.status ?? "")}|${rawTail.length}:${rawTail.slice(-64)}`,
+          `${String(s.subagent_id ?? s.id ?? s.session_id ?? "")}|${String(s.status ?? "")}|${String(live?.phase ?? "")}|${String(live?.tool_intent ?? live?.status_detail ?? "")}|${rawTail.length}:${rawTail.slice(-64)}`,
         );
       }
     }

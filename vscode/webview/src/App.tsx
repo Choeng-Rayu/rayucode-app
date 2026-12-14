@@ -8,6 +8,7 @@ import {
   PluginsSkeleton,
   SectionErrorBoundary,
   SettingsSkeleton,
+  SwarmSkeleton,
 } from "@/components/ui";
 import {
   ChatWorkspaceView,
@@ -40,6 +41,9 @@ const PluginsView = React.lazy(() =>
 const SettingsView = React.lazy(() =>
   import("@/features/settings").then((m) => ({ default: m.SettingsView })),
 );
+const SwarmView = React.lazy(() =>
+  import("@/features/swarm").then((m) => ({ default: m.SwarmView })),
+);
 
 function RoutePanel({
   title,
@@ -60,6 +64,7 @@ function RoutePanel({
 export function App() {
   const queryClient = useQueryClient();
 
+  const surface = useAppStore((s) => s.surface);
   const activeRoute = useAppStore((s) => s.activeRoute);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const daemonStatus = useAppStore((s) => s.daemonStatus);
@@ -521,8 +526,17 @@ export function App() {
           </RoutePanel>
         );
 
-      case "settings":
       case "swarm":
+        return (
+          <RoutePanel
+            title="Swarm studio failed to load"
+            fallback={<SwarmSkeleton />}
+          >
+            <SwarmView />
+          </RoutePanel>
+        );
+
+      case "settings":
       case "agents":
       case "automations":
       case "remote":
@@ -590,6 +604,19 @@ export function App() {
             }}
           />
         </div>
+      ) : surface === "swarmTab" ? (
+        <main
+          data-slot="vscode-swarm-tab-surface"
+          data-testid="vscode-swarm-tab-surface"
+          className="h-screen w-screen overflow-hidden bg-canvas"
+        >
+          <RoutePanel
+            title="Swarm studio failed to load"
+            fallback={<SwarmSkeleton />}
+          >
+            <SwarmView />
+          </RoutePanel>
+        </main>
       ) : (
         <AppShell
           backgroundDockSlot={

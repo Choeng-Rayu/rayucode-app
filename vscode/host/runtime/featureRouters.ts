@@ -1100,9 +1100,59 @@ export function mapRawSwarmAgent(raw: unknown, idx: number): SwarmAgentView {
             ? rec.title
             : "";
       if (!content) return null;
+      const rawIntents = Array.isArray(rec.tool_intents)
+        ? rec.tool_intents
+        : Array.isArray(rec.toolIntents)
+          ? rec.toolIntents
+          : [];
+      const toolIntents = rawIntents
+        .map((ti) => {
+          const obj = asRecord(ti);
+          const toolName = String(obj.tool_name ?? obj.toolName ?? "").trim();
+          const intent = String(obj.intent ?? obj.summary ?? toolName).trim();
+          if (!toolName && !intent) return null;
+          const stRaw = String(obj.status ?? "").toLowerCase();
+          const st: "running" | "completed" | "error" =
+            stRaw === "running" || stRaw === "in_progress"
+              ? "running"
+              : stRaw === "error" || stRaw === "failed"
+                ? "error"
+                : stRaw === "completed" || stRaw === "done"
+                  ? "completed"
+                  : typeof obj.done === "boolean"
+                    ? obj.done
+                      ? "completed"
+                      : "running"
+                    : "completed";
+          const progObj =
+            obj.progress && typeof obj.progress === "object"
+              ? asRecord(obj.progress)
+              : null;
+          const progress =
+            progObj &&
+            typeof progObj.current === "number" &&
+            typeof progObj.total === "number" &&
+            progObj.total > 0
+              ? {
+                  current: progObj.current,
+                  total: progObj.total,
+                  ...(typeof progObj.unit === "string" && progObj.unit.trim()
+                    ? { unit: progObj.unit.trim() }
+                    : {}),
+                }
+              : undefined;
+          return {
+            toolName: toolName || "tool",
+            intent: intent || toolName || "tool",
+            status: st,
+            ...(progress ? { progress } : {}),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null);
       return {
         content,
         status: typeof rec.status === "string" ? rec.status : "pending",
+        ...(toolIntents.length > 0 ? { toolIntents } : {}),
       };
     })
     .filter((item): item is SwarmTodoItemView => item !== null);
@@ -1233,6 +1283,53 @@ export function mapRawSwarmAgent(raw: unknown, idx: number): SwarmAgentView {
         ? Math.max(0, runtime.output_tokens)
         : undefined;
 
+  const rawRole =
+    typeof a.role === "string" && a.role.trim()
+      ? a.role.trim()
+      : "worker";
+  const isCoordinatorRole = rawRole.toLowerCase() === "coordinator";
+  const liveStatusObj =
+    a.live_status && typeof a.live_status === "object"
+      ? asRecord(a.live_status)
+      : runtime.live_status && typeof runtime.live_status === "object"
+        ? asRecord(runtime.live_status)
+        : null;
+  const outputTps =
+    typeof liveStatusObj?.output_tps === "number" &&
+    Number.isFinite(liveStatusObj.output_tps)
+      ? Math.max(0, liveStatusObj.output_tps)
+      : typeof liveStatusObj?.output_tps_milli === "number" &&
+          Number.isFinite(liveStatusObj.output_tps_milli)
+        ? Math.max(0, liveStatusObj.output_tps_milli / 1000)
+        : undefined;
+  const stalledSecs =
+    typeof a.stalled_secs === "number" && Number.isFinite(a.stalled_secs)
+      ? Math.max(0, a.stalled_secs)
+      : typeof runtime.stalled_secs === "number" &&
+          Number.isFinite(runtime.stalled_secs)
+        ? Math.max(0, runtime.stalled_secs)
+        : status === "running" &&
+            activityAgeSecs !== undefined &&
+            activityAgeSecs >= 60
+          ? activityAgeSecs
+          : undefined;
+  const extractAttention = (rawAttn: unknown): string | undefined => {
+    if (typeof rawAttn === "string") {
+      const trimmed = rawAttn.trim();
+      return trimmed || undefined;
+    }
+    if (rawAttn && typeof rawAttn === "object" && !Array.isArray(rawAttn)) {
+      const rec = rawAttn as Record<string, unknown>;
+      for (const field of [rec.summary, rec.detail, rec.kind]) {
+        if (typeof field === "string" && field.trim()) return field.trim();
+      }
+    }
+    return undefined;
+  };
+  const pendingAttention =
+    extractAttention(a.pending_attention) ??
+    extractAttention(runtime.pending_attention);
+
   return {
     agentId: String(
       a.agent_id ??
@@ -1258,9 +1355,10 @@ export function mapRawSwarmAgent(raw: unknown, idx: number): SwarmAgentView {
         `worker-${idx + 1}`,
     ),
     taskLabel,
-    role: a.role === "coordinator" ? "coordinator" : "worker",
+    role: rawRole,
+    kind: isCoordinatorRole ? "coordinator" : "worker",
     depth:
-      typeof a.depth === "number" ? a.depth : a.role === "coordinator" ? 0 : 1,
+      typeof a.depth === "number" ? a.depth : isCoordinatorRole ? 0 : 1,
     status,
     liveStatus,
     waitReason,
@@ -1296,9 +1394,12 @@ export function mapRawSwarmAgent(raw: unknown, idx: number): SwarmAgentView {
     todoTotal,
     elapsedSecs,
     activityAgeSecs,
+    ...(stalledSecs !== undefined ? { stalledSecs } : {}),
+    ...(pendingAttention ? { pendingAttention } : {}),
     contextTokens,
     contextLimit,
     outputTokens,
+    ...(outputTps !== undefined ? { outputTps } : {}),
     isHeadless: typeof a.is_headless === "boolean" ? a.is_headless : undefined,
     reportBackToSessionId:
       typeof a.report_back_to_session_id === "string"
@@ -1312,6 +1413,7 @@ export function mapRawSwarmAgent(raw: unknown, idx: number): SwarmAgentView {
 export function mapRawSwarmBoardMessage(
   raw: unknown,
   idx: number,
+  nameBySession?: ReadonlyMap<string, string>,
 ): SwarmBoardMessageView {
   const m = asRecord(raw);
   const eventObj = asRecord(m.event);
@@ -1340,15 +1442,21 @@ export function mapRawSwarmBoardMessage(
     if (!channel && notifType.startsWith("#")) {
       channel = notifType.slice(1);
     }
+    const hasToSession =
+      typeof eventObj.to_session === "string" &&
+      eventObj.to_session.trim().length > 0;
     kind =
-      notifType === "dm" ||
-      notifType === "direct" ||
-      notifType === "cross_swarm_dm"
-        ? "dm"
-        : notifType === "completion" || notifType === "completed"
-          ? "completion"
-          : notifType === "channel" || notifType.startsWith("#") || Boolean(channel)
-            ? "channel"
+      notifType.includes("report") ||
+      notifType.includes("complete") ||
+      notifType.includes("output")
+        ? "completion"
+        : notifType === "channel" || notifType.startsWith("#") || Boolean(channel)
+          ? "channel"
+          : notifType === "dm" ||
+              notifType === "direct" ||
+              notifType === "cross_swarm_dm" ||
+              hasToSession
+            ? "dm"
             : "broadcast";
     text = String(eventObj.message ?? eventObj.text ?? "");
   } else if (eventType === "file_touch") {
@@ -1407,7 +1515,7 @@ export function mapRawSwarmBoardMessage(
               : "";
   }
 
-  const resolvedTo =
+  const rawTo =
     typeof m.to === "string" && m.to.trim()
       ? m.to.trim()
       : typeof eventObj.to_name === "string" && eventObj.to_name.trim()
@@ -1415,13 +1523,16 @@ export function mapRawSwarmBoardMessage(
         : typeof eventObj.to_session === "string" && eventObj.to_session.trim()
           ? eventObj.to_session.trim()
           : undefined;
+  const resolvedTo = rawTo ? (nameBySession?.get(rawTo) ?? rawTo) : undefined;
+  const rawFrom = String(
+    m.from ?? m.session_name ?? m.agent ?? m.session_id ?? "coordinator",
+  );
+  const resolvedFrom = nameBySession?.get(rawFrom) ?? rawFrom;
 
   return {
     seq: typeof m.seq === "number" ? m.seq : typeof m.id === "number" ? m.id : idx + 1,
     kind,
-    from: String(
-      m.from ?? m.session_name ?? m.agent ?? m.session_id ?? "coordinator",
-    ),
+    from: resolvedFrom,
     to: resolvedTo,
     channel,
     text: unwrapSwarmTldrText(text),
@@ -1444,6 +1555,7 @@ export function mapRawSwarmStatus(
   const rawMembers = asArray(
     selectedSwarm?.members ?? data.members ?? rawSwarm.members ?? rawSwarm.agents,
   );
+  const rawSubagents = asArray(data.subagents ?? rawSwarm.subagents);
   const resolvedSwarmId =
     typeof rawSwarm.swarm_id === "string"
       ? rawSwarm.swarm_id
@@ -1453,11 +1565,101 @@ export function mapRawSwarmStatus(
           ? data.swarm_id
           : undefined;
 
-  if (!resolvedSwarmId && rawMembers.length === 0 && rawSwarms.length === 0) {
+  if (
+    !resolvedSwarmId &&
+    rawMembers.length === 0 &&
+    rawSubagents.length === 0 &&
+    rawSwarms.length === 0
+  ) {
     return null;
   }
 
-  const agents = rawMembers.map((raw, idx) => mapRawSwarmAgent(raw, idx));
+  const agents: SwarmAgentView[] = rawMembers.map((raw, idx) =>
+    mapRawSwarmAgent(raw, idx),
+  );
+
+  // Include active and 60s-retained in-process subagents (`subagent`, `task`, `/review`, `/judge`)
+  const nowMs = Date.now();
+  for (let i = 0; i < rawSubagents.length; i += 1) {
+    const sub = asRecord(rawSubagents[i]);
+    const subId = String(sub.subagent_id ?? sub.id ?? `sub_${i}`).trim();
+    if (!subId || agents.some((a) => a.agentId === subId || a.sessionId === subId)) {
+      continue;
+    }
+    const rawKind = String(sub.kind ?? "subagent").trim().toLowerCase();
+    const kind: NonNullable<SwarmAgentView["kind"]> =
+      rawKind === "review"
+        ? "review"
+        : rawKind === "judge"
+          ? "judge"
+          : "subagent";
+    const parentSessionId =
+      typeof sub.parent_session_id === "string"
+        ? sub.parent_session_id
+        : undefined;
+    const rawSubStatus = String(sub.status ?? "running").trim().toLowerCase();
+    const status: SwarmAgentView["status"] = (
+      ["running", "completed", "failed", "stopped", "blocked", "ready"].includes(
+        rawSubStatus,
+      )
+        ? rawSubStatus
+        : "running"
+    ) as SwarmAgentView["status"];
+    const liveObj =
+      sub.live_status && typeof sub.live_status === "object"
+        ? asRecord(sub.live_status)
+        : null;
+    const startedAtMs =
+      typeof sub.started_at_ms === "number" ? sub.started_at_ms : undefined;
+    const elapsedSecs =
+      typeof liveObj?.elapsed_ms === "number"
+        ? Math.max(0, Math.round(liveObj.elapsed_ms / 1000))
+        : startedAtMs
+          ? Math.max(0, Math.round((nowMs - startedAtMs) / 1000))
+          : undefined;
+
+    agents.push({
+      agentId: subId,
+      sessionId: subId,
+      swarmId: resolvedSwarmId,
+      label: String(sub.label ?? `${kind}-${i + 1}`),
+      role:
+        typeof sub.role === "string" && sub.role.trim()
+          ? sub.role.trim()
+          : kind,
+      kind,
+      parentId: parentSessionId,
+      reportBackToSessionId: parentSessionId,
+      depth: 2,
+      status,
+      liveStatus: formatSwarmLiveStatus(sub.live_status),
+      currentIntent:
+        (typeof liveObj?.tool_intent === "string" && liveObj.tool_intent.trim()) ||
+        (typeof liveObj?.status_detail === "string" &&
+          liveObj.status_detail.trim()) ||
+        undefined,
+      outputTokens:
+        typeof liveObj?.output_tokens === "number"
+          ? liveObj.output_tokens
+          : undefined,
+      outputTps:
+        typeof liveObj?.output_tps === "number" &&
+        Number.isFinite(liveObj.output_tps)
+          ? Math.max(0, liveObj.output_tps)
+          : typeof liveObj?.output_tps_milli === "number" &&
+              Number.isFinite(liveObj.output_tps_milli)
+            ? Math.max(0, liveObj.output_tps_milli / 1000)
+            : undefined,
+      elapsedSecs,
+      updatedAtMs: startedAtMs,
+    });
+  }
+
+  const nameBySession = new Map<string, string>();
+  for (const agent of agents) {
+    if (agent.sessionId) nameBySession.set(agent.sessionId, agent.label);
+    if (agent.agentId) nameBySession.set(agent.agentId, agent.label);
+  }
 
   const rawBoard = asArray(data.board ?? rawSwarm.board ?? data.messages);
   const board: SwarmBoardMessageView[] = rawBoard
@@ -1466,7 +1668,7 @@ export function mapRawSwarmStatus(
       if (!resolvedSwarmId || !m.swarm_id) return true;
       return String(m.swarm_id) === resolvedSwarmId;
     })
-    .map((m, idx) => mapRawSwarmBoardMessage(m, idx));
+    .map((m, idx) => mapRawSwarmBoardMessage(m, idx, nameBySession));
 
   const rawPlans = asArray(data.plans).map(asRecord);
   const matchedPlan = resolvedSwarmId
@@ -1477,26 +1679,24 @@ export function mapRawSwarmStatus(
   const rawPlanItems = asArray(
     matchedPlan?.items ?? rawSwarm.plan_items ?? rawSwarm.planItems,
   );
-  const nameBySession = new Map<string, string>();
-  for (const agent of agents) {
-    if (agent.sessionId) nameBySession.set(agent.sessionId, agent.label);
-    if (agent.agentId) nameBySession.set(agent.agentId, agent.label);
-  }
   const mapPlanStatus = (
     raw: unknown,
   ): SwarmStatusView["planItems"][number]["status"] => {
     const s = String(raw ?? "pending").trim().toLowerCase();
     if (s === "completed" || s === "done" || s === "finished") return "completed";
+    if (s === "queued") return "queued";
     if (
       s === "in_progress" ||
       s === "running" ||
       s === "running_stale" ||
-      s === "queued" ||
       s === "active"
     ) {
       return "in_progress";
     }
-    if (s === "blocked" || s === "failed" || s === "stopped" || s === "crashed") {
+    if (s === "failed" || s === "crashed" || s === "error") {
+      return "failed";
+    }
+    if (s === "blocked" || s === "stopped") {
       return "blocked";
     }
     return "pending";
@@ -1617,14 +1817,40 @@ export function mapRawSwarmStatus(
       };
     }),
     worktrees: synthesizedWorktrees,
-    conflicts: asArray(rawSwarm.conflicts).map((c) => {
-      const cf = asRecord(c);
-      return {
-        path: String(cf.path ?? ""),
-        agents: asArray(cf.agents).map(String),
-        detail: typeof cf.detail === "string" ? cf.detail : undefined,
-      };
-    }),
+    conflicts: (() => {
+      const explicitConflicts = asArray(rawSwarm.conflicts).map((c) => {
+        const cf = asRecord(c);
+        return {
+          path: String(cf.path ?? ""),
+          agents: asArray(cf.agents).map(String),
+          detail: typeof cf.detail === "string" ? cf.detail : undefined,
+        };
+      });
+      if (explicitConflicts.length > 0) return explicitConflicts;
+      // Rust `build_live_swarm_snapshot` omits `conflicts[]`; derive file overlaps across non-coordinator agents.
+      const ownersByFile = new Map<string, string[]>();
+      for (const agent of agents) {
+        if (agent.role.toLowerCase() === "coordinator" || agent.kind === "coordinator") {
+          continue;
+        }
+        const seen = new Set<string>();
+        for (const rawFile of agent.filesTouched ?? []) {
+          const clean = rawFile.split(":")[0]?.trim();
+          if (!clean || seen.has(clean)) continue;
+          seen.add(clean);
+          const list = ownersByFile.get(clean) ?? [];
+          list.push(agent.agentId);
+          ownersByFile.set(clean, list);
+        }
+      }
+      const computed: SwarmStatusView["conflicts"] = [];
+      for (const [filePath, owners] of ownersByFile.entries()) {
+        if (owners.length >= 2) {
+          computed.push({ path: filePath, agents: owners });
+        }
+      }
+      return computed;
+    })(),
     modelAllowlist: Array.isArray(rawSwarm.model_allowlist)
       ? rawSwarm.model_allowlist.map(String)
       : undefined,
@@ -4025,9 +4251,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       const payload: Record<string, unknown> = {
         name: params.label.trim(),
         label: params.label.trim(),
-        task: params.role?.trim()
-          ? `[Role: ${params.role.trim()}]\n${params.prompt.trim()}`
-          : params.prompt.trim(),
+        task: params.prompt.trim(),
         spawn_mode: "headless",
         ...(normalizedRole ? { role: normalizedRole } : {}),
         ...(model ? { model } : {}),

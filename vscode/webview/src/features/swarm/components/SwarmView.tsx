@@ -1,16 +1,21 @@
 import * as React from "react";
 import {
+  mergeSwarmActivityIntoSharedState,
   SharedSwarmView,
   type SharedSwarmAgent,
   type SharedSwarmCapabilities,
   type SharedSwarmSpawnInput,
   type SharedSwarmWorktree,
 } from "@rayu-dev/rayucode-message-ui/swarm";
+import {
+  mergeSwarmActivityModels,
+  type SwarmDialogueMessage,
+} from "@rayu-dev/rayucode-session-core/client";
 import { Maximize2 } from "lucide-react";
 
 import { Button, ErrorState, SwarmSkeleton } from "@/components/ui";
-import { useShellFormFactor, useShellNavigation } from "@/features/shell";
-import { cn, useAppStore } from "@/lib";
+import { useShellFormFactor } from "@/features/shell";
+import { cn, postToHost, useAppStore } from "@/lib";
 import { useOperationAvailable } from "@/lib/operation-result";
 
 import {
@@ -32,6 +37,8 @@ export interface SwarmViewProps {
   className?: string;
 }
 
+const EMPTY_PUSH_MESSAGES: SwarmDialogueMessage[] = [];
+
 export function SwarmView({
   initialSwarm,
   initialSwarms,
@@ -40,10 +47,26 @@ export function SwarmView({
 }: SwarmViewProps) {
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const surface = useAppStore((s) => s.surface);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const swarmFocus = useAppStore((s) => s.swarmFocus);
+  const autoOpenSwarmTab = useAppStore((s) => s.autoOpenSwarmTab);
+  const setAutoOpenSwarmTab = useAppStore((s) => s.setAutoOpenSwarmTab);
+  const effectiveSessionId = swarmFocus?.sessionId ?? activeSessionId;
+  const sessionSwarmSnapshot = useAppStore((s) =>
+    effectiveSessionId
+      ? (s.sessionSwarmSnapshotBySession[effectiveSessionId] ?? null)
+      : null,
+  );
+  const sessionPushMessages = useAppStore((s) =>
+    effectiveSessionId
+      ? (s.sessionSwarmPushMessagesBySession[effectiveSessionId] ??
+        EMPTY_PUSH_MESSAGES)
+      : EMPTY_PUSH_MESSAGES,
+  );
   const { width } = useShellFormFactor(containerRef);
-  const { openInEditorPanel } = useShellNavigation();
 
-  const isCompactSurface = surface === "sidebar" || width < 640;
+  const isCompactSurface =
+    surface === "sidebar" || (surface !== "swarmTab" && width < 640);
 
   const canSpawn = useOperationAvailable("swarm.spawn");
   const canPauseAll = useOperationAvailable("swarm.pauseAll");
@@ -82,6 +105,7 @@ export function SwarmView({
     isSendingBroadcast,
     decidePlan,
     isDecidingPlan,
+    renameSwarm,
     openWorktreeWindow,
     openFileInEditor,
     openDiffInEditor,
@@ -92,17 +116,33 @@ export function SwarmView({
     startInLaunchpad,
   });
 
-  const sharedSwarm = React.useMemo(
-    () =>
-      swarm
-        ? toSharedSwarmState(swarm, {
-            selectedAgentId,
-            selectedAgentTodos,
-            selectedAgentEntries,
-          })
-        : null,
-    [selectedAgentEntries, selectedAgentId, selectedAgentTodos, swarm],
-  );
+  const sharedSwarm = React.useMemo(() => {
+    const base = swarm
+      ? toSharedSwarmState(swarm, {
+          selectedAgentId,
+          selectedAgentTodos,
+          selectedAgentEntries,
+        })
+      : null;
+    const focusedTurnActivity = swarmFocus?.turnActivity ?? null;
+    const combinedActivity =
+      focusedTurnActivity && sessionSwarmSnapshot
+        ? mergeSwarmActivityModels(focusedTurnActivity, sessionSwarmSnapshot)
+        : (sessionSwarmSnapshot ?? focusedTurnActivity);
+    return mergeSwarmActivityIntoSharedState(
+      base,
+      combinedActivity,
+      sessionPushMessages,
+    );
+  }, [
+    selectedAgentEntries,
+    selectedAgentId,
+    selectedAgentTodos,
+    sessionPushMessages,
+    sessionSwarmSnapshot,
+    swarm,
+    swarmFocus?.turnActivity,
+  ]);
 
   const sharedSwarms = React.useMemo(
     () => toSharedSwarmSummaries(swarms),
@@ -111,8 +151,12 @@ export function SwarmView({
 
   const sharedSelectedAgent = React.useMemo(
     () =>
-      sharedSwarm?.agents.find((agent) => agent.id === selectedAgentId) ??
-      sharedSwarm?.agents[0],
+      sharedSwarm?.agents.find(
+        (agent) =>
+          agent.id === selectedAgentId ||
+          agent.sessionId === selectedAgentId ||
+          agent.name === selectedAgentId,
+      ) ?? sharedSwarm?.agents[0],
     [selectedAgentId, sharedSwarm],
   );
 
@@ -204,6 +248,11 @@ export function SwarmView({
     [decidePlan],
   );
 
+  const handleRenameSwarm = React.useCallback(
+    async (label: string) => toSharedActionResult(await renameSwarm(label)),
+    [renameSwarm],
+  );
+
   const handleOpenAgentWorktree = React.useCallback(
     async (agent: SharedSwarmAgent) => {
       if (agent.worktreePath) {
@@ -241,6 +290,17 @@ export function SwarmView({
     [openWorktreeWindow],
   );
 
+  const openDedicatedSwarmTab = React.useCallback(() => {
+    postToHost({
+      type: "rayucode.ui.openSwarmTab",
+      ...(sharedSwarm?.swarmId && sharedSwarm.swarmId !== "idle"
+        ? { swarmId: sharedSwarm.swarmId }
+        : {}),
+      ...(effectiveSessionId ? { sessionId: effectiveSessionId } : {}),
+      preserveFocus: false,
+    });
+  }, [effectiveSessionId, sharedSwarm?.swarmId]);
+
   const compactIdleHeader = isCompactSurface ? (
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline bg-chrome px-3 py-2">
       <span className="text-xs font-medium text-muted-ink">
@@ -251,10 +311,10 @@ export function SwarmView({
         variant="outline"
         size="xs"
         data-testid="swarm-expand-editor-btn"
-        onClick={() => openInEditorPanel("swarm")}
+        onClick={openDedicatedSwarmTab}
       >
         <Maximize2 className="size-3" aria-hidden="true" />
-        <span>Expand to Full Editor Panel</span>
+        <span>Expand to Swarm Tab</span>
       </Button>
     </div>
   ) : null;
@@ -265,10 +325,10 @@ export function SwarmView({
       variant="outline"
       size="sm"
       data-testid="swarm-expand-editor-btn"
-      onClick={() => openInEditorPanel("swarm")}
+      onClick={openDedicatedSwarmTab}
     >
       <Maximize2 className="size-3.5" aria-hidden="true" />
-      <span>Expand to Full Editor Panel</span>
+      <span>Expand to Swarm Tab</span>
     </Button>
   ) : null;
 
@@ -314,6 +374,9 @@ export function SwarmView({
         }
         compactHeaderSlot={compactIdleHeader}
         headerExtraSlot={compactActiveExpandBtn}
+        autoOpenSwarmTab={autoOpenSwarmTab}
+        onToggleAutoOpenSwarmTab={setAutoOpenSwarmTab}
+        onRenameSwarm={handleRenameSwarm}
         onRefetch={refetch}
         onSelectSwarm={selectSwarm}
         onShowLaunchpad={setShowLaunchpad}

@@ -56,6 +56,7 @@ import type {
   SwarmActivityModel,
   SwarmAgentNode,
 } from "@rayu-dev/rayucode-session-core/client";
+import type { SwarmTabOpenOptions } from "@rayu-dev/rayucode-message-ui/swarm";
 import type {
   FileChangeEntryView,
   FileChangesSnapshotView,
@@ -800,6 +801,7 @@ export interface ChatStreamProps {
   onStopSwarmAgent?: (agent: SwarmAgentNode) => void;
   onResumeSwarmAgent?: (agent: SwarmAgentNode) => void;
   onOpenSwarmFile?: (filePath: string) => void;
+  onOpenSwarmTab?: (options?: SwarmTabOpenOptions) => void;
   onOpenSwarmView?: () => void;
   onFileChangesUpdated?: (snapshot: FileChangesSnapshotView) => void;
   pendingPermission?: ApprovalCardRequest | null;
@@ -846,6 +848,7 @@ export function ChatStream({
   onStopSwarmAgent,
   onResumeSwarmAgent,
   onOpenSwarmFile,
+  onOpenSwarmTab,
   onOpenSwarmView,
   onFileChangesUpdated,
   pendingPermission,
@@ -950,6 +953,7 @@ export function ChatStream({
         onStopSwarmAgent={onStopSwarmAgent}
         onResumeSwarmAgent={onResumeSwarmAgent}
         onOpenSwarmFile={onOpenSwarmFile}
+        onOpenSwarmTab={onOpenSwarmTab}
         onOpenSwarmView={onOpenSwarmView}
         onFileChangesUpdated={handleFileChangesUpdated}
         pendingPermission={pendingPermission}
