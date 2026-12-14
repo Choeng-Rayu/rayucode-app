@@ -40,6 +40,7 @@ interface TestRouterOptions {
     args: string[],
     sessionId?: string,
   ) => Promise<{ data: unknown; message?: string }> | { data: unknown; message?: string };
+  getDaemonState?: () => DaemonStatusView["state"];
   runtimeInfoRoutes?: Array<{
     model: string;
     provider: string;
@@ -77,7 +78,10 @@ function createTestFeatureRouter(options: TestRouterOptions = {}) {
 
   const deps: FeatureRouterDeps = {
     bridgeManager: {
-      getStatus: () => daemonStatus,
+      getStatus: () => ({
+        ...daemonStatus,
+        state: options.getDaemonState?.() ?? daemonStatus.state,
+      }),
       ping: async () => ({ ok: true, latencyMs: 2, version: "1.14" }),
       reconnect: async () => daemonStatus,
       restart: async () => daemonStatus,
@@ -5824,4 +5828,70 @@ test("plugins.skills.list surfaces Obsidian Connectors and plugins.skills.instal
     }
     fs.rmSync(rayuHome, { recursive: true, force: true });
   }
+});
+
+test("remote.telegram.status preserves pending QR across transient daemon disconnect and surfaces last_error", async () => {
+  let daemonState: "connected" | "disconnected" = "connected";
+  const pendingUntilSec = Math.floor(Date.now() / 1000) + 600;
+  let lastError: string | null = null;
+
+  const { router } = createTestFeatureRouter({
+    getDaemonState: () => daemonState,
+    runtimeHandler: async (command, args = []) => {
+      if (command !== "telegram") return { data: {}, message: "ok" };
+      if (args[0] === "link_hosted") {
+        return {
+          message: "Pairing link generated",
+          data: {
+            generation: "gen-vsc-1",
+            username: "rayu_clawbot",
+            status: "Waiting for pairing",
+            pairing_url: "https://t.me/rayu_clawbot?start=vscpair1",
+            pairing_code: "vscpair1",
+            qr_size: 33,
+            qr_path: "M2 2h7v1h-7z",
+            pending_until: pendingUntilSec,
+          },
+        };
+      }
+      if (args[0] === "status") {
+        return {
+          message: "Waiting",
+          data: {
+            generation: "gen-vsc-1",
+            linked: false,
+            configured: true,
+            status: "Waiting for pairing",
+            expired: false,
+            active_account: true,
+            username: "rayu_clawbot",
+            mode: "hosted",
+            bridge_running: true,
+            last_error: lastError,
+          },
+        };
+      }
+      return { message: "ok", data: { approvals: [] } };
+    },
+  });
+
+  const paired = await router.call("remote.telegram.linkHosted", undefined);
+  assert.equal(paired.qrPath, "M2 2h7v1h-7z");
+  assert.equal(paired.pairingUrl, "https://t.me/rayu_clawbot?start=vscpair1");
+
+  // Transient disconnect rejects status, but MUST NOT clear unexpired pendingTelegramPairing.
+  daemonState = "disconnected";
+  await assert.rejects(
+    () => router.call("remote.telegram.status", undefined),
+    /Start the local Rayu daemon/i,
+  );
+
+  // When daemon returns (even if status omits qr_path/pairing_url), cached QR survives and last_error is surfaced.
+  daemonState = "connected";
+  lastError = "Telegram connection failed: dns error";
+  const recovered = await router.call("remote.telegram.status", undefined);
+  assert.equal(recovered.qrPath, "M2 2h7v1h-7z");
+  assert.equal(recovered.pairingUrl, "https://t.me/rayu_clawbot?start=vscpair1");
+  assert.equal(recovered.lastError, "Telegram connection failed: dns error");
+  assert.match(recovered.bridgeWarning ?? "", /dns error/);
 });

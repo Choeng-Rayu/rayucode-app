@@ -1,6 +1,13 @@
 import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { toast } from "sonner"
 
+import { useAppStore } from "@/lib/app-store"
+
+import {
+  getTelegramPollIntervalMs,
+  isValidTelegramSessionId,
+} from "../../../../electron/shared/telegram-constants.js"
 import {
   connectTelegramBotToken,
   disconnectTelegramBridge,
@@ -20,21 +27,105 @@ import type {
   TelegramState,
 } from "../types"
 
-export function useTelegramState() {
+let lastObservedTelegramLinked: boolean | undefined = undefined
+let lastAutoBoundTelegramKey: string | null = null
+
+export function resetTelegramLinkObserverForTests() {
+  lastObservedTelegramLinked = undefined
+  lastAutoBoundTelegramKey = null
+}
+
+export function useTelegramState(options?: { enabled?: boolean }) {
   return useQuery({
     ...telegramQueryOptions(),
-    refetchInterval: (query) => {
-      const state = query.state.data
-      if (!state) return false
-      if (!state.linked && Boolean(state.qrPath || state.pairingLink)) {
-        return 2_000
-      }
-      if (state.linked) {
-        return 5_000
-      }
-      return false
-    },
+    enabled: options?.enabled ?? true,
+    refetchInterval: (query) => getTelegramPollIntervalMs(query.state.data),
   })
+}
+
+/**
+ * Persistent background observer mounted at app root so navigating away from
+ * the Telegram view while scanning a QR code keeps polling active, surfaces
+ * the "Telegram connected" toast, and auto-attaches the active session.
+ */
+export function useTelegramLinkObserver() {
+  const queryClient = useQueryClient()
+  const activeSessionId = useAppStore((s) => s.activeSessionId)
+  const selectSessionMutation = useSelectTelegramSession()
+  const [cachedState, setCachedState] = React.useState<TelegramState | undefined>(
+    () => queryClient.getQueryData<TelegramState>(telegramQueryKeys.state())
+  )
+
+  React.useEffect(() => {
+    const sync = () => {
+      setCachedState(
+        queryClient.getQueryData<TelegramState>(telegramQueryKeys.state())
+      )
+    }
+    sync()
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.query.queryKey[0] === telegramQueryKeys.all[0] &&
+        event.query.queryKey[1] === "state"
+      ) {
+        sync()
+      }
+    })
+  }, [queryClient])
+
+  const shouldPollInBackground = Boolean(
+    cachedState &&
+      !cachedState.linked &&
+      !cachedState.expired &&
+      (cachedState.qrPath || cachedState.pairingLink || cachedState.configured)
+  )
+
+  const liveQuery = useTelegramState({ enabled: shouldPollInBackground })
+  const data = liveQuery.data ?? cachedState
+
+  React.useEffect(() => {
+    const prevLinked = lastObservedTelegramLinked
+    const currentLinked = data?.linked
+    if (prevLinked === false && currentLinked === true && data) {
+      toast.success(
+        `Telegram connected (${data.connectedBotHandle} · Chat ID ${data.chatId})`
+      )
+      const currentDriving = data.drivingSession?.trim()
+      const hasDriving =
+        Boolean(currentDriving) && currentDriving.toLowerCase() !== "none"
+      const bindKey = `${data.connectedBotHandle}:${data.chatId}:${activeSessionId ?? ""}`
+      const isLiveSession = isValidTelegramSessionId(
+        activeSessionId,
+        import.meta.env.MODE === "test"
+      )
+      if (
+        !hasDriving &&
+        data.bridgeRunning !== false &&
+        isLiveSession &&
+        lastAutoBoundTelegramKey !== bindKey
+      ) {
+        lastAutoBoundTelegramKey = bindKey
+        void selectSessionMutation
+          .mutateAsync(activeSessionId!)
+          .then((res) => {
+            if (res.ok) {
+              toast.success(
+                `Auto-attached active session (${activeSessionId}) to Telegram`
+              )
+            }
+          })
+          .catch(() => {})
+      }
+    }
+    if (currentLinked !== undefined) {
+      lastObservedTelegramLinked = currentLinked
+    }
+  }, [activeSessionId, data, selectSessionMutation])
+}
+
+export function TelegramLinkObserver() {
+  useTelegramLinkObserver()
+  return null
 }
 
 export function useSetTelegramMode() {

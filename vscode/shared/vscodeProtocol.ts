@@ -1105,6 +1105,7 @@ export const TelegramStatusViewSchema = z.object({
   qrSize: z.number().int().positive().nullable().optional(),
   qrPath: z.string().nullable().optional(),
   daemonError: z.string().nullable().optional(),
+  lastError: z.string().nullable().optional(),
   bridgeRunning: z.boolean().optional(),
   bridgeWarning: z.string().nullable().optional(),
   approvals: z.array(TelegramApprovalViewSchema),

@@ -27,6 +27,7 @@ import {
   useLiveTraceStore,
 } from "@/features/execution-trace"
 import { PreviewsHost } from "@/features/previews"
+import { TelegramLinkObserver } from "@/features/telegram"
 import {
   HomeView,
   ModelAccessModal,
@@ -657,6 +658,7 @@ export function App() {
     <AppProviders>
       <AuthQuerySync />
       <LiveTraceController />
+      <TelegramLinkObserver />
       <AuthSignInDialog />
       <ModelAccessModal />
       <PopMessagesModal

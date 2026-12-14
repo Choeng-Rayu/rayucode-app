@@ -25,6 +25,7 @@ import {
   BackgroundDockBar,
   BackgroundProcessDrawer,
 } from "@/features/processes";
+import { VscodeTelegramLinkObserver } from "@/features/remote";
 import { AppShell, AuthWelcomeScreen } from "@/features/shell";
 import {
   callRpc,
@@ -671,6 +672,7 @@ function WorkbenchApp() {
   return (
     <>
       <LiveTraceController />
+      <VscodeTelegramLinkObserver />
       {showAuthGate ? (
         <div
           data-testid={isDaemonOffline ? "rayu-offline-gate" : "rayu-auth-gate"}
