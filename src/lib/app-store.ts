@@ -60,9 +60,9 @@ export interface SwarmTabState {
   swarmId?: string
   sessionId?: string
   focusAgentId?: string
+  focusSeq?: number
   label?: string
   runKey?: string | null
-  turnActivity?: SwarmActivityModel | null
 }
 
 export type DocPreviewKind =
@@ -273,6 +273,8 @@ export interface AppStoreState {
   sessionModelInfoBySession: Record<string, SessionModelInfoSnapshot>
   selectedDiffFilePath: string | null
   swarmTab: SwarmTabState
+  swarmTabTurnActivity: SwarmActivityModel | null
+  swarmPushSeq: number
   activeWorkspaceTab: "chat" | "swarm"
   autoOpenSwarmTab: boolean
   dismissedSwarmRunKey: string | null
@@ -340,7 +342,8 @@ export interface AppStoreState {
   setSessionTodos: (sessionId: string, todos: SessionTodoItem[]) => void
   setSessionSwarmSnapshot: (
     sessionId: string,
-    snapshot: SwarmActivityModel | null
+    snapshot: SwarmActivityModel | null,
+    source?: "poll" | "push"
   ) => void
   pushSessionSwarmMessage: (
     sessionId: string,
@@ -553,6 +556,33 @@ function readInitialVoiceInput(): boolean {
   }
 }
 
+const MAX_SWARM_SESSIONS_CACHED = 6
+const MAX_SWARM_PUSH_MESSAGES_PER_SESSION = 50
+
+function upsertBoundedSessionRecord<T>(
+  map: Record<string, T>,
+  sessionId: string,
+  value: T,
+  maxEntries = MAX_SWARM_SESSIONS_CACHED
+): Record<string, T> {
+  const next: Record<string, T> = {}
+  const keys = Object.keys(map)
+  for (const key of keys) {
+    if (key !== sessionId) {
+      next[key] = map[key]!
+    }
+  }
+  next[sessionId] = value
+  const nextKeys = Object.keys(next)
+  if (nextKeys.length > maxEntries) {
+    const excess = nextKeys.length - maxEntries
+    for (let i = 0; i < excess; i += 1) {
+      delete next[nextKeys[i]!]
+    }
+  }
+  return next
+}
+
 function readInitialAutoOpenSwarmTab(): boolean {
   if (typeof window === "undefined") return true
   try {
@@ -692,7 +722,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   swarmTab: {
     open: false,
     mode: "split",
+    focusSeq: 0,
   },
+  swarmTabTurnActivity: null,
+  swarmPushSeq: 0,
   activeWorkspaceTab: "chat",
   autoOpenSwarmTab: readInitialAutoOpenSwarmTab(),
   dismissedSwarmRunKey: null,
@@ -1221,7 +1254,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           : false,
         ...(closingSwarm
           ? {
-              swarmTab: { ...state.swarmTab, open: false },
+              swarmTab: { ...state.swarmTab, open: false, focusAgentId: undefined },
+              swarmTabTurnActivity: null,
               dismissedSwarmRunKey:
                 state.swarmTab.runKey ?? state.dismissedSwarmRunKey,
             }
@@ -1241,7 +1275,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           : state.chatCollapsedByRight,
         ...(closingSwarm
           ? {
-              swarmTab: { ...state.swarmTab, open: false },
+              swarmTab: { ...state.swarmTab, open: false, focusAgentId: undefined },
+              swarmTabTurnActivity: null,
               dismissedSwarmRunKey:
                 state.swarmTab.runKey ?? state.dismissedSwarmRunKey,
               openDocTabs: state.openDocTabs.filter((t) => t.tab !== "swarm"),
@@ -1379,13 +1414,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }))
   },
 
-  setSessionSwarmSnapshot: (sessionId, snapshot) => {
+  setSessionSwarmSnapshot: (sessionId, snapshot, source = "poll") => {
     if (!sessionId) return
     set((state) => ({
-      sessionSwarmSnapshotBySession: {
-        ...state.sessionSwarmSnapshotBySession,
-        [sessionId]: snapshot,
-      },
+      sessionSwarmSnapshotBySession: upsertBoundedSessionRecord(
+        state.sessionSwarmSnapshotBySession,
+        sessionId,
+        snapshot
+      ),
+      ...(source === "push" ? { swarmPushSeq: state.swarmPushSeq + 1 } : {}),
     }))
   },
 
@@ -1396,11 +1433,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (existing.some((item) => item.id === message.id)) {
         return state
       }
+      const nextMessages = [...existing, message].slice(
+        -MAX_SWARM_PUSH_MESSAGES_PER_SESSION
+      )
       return {
-        sessionSwarmPushMessagesBySession: {
-          ...state.sessionSwarmPushMessagesBySession,
-          [sessionId]: [...existing, message].slice(-80),
-        },
+        sessionSwarmPushMessagesBySession: upsertBoundedSessionRecord(
+          state.sessionSwarmPushMessagesBySession,
+          sessionId,
+          nextMessages
+        ),
+        swarmPushSeq: state.swarmPushSeq + 1,
       }
     })
   },
@@ -1505,7 +1547,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const closingSwarm = closedTab?.tab === "swarm"
       const swarmPatch = closingSwarm
         ? {
-            swarmTab: { ...state.swarmTab, open: false },
+            swarmTab: { ...state.swarmTab, open: false, focusAgentId: undefined },
+            swarmTabTurnActivity: null,
             dismissedSwarmRunKey:
               state.swarmTab.runKey ?? state.dismissedSwarmRunKey,
           }
@@ -1571,7 +1614,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         chatCollapsedByRight: false,
         ...(closingSwarm
           ? {
-              swarmTab: { ...state.swarmTab, open: false },
+              swarmTab: { ...state.swarmTab, open: false, focusAgentId: undefined },
+              swarmTabTurnActivity: null,
               dismissedSwarmRunKey:
                 state.swarmTab.runKey ?? state.dismissedSwarmRunKey,
               openDocTabs: state.openDocTabs.filter((t) => t.tab !== "swarm"),
@@ -1833,25 +1877,37 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     const state = get()
     const nextMode = options?.mode ?? state.swarmTab.mode ?? "split"
     const pillLabel = options?.label?.trim() || "Swarm"
+    const nextSessionId =
+      options?.sessionId ?? state.activeSessionId ?? state.swarmTab.sessionId
+    const sessionChanged =
+      Boolean(nextSessionId) &&
+      Boolean(state.swarmTab.sessionId) &&
+      nextSessionId !== state.swarmTab.sessionId
+    const nextFocusSeq = options?.focusAgentId
+      ? (state.swarmTab.focusSeq ?? 0) + 1
+      : (state.swarmTab.focusSeq ?? 0)
     const nextSwarmTab: SwarmTabState = {
       open: true,
       mode: nextMode,
       swarmId: options?.swarmId ?? state.swarmTab.swarmId,
-      sessionId:
-        options?.sessionId ?? state.activeSessionId ?? state.swarmTab.sessionId,
-      focusAgentId: options?.focusAgentId ?? state.swarmTab.focusAgentId,
+      sessionId: nextSessionId,
+      focusAgentId: options?.focusAgentId,
+      focusSeq: nextFocusSeq,
       label: pillLabel,
       runKey:
         options?.runKey !== undefined ? options.runKey : state.swarmTab.runKey,
-      turnActivity:
-        options?.activity !== undefined
-          ? options.activity
-          : state.swarmTab.turnActivity,
     }
+    const nextTurnActivity =
+      options?.activity !== undefined
+        ? options.activity
+        : sessionChanged
+          ? null
+          : state.swarmTabTurnActivity
 
     if (nextMode === "tab") {
       set((prev) => ({
         swarmTab: nextSwarmTab,
+        swarmTabTurnActivity: nextTurnActivity,
         activeWorkspaceTab: "swarm",
         activeRoute:
           prev.activeRoute === "home" || prev.activeRoute === "workspace"
@@ -1871,6 +1927,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
     set((prev) => ({
       swarmTab: nextSwarmTab,
+      swarmTabTurnActivity: nextTurnActivity,
       activeWorkspaceTab: "chat",
       rightCollapsed: false,
       rightMode: "document",
@@ -1893,7 +1950,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         dismissRunKey !== undefined ? dismissRunKey : state.swarmTab.runKey
       const closingRightSwarm = state.activeRightTab === "swarm"
       return {
-        swarmTab: { ...state.swarmTab, open: false },
+        swarmTab: { ...state.swarmTab, open: false, focusAgentId: undefined },
+        swarmTabTurnActivity: null,
         activeWorkspaceTab: "chat",
         dismissedSwarmRunKey: keyToDismiss ?? state.dismissedSwarmRunKey,
         openDocTabs: state.openDocTabs.filter((t) => t.tab !== "swarm"),
@@ -1917,25 +1975,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (state.swarmTab.sessionId && state.swarmTab.sessionId !== sessionId) {
         return state
       }
-      if (state.swarmTab.turnActivity === activity) return state
+      if (state.swarmTabTurnActivity === activity) return state
       return {
-        swarmTab: {
-          ...state.swarmTab,
-          turnActivity: activity,
-        },
+        swarmTabTurnActivity: activity,
       }
     })
   },
 
   setSwarmTabMode: (mode) => {
-    const current = get().swarmTab
-    get().openSwarmTab({
+    const state = get()
+    const current = state.swarmTab
+    state.openSwarmTab({
       swarmId: current.swarmId,
       sessionId: current.sessionId,
-      focusAgentId: current.focusAgentId,
       label: current.label,
       runKey: current.runKey,
-      activity: current.turnActivity,
+      activity: state.swarmTabTurnActivity,
       mode,
     })
   },

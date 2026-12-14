@@ -576,11 +576,13 @@ export function TopBar() {
   const goBack = useAppStore((s) => s.goBack)
   const goForward = useAppStore((s) => s.goForward)
   const openRightTab = useAppStore((s) => s.openRightTab)
-  const swarmTab = useAppStore((s) => s.swarmTab)
-  const activeWorkspaceTab = useAppStore((s) => s.activeWorkspaceTab)
   const setActiveWorkspaceTab = useAppStore((s) => s.setActiveWorkspaceTab)
-  const isFullSwarmTabActive =
-    swarmTab.open && swarmTab.mode === "tab" && activeWorkspaceTab === "swarm"
+  const isFullSwarmTabActive = useAppStore(
+    (s) =>
+      s.swarmTab.open &&
+      s.swarmTab.mode === "tab" &&
+      s.activeWorkspaceTab === "swarm"
+  )
 
   const canGoBack = navHistoryIndex > 0
   const canGoForward = navHistoryIndex < navHistory.length - 1
@@ -860,16 +862,17 @@ export function TopBar() {
 }
 
 function WorkspaceSwarmTabPill() {
-  const swarmTab = useAppStore((s) => s.swarmTab)
-  const activeWorkspaceTab = useAppStore((s) => s.activeWorkspaceTab)
+  const isTabModeOpen = useAppStore(
+    (s) => s.swarmTab.open && s.swarmTab.mode === "tab"
+  )
+  const swarmTabLabel = useAppStore((s) => s.swarmTab.label)
+  const isActive = useAppStore((s) => s.activeWorkspaceTab === "swarm")
   const setActiveWorkspaceTab = useAppStore((s) => s.setActiveWorkspaceTab)
   const closeSwarmTab = useAppStore((s) => s.closeSwarmTab)
 
-  if (!swarmTab.open || swarmTab.mode !== "tab") {
+  if (!isTabModeOpen) {
     return null
   }
-
-  const isActive = activeWorkspaceTab === "swarm"
 
   return (
     <div
@@ -892,7 +895,7 @@ function WorkspaceSwarmTabPill() {
           className="size-3.5 shrink-0 text-brand-text"
           aria-hidden="true"
         />
-        <span className="truncate">{swarmTab.label || "Swarm"}</span>
+        <span className="truncate">{swarmTabLabel || "Swarm"}</span>
       </button>
       <button
         type="button"

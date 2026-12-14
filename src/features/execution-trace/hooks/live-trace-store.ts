@@ -999,7 +999,9 @@ export function processHarnessFrame(
   const nowMs = Date.now()
   if (evName === "swarm_status") {
     const normalized = normalizeRawSwarmSnapshot(frame, targetSessionId)
-    useAppStore.getState().setSessionSwarmSnapshot(targetSessionId, normalized)
+    useAppStore
+      .getState()
+      .setSessionSwarmSnapshot(targetSessionId, normalized, "push")
     return
   }
 

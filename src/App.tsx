@@ -193,14 +193,18 @@ function ActiveWorkspaceStage() {
     [activeSessionId, isSubmitting, queryClient, setComposerDraft]
   )
 
-  const swarmTab = useAppStore((s) => s.swarmTab)
-  const activeWorkspaceTab = useAppStore((s) => s.activeWorkspaceTab)
+  const isFullSwarmTabActive = useAppStore(
+    (s) =>
+      s.swarmTab.open &&
+      s.swarmTab.mode === "tab" &&
+      s.activeWorkspaceTab === "swarm"
+  )
 
-  if (swarmTab.open && swarmTab.mode === "tab" && activeWorkspaceTab === "swarm") {
+  if (isFullSwarmTabActive) {
     return (
       <div
         data-slot="workspace-swarm-full-tab"
-        className="min-h-0 flex-1 overflow-y-auto bg-canvas"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas"
       >
         <SectionErrorBoundary title="Swarm tab failed to render">
           <React.Suspense fallback={<SwarmSkeleton />}>

@@ -5296,6 +5296,54 @@ export interface ImportExternalSkipSummary {
 
 let inFlightSessionsList: Promise<SessionSummary[]> | null = null
 
+const SWARM_STATUS_CACHE_TTL_MS = 2_000
+let swarmStatusInFlight: Promise<unknown> | null = null
+let swarmStatusCache: { data: unknown; fetchedAtMs: number } | null = null
+
+function invalidateSwarmStatusCache(): void {
+  swarmStatusCache = null
+}
+
+function seedSwarmStatusCache(data: unknown): void {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return
+  const rec = data as Record<string, unknown>
+  if (Array.isArray(rec.members) || Array.isArray(rec.swarms)) {
+    swarmStatusCache = { data, fetchedAtMs: Date.now() }
+  }
+}
+
+async function fetchCoalescedRawSwarmStatus(): Promise<unknown> {
+  const now = Date.now()
+  if (
+    swarmStatusCache &&
+    now - swarmStatusCache.fetchedAtMs < SWARM_STATUS_CACHE_TTL_MS
+  ) {
+    return swarmStatusCache.data
+  }
+  if (swarmStatusInFlight) {
+    return swarmStatusInFlight
+  }
+  const bridge = getBridge()
+  if (!bridge?.harness?.globalRuntimeCommand || !(await isHarnessLive())) {
+    swarmStatusCache = null
+    return null
+  }
+  const promise = bridge.harness
+    .globalRuntimeCommand("swarm", ["status"])
+    .then((res) => {
+      const data = res?.data ?? null
+      swarmStatusCache = { data, fetchedAtMs: Date.now() }
+      return data
+    })
+    .finally(() => {
+      if (swarmStatusInFlight === promise) {
+        swarmStatusInFlight = null
+      }
+    })
+  swarmStatusInFlight = promise
+  return promise
+}
+
 export const ipcClient = {
   sessions: {
     async list(options?: {
@@ -7247,22 +7295,20 @@ export const ipcClient = {
   },
 
   swarm: {
+    invalidateCache(): void {
+      invalidateSwarmStatusCache()
+    },
     async getRawSnapshot(): Promise<Record<string, unknown> | null> {
       if (IS_TEST_ENV) {
         return null
       }
-      const bridge = getBridge()
-      if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
-        try {
-          const res = await bridge.harness.globalRuntimeCommand("swarm", [
-            "status",
-          ])
-          if (res?.data && typeof res.data === "object" && !Array.isArray(res.data)) {
-            return res.data as Record<string, unknown>
-          }
-        } catch {
-          // Capability unavailable in current daemon build
+      try {
+        const data = await fetchCoalescedRawSwarmStatus()
+        if (data && typeof data === "object" && !Array.isArray(data)) {
+          return data as Record<string, unknown>
         }
+      } catch {
+        // Capability unavailable in current daemon build
       }
       return null
     },
@@ -7270,19 +7316,14 @@ export const ipcClient = {
       if (IS_TEST_ENV) {
         return structuredClone(mockSwarm)
       }
-      const bridge = getBridge()
-      if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
-        try {
-          const res = await bridge.harness.globalRuntimeCommand("swarm", [
-            "status",
-          ])
-          const mapped = mapRustSwarmSnapshotToSwarmState(res?.data, swarmId)
-          if (mapped) {
-            return mapped
-          }
-        } catch {
-          // Capability unavailable in current daemon build
+      try {
+        const data = await fetchCoalescedRawSwarmStatus()
+        const mapped = mapRustSwarmSnapshotToSwarmState(data, swarmId)
+        if (mapped) {
+          return mapped
         }
+      } catch {
+        // Capability unavailable in current daemon build
       }
       return {
         ...structuredClone(runtimeSwarm),
@@ -7378,10 +7419,12 @@ export const ipcClient = {
             }
           }
 
+          invalidateSwarmStatusCache()
           const res = await bridge.harness.globalRuntimeCommand("swarm", [
             "spawn",
             JSON.stringify(payload),
           ])
+          seedSwarmStatusCache(res?.data)
           let targetSwarmId = input.swarmId?.trim() || undefined
           if (!targetSwarmId && res?.data && typeof res.data === "object") {
             const rawObj = res.data as Record<string, unknown>
@@ -7505,7 +7548,9 @@ export const ipcClient = {
           const args = targetSwarmId
             ? [action, "--swarm", targetSwarmId, agentId]
             : [action, agentId]
+          invalidateSwarmStatusCache()
           const res = await bridge.harness.globalRuntimeCommand("swarm", args)
+          seedSwarmStatusCache(res?.data)
           const mapped = mapRustSwarmSnapshotToSwarmState(
             res?.data,
             targetSwarmId
@@ -7538,7 +7583,9 @@ export const ipcClient = {
           const args = targetSwarmId
             ? ["stop", "--swarm", targetSwarmId, "all"]
             : ["stop", "all"]
+          invalidateSwarmStatusCache()
           const res = await bridge.harness.globalRuntimeCommand("swarm", args)
+          seedSwarmStatusCache(res?.data)
           const mapped = mapRustSwarmSnapshotToSwarmState(
             res?.data,
             targetSwarmId
@@ -7575,7 +7622,9 @@ export const ipcClient = {
           const args = targetSwarmId
             ? ["dm", "--swarm", targetSwarmId, input.agentId, input.message]
             : ["dm", input.agentId, input.message]
+          invalidateSwarmStatusCache()
           const res = await bridge.harness.globalRuntimeCommand("swarm", args)
+          seedSwarmStatusCache(res?.data)
           const mapped = mapRustSwarmSnapshotToSwarmState(
             res?.data,
             targetSwarmId
@@ -7615,7 +7664,9 @@ export const ipcClient = {
           const args = targetSwarmId
             ? ["broadcast", "--swarm", targetSwarmId, message]
             : ["broadcast", message]
+          invalidateSwarmStatusCache()
           const res = await bridge.harness.globalRuntimeCommand("swarm", args)
+          seedSwarmStatusCache(res?.data)
           const mapped = mapRustSwarmSnapshotToSwarmState(
             res?.data,
             targetSwarmId
@@ -7655,7 +7706,9 @@ export const ipcClient = {
           const args = targetSwarmId
             ? ["salvage", "--swarm", targetSwarmId, agentId]
             : ["salvage", agentId]
+          invalidateSwarmStatusCache()
           const res = await bridge.harness.globalRuntimeCommand("swarm", args)
+          seedSwarmStatusCache(res?.data)
           const mapped = mapRustSwarmSnapshotToSwarmState(
             res?.data,
             targetSwarmId
@@ -7681,7 +7734,9 @@ export const ipcClient = {
           const args = targetSwarmId
             ? [subcmd, "--swarm", targetSwarmId, proposalId]
             : [subcmd, proposalId]
+          invalidateSwarmStatusCache()
           const res = await bridge.harness.globalRuntimeCommand("swarm", args)
+          seedSwarmStatusCache(res?.data)
           const mapped = mapRustSwarmSnapshotToSwarmState(
             res?.data,
             targetSwarmId
@@ -7716,7 +7771,9 @@ export const ipcClient = {
           const args = targetSwarmId
             ? ["label", "--swarm", targetSwarmId, trimmed]
             : ["label", trimmed]
+          invalidateSwarmStatusCache()
           const res = await bridge.harness.globalRuntimeCommand("swarm", args)
+          seedSwarmStatusCache(res?.data)
           const mapped = mapRustSwarmSnapshotToSwarmState(
             res?.data,
             targetSwarmId
@@ -7737,7 +7794,9 @@ export const ipcClient = {
           const args = targetSwarmId
             ? ["resume", "--swarm", targetSwarmId, "all"]
             : ["resume", "all"]
+          invalidateSwarmStatusCache()
           const res = await bridge.harness.globalRuntimeCommand("swarm", args)
+          seedSwarmStatusCache(res?.data)
           const mapped = mapRustSwarmSnapshotToSwarmState(
             res?.data,
             targetSwarmId
@@ -9987,6 +10046,9 @@ export const ipcClient = {
           lastKnownDaemonLive = Boolean(
             status.connected && status.mode !== "demo"
           )
+          if (!lastKnownDaemonLive) {
+            invalidateSwarmStatusCache()
+          }
           cb(status)
         })
       }

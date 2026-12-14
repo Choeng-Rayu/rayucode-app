@@ -326,4 +326,72 @@ describe("Desktop Main Chat Subagent & Swarm Trigger + Dedicated Tab", () => {
     fireEvent.click(screen.getByTestId("swarm-open-tab-btn"))
     expect(useAppStore.getState().swarmTab.open).toBe(true)
   })
+
+  it("evicts old session swarm caches past 6 sessions, decouples swarmTabTurnActivity from swarmTab, and only advances swarmPushSeq on daemon pushes", () => {
+    const store = useAppStore.getState()
+    useAppStore.setState({
+      sessionSwarmSnapshotBySession: {},
+      sessionSwarmPushMessagesBySession: {},
+      swarmPushSeq: 0,
+      swarmTabTurnActivity: null,
+    })
+
+    // Write 8 sessions of snapshots and push messages -> bounded to 6 most recent
+    for (let i = 1; i <= 8; i += 1) {
+      store.setSessionSwarmSnapshot(
+        `ses_${i}`,
+        {
+          swarmId: `swm_${i}`,
+          agents: [],
+          messages: [],
+          planItems: [],
+          hasActiveWork: false,
+          updatedAtMs: i,
+        },
+        "poll"
+      )
+    }
+    // Poll updates must NOT bump swarmPushSeq (eliminates circular triple-polling)
+    expect(useAppStore.getState().swarmPushSeq).toBe(0)
+    const snapKeys = Object.keys(
+      useAppStore.getState().sessionSwarmSnapshotBySession
+    )
+    expect(snapKeys).toHaveLength(6)
+    expect(snapKeys).not.toContain("ses_1")
+    expect(snapKeys).not.toContain("ses_2")
+    expect(snapKeys).toContain("ses_8")
+
+    // Daemon push DOES bump swarmPushSeq
+    store.setSessionSwarmSnapshot(
+      "ses_8",
+      {
+        swarmId: "swm_8",
+        agents: [],
+        messages: [],
+        planItems: [],
+        hasActiveWork: true,
+        updatedAtMs: 99,
+      },
+      "push"
+    )
+    expect(useAppStore.getState().swarmPushSeq).toBe(1)
+
+    // Updating turnActivity does NOT mutate swarmTab object identity (App/TopBar stay memoized)
+    store.openSwarmTab({ sessionId: "ses_8", swarmId: "swm_8" })
+    const tabRefBefore = useAppStore.getState().swarmTab
+    store.setSwarmTabTurnActivity("ses_8", {
+      swarmId: "swm_8",
+      agents: [],
+      messages: [],
+      planItems: [],
+      hasActiveWork: true,
+      updatedAtMs: 123,
+    })
+    expect(useAppStore.getState().swarmTab).toBe(tabRefBefore)
+    expect(useAppStore.getState().swarmTabTurnActivity?.updatedAtMs).toBe(123)
+
+    // Closing Swarm tab frees swarmTabTurnActivity immediately
+    store.closeSwarmTab()
+    expect(useAppStore.getState().swarmTabTurnActivity).toBeNull()
+  })
 })

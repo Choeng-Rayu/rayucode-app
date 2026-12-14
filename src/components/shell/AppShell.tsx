@@ -242,7 +242,9 @@ export function AppShell({
                   <div
                     className={cn(
                       "flex min-h-0 flex-1 flex-col",
-                      activeRoute === "home" || activeRoute === "workspace"
+                      activeRoute === "home" ||
+                        activeRoute === "workspace" ||
+                        activeRoute === "swarm"
                         ? "overflow-hidden"
                         : "overflow-y-auto"
                     )}

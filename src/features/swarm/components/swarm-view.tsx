@@ -40,7 +40,6 @@ export function SwarmView({ embedded = false, className }: SwarmViewProps) {
     refetch,
     selectedAgentId,
     selectAgent,
-    prefetchSwarm,
     spawnWorker,
     isSpawning,
     toggleAgentState,
@@ -62,6 +61,8 @@ export function SwarmView({ embedded = false, className }: SwarmViewProps) {
   const autoOpenSwarmTab = useAppStore((s) => s.autoOpenSwarmTab)
   const setAutoOpenSwarmTab = useAppStore((s) => s.setAutoOpenSwarmTab)
   const swarmTabMode = useAppStore((s) => s.swarmTab.mode)
+  const swarmTabFocusAgentId = useAppStore((s) => s.swarmTab.focusAgentId)
+  const swarmTabFocusSeq = useAppStore((s) => s.swarmTab.focusSeq ?? 0)
   const setSwarmTabMode = useAppStore((s) => s.setSwarmTabMode)
   const closeSwarmTab = useAppStore((s) => s.closeSwarmTab)
 
@@ -227,6 +228,8 @@ export function SwarmView({ embedded = false, className }: SwarmViewProps) {
       swarms={swarm?.swarms}
       selectedAgentId={selectedAgentId}
       selectedAgent={sharedSelectedAgent}
+      focusedAgentId={swarmTabFocusAgentId}
+      focusSeq={swarmTabFocusSeq}
       modelOptions={modelOptions}
       capabilities={capabilities}
       showLaunchpad={showLaunchpad}
@@ -268,7 +271,6 @@ export function SwarmView({ embedded = false, className }: SwarmViewProps) {
         }
       }}
       onSelectAgent={selectAgent}
-      onHoverAgent={() => prefetchSwarm()}
       onSpawnWorker={handleSpawnWorker}
       onToggleAgentState={handleToggleAgentState}
       onStopAgent={handleStopAgent}

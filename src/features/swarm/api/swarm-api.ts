@@ -27,6 +27,7 @@ export function swarmStateQueryOptions(swarmId?: string) {
       return swarmStateSchema.parse(raw)
     },
     staleTime: 15_000,
+    gcTime: 60_000,
   })
 }
 

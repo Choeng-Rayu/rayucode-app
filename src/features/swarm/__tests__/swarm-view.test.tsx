@@ -2,6 +2,7 @@ import "@testing-library/jest-dom/vitest"
 
 import { QueryClientProvider } from "@tanstack/react-query"
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -414,7 +415,16 @@ describe("SwarmView orchestration surface", () => {
     expect(strip?.textContent).toContain("1.18 cr")
     expect(strip?.textContent).toContain("94% KV warm")
 
-    // Default selected worker is worker-1
+    // Full-screen Virtual Floor auto-hides Inspector & DM bar until an agent is clicked
+    expect(
+      screen.queryByRole("region", { name: "Selected agent trace" })
+    ).toBeNull()
+    expect(screen.queryByTestId("agent-dm-input")).toBeNull()
+
+    // Clicking worker-1 on the Virtual Agent Floor opens its progress + DM slide-over drawer
+    const canvas = screen.getByTestId("virtual-swarm-canvas")
+    fireEvent.click(within(canvas).getByTestId("select-agent-worker-1"))
+
     const inspector = screen.getByRole("region", {
       name: "Selected agent trace",
     })
@@ -441,7 +451,6 @@ describe("SwarmView orchestration surface", () => {
     expect(useAppStore.getState().activeCodeLine).toBe(1)
 
     // Select worker-2 directly from Virtual Agent Floor
-    const canvas = screen.getByTestId("virtual-swarm-canvas")
     fireEvent.click(within(canvas).getByTestId("select-agent-worker-2"))
 
     expect(inspector.getAttribute("data-agent-id")).toBe("worker-2")
@@ -527,7 +536,8 @@ describe("SwarmView orchestration surface", () => {
       document.querySelector("[data-slot='swarm-telemetry-strip']")?.textContent
     ).toContain("5 agents")
 
-    // Spawn event posted to Message Board
+    // Open collapsible Talk drawer to inspect Message Board
+    fireEvent.click(screen.getByTestId("virtual-talk-drawer-toggle"))
     const board = document.querySelector("[data-slot='ledger-board']")
     expect(board?.textContent).toContain("worker-3")
     expect(board?.textContent).toContain("spawned")
@@ -540,6 +550,8 @@ describe("SwarmView orchestration surface", () => {
       name: "Gateway retry & session shards",
     })
 
+    // Click worker-1 to reveal its slide-over inspector drawer
+    fireEvent.click(screen.getByTestId("select-agent-worker-1"))
     const inspector = screen.getByRole("region", {
       name: "Selected agent trace",
     })
@@ -569,6 +581,9 @@ describe("SwarmView orchestration surface", () => {
     await screen.findByRole("heading", {
       name: "Gateway retry & session shards",
     })
+
+    // Click worker-1 to reveal its slide-over inspector & DM bar
+    fireEvent.click(screen.getByTestId("select-agent-worker-1"))
 
     // Send steering DM to worker-1
     const dmInput = screen.getByPlaceholderText("Message @worker-1 directly...")
@@ -828,5 +843,37 @@ describe("SwarmView orchestration surface", () => {
     useAppStore.getState().closeDocumentToContext()
     expect(useAppStore.getState().swarmTab.open).toBe(false)
     expect(useAppStore.getState().openDocTabs.some((t) => t.tab === "swarm")).toBe(false)
+  })
+
+  it("re-opens closed floating inspector when openSwarmTab focuses the same agent again, without re-opening on Split/Tab mode toggle", async () => {
+    useAppStore.getState().openSwarmTab({
+      swarmId: "swarm_focus_seq",
+      sessionId: "ses_focus_seq",
+      focusAgentId: "worker-1",
+      mode: "split",
+    })
+    renderSwarmView()
+
+    expect(await screen.findByTestId("virtual-inspector-drawer")).toBeInTheDocument()
+
+    // Dismiss inspector drawer
+    fireEvent.click(screen.getByTestId("inspector-close-btn"))
+    expect(screen.queryByTestId("virtual-inspector-drawer")).not.toBeInTheDocument()
+
+    // Toggling Split <-> Full Tab must NOT re-open the dismissed inspector
+    act(() => {
+      useAppStore.getState().setSwarmTabMode("tab")
+    })
+    expect(screen.queryByTestId("virtual-inspector-drawer")).not.toBeInTheDocument()
+
+    // Re-clicking the same chat chip calls openSwarmTab with focusAgentId="worker-1" -> bumps focusSeq -> re-opens!
+    act(() => {
+      useAppStore.getState().openSwarmTab({
+        swarmId: "swarm_focus_seq",
+        sessionId: "ses_focus_seq",
+        focusAgentId: "worker-1",
+      })
+    })
+    expect(await screen.findByTestId("virtual-inspector-drawer")).toBeInTheDocument()
   })
 })

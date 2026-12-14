@@ -11,6 +11,8 @@ import {
   shouldClearStaleLiveTurn,
 } from "@rayu-dev/rayucode-message-ui/helpers"
 import {
+  compactSwarmActivityForSync,
+  computeSwarmActivityDigest,
   computeSwarmRunKey,
   deriveChatSwarmState,
   resolveSwarmControlTarget,
@@ -598,19 +600,34 @@ export function ChatStream({
     }
   }, [effectiveSessionId, setSessionSwarmSnapshot])
 
-  React.useEffect(() => {
-    if (!effectiveSessionId || isLoading || !hasAnySwarmContext) return
-    void refreshSwarmSnapshot()
-  }, [effectiveSessionId, hasAnySwarmContext, isLoading, refreshSwarmSnapshot])
+  const swarmTabOpen = useAppStore((s) => s.swarmTab.open)
 
   React.useEffect(() => {
-    if (!effectiveSessionId || !hasActiveSwarmWork) return
+    if (!effectiveSessionId || isLoading || !hasAnySwarmContext) return
+    if (swarmTabOpen) return
+    void refreshSwarmSnapshot()
+  }, [
+    effectiveSessionId,
+    hasAnySwarmContext,
+    isLoading,
+    refreshSwarmSnapshot,
+    swarmTabOpen,
+  ])
+
+  React.useEffect(() => {
+    // When the dedicated Swarm tab is open, `useSwarm()` owns polling.
+    if (!effectiveSessionId || !hasActiveSwarmWork || swarmTabOpen) return
     const timer = window.setInterval(() => {
       if (typeof document !== "undefined" && document.hidden) return
       void refreshSwarmSnapshot()
-    }, 3_000)
+    }, 4_000)
     return () => window.clearInterval(timer)
-  }, [effectiveSessionId, hasActiveSwarmWork, refreshSwarmSnapshot])
+  }, [
+    effectiveSessionId,
+    hasActiveSwarmWork,
+    refreshSwarmSnapshot,
+    swarmTabOpen,
+  ])
 
   const handleStopSwarmAgent = React.useCallback(
     async (agent: SwarmAgentNode) => {
@@ -675,7 +692,7 @@ export function ChatStream({
         focusAgentId: options?.focusAgentId,
         label: activeModel?.label || "Swarm",
         runKey,
-        activity: activeModel ?? null,
+        activity: activeModel ? compactSwarmActivityForSync(activeModel) : null,
       })
     },
     [effectiveSessionId, liveDockSwarmModel, mergedLatestSwarmActivity]
@@ -690,8 +707,8 @@ export function ChatStream({
   // disabled via the Auto-open toggle or already dismissed by the user for this run.
   const autoOpenSwarmTab = useAppStore((s) => s.autoOpenSwarmTab)
   const dismissedSwarmRunKey = useAppStore((s) => s.dismissedSwarmRunKey)
-  const swarmTabOpen = useAppStore((s) => s.swarmTab.open)
   const lastAutoOpenedRunRef = React.useRef<string | null>(null)
+  const lastSyncedSwarmDigestRef = React.useRef<string>("")
   const activeRunKey = React.useMemo(
     () =>
       hasActiveSwarmWork
@@ -721,7 +738,7 @@ export function ChatStream({
       sessionId: effectiveSessionId,
       label: activeModel?.label || "Swarm",
       runKey: activeRunKey,
-      activity: activeModel ?? null,
+      activity: activeModel ? compactSwarmActivityForSync(activeModel) : null,
     })
   }, [
     activeRunKey,
@@ -733,20 +750,43 @@ export function ChatStream({
     swarmTabOpen,
   ])
 
-  // Keep open Swarm Tab hydrated with live turn-local subagents & talk messages
+  // Keep open Swarm Tab hydrated with live turn-local subagents & talk messages,
+  // gated by semantic digest (ignoring volatile updatedAtMs) + 400ms trailing
+  // debounce so 60Hz chat token streaming never causes store/render cascades.
+  const liveSwarmActivity = liveDockSwarmModel ?? mergedLatestSwarmActivity
+  const latestLiveSwarmActivityRef = React.useRef(liveSwarmActivity)
   React.useEffect(() => {
-    if (!swarmTabOpen || !effectiveSessionId) return
-    const liveActivity = liveDockSwarmModel ?? mergedLatestSwarmActivity
-    if (!liveActivity) return
-    useAppStore
-      .getState()
-      .setSwarmTabTurnActivity(effectiveSessionId, liveActivity)
-  }, [
-    effectiveSessionId,
-    liveDockSwarmModel,
-    mergedLatestSwarmActivity,
-    swarmTabOpen,
-  ])
+    latestLiveSwarmActivityRef.current = liveSwarmActivity
+  }, [liveSwarmActivity])
+
+  const liveSwarmDigest = React.useMemo(
+    () =>
+      swarmTabOpen && effectiveSessionId && liveSwarmActivity
+        ? `${effectiveSessionId}:${computeSwarmActivityDigest(liveSwarmActivity)}`
+        : "",
+    [effectiveSessionId, liveSwarmActivity, swarmTabOpen]
+  )
+  React.useEffect(() => {
+    if (!liveSwarmDigest || !effectiveSessionId) {
+      if (!swarmTabOpen) {
+        lastSyncedSwarmDigestRef.current = ""
+      }
+      return
+    }
+    if (lastSyncedSwarmDigestRef.current === liveSwarmDigest) return
+    const timer = window.setTimeout(() => {
+      const latest = latestLiveSwarmActivityRef.current
+      if (!latest) return
+      lastSyncedSwarmDigestRef.current = liveSwarmDigest
+      useAppStore
+        .getState()
+        .setSwarmTabTurnActivity(
+          effectiveSessionId,
+          compactSwarmActivityForSync(latest)
+        )
+    }, 400)
+    return () => window.clearTimeout(timer)
+  }, [effectiveSessionId, liveSwarmDigest, swarmTabOpen])
 
   const hostAdapter = useDesktopMessageHostAdapter({
     queryClient,

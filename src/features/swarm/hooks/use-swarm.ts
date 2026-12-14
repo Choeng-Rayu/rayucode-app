@@ -11,6 +11,7 @@ import { toast } from "sonner"
 import { capabilitiesQueryOptions } from "@/features/sessions"
 import type { ActionResult } from "@/lib/action-result"
 import { useAppStore } from "@/lib/app-store"
+import { ipcClient } from "@/lib/ipc-client"
 
 import { toSharedSwarmState } from "../adapter/desktop-swarm-adapter"
 import {
@@ -83,8 +84,13 @@ export interface UseSwarmResult {
 export function useSwarm(): UseSwarmResult {
   const queryClient = useQueryClient()
   const activeSessionId = useAppStore((s) => s.activeSessionId)
-  const swarmTab = useAppStore((s) => s.swarmTab)
-  const effectiveSessionId = swarmTab.sessionId ?? activeSessionId
+  const swarmTabSessionId = useAppStore((s) => s.swarmTab.sessionId)
+  const swarmTabSwarmId = useAppStore((s) => s.swarmTab.swarmId)
+  const swarmTabFocusAgentId = useAppStore((s) => s.swarmTab.focusAgentId)
+  const swarmTabFocusSeq = useAppStore((s) => s.swarmTab.focusSeq ?? 0)
+  const swarmTabTurnActivity = useAppStore((s) => s.swarmTabTurnActivity)
+  const swarmPushSeq = useAppStore((s) => s.swarmPushSeq)
+  const effectiveSessionId = swarmTabSessionId ?? activeSessionId
 
   const sessionSwarmSnapshot = useAppStore((s) =>
     effectiveSessionId
@@ -100,36 +106,37 @@ export function useSwarm(): UseSwarmResult {
   const [swarmSelection, setSwarmSelection] = React.useState<{
     tabSwarmId: string | undefined
     value: string | undefined
-  }>({ tabSwarmId: swarmTab.swarmId, value: swarmTab.swarmId })
+  }>({ tabSwarmId: swarmTabSwarmId, value: swarmTabSwarmId })
   const selectedSwarmId =
-    swarmSelection.tabSwarmId === swarmTab.swarmId
+    swarmSelection.tabSwarmId === swarmTabSwarmId
       ? swarmSelection.value
-      : swarmTab.swarmId
+      : swarmTabSwarmId
   const setSelectedSwarmId = React.useCallback(
     (next: string | undefined) => {
-      setSwarmSelection({ tabSwarmId: swarmTab.swarmId, value: next })
+      setSwarmSelection({ tabSwarmId: swarmTabSwarmId, value: next })
     },
-    [swarmTab.swarmId]
+    [swarmTabSwarmId]
   )
 
   const [showLaunchpad, setShowLaunchpad] = React.useState(false)
 
+  const agentFocusKey = `${swarmTabFocusAgentId ?? ""}:${swarmTabFocusSeq}`
   const [agentSelection, setAgentSelection] = React.useState<{
-    tabFocusId: string | undefined
+    tabFocusKey: string
     value: string
   }>({
-    tabFocusId: swarmTab.focusAgentId,
-    value: swarmTab.focusAgentId || "worker-1",
+    tabFocusKey: agentFocusKey,
+    value: swarmTabFocusAgentId || "worker-1",
   })
   const selectedAgentId =
-    agentSelection.tabFocusId === swarmTab.focusAgentId
+    agentSelection.tabFocusKey === agentFocusKey
       ? agentSelection.value
-      : swarmTab.focusAgentId || agentSelection.value
+      : swarmTabFocusAgentId || agentSelection.value
   const setSelectedAgentId = React.useCallback(
     (next: string) => {
-      setAgentSelection({ tabFocusId: swarmTab.focusAgentId, value: next })
+      setAgentSelection({ tabFocusKey: agentFocusKey, value: next })
     },
-    [swarmTab.focusAgentId]
+    [agentFocusKey]
   )
 
   const capabilitiesQuery = useQuery(
@@ -170,31 +177,31 @@ export function useSwarm(): UseSwarmResult {
           (a) => a.state === "running" || a.state === "coordinating"
         ) || sessionSwarmSnapshot?.hasActiveWork
       )
-      return hasActive ? 3_000 : false
+      return hasActive ? 4_000 : false
     },
   })
 
-  // Coalesced 150ms live push sync: when Rust emits swarm_status or swarm_message
-  // over the daemon stream, refresh authoritative query state without flooding IPC.
-  const liveEventVersion =
-    (sessionSwarmSnapshot?.updatedAtMs ?? 0) + sessionPushMessages.length
+  // Coalesced 1s live push sync: ONLY daemon-pushed swarm_status / swarm_message
+  // frames advance `swarmPushSeq` (never ChatStream's own polls), breaking the
+  // circular triple-polling IPC storm while staying responsive to live events.
   React.useEffect(() => {
     if (import.meta.env.MODE === "test") return
-    if (liveEventVersion === 0) return
+    if (swarmPushSeq === 0) return
     const timer = window.setTimeout(() => {
+      ipcClient.swarm.invalidateCache?.()
       void queryClient.invalidateQueries({
         queryKey: swarmKeys.state(selectedSwarmId),
       })
-    }, 150)
+    }, 1_000)
     return () => window.clearTimeout(timer)
-  }, [liveEventVersion, queryClient, selectedSwarmId])
+  }, [queryClient, selectedSwarmId, swarmPushSeq])
 
   const sharedSwarm = React.useMemo<SharedSwarmState | undefined>(() => {
     const base = query.data ? toSharedSwarmState(query.data) : null
     const combinedActivity =
-      swarmTab.turnActivity && sessionSwarmSnapshot
-        ? mergeSwarmActivityModels(swarmTab.turnActivity, sessionSwarmSnapshot)
-        : (sessionSwarmSnapshot ?? swarmTab.turnActivity ?? null)
+      swarmTabTurnActivity && sessionSwarmSnapshot
+        ? mergeSwarmActivityModels(swarmTabTurnActivity, sessionSwarmSnapshot)
+        : (sessionSwarmSnapshot ?? swarmTabTurnActivity ?? null)
     const merged = mergeSwarmActivityIntoSharedState(
       base,
       combinedActivity,
@@ -205,7 +212,7 @@ export function useSwarm(): UseSwarmResult {
     query.data,
     sessionPushMessages,
     sessionSwarmSnapshot,
-    swarmTab.turnActivity,
+    swarmTabTurnActivity,
   ])
 
   const allWorkersWakeable = React.useMemo(
@@ -526,6 +533,7 @@ export function useSwarm(): UseSwarmResult {
   )
 
   const refetch = React.useCallback(() => {
+    ipcClient.swarm.invalidateCache?.()
     void query.refetch()
   }, [query])
 

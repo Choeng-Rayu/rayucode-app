@@ -183,7 +183,7 @@ export function InspectorSidebar({
         return <FilesTabPanel />
       case "swarm":
         return (
-          <div className="min-h-0 flex-1 overflow-y-auto bg-canvas">
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas">
             {swarmSlot ?? null}
           </div>
         )
