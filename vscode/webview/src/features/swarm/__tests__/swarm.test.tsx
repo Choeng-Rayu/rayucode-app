@@ -1,6 +1,6 @@
 import * as React from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -118,6 +118,10 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
       expect(screen.getByTestId("virtual-swarm-canvas")).toBeTruthy();
     });
 
+    // Inspector & DM bar auto-hide on initial Virtual Floor render
+    expect(screen.queryByTestId("agent-inspector")).toBeNull();
+    expect(screen.queryByTestId("agent-dm-input")).toBeNull();
+
     fireEvent.click(screen.getByTestId("select-agent-coordinator"));
     expect(screen.getByTestId("inspector-agent-label").textContent).toBe(
       "coordinator",
@@ -166,10 +170,11 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
     renderWithQuery(<SwarmView />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("coordination-ledger")).toBeTruthy();
+      expect(screen.getByTestId("telemetry-pending-proposals-btn")).toBeTruthy();
     });
 
     fireEvent.click(screen.getByTestId("telemetry-pending-proposals-btn"));
+    expect(screen.getByTestId("coordination-ledger")).toBeTruthy();
 
     await waitFor(() => {
       expect(screen.getByTestId("ledger-plan-proposals")).toBeTruthy();
@@ -201,8 +206,11 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
     renderWithQuery(<SwarmView />);
 
     await waitFor(() => {
-      expect(screen.getByTestId("coordination-ledger")).toBeTruthy();
+      expect(screen.getByTestId("virtual-talk-drawer-toggle")).toBeTruthy();
     });
+
+    fireEvent.click(screen.getByTestId("virtual-talk-drawer-toggle"));
+    expect(screen.getByTestId("coordination-ledger")).toBeTruthy();
 
     const worktreesTab = screen.getByTestId("ledger-tab-worktrees");
     fireEvent.mouseDown(worktreesTab);
@@ -359,6 +367,8 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
       ).toBe(true);
       // Redundant swarm-stop-btn was removed (Kill All is the single truthful stop control)
       expect(screen.queryByTestId("swarm-stop-btn")).toBeNull();
+      // Click an agent on the Virtual Floor to open its slide-over inspector drawer
+      fireEvent.click(screen.getByTestId("select-agent-ui-shell"));
       expect(
         (screen.getByTestId("agent-dm-submit") as HTMLButtonElement).disabled,
       ).toBe(true);
@@ -396,6 +406,9 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
         (screen.getByTestId("swarm-pause-all-btn") as HTMLButtonElement)
           .disabled,
       ).toBe(false);
+      // Click an agent & Talk drawer to inspect unlocked controls
+      fireEvent.click(screen.getByTestId("select-agent-ui-shell"));
+      fireEvent.click(screen.getByTestId("virtual-talk-drawer-toggle"));
       expect(
         (screen.getByTestId("agent-dm-submit") as HTMLButtonElement).disabled,
       ).toBe(false);
@@ -461,7 +474,7 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
     const callRpcSpy = vi.spyOn(rpcClient, "callRpc");
     useAppStore.setState({ surface: "swarmTab", autoOpenSwarmTab: true });
 
-    renderWithQuery(<SwarmView />);
+    const firstRender = renderWithQuery(<SwarmView />);
 
     await waitFor(() => {
       expect(screen.getByTestId("swarm-auto-open-toggle")).toBeTruthy();
@@ -486,7 +499,8 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
     });
     expect(useAppStore.getState().autoOpenSwarmTab).toBe(true);
 
-    // Clicking Chat on a worker inside swarmTab posts rayucode.ui.openEditorPanel (not a local no-op)
+    // Clicking an agent then Chat inside swarmTab posts rayucode.ui.openEditorPanel (not a local no-op)
+    fireEvent.click(screen.getByTestId("select-agent-ui-shell"));
     postToHostSpy.mockClear();
     fireEvent.click(screen.getByTestId("inspector-open-chat-btn"));
     expect(postToHostSpy).toHaveBeenCalledWith(
@@ -547,11 +561,14 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
       },
     });
 
+    firstRender.unmount();
     callRpcSpy.mockClear();
     renderWithQuery(<SwarmView />, createQueryClient());
 
     const subNode = await screen.findByTestId("select-agent-sub_review_vs");
     expect(subNode).toBeTruthy();
+    // Explicitly focused subagent chip from chat auto-opens its slide-over inspector
+    expect(screen.getByTestId("virtual-inspector-drawer")).toBeTruthy();
     // Must not spam swarm.peekSession for ephemeral in-process subagents
     const peekCalls = callRpcSpy.mock.calls.filter(
       ([method, params]) =>
@@ -559,5 +576,65 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
         (params as { sessionId?: string })?.sessionId === "sub_review_vs",
     );
     expect(peekCalls).toHaveLength(0);
+  });
+
+  it("pauses swarm.peekSession while floating inspector is closed, fires on click, and re-opens on repeated focusAgentId", async () => {
+    const callRpcSpy = vi.spyOn(rpcClient, "callRpc");
+    useAppStore.setState({
+      surface: "swarmTab",
+      activeSwarm: null,
+      swarmFocus: null,
+    });
+
+    renderWithQuery(<SwarmView />, createQueryClient());
+
+    await screen.findByTestId("virtual-swarm-canvas");
+    expect(screen.queryByTestId("virtual-inspector-drawer")).toBeNull();
+    // Inspector is hidden -> zero swarm.peekSession background polling!
+    expect(
+      callRpcSpy.mock.calls.filter(([method]) => method === "swarm.peekSession"),
+    ).toHaveLength(0);
+
+    // Click worker -> drawer opens and swarm.peekSession fires immediately
+    fireEvent.click(screen.getByTestId("select-agent-ui-shell"));
+    expect(screen.getByTestId("virtual-inspector-drawer")).toBeTruthy();
+    await waitFor(() => {
+      expect(
+        callRpcSpy.mock.calls.filter(([method]) => method === "swarm.peekSession"),
+      ).toHaveLength(1);
+    });
+
+    // Close drawer via close button
+    fireEvent.click(screen.getByTestId("inspector-close-btn"));
+    expect(screen.queryByTestId("virtual-inspector-drawer")).toBeNull();
+
+    // Live turnActivity sync must NOT re-open the closed inspector drawer
+    act(() => {
+      useAppStore.getState().applyHostMessage({
+        type: "rayucode.swarm.focus",
+        sessionId: "ses_coord",
+        turnActivity: {
+          rootSessionId: "ses_coord",
+          agents: [],
+          messages: [],
+          planItems: [],
+          hasActiveWork: true,
+          updatedAtMs: Date.now(),
+        },
+      });
+    });
+    expect(screen.queryByTestId("virtual-inspector-drawer")).toBeNull();
+
+    // Explicit focusAgentId for the SAME worker re-opens the drawer (via focusSeq bump) without flashing a skeleton
+    const loadedSwarmId = useAppStore.getState().activeSwarm?.swarmId;
+    act(() => {
+      useAppStore.getState().applyHostMessage({
+        type: "rayucode.swarm.focus",
+        ...(loadedSwarmId ? { swarmId: loadedSwarmId } : {}),
+        sessionId: "ses_coord",
+        focusAgentId: "ui-shell",
+      });
+    });
+    expect(screen.getByTestId("virtual-inspector-drawer")).toBeTruthy();
   });
 });

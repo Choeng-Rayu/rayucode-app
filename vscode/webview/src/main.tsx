@@ -30,7 +30,11 @@ function resolveInitialSurface(): SurfaceKind {
   if (typeof window !== "undefined") {
     const injected =
       window.__RAYU_SURFACE__ ?? window.__RAYU_INITIAL_SURFACE__;
-    if (injected === "sidebar" || injected === "editorPanel") {
+    if (
+      injected === "sidebar" ||
+      injected === "editorPanel" ||
+      injected === "swarmTab"
+    ) {
       return injected;
     }
   }

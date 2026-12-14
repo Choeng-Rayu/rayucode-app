@@ -75,6 +75,7 @@ export function AppShell({
   const routeManagesOwnScroll =
     activeRoute === "home" ||
     activeRoute === "workspace" ||
+    activeRoute === "swarm" ||
     activeRoute === "settings";
 
   return (

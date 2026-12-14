@@ -199,6 +199,154 @@ function isFileEditToolEvent(frame: Record<string, unknown>): boolean {
   });
 }
 
+const MAX_COMPACT_OUTPUT_TAIL_CHARS = 1_200;
+const MAX_COMPACT_TEXT_CHARS = 1_200;
+const MAX_COMPACT_PROMPT_CHARS = 800;
+const MAX_COMPACT_FILES_TOUCHED = 40;
+const MAX_COMPACT_BOARD_EVENTS = 60;
+
+function trimHeadStr(value: string, max: number): string {
+  return value.length > max ? `${value.slice(0, max)}…` : value;
+}
+
+function trimTailStr(value: string, max: number): string {
+  return value.length > max ? `…${value.slice(value.length - max)}` : value;
+}
+
+function compactSwarmMemberRecord(entry: unknown): unknown {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+  const rec = entry as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...rec };
+  if (typeof out.output_tail === "string" && out.output_tail.length > MAX_COMPACT_OUTPUT_TAIL_CHARS) {
+    out.output_tail = trimTailStr(out.output_tail, MAX_COMPACT_OUTPUT_TAIL_CHARS);
+  }
+  if (
+    typeof out.latest_completion_report === "string" &&
+    out.latest_completion_report.length > MAX_COMPACT_TEXT_CHARS
+  ) {
+    out.latest_completion_report = trimHeadStr(
+      out.latest_completion_report,
+      MAX_COMPACT_TEXT_CHARS,
+    );
+  }
+  if (typeof out.detail === "string" && out.detail.length > MAX_COMPACT_TEXT_CHARS) {
+    out.detail = trimHeadStr(out.detail, MAX_COMPACT_TEXT_CHARS);
+  }
+  if (typeof out.prompt === "string" && out.prompt.length > MAX_COMPACT_PROMPT_CHARS) {
+    out.prompt = trimHeadStr(out.prompt, MAX_COMPACT_PROMPT_CHARS);
+  }
+  if (Array.isArray(out.files_touched) && out.files_touched.length > MAX_COMPACT_FILES_TOUCHED) {
+    out.files_touched = out.files_touched.slice(-MAX_COMPACT_FILES_TOUCHED);
+  }
+  if (out.runtime && typeof out.runtime === "object" && !Array.isArray(out.runtime)) {
+    const rt = { ...(out.runtime as Record<string, unknown>) };
+    if (Array.isArray(rt.files_touched) && rt.files_touched.length > MAX_COMPACT_FILES_TOUCHED) {
+      rt.files_touched = rt.files_touched.slice(-MAX_COMPACT_FILES_TOUCHED);
+    }
+    out.runtime = rt;
+  }
+  return out;
+}
+
+function compactSwarmBoardEntry(entry: unknown): unknown {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+  const rec = entry as Record<string, unknown>;
+  const out: Record<string, unknown> = { ...rec };
+  if (typeof out.text === "string" && out.text.length > MAX_COMPACT_TEXT_CHARS) {
+    out.text = trimHeadStr(out.text, MAX_COMPACT_TEXT_CHARS);
+  }
+  if (typeof out.message === "string" && out.message.length > MAX_COMPACT_TEXT_CHARS) {
+    out.message = trimHeadStr(out.message, MAX_COMPACT_TEXT_CHARS);
+  }
+  if (out.event && typeof out.event === "object" && !Array.isArray(out.event)) {
+    const ev = { ...(out.event as Record<string, unknown>) };
+    if (typeof ev.message === "string" && ev.message.length > MAX_COMPACT_TEXT_CHARS) {
+      ev.message = trimHeadStr(ev.message, MAX_COMPACT_TEXT_CHARS);
+    }
+    if (typeof ev.text === "string" && ev.text.length > MAX_COMPACT_TEXT_CHARS) {
+      ev.text = trimHeadStr(ev.text, MAX_COMPACT_TEXT_CHARS);
+    }
+    out.event = ev;
+  }
+  return out;
+}
+
+function extractSwarmMemberKey(entry: unknown): string | null {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return null;
+  const rec = entry as Record<string, unknown>;
+  for (const field of [rec.session_id, rec.agent_id, rec.id, rec.friendly_name]) {
+    if (typeof field === "string" && field.trim()) return field.trim();
+  }
+  return null;
+}
+
+/**
+ * Strips redundant duplicated member arrays and truncates verbose output/board
+ * payloads from Rust `/swarm status` raw JSON before holding it in memory or
+ * broadcasting it across IPC to chat webviews (~90%+ payload reduction).
+ */
+export function compactRawSwarmSnapshot(
+  raw: Record<string, unknown> | null,
+): Record<string, unknown> | null {
+  if (!raw) return null;
+  const out: Record<string, unknown> = { ...raw };
+  const topMemberKeys = new Set<string>();
+  const hasTopMembers = Array.isArray(out.members) && out.members.length > 0;
+  if (Array.isArray(out.members)) {
+    out.members = out.members.map((entry) => {
+      const key = extractSwarmMemberKey(entry);
+      if (key) topMemberKeys.add(key);
+      return compactSwarmMemberRecord(entry);
+    });
+  }
+  if (Array.isArray(out.subagents)) {
+    out.subagents = out.subagents.map(compactSwarmMemberRecord);
+  }
+  if (Array.isArray(out.board)) {
+    const sliced =
+      out.board.length > MAX_COMPACT_BOARD_EVENTS
+        ? out.board.slice(out.board.length - MAX_COMPACT_BOARD_EVENTS)
+        : out.board;
+    out.board = sliced.map(compactSwarmBoardEntry);
+  }
+  if (Array.isArray(out.swarms)) {
+    out.swarms = out.swarms.map((entry) => {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        return entry;
+      }
+      const s = { ...(entry as Record<string, unknown>) };
+      if (Array.isArray(s.members)) {
+        if (s.member_count === undefined) {
+          s.member_count = s.members.length;
+        }
+        // Only strip `s.members` when EVERY member is already present in
+        // top-level `out.members` so secondary swarms never lose their roster.
+        const isDuplicatedInTopMembers =
+          hasTopMembers &&
+          s.members.length > 0 &&
+          s.members.every((member) => {
+            const key = extractSwarmMemberKey(member);
+            return key !== null && topMemberKeys.has(key);
+          });
+        if (isDuplicatedInTopMembers) {
+          delete s.members;
+        } else {
+          s.members = s.members.map(compactSwarmMemberRecord);
+        }
+      }
+      if (Array.isArray(s.board)) {
+        const sliced =
+          s.board.length > MAX_COMPACT_BOARD_EVENTS
+            ? s.board.slice(s.board.length - MAX_COMPACT_BOARD_EVENTS)
+            : s.board;
+        s.board = sliced.map(compactSwarmBoardEntry);
+      }
+      return s;
+    });
+  }
+  return out;
+}
+
 export class SessionHubCore extends EventEmitter {
   private readonly surfaces = new Map<string, RegisteredSurface>();
   private readonly backgroundTasksBySession = new Map<
@@ -283,10 +431,15 @@ export class SessionHubCore extends EventEmitter {
     this.activePermissionMode = this.getDefaultPermissionMode();
     this.frameCoalescer = new HostDeltaCoalescer<Record<string, unknown>>(
       (coalescedFrame) => {
-        this.broadcast({
-          type: "rayucode.harness.frame",
-          frame: coalescedFrame,
-        });
+        // Never flood dedicated Swarm tabs with 60Hz chat text/tool delta frames;
+        // swarmTab receives typed `rayucode.swarm.snapshot` and `rayucode.swarm.message`.
+        this.broadcastToSurfaces(
+          {
+            type: "rayucode.harness.frame",
+            frame: coalescedFrame,
+          },
+          (surface) => surface.surface !== "swarmTab",
+        );
       },
       { windowMs: 16 },
     );
@@ -1134,11 +1287,14 @@ export class SessionHubCore extends EventEmitter {
 
   broadcastTodos(sessionId: string, todos: TodoItemView[]): void {
     this.todosBySession.set(sessionId, todos);
-    this.broadcast({
-      type: "rayucode.todos.updated",
-      sessionId,
-      todos,
-    });
+    this.broadcastToSurfaces(
+      {
+        type: "rayucode.todos.updated",
+        sessionId,
+        todos,
+      },
+      (surface) => surface.surface !== "swarmTab",
+    );
     this.emit("todosUpdated", { sessionId, todos });
   }
 
@@ -1195,11 +1351,14 @@ export class SessionHubCore extends EventEmitter {
     snapshot: FileChangesSnapshotView,
   ): void {
     this.fileChangesBySession.set(sessionId, snapshot);
-    this.broadcast({
-      type: "rayucode.fileChanges.updated",
-      sessionId,
-      snapshot,
-    });
+    this.broadcastToSurfaces(
+      {
+        type: "rayucode.fileChanges.updated",
+        sessionId,
+        snapshot,
+      },
+      (surface) => surface.surface !== "swarmTab",
+    );
     this.emit("fileChangesUpdated", { sessionId, snapshot });
   }
 
@@ -1309,6 +1468,20 @@ export class SessionHubCore extends EventEmitter {
 
   broadcast(message: HostToWebviewMessage): void {
     for (const surface of this.surfaces.values()) {
+      try {
+        surface.postMessage(message);
+      } catch {
+        // ignore disposed surface
+      }
+    }
+  }
+
+  broadcastToSurfaces(
+    message: HostToWebviewMessage,
+    predicate: (surface: RegisteredSurface) => boolean,
+  ): void {
+    for (const surface of this.surfaces.values()) {
+      if (!predicate(surface)) continue;
       try {
         surface.postMessage(message);
       } catch {
@@ -3475,7 +3648,7 @@ export class SessionHubCore extends EventEmitter {
   private triggerSwarmRefreshFromEvent(): void {
     const now = Date.now();
     const elapsed = now - this.lastEventSwarmRefreshMs;
-    if (elapsed >= 1_500) {
+    if (elapsed >= 2_000) {
       if (this.swarmEventRefreshTimer) {
         clearTimeout(this.swarmEventRefreshTimer);
         this.swarmEventRefreshTimer = null;
@@ -3485,13 +3658,13 @@ export class SessionHubCore extends EventEmitter {
       return;
     }
     // Schedule a single trailing refresh so rapid spawn -> complete events
-    // inside the 1.5s throttle window never leave the UI stuck on an earlier state.
+    // inside the 2s throttle window never leave the UI stuck on an earlier state.
     if (!this.swarmEventRefreshTimer) {
       this.swarmEventRefreshTimer = setTimeout(() => {
         this.swarmEventRefreshTimer = null;
         this.lastEventSwarmRefreshMs = Date.now();
         void this.refreshSwarmStatus().catch(() => {});
-      }, 1_500 - elapsed);
+      }, 2_000 - elapsed);
       this.swarmEventRefreshTimer.unref?.();
     }
   }
@@ -3503,7 +3676,7 @@ export class SessionHubCore extends EventEmitter {
     const next = swarm && swarm.agents.length > 0 ? swarm : null;
     const nextRaw =
       rawSnapshot !== undefined
-        ? rawSnapshot
+        ? compactRawSwarmSnapshot(rawSnapshot)
         : next
           ? this.activeSwarmRaw
           : null;
@@ -3514,11 +3687,23 @@ export class SessionHubCore extends EventEmitter {
     this.activeSwarmDigest = digest;
     this.syncSwarmPollTimer();
     if (changed) {
-      this.broadcast({
-        type: "rayucode.swarm.snapshot",
-        swarm: next,
-        ...(nextRaw ? { rawSnapshot: nextRaw } : { rawSnapshot: null }),
-      });
+      // Dedicated swarmTab renders from typed `swarm` + `swarmFocus.turnActivity`
+      // and never reads `rawSnapshot`; skip sending rawSnapshot to swarmTab.
+      this.broadcastToSurfaces(
+        {
+          type: "rayucode.swarm.snapshot",
+          swarm: next,
+        },
+        (surface) => surface.surface === "swarmTab",
+      );
+      this.broadcastToSurfaces(
+        {
+          type: "rayucode.swarm.snapshot",
+          swarm: next,
+          ...(nextRaw ? { rawSnapshot: nextRaw } : { rawSnapshot: null }),
+        },
+        (surface) => surface.surface !== "swarmTab",
+      );
       this.emit("swarmChanged", next);
       this.emit("stateChanged");
     }
@@ -3582,7 +3767,7 @@ export class SessionHubCore extends EventEmitter {
           return;
         }
         void this.refreshSwarmStatus();
-      }, 3_000);
+      }, 4_000);
       this.swarmPollTimer.unref?.();
     } else if (!shouldPoll && this.swarmPollTimer) {
       clearInterval(this.swarmPollTimer);
@@ -3593,11 +3778,14 @@ export class SessionHubCore extends EventEmitter {
   private broadcastProcessesSnapshot(): void {
     const sessionId = this.activeSessionId;
     const tasks = this.getBackgroundTasks(sessionId);
-    this.broadcast({
-      type: "rayucode.processes.snapshot",
-      sessionId,
-      tasks,
-    });
+    this.broadcastToSurfaces(
+      {
+        type: "rayucode.processes.snapshot",
+        sessionId,
+        tasks,
+      },
+      (surface) => surface.surface !== "swarmTab",
+    );
     this.emit("processesChanged", tasks);
     this.emit("stateChanged");
   }

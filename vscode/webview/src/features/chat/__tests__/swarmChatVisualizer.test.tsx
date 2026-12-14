@@ -331,4 +331,153 @@ describe("VS Code Main Chat Subagent & Swarm Trigger + Native Swarm Editor Tab",
       expect.objectContaining({ type: "rayucode.ui.openSwarmTab" }),
     );
   });
+
+  it("evicts per-session swarm caches past 6 sessions and ignores activeSwarmRaw on swarmTab surface", () => {
+    const store = useAppStore.getState();
+    for (let i = 1; i <= 8; i += 1) {
+      store.setSessionSwarmSnapshot(`ses_vs_${i}`, {
+        swarmId: `swm_${i}`,
+        agents: [],
+        messages: [],
+        planItems: [],
+        hasActiveWork: false,
+        updatedAtMs: i,
+      });
+      store.pushSessionSwarmMessage(`ses_vs_${i}`, {
+        id: `msg_${i}`,
+        kind: "dm",
+        fromId: "a",
+        fromName: "worker-1",
+        toName: "coordinator",
+        body: "ok",
+      });
+    }
+
+    const snapKeys = Object.keys(
+      useAppStore.getState().sessionSwarmSnapshotBySession,
+    );
+    const msgKeys = Object.keys(
+      useAppStore.getState().sessionSwarmPushMessagesBySession,
+    );
+    expect(snapKeys).toHaveLength(6);
+    expect(msgKeys).toHaveLength(6);
+    expect(snapKeys).not.toContain("ses_vs_1");
+    expect(snapKeys).toContain("ses_vs_8");
+
+    // swarmTab surface ignores rawSnapshot so it never retains duplicate raw JSON in RAM
+    useAppStore.setState({ surface: "swarmTab", activeSwarmRaw: null });
+    useAppStore.getState().applyHostMessage({
+      type: "rayucode.swarm.snapshot",
+      swarm: null,
+      rawSnapshot: { swarm_id: "swm_ignored", members: [] },
+    });
+    expect(useAppStore.getState().activeSwarmRaw).toBeNull();
+  });
+
+  it("flushes debounced syncSwarmActivity despite 60Hz updatedAtMs churn and syncs terminal completion state", () => {
+    const postToHostSpy = vi.spyOn(rpcClient, "postToHost");
+    vi.useFakeTimers();
+    try {
+      const baseTurn = mapHistoryMessagesToTurns("ses_sync_1", [
+        { role: "user", content: "Explore auth" },
+        { role: "assistant", content: "Working..." },
+      ])[0]!;
+      const makeTurn = (status: "running" | "completed", updatedAtMs: number): ChatTurnView => ({
+        ...baseTurn,
+        answerIntro: status === "running" ? "Working..." : "Done.",
+        answerBullets: [],
+        groups: baseTurn.groups,
+        isLive: status === "running",
+        swarmActivity: {
+          rootSessionId: "ses_sync_1",
+          agents: [
+            {
+              id: "ses_sync_1",
+              sessionId: "ses_sync_1",
+              name: "coordinator",
+              kind: "coordinator",
+              role: "coordinator",
+              status,
+              todoItems: [],
+              todoCompleted: 0,
+              todoTotal: 0,
+              filesTouched: [],
+            },
+            {
+              id: "sub_exp_1",
+              sessionId: "sub_exp_1",
+              name: "code-explorer",
+              kind: "subagent",
+              role: "explore",
+              parentSessionId: "ses_sync_1",
+              status,
+              todoItems: [],
+              todoCompleted: status === "completed" ? 1 : 0,
+              todoTotal: 1,
+              filesTouched: [],
+            },
+          ],
+          messages: [],
+          planItems: [],
+          hasActiveWork: status === "running",
+          updatedAtMs,
+        },
+      });
+
+      const qc = createQueryClient();
+      const { rerender } = render(
+        <QueryClientProvider client={qc}>
+          <ChatWorkspaceView
+            sessionId="ses_sync_1"
+            initialTurns={[makeTurn("running", 1000)]}
+          />
+        </QueryClientProvider>,
+      );
+
+      // Simulate rapid 60Hz streaming ticks with fresh object references & updatedAtMs
+      for (let i = 1; i <= 10; i += 1) {
+        act(() => {
+          vi.advanceTimersByTime(60);
+        });
+        rerender(
+          <QueryClientProvider client={qc}>
+            <ChatWorkspaceView
+              sessionId="ses_sync_1"
+              initialTurns={[makeTurn("running", 1000 + i * 60)]}
+            />
+          </QueryClientProvider>,
+        );
+      }
+
+      // 600ms total elapsed -> 500ms debounce MUST have fired (NOT starved!)
+      const syncCallsRunning = postToHostSpy.mock.calls.filter(
+        ([msg]) => msg.type === "rayucode.ui.syncSwarmActivity",
+      );
+      expect(syncCallsRunning.length).toBe(1);
+
+      // Now subagent completes (hasActiveWork: false) -> MUST sync terminal completed state!
+      postToHostSpy.mockClear();
+      rerender(
+        <QueryClientProvider client={qc}>
+          <ChatWorkspaceView
+            sessionId="ses_sync_1"
+            initialTurns={[makeTurn("completed", 5000)]}
+          />
+        </QueryClientProvider>,
+      );
+      act(() => {
+        vi.advanceTimersByTime(550);
+      });
+      const syncCallsDone = postToHostSpy.mock.calls.filter(
+        ([msg]) => msg.type === "rayucode.ui.syncSwarmActivity",
+      );
+      expect(syncCallsDone.length).toBe(1);
+      const payload = syncCallsDone[0]?.[0] as {
+        turnActivity?: { hasActiveWork?: boolean };
+      };
+      expect(payload.turnActivity?.hasActiveWork).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

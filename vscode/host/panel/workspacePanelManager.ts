@@ -272,6 +272,14 @@ export class WorkspacePanelManager
   private swarmPanel?: vscode.WebviewPanel;
   private swarmPanelDisposable?: vscode.Disposable;
   private activeSwarmRunKey?: string;
+  private swarmFocusSeq = 0;
+  private lastSwarmFocus?: {
+    swarmId?: string;
+    sessionId?: string;
+    focusAgentId?: string;
+    focusSeq?: number;
+    turnActivity?: Record<string, unknown>;
+  };
   private currentRoute: AppRoute = "home";
   private readonly disposables: vscode.Disposable[] = [];
   private readonly surfaceQueue = new SurfaceCommandQueue<HostToWebviewMessage>({
@@ -633,16 +641,23 @@ export class WorkspacePanelManager
       panel.iconPath = this.buildPanelIconPath(mediaUri);
       this.swarmPanel = panel;
       this.swarmPanelDisposable?.dispose();
-      this.swarmPanelDisposable = this.attachWebviewSurface(
+      const viewStateSub = panel.onDidChangeViewState?.((event) => {
+        if (!event.webviewPanel.visible) {
+          this.surfaceQueue.markDisposed(SWARM_TAB_SURFACE_ID);
+        }
+      });
+      const surfaceSub = this.attachWebviewSurface(
         panel.webview,
         "swarmTab",
         SWARM_TAB_SURFACE_ID,
         panel.onDidDispose,
         () => {
+          viewStateSub?.dispose();
           if (this.swarmPanel === panel) {
             this.swarmPanel = undefined;
             const dismissedKey = this.activeSwarmRunKey;
             this.activeSwarmRunKey = undefined;
+            this.lastSwarmFocus = undefined;
             this.sessionHub.broadcast({
               type: "rayucode.ui.swarmTabClosed",
               ...(dismissedKey ? { runKey: dismissedKey } : {}),
@@ -654,6 +669,10 @@ export class WorkspacePanelManager
           sessionId: restoredSessionId,
         },
       );
+      this.swarmPanelDisposable = new vscodeApi.Disposable(() => {
+        viewStateSub?.dispose();
+        surfaceSub.dispose();
+      });
       return;
     }
 
@@ -759,19 +778,53 @@ export class WorkspacePanelManager
       this.activeSwarmRunKey = options.runKey;
     }
     const preserveFocus = Boolean(options.preserveFocus);
+    const sessionChanged = Boolean(
+      options.sessionId &&
+        this.lastSwarmFocus?.sessionId &&
+        options.sessionId !== this.lastSwarmFocus.sessionId,
+    );
+    if (options.focusAgentId) {
+      this.swarmFocusSeq += 1;
+    }
+    const nextFocus = {
+      ...(options.swarmId
+        ? { swarmId: options.swarmId }
+        : this.lastSwarmFocus?.swarmId
+          ? { swarmId: this.lastSwarmFocus.swarmId }
+          : {}),
+      ...(options.sessionId
+        ? { sessionId: options.sessionId }
+        : this.lastSwarmFocus?.sessionId
+          ? { sessionId: this.lastSwarmFocus.sessionId }
+          : {}),
+      ...(options.focusAgentId
+        ? { focusAgentId: options.focusAgentId, focusSeq: this.swarmFocusSeq }
+        : { focusSeq: this.swarmFocusSeq }),
+      ...(options.turnActivity
+        ? { turnActivity: options.turnActivity }
+        : !sessionChanged && this.lastSwarmFocus?.turnActivity
+          ? { turnActivity: this.lastSwarmFocus.turnActivity }
+          : {}),
+    };
+    this.lastSwarmFocus = nextFocus;
 
     if (this.swarmPanel) {
+      const wasVisible = this.swarmPanel.visible;
       this.swarmPanel.reveal(
         options.viewColumn ?? this.swarmPanel.viewColumn,
         preserveFocus,
       );
-      this.dispatchToSurface(SWARM_TAB_SURFACE_ID, {
-        type: "rayucode.swarm.focus",
-        ...(options.swarmId ? { swarmId: options.swarmId } : {}),
-        ...(options.sessionId ? { sessionId: options.sessionId } : {}),
-        ...(options.focusAgentId ? { focusAgentId: options.focusAgentId } : {}),
-        ...(options.turnActivity ? { turnActivity: options.turnActivity } : {}),
-      });
+      if (wasVisible !== false) {
+        this.dispatchToSurface(SWARM_TAB_SURFACE_ID, {
+          type: "rayucode.swarm.focus",
+          ...(options.swarmId ? { swarmId: options.swarmId } : {}),
+          ...(options.sessionId ? { sessionId: options.sessionId } : {}),
+          ...(options.focusAgentId
+            ? { focusAgentId: options.focusAgentId, focusSeq: this.swarmFocusSeq }
+            : {}),
+          ...(options.turnActivity ? { turnActivity: options.turnActivity } : {}),
+        });
+      }
       return;
     }
 
@@ -787,7 +840,9 @@ export class WorkspacePanelManager
       },
       {
         enableScripts: true,
-        retainContextWhenHidden: true,
+        // Release hidden Swarm Chromium renderer RAM (~150 MB) when user switches
+        // to code editors; sendInit re-hydrates instantly from host activeSwarm + lastSwarmFocus.
+        retainContextWhenHidden: false,
         localResourceRoots: [mediaUri],
       },
     );
@@ -795,16 +850,23 @@ export class WorkspacePanelManager
 
     this.swarmPanel = panel;
     this.swarmPanelDisposable?.dispose();
-    this.swarmPanelDisposable = this.attachWebviewSurface(
+    const viewStateSub = panel.onDidChangeViewState?.((event) => {
+      if (!event.webviewPanel.visible) {
+        this.surfaceQueue.markDisposed(SWARM_TAB_SURFACE_ID);
+      }
+    });
+    const surfaceSub = this.attachWebviewSurface(
       panel.webview,
       "swarmTab",
       SWARM_TAB_SURFACE_ID,
       panel.onDidDispose,
       () => {
+        viewStateSub?.dispose();
         if (this.swarmPanel === panel) {
           this.swarmPanel = undefined;
           const dismissedKey = this.activeSwarmRunKey;
           this.activeSwarmRunKey = undefined;
+          this.lastSwarmFocus = undefined;
           this.sessionHub.broadcast({
             type: "rayucode.ui.swarmTabClosed",
             ...(dismissedKey ? { runKey: dismissedKey } : {}),
@@ -814,14 +876,13 @@ export class WorkspacePanelManager
       {
         route: "swarm",
         sessionId: options.sessionId,
-        swarmFocus: {
-          ...(options.swarmId ? { swarmId: options.swarmId } : {}),
-          ...(options.sessionId ? { sessionId: options.sessionId } : {}),
-          ...(options.focusAgentId ? { focusAgentId: options.focusAgentId } : {}),
-          ...(options.turnActivity ? { turnActivity: options.turnActivity } : {}),
-        },
+        swarmFocus: nextFocus,
       },
     );
+    this.swarmPanelDisposable = new vscodeApi.Disposable(() => {
+      viewStateSub?.dispose();
+      surfaceSub.dispose();
+    });
   }
 
   async openPreferredSurface(options: {
@@ -925,6 +986,7 @@ export class WorkspacePanelManager
         swarmId?: string;
         sessionId?: string;
         focusAgentId?: string;
+        focusSeq?: number;
         turnActivity?: Record<string, unknown>;
       };
     },
@@ -968,9 +1030,21 @@ export class WorkspacePanelManager
       const accountStatus = this.authManager
         ? this.authManager.getAccountStatusSnapshot()
         : undefined;
-      const fileChanges = sessionId
-        ? (this.sessionHub.getFileChangesSnapshot(sessionId) ?? null)
-        : null;
+      const isSwarmTab = surface === "swarmTab";
+      const fileChanges =
+        !isSwarmTab && sessionId
+          ? (this.sessionHub.getFileChangesSnapshot(sessionId) ?? null)
+          : null;
+      const resolvedSwarmFocus = isSwarmTab
+        ? (this.lastSwarmFocus ?? initialNav?.swarmFocus)
+        : initialNav?.swarmFocus;
+      // Consume one-shot focusAgentId once delivered to swarmTab so hiding &
+      // returning to the tab later (retainContextWhenHidden: false) rehydrates
+      // the full-screen floor cleanly instead of re-opening a dismissed drawer.
+      if (isSwarmTab && this.lastSwarmFocus?.focusAgentId) {
+        const { focusAgentId: _consumed, ...rest } = this.lastSwarmFocus;
+        this.lastSwarmFocus = rest;
+      }
 
       postToSurface({
         type: "rayucode.host.init",
@@ -985,21 +1059,25 @@ export class WorkspacePanelManager
         capabilities: daemonStatus.capabilities,
         daemonStatus,
         workspaces,
-        workspaceLedger,
-        editorSelection: this.editorBridge.getSelection(),
-        backgroundTasks: sessionId
-          ? this.sessionHub.getBackgroundTasks(sessionId)
-          : [],
+        ...(isSwarmTab
+          ? {}
+          : {
+              workspaceLedger,
+              editorSelection: this.editorBridge.getSelection(),
+              backgroundTasks: sessionId
+                ? this.sessionHub.getBackgroundTasks(sessionId)
+                : [],
+              activeSwarmRaw: this.sessionHub.getActiveSwarmRaw(),
+              fileChanges,
+              todos: sessionId ? this.sessionHub.getCachedTodos(sessionId) : [],
+              defaultPermissionMode: this.sessionHub.getDefaultPermissionMode(),
+              activePermissionMode: this.sessionHub.getActivePermissionMode(),
+              pendingPermissions: this.sessionHub.getPendingPermissionsSnapshot(),
+            }),
         activeSwarm: this.sessionHub.getActiveSwarm(),
-        activeSwarmRaw: this.sessionHub.getActiveSwarmRaw(),
-        ...(initialNav?.swarmFocus ? { swarmFocus: initialNav.swarmFocus } : {}),
+        ...(resolvedSwarmFocus ? { swarmFocus: resolvedSwarmFocus } : {}),
         ...(accountStatus ? { accountStatus } : {}),
-        fileChanges,
-        todos: sessionId ? this.sessionHub.getCachedTodos(sessionId) : [],
         workbench,
-        defaultPermissionMode: this.sessionHub.getDefaultPermissionMode(),
-        activePermissionMode: this.sessionHub.getActivePermissionMode(),
-        pendingPermissions: this.sessionHub.getPendingPermissionsSnapshot(),
       });
 
       if (initialNav?.openProcessesDrawer) {
@@ -1177,7 +1255,14 @@ export class WorkspacePanelManager
         break;
       }
       case "rayucode.ui.syncSwarmActivity": {
-        if (this.swarmPanel) {
+        const prev = this.lastSwarmFocus;
+        this.lastSwarmFocus = {
+          ...(prev?.swarmId ? { swarmId: prev.swarmId } : {}),
+          ...(prev?.focusSeq !== undefined ? { focusSeq: prev.focusSeq } : {}),
+          sessionId: message.sessionId,
+          turnActivity: message.turnActivity,
+        };
+        if (this.swarmPanel && this.swarmPanel.visible !== false) {
           this.dispatchToSurface(SWARM_TAB_SURFACE_ID, {
             type: "rayucode.swarm.focus",
             sessionId: message.sessionId,

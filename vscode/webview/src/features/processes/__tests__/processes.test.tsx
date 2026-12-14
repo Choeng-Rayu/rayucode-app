@@ -484,7 +484,7 @@ describe("RayuCode VS Code Background Process Viewer (Wave 3C, Spec 03)", () => 
     });
   });
 
-  it("upserts newly started background tasks from live background_progress frames and displays live background swarm agent progress in dock & drawer", async () => {
+  it("upserts newly started background shell tasks from live background_progress frames and keeps swarm agents out of BackgroundDockBar & BackgroundProcessDrawer", async () => {
     render(
       <div>
         <BackgroundDockBar />
@@ -492,28 +492,8 @@ describe("RayuCode VS Code Background Process Viewer (Wave 3C, Spec 03)", () => 
       </div>,
     );
 
-    // 1. Live background_progress frame for a brand-new task must upsert instead of being dropped
-    act(() => {
-      __dispatchHostMessageForTest({
-        type: "rayucode.harness.frame",
-        frame: {
-          v: 1,
-          ev: "background_progress",
-          session_id: "ses_vscode_shell",
-          task_id: "bg_brand_new",
-          display_name: "cargo clippy --workspace",
-          percent: 35,
-          summary: "Checking crates (7/20)",
-          done: false,
-        },
-      });
-    });
-
-    await waitFor(() => {
-      expect(screen.getByTestId("process-row-bg_brand_new")).toBeTruthy();
-    });
-
-    // 2. Live host-pushed Swarm snapshot displays swarm progress pill in DockBar and live Swarm Agents section in Drawer
+    // 1. Live host-pushed Swarm snapshot with 0 shell tasks must NOT render BackgroundDockBar
+    // (no duplicate subagent/Swarm/Inspect bar above the composer — swarm renders inline in chat)
     act(() => {
       __dispatchHostMessageForTest({
         type: "rayucode.swarm.snapshot",
@@ -534,12 +514,6 @@ describe("RayuCode VS Code Background Process Viewer (Wave 3C, Spec 03)", () => 
               todoCompleted: 2,
               todoTotal: 4,
               elapsedSecs: 31,
-              filesTouched: ["vscode/host/runtime/featureRouters.ts"],
-              todoItems: [
-                { content: "Parse cron presets", status: "completed" },
-                { content: "Wire toggle & runNow", status: "in_progress" },
-              ],
-              outputTail: "All 12 parser assertions green",
             },
           ],
           board: [],
@@ -551,20 +525,33 @@ describe("RayuCode VS Code Background Process Viewer (Wave 3C, Spec 03)", () => 
       });
     });
 
-    await waitFor(() => {
-      expect(screen.getByTestId("dock-swarm-progress")).toBeTruthy();
-      expect(screen.getByTestId("process-group-swarm")).toBeTruthy();
-      expect(screen.getByTestId("swarm-agent-row-worker-api")).toBeTruthy();
-    });
-    expect(screen.getByTestId("dock-swarm-progress").textContent).toContain("50%");
+    expect(screen.queryByTestId("background-dock-bar")).toBeNull();
+    expect(screen.queryByTestId("dock-open-swarm-button")).toBeNull();
+    expect(screen.queryByTestId("dock-swarm-progress")).toBeNull();
+    expect(screen.queryByTestId("process-group-swarm")).toBeNull();
 
-    // Clicking the swarm agent row opens the live SwarmAgentProgressPane inspector
-    fireEvent.click(screen.getByTestId("swarm-agent-row-worker-api"));
-    await waitFor(() => {
-      expect(screen.getByTestId("swarm-agent-progress-pane")).toBeTruthy();
+    // 2. Live background_progress frame for a brand-new shell task upserts cleanly into dock & drawer
+    act(() => {
+      __dispatchHostMessageForTest({
+        type: "rayucode.harness.frame",
+        frame: {
+          v: 1,
+          ev: "background_progress",
+          session_id: "ses_vscode_shell",
+          task_id: "bg_brand_new",
+          display_name: "cargo clippy --workspace",
+          percent: 35,
+          summary: "Checking crates (7/20)",
+          done: false,
+        },
+      });
     });
-    expect(screen.getByTestId("swarm-pane-output-tail").textContent).toContain(
-      "All 12 parser assertions green",
-    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("background-dock-bar")).toBeTruthy();
+      expect(screen.getByTestId("process-row-bg_brand_new")).toBeTruthy();
+    });
+    expect(screen.queryByTestId("dock-swarm-progress")).toBeNull();
+    expect(screen.queryByTestId("dock-open-swarm-button")).toBeNull();
   });
 });

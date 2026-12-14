@@ -1066,6 +1066,21 @@ function formatSwarmLiveStatus(raw: unknown): string | undefined {
   return undefined;
 }
 
+const MAX_SWARM_FILES_TOUCHED = 40;
+const MAX_SWARM_OUTPUT_TAIL_CHARS = 1_200;
+const MAX_SWARM_TEXT_CHARS = 1_500;
+const MAX_SWARM_BOARD_MESSAGES = 80;
+
+function truncateSwarmHead(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  return `${value.slice(0, maxChars)}…`;
+}
+
+function truncateSwarmTail(value: string, maxChars: number): string {
+  if (value.length <= maxChars) return value;
+  return `…${value.slice(value.length - maxChars)}`;
+}
+
 export function mapRawSwarmAgent(raw: unknown, idx: number): SwarmAgentView {
   const a = asRecord(raw);
   const runtime = asRecord(a.runtime);
@@ -1170,6 +1185,7 @@ export function mapRawSwarmAgent(raw: unknown, idx: number): SwarmAgentView {
       ? runtime.files_touched
       : [];
   const filesTouched = rawFilesTouched
+    .slice(-MAX_SWARM_FILES_TOUCHED)
     .map((item) => (typeof item === "string" ? item.trim() : ""))
     .filter(Boolean);
 
@@ -1368,12 +1384,12 @@ export function mapRawSwarmAgent(raw: unknown, idx: number): SwarmAgentView {
     currentIntent,
     outputTail:
       typeof a.output_tail === "string" && a.output_tail.trim()
-        ? a.output_tail
+        ? truncateSwarmTail(a.output_tail, MAX_SWARM_OUTPUT_TAIL_CHARS)
         : undefined,
     latestCompletionReport:
       typeof a.latest_completion_report === "string" &&
       a.latest_completion_report.trim()
-        ? a.latest_completion_report
+        ? truncateSwarmHead(a.latest_completion_report, MAX_SWARM_TEXT_CHARS)
         : undefined,
     ...(filesTouched.length > 0 ? { filesTouched } : {}),
     ...(todoItems.length > 0 ? { todoItems } : {}),
@@ -1529,13 +1545,14 @@ export function mapRawSwarmBoardMessage(
   );
   const resolvedFrom = nameBySession?.get(rawFrom) ?? rawFrom;
 
+  const unwrappedText = unwrapSwarmTldrText(text);
   return {
     seq: typeof m.seq === "number" ? m.seq : typeof m.id === "number" ? m.id : idx + 1,
     kind,
     from: resolvedFrom,
     to: resolvedTo,
     channel,
-    text: unwrapSwarmTldrText(text),
+    text: truncateSwarmHead(unwrappedText, MAX_SWARM_TEXT_CHARS),
     timestampMs: parseTimestampMs(m.timestamp_ms ?? m.timestampMs),
   };
 }
@@ -1662,13 +1679,19 @@ export function mapRawSwarmStatus(
   }
 
   const rawBoard = asArray(data.board ?? rawSwarm.board ?? data.messages);
-  const board: SwarmBoardMessageView[] = rawBoard
+  const filteredBoard = rawBoard
     .map(asRecord)
     .filter((m) => {
       if (!resolvedSwarmId || !m.swarm_id) return true;
       return String(m.swarm_id) === resolvedSwarmId;
-    })
-    .map((m, idx) => mapRawSwarmBoardMessage(m, idx, nameBySession));
+    });
+  const boundedBoard =
+    filteredBoard.length > MAX_SWARM_BOARD_MESSAGES
+      ? filteredBoard.slice(filteredBoard.length - MAX_SWARM_BOARD_MESSAGES)
+      : filteredBoard;
+  const board: SwarmBoardMessageView[] = boundedBoard.map((m, idx) =>
+    mapRawSwarmBoardMessage(m, idx, nameBySession),
+  );
 
   const rawPlans = asArray(data.plans).map(asRecord);
   const matchedPlan = resolvedSwarmId

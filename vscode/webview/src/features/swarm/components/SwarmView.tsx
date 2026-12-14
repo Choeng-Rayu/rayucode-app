@@ -67,6 +67,9 @@ export function SwarmView({
 
   const isCompactSurface =
     surface === "sidebar" || (surface !== "swarmTab" && width < 640);
+  const [isInspectorOpen, setIsInspectorOpen] = React.useState(() =>
+    Boolean(swarmFocus?.focusAgentId),
+  );
 
   const canSpawn = useOperationAvailable("swarm.spawn");
   const canPauseAll = useOperationAvailable("swarm.pauseAll");
@@ -114,6 +117,7 @@ export function SwarmView({
     initialSwarm,
     initialSwarms,
     startInLaunchpad,
+    inspectorOpen: isInspectorOpen,
   });
 
   const sharedSwarm = React.useMemo(() => {
@@ -336,7 +340,7 @@ export function SwarmView({
     <div
       ref={containerRef}
       className={cn(
-        "h-full min-h-0 w-full overflow-x-hidden overflow-y-auto @container/swarm",
+        "flex h-full min-h-0 w-full flex-col overflow-hidden @container/swarm",
         className,
       )}
     >
@@ -345,12 +349,15 @@ export function SwarmView({
         swarms={sharedSwarms}
         selectedAgentId={selectedAgentId}
         selectedAgent={sharedSelectedAgent}
+        focusedAgentId={swarmFocus?.focusAgentId}
+        focusSeq={swarmFocus?.focusSeq}
+        onInspectorOpenChange={setIsInspectorOpen}
         modelOptions={availableModels}
         capabilities={capabilities}
         compact={isCompactSurface}
         showLaunchpad={showLaunchpad}
-        isLoading={isLoading}
-        isError={isError}
+        isLoading={isLoading && !sharedSwarm}
+        isError={isError && !sharedSwarm}
         errorMessage={error?.message}
         isSpawning={isSpawning}
         isTogglingAgent={isMutatingAgent}

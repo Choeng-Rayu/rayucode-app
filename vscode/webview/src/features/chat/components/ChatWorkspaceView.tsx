@@ -1,5 +1,7 @@
 import * as React from "react";
 import {
+  compactSwarmActivityForSync,
+  computeSwarmActivityDigest,
   computeSwarmRunKey,
   deriveChatSwarmState,
   resolveSwarmControlTarget,
@@ -189,7 +191,11 @@ export function ChatWorkspaceView({
         preserveFocus: options?.preserveFocus ?? false,
         ...(runKey ? { runKey } : {}),
         ...(activeModel
-          ? { turnActivity: activeModel as unknown as Record<string, unknown> }
+          ? {
+              turnActivity: compactSwarmActivityForSync(
+                activeModel,
+              ) as unknown as Record<string, unknown>,
+            }
           : {}),
       });
     },
@@ -238,7 +244,11 @@ export function ChatWorkspaceView({
       preserveFocus: true,
       runKey: activeRunKey,
       ...(activeModel
-        ? { turnActivity: activeModel as unknown as Record<string, unknown> }
+        ? {
+            turnActivity: compactSwarmActivityForSync(
+              activeModel,
+            ) as unknown as Record<string, unknown>,
+          }
         : {}),
     });
   }, [
@@ -250,25 +260,49 @@ export function ChatWorkspaceView({
     mergedLatestSwarmActivity,
   ]);
 
-  // Stream live turn-local subagent updates across the Extension Host to any open Swarm Tab
-  const syncedActivitySignatureRef = React.useRef<string>("");
+  // Stream live turn-local subagent updates across the Extension Host to any
+  // open Swarm Tab, gated by semantic digest (excluding volatile updatedAtMs)
+  // + 500ms trailing debounce so 60Hz chat token streaming never floods IPC.
+  // Also syncs the terminal completed state after active work finishes.
+  const syncedActivityDigestRef = React.useRef<string>("");
+  const syncedActivitySessionRef = React.useRef<string | null>(null);
+  const liveSwarmActivity = liveDockSwarmModel ?? mergedLatestSwarmActivity;
+  const latestLiveSwarmActivityRef = React.useRef(liveSwarmActivity);
   React.useEffect(() => {
-    const liveActivity = liveDockSwarmModel ?? mergedLatestSwarmActivity;
-    if (!effectiveSessionId || !liveActivity || !hasActiveSwarmWork) return;
-    const sig = `${effectiveSessionId}:${liveActivity.updatedAtMs}:${liveActivity.agents.length}:${liveActivity.messages.length}`;
-    if (sig === syncedActivitySignatureRef.current) return;
-    syncedActivitySignatureRef.current = sig;
-    postToHost({
-      type: "rayucode.ui.syncSwarmActivity",
-      sessionId: effectiveSessionId,
-      turnActivity: liveActivity as unknown as Record<string, unknown>,
-    });
-  }, [
-    effectiveSessionId,
-    hasActiveSwarmWork,
-    liveDockSwarmModel,
-    mergedLatestSwarmActivity,
-  ]);
+    latestLiveSwarmActivityRef.current = liveSwarmActivity;
+  }, [liveSwarmActivity]);
+
+  const liveSwarmDigest = React.useMemo(
+    () =>
+      effectiveSessionId && liveSwarmActivity
+        ? `${effectiveSessionId}:${computeSwarmActivityDigest(liveSwarmActivity)}`
+        : "",
+    [effectiveSessionId, liveSwarmActivity],
+  );
+  React.useEffect(() => {
+    if (!liveSwarmDigest || !effectiveSessionId) return;
+    if (
+      !hasActiveSwarmWork &&
+      syncedActivitySessionRef.current !== effectiveSessionId
+    ) {
+      return;
+    }
+    if (liveSwarmDigest === syncedActivityDigestRef.current) return;
+    const timer = window.setTimeout(() => {
+      const latest = latestLiveSwarmActivityRef.current;
+      if (!latest) return;
+      syncedActivityDigestRef.current = liveSwarmDigest;
+      syncedActivitySessionRef.current = effectiveSessionId;
+      postToHost({
+        type: "rayucode.ui.syncSwarmActivity",
+        sessionId: effectiveSessionId,
+        turnActivity: compactSwarmActivityForSync(
+          latest,
+        ) as unknown as Record<string, unknown>,
+      });
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [effectiveSessionId, hasActiveSwarmWork, liveSwarmDigest]);
 
   const showBottomSwarmDock = Boolean(
     liveDockSwarmModel &&

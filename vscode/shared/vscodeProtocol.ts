@@ -3220,6 +3220,7 @@ export const HostToWebviewMessageSchema = z.union([
         swarmId: z.string().optional(),
         sessionId: z.string().optional(),
         focusAgentId: z.string().optional(),
+        focusSeq: z.number().int().nonnegative().optional(),
         turnActivity: z.record(z.string(), z.unknown()).optional(),
       })
       .optional(),
@@ -3301,6 +3302,7 @@ export const HostToWebviewMessageSchema = z.union([
     swarmId: z.string().optional(),
     sessionId: z.string().optional(),
     focusAgentId: z.string().optional(),
+    focusSeq: z.number().int().nonnegative().optional(),
     turnActivity: z.record(z.string(), z.unknown()).optional(),
   }),
   z.object({

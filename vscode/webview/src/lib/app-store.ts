@@ -172,6 +172,7 @@ export interface AppStoreState {
     swarmId?: string;
     sessionId?: string;
     focusAgentId?: string;
+    focusSeq?: number;
     turnActivity?: SwarmActivityModel | null;
   } | null;
   autoOpenSwarmTab: boolean;
@@ -294,6 +295,7 @@ export interface AppStoreState {
       swarmId?: string;
       sessionId?: string;
       focusAgentId?: string;
+      focusSeq?: number;
       turnActivity?: SwarmActivityModel | null;
     } | null,
   ) => void;
@@ -559,6 +561,32 @@ function persistWebviewStateSnapshot(state: {
   } catch {
     // ignore
   }
+}
+
+const MAX_SWARM_SESSIONS_CACHED = 6;
+const MAX_SWARM_PUSH_MESSAGES_PER_SESSION = 50;
+
+function upsertBoundedSessionRecord<T>(
+  map: Record<string, T>,
+  sessionId: string,
+  value: T,
+  maxEntries = MAX_SWARM_SESSIONS_CACHED,
+): Record<string, T> {
+  const next: Record<string, T> = {};
+  for (const key of Object.keys(map)) {
+    if (key !== sessionId) {
+      next[key] = map[key]!;
+    }
+  }
+  next[sessionId] = value;
+  const nextKeys = Object.keys(next);
+  if (nextKeys.length > maxEntries) {
+    const excess = nextKeys.length - maxEntries;
+    for (let i = 0; i < excess; i += 1) {
+      delete next[nextKeys[i]!];
+    }
+  }
+  return next;
 }
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
@@ -1247,10 +1275,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   setSessionSwarmSnapshot: (sessionId, snapshot) => {
     if (!sessionId) return;
     set((state) => ({
-      sessionSwarmSnapshotBySession: {
-        ...state.sessionSwarmSnapshotBySession,
-        [sessionId]: snapshot,
-      },
+      sessionSwarmSnapshotBySession: upsertBoundedSessionRecord(
+        state.sessionSwarmSnapshotBySession,
+        sessionId,
+        snapshot,
+      ),
     }));
   },
 
@@ -1261,11 +1290,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (existing.some((m) => m.id === message.id)) {
         return state;
       }
+      const nextMessages = [...existing, message].slice(
+        -MAX_SWARM_PUSH_MESSAGES_PER_SESSION,
+      );
       return {
-        sessionSwarmPushMessagesBySession: {
-          ...state.sessionSwarmPushMessagesBySession,
-          [sessionId]: [...existing, message].slice(-200),
-        },
+        sessionSwarmPushMessagesBySession: upsertBoundedSessionRecord(
+          state.sessionSwarmPushMessagesBySession,
+          sessionId,
+          nextMessages,
+        ),
       };
     });
   },
@@ -1678,7 +1711,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             ...(msg.activeSwarm !== undefined
               ? { activeSwarm: msg.activeSwarm }
               : {}),
-            ...(msg.activeSwarmRaw !== undefined
+            ...(msg.surface !== "swarmTab" && msg.activeSwarmRaw !== undefined
               ? { activeSwarmRaw: msg.activeSwarmRaw }
               : {}),
             ...(msg.swarmFocus
@@ -1687,6 +1720,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
                     swarmId: msg.swarmFocus.swarmId,
                     sessionId: msg.swarmFocus.sessionId,
                     focusAgentId: msg.swarmFocus.focusAgentId,
+                    ...(msg.swarmFocus.focusSeq !== undefined
+                      ? { focusSeq: msg.swarmFocus.focusSeq }
+                      : {}),
                     ...(msg.swarmFocus.turnActivity
                       ? {
                           turnActivity: msg.swarmFocus
@@ -1860,26 +1896,53 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       case "rayucode.swarm.snapshot":
         set((state) => ({
           activeSwarm: msg.swarm,
-          activeSwarmRaw:
-            msg.rawSnapshot !== undefined
-              ? msg.rawSnapshot
-              : msg.swarm
-                ? state.activeSwarmRaw
-                : null,
+          ...(state.surface === "swarmTab"
+            ? {}
+            : {
+                activeSwarmRaw:
+                  msg.rawSnapshot !== undefined
+                    ? msg.rawSnapshot
+                    : msg.swarm
+                      ? state.activeSwarmRaw
+                      : null,
+              }),
         }));
         return;
       case "rayucode.swarm.focus":
-        set((state) => ({
-          swarmFocus: {
-            swarmId: msg.swarmId ?? state.swarmFocus?.swarmId,
-            sessionId: msg.sessionId ?? state.swarmFocus?.sessionId,
-            focusAgentId: msg.focusAgentId ?? state.swarmFocus?.focusAgentId,
-            turnActivity:
-              msg.turnActivity !== undefined
-                ? (msg.turnActivity as unknown as SwarmActivityModel)
-                : state.swarmFocus?.turnActivity,
-          },
-        }));
+        set((state) => {
+          const prev = state.swarmFocus;
+          const sessionChanged = Boolean(
+            msg.sessionId && prev?.sessionId && msg.sessionId !== prev.sessionId,
+          );
+          const hasExplicitAgent = Boolean(msg.focusAgentId);
+          const isActivityOnlySync =
+            msg.turnActivity !== undefined &&
+            !hasExplicitAgent &&
+            msg.swarmId === undefined;
+          const nextFocusAgentId = hasExplicitAgent
+            ? msg.focusAgentId
+            : isActivityOnlySync
+              ? prev?.focusAgentId
+              : undefined;
+          const nextFocusSeq = hasExplicitAgent
+            ? (msg.focusSeq ?? (prev?.focusSeq ?? 0) + 1)
+            : prev?.focusSeq;
+          const nextTurnActivity =
+            msg.turnActivity !== undefined
+              ? (msg.turnActivity as unknown as SwarmActivityModel)
+              : sessionChanged
+                ? undefined
+                : prev?.turnActivity;
+          return {
+            swarmFocus: {
+              swarmId: msg.swarmId ?? prev?.swarmId,
+              sessionId: msg.sessionId ?? prev?.sessionId,
+              focusAgentId: nextFocusAgentId,
+              ...(nextFocusSeq !== undefined ? { focusSeq: nextFocusSeq } : {}),
+              turnActivity: nextTurnActivity,
+            },
+          };
+        });
         return;
       case "rayucode.swarm.message": {
         const normalized = normalizeLiveSwarmPushMessage({
@@ -1904,6 +1967,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       case "rayucode.ui.swarmTabClosed":
         set((state) => ({
           dismissedSwarmRunKey: msg.runKey ?? state.dismissedSwarmRunKey,
+          swarmFocus: null,
         }));
         return;
       case "rayucode.fileChanges.updated":

@@ -113,8 +113,6 @@ export function IconRail({
     ).length;
   }, [activeSwarm]);
 
-  const totalBackgroundActive = activeBgCount + activeSwarmCount;
-
   const isNavItemActive = (itemId: AppRoute) => {
     if (itemId === "home") {
       return activeRoute === "home" || activeRoute === "workspace";
@@ -239,13 +237,13 @@ export function IconRail({
         );
       })}
 
-      {/* Background Processes & Swarm Drawer Trigger (shown when active tasks or swarm agents exist) */}
-      {totalBackgroundActive > 0 && (
+      {/* Background Processes Drawer Trigger (shown ONLY when active background processes exist) */}
+      {activeBgCount > 0 && (
         <Tooltip>
           <TooltipTrigger asChild>
             <button
               type="button"
-              aria-label={`Background activity (${totalBackgroundActive} active)`}
+              aria-label={`Background processes (${activeBgCount} active)`}
               data-testid="rail-bg-processes"
               onClick={() => {
                 toggleBackgroundDrawer();
@@ -255,19 +253,12 @@ export function IconRail({
             >
               <NavGlyph icon="processes" />
               <span className="absolute -top-1 -right-1 grid min-w-4 place-items-center rounded-full bg-brand px-1 font-mono text-[9.5px] font-bold text-brand-ink tabular-nums">
-                {totalBackgroundActive}
+                {activeBgCount}
               </span>
             </button>
           </TooltipTrigger>
           <TooltipContent side="right">
-            {[
-              activeBgCount > 0 ? `${activeBgCount} background` : null,
-              activeSwarmCount > 0
-                ? `${activeSwarmCount} swarm ${activeSwarmCount === 1 ? "agent" : "agents"}`
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
+            {`${activeBgCount} background ${activeBgCount === 1 ? "process" : "processes"}`}
           </TooltipContent>
         </Tooltip>
       )}

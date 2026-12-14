@@ -55,6 +55,8 @@ export interface UseSwarmOptions {
   initialSwarm?: SwarmStatusView | null;
   initialSwarms?: SwarmSummaryView[];
   startInLaunchpad?: boolean;
+  /** When false (e.g. Virtual Floor slide-over inspector is closed), pauses per-agent peekSession polling. */
+  inspectorOpen?: boolean;
 }
 
 export interface UseSwarmResult {
@@ -136,22 +138,23 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
   const [showLaunchpad, setShowLaunchpad] = React.useState<boolean>(
     Boolean(options?.startInLaunchpad),
   );
+  const focusAgentKey = `${swarmFocus?.focusAgentId ?? ""}:${swarmFocus?.focusSeq ?? 0}`;
   const [agentSelection, setAgentSelection] = React.useState<{
-    focusAgentId: string | undefined;
+    focusKey: string;
     value: string;
   }>({
-    focusAgentId: swarmFocus?.focusAgentId,
+    focusKey: focusAgentKey,
     value: swarmFocus?.focusAgentId ?? "",
   });
   const selectedAgentId =
-    agentSelection.focusAgentId === swarmFocus?.focusAgentId
+    agentSelection.focusKey === focusAgentKey
       ? agentSelection.value
       : swarmFocus?.focusAgentId ?? agentSelection.value;
   const setSelectedAgentId = React.useCallback(
     (next: string) => {
-      setAgentSelection({ focusAgentId: swarmFocus?.focusAgentId, value: next });
+      setAgentSelection({ focusKey: focusAgentKey, value: next });
     },
-    [swarmFocus?.focusAgentId],
+    [focusAgentKey],
   );
   const pushedActiveSwarm = useAppStore((s) => s.activeSwarm);
 
@@ -182,12 +185,19 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
       options?.initialSwarm !== undefined
         ? normalizeSwarmSnapshot(options.initialSwarm)
         : undefined,
+    placeholderData: (previousData) =>
+      previousData ??
+      (pushedActiveSwarm &&
+      (!activeSwarmId || pushedActiveSwarm.swarmId === activeSwarmId)
+        ? normalizeSwarmSnapshot(pushedActiveSwarm)
+        : undefined),
     staleTime: 5_000,
+    gcTime: 60_000,
     refetchInterval: (query) => {
       if (!rpcClient.isVsCodeWebview()) return false;
       if (typeof document !== "undefined" && document.hidden) return false;
       // Extension Host (`SessionHubCore`) already polls the default active swarm
-      // every 3s and pushes `rayucode.swarm.snapshot`; only poll from the webview
+      // every 4s and pushes `rayucode.swarm.snapshot`; only poll from the webview
       // when inspecting a specific non-default swarm id.
       if (!activeSwarmId && pushedActiveSwarm) return false;
       const current = query.state.data;
@@ -199,7 +209,7 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
             a.status === "blocked",
         ),
       );
-      return hasActive ? 3_000 : false;
+      return hasActive ? 4_000 : false;
     },
   });
 
@@ -267,23 +277,36 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     selectedAgent?.kind === "review" ||
     selectedAgent?.kind === "judge";
 
+  const isInspectorOpen = options?.inspectorOpen !== false;
   const peekQuery = useQuery({
     queryKey: swarmQueryKeys.peek(selectedAgent?.sessionId),
     queryFn: async () => {
       if (!selectedAgent?.sessionId) {
         return { entries: [], todos: [] };
       }
-      return rpcClient.callRpc("swarm.peekSession", {
+      const res = await rpcClient.callRpc("swarm.peekSession", {
         sessionId: selectedAgent.sessionId,
       });
+      return {
+        ...res,
+        entries: Array.isArray(res.entries)
+          ? res.entries.slice(-30)
+          : [],
+      };
     },
-    enabled: Boolean(selectedAgent?.sessionId) && !isSelectedInProcessSubagent,
+    enabled:
+      isInspectorOpen &&
+      Boolean(selectedAgent?.sessionId) &&
+      !isSelectedInProcessSubagent,
     staleTime: 5_000,
+    gcTime: 30_000,
     refetchInterval: () => {
+      if (!isInspectorOpen) return false;
       if (!rpcClient.isVsCodeWebview()) return false;
+      if (typeof document !== "undefined" && document.hidden) return false;
       if (isSelectedInProcessSubagent) return false;
       const st = selectedAgent?.status;
-      return st === "running" || st === "spawned" ? 3_000 : false;
+      return st === "running" || st === "spawned" ? 5_000 : false;
     },
   });
 

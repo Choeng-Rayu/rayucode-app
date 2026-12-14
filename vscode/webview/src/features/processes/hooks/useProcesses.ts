@@ -5,8 +5,6 @@ import type {
   BackgroundProcessOutputView,
   BackgroundProcessStatus,
   BackgroundProcessView,
-  SwarmAgentView,
-  SwarmStatusView,
 } from "@shared/vscodeProtocol";
 
 import {
@@ -43,7 +41,7 @@ const GROUP_PRIORITY_ORDER: ReadonlyArray<{
   label: string;
 }> = [
   { group: "shells", label: "Shells & Builds" },
-  { group: "agents", label: "Agents & Swarm" },
+  { group: "agents", label: "Background Tools" },
   { group: "runtime", label: "Overnight & Runtime Jobs" },
 ];
 
@@ -166,86 +164,20 @@ export function useProcessSecondTick(active: boolean): number {
   return nowMs;
 }
 
-// Module-level shared state for selected task / swarm agent so DockBar and Drawer stay synchronized
+// Module-level shared state for selected task so DockBar and Drawer stay synchronized
 let sharedSelectedTaskId: string | null = null;
-let sharedSelectedSwarmAgentId: string | null = null;
 const selectedTaskListeners = new Set<(taskId: string | null) => void>();
-const selectedSwarmListeners = new Set<(agentId: string | null) => void>();
 
 function setSharedSelectedTaskId(next: string | null): void {
   sharedSelectedTaskId = next;
-  if (next !== null) {
-    sharedSelectedSwarmAgentId = null;
-    for (const listener of selectedSwarmListeners) {
-      listener(null);
-    }
-  }
   for (const listener of selectedTaskListeners) {
-    listener(next);
-  }
-}
-
-function setSharedSelectedSwarmAgentId(next: string | null): void {
-  sharedSelectedSwarmAgentId = next;
-  if (next !== null) {
-    sharedSelectedTaskId = null;
-    for (const listener of selectedTaskListeners) {
-      listener(null);
-    }
-  }
-  for (const listener of selectedSwarmListeners) {
     listener(next);
   }
 }
 
 export function __resetProcessesStateForTest(): void {
   sharedSelectedTaskId = null;
-  sharedSelectedSwarmAgentId = null;
   lastAltBHandledAtMs = 0;
-}
-
-export function isSwarmAgentRunning(agent: SwarmAgentView): boolean {
-  return (
-    agent.status === "running" ||
-    agent.status === "spawned" ||
-    agent.status === "blocked"
-  );
-}
-
-export function matchesSwarmAgentFilter(
-  agent: SwarmAgentView,
-  filter: ProcessFilterTab,
-): boolean {
-  switch (filter) {
-    case "all":
-      return true;
-    case "running":
-      return agent.status === "running" || agent.status === "spawned" || agent.status === "ready";
-    case "stalled":
-      return agent.status === "blocked";
-    case "completed":
-      return agent.status === "completed" || agent.status === "stopped";
-    case "failed":
-      return agent.status === "failed" || agent.status === "crashed";
-    default:
-      return true;
-  }
-}
-
-export function matchesSwarmAgentSearch(
-  agent: SwarmAgentView,
-  query: string,
-): boolean {
-  const trimmed = query.trim().toLowerCase();
-  if (!trimmed) return true;
-  return (
-    agent.label.toLowerCase().includes(trimmed) ||
-    agent.agentId.toLowerCase().includes(trimmed) ||
-    (agent.currentIntent?.toLowerCase().includes(trimmed) ?? false) ||
-    (agent.taskLabel?.toLowerCase().includes(trimmed) ?? false) ||
-    (agent.model?.toLowerCase().includes(trimmed) ?? false) ||
-    (agent.liveStatus?.toLowerCase().includes(trimmed) ?? false)
-  );
 }
 
 let lastAltBHandledAtMs = 0;
@@ -364,19 +296,14 @@ export function useProcesses(options: UseProcessesOptions = {}) {
   } = options;
 
   const rawTasks = useAppStore((s) => s.backgroundTasks);
-  const activeSwarm = useAppStore((s) => s.activeSwarm);
   const storeDrawerOpen = useAppStore((s) => s.backgroundDrawerOpen);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const setBackgroundTasks = useAppStore((s) => s.setBackgroundTasks);
-  const setActiveSwarm = useAppStore((s) => s.setActiveSwarm);
   const setBackgroundDrawerOpen = useAppStore((s) => s.setBackgroundDrawerOpen);
   const toggleBackgroundDrawer = useAppStore((s) => s.toggleBackgroundDrawer);
-  const openSettingsSection = useAppStore((s) => s.openSettingsSection);
-  const setActiveSession = useAppStore((s) => s.setActiveSession);
 
   const [scope, setScope] = React.useState<ProcessScopeMode>("session");
   const [allScopeTasks, setAllScopeTasks] = React.useState<BackgroundProcessView[]>([]);
-  const [isRefreshingSwarm, setIsRefreshingSwarm] = React.useState(false);
 
   const tasks = React.useMemo(() => {
     if (scope === "all") {
@@ -387,30 +314,8 @@ export function useProcesses(options: UseProcessesOptions = {}) {
       : rawTasks.filter((t) => t.sessionId === activeSessionId);
   }, [activeSessionId, allScopeTasks, rawTasks, scope]);
 
-  const swarmAgents = React.useMemo<SwarmAgentView[]>(() => {
-    const agents = activeSwarm?.agents ?? [];
-    if (agents.length === 0) return [];
-    // Sort workers with active/blocked first, coordinator last so real background work stands out
-    return [...agents].sort((a, b) => {
-      const aWorker = a.role === "worker" ? 1 : 0;
-      const bWorker = b.role === "worker" ? 1 : 0;
-      if (aWorker !== bWorker) return bWorker - aWorker;
-      const aBlocked = a.status === "blocked" ? 1 : 0;
-      const bBlocked = b.status === "blocked" ? 1 : 0;
-      if (aBlocked !== bBlocked) return bBlocked - aBlocked;
-      const aActive = isSwarmAgentRunning(a) ? 1 : 0;
-      const bActive = isSwarmAgentRunning(b) ? 1 : 0;
-      if (aActive !== bActive) return bActive - aActive;
-      return (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0);
-    });
-  }, [activeSwarm]);
-
   const isDrawerOpen =
     drawerOpenProp !== undefined ? drawerOpenProp : storeDrawerOpen;
-
-  const [selectedSwarmAgentId, setSelectedSwarmAgentIdState] = React.useState<
-    string | null
-  >(() => sharedSelectedSwarmAgentId);
 
   const [selectedTaskId, setSelectedTaskIdState] = React.useState<string | null>(
     () => {
@@ -435,31 +340,15 @@ export function useProcesses(options: UseProcessesOptions = {}) {
   const selectTask = React.useCallback((taskId: string | null) => {
     setSharedSelectedTaskId(taskId);
     setSelectedTaskIdState(taskId);
-    if (taskId !== null) {
-      setSelectedSwarmAgentIdState(null);
-    }
-  }, []);
-
-  const selectSwarmAgent = React.useCallback((agentId: string | null) => {
-    setSharedSelectedSwarmAgentId(agentId);
-    setSelectedSwarmAgentIdState(agentId);
-    if (agentId !== null) {
-      setSelectedTaskIdState(null);
-    }
   }, []);
 
   React.useEffect(() => {
     const taskListener = (nextId: string | null) => {
       setSelectedTaskIdState(nextId);
     };
-    const swarmListener = (nextId: string | null) => {
-      setSelectedSwarmAgentIdState(nextId);
-    };
     selectedTaskListeners.add(taskListener);
-    selectedSwarmListeners.add(swarmListener);
     return () => {
       selectedTaskListeners.delete(taskListener);
-      selectedSwarmListeners.delete(swarmListener);
     };
   }, []);
 
@@ -555,8 +444,6 @@ export function useProcesses(options: UseProcessesOptions = {}) {
               ? msg.tasks.filter((t) => t.sessionId === currentSessionId)
               : [],
           );
-      } else if (msg.type === "rayucode.swarm.snapshot") {
-        useAppStore.getState().setActiveSwarm(msg.swarm);
       } else if (
         msg.type === "rayucode.host.init" &&
         Array.isArray(msg.backgroundTasks)
@@ -572,9 +459,6 @@ export function useProcesses(options: UseProcessesOptions = {}) {
                 )
               : [],
           );
-        if (msg.activeSwarm !== undefined) {
-          useAppStore.getState().setActiveSwarm(msg.activeSwarm);
-        }
       } else if (
         msg.type === "rayucode.ui.navigate" &&
         msg.openProcessesDrawer !== undefined
@@ -609,17 +493,8 @@ export function useProcesses(options: UseProcessesOptions = {}) {
     };
   }, []);
 
-  // Keep selectedTaskId & selectedSwarmAgentId valid when lists change
+  // Keep selectedTaskId valid when task list changes
   React.useEffect(() => {
-    if (selectedSwarmAgentId !== null) {
-      const stillExists = swarmAgents.some(
-        (a) => a.agentId === selectedSwarmAgentId || a.sessionId === selectedSwarmAgentId,
-      );
-      if (!stillExists) {
-        setSelectedSwarmAgentIdState(swarmAgents[0]?.agentId ?? null);
-      }
-      return;
-    }
     if (tasks.length === 0) {
       if (selectedTaskId !== null) {
         setSelectedTaskIdState(null);
@@ -638,59 +513,9 @@ export function useProcesses(options: UseProcessesOptions = {}) {
         setSelectedTaskIdState(preferred.taskId);
       }
     }
-  }, [selectedSwarmAgentId, selectedTaskId, stallThresholdSecs, swarmAgents, tasks]);
+  }, [selectedTaskId, stallThresholdSecs, tasks]);
 
-  // Derived swarm counts & aggregate progress
-  const swarmSummary = React.useMemo(() => {
-    const workers = swarmAgents.filter((a) => a.role === "worker");
-    const pool = workers.length > 0 ? workers : swarmAgents;
-    let running = 0;
-    let blocked = 0;
-    let completed = 0;
-    let failed = 0;
-    let todoDone = 0;
-    let todoTotal = 0;
-    for (const agent of pool) {
-      if (agent.status === "blocked") blocked += 1;
-      else if (agent.status === "running" || agent.status === "spawned") running += 1;
-      else if (agent.status === "completed") completed += 1;
-      else if (agent.status === "failed" || agent.status === "crashed") failed += 1;
-
-      if (typeof agent.todoTotal === "number" && agent.todoTotal > 0) {
-        todoTotal += agent.todoTotal;
-        todoDone += Math.min(agent.todoTotal, agent.todoCompleted ?? 0);
-      }
-    }
-    const total = pool.length;
-    const active = running + blocked;
-    const percent =
-      todoTotal > 0
-        ? Math.max(0, Math.min(100, Math.round((todoDone / todoTotal) * 100)))
-        : total > 0 && completed > 0
-          ? Math.max(0, Math.min(100, Math.round((completed / total) * 100)))
-          : null;
-    const primaryAgent =
-      pool.find((a) => a.status === "blocked") ??
-      pool.find((a) => a.status === "running" || a.status === "spawned") ??
-      pool[0] ??
-      swarmAgents[0] ??
-      null;
-
-    return {
-      total,
-      running,
-      blocked,
-      completed,
-      failed,
-      active,
-      todoDone,
-      todoTotal,
-      percent,
-      primaryAgent,
-    };
-  }, [swarmAgents]);
-
-  // Derived counts (unified across background shell tasks and live swarm agents)
+  // Derived counts for background shell/tool tasks
   const counts = React.useMemo(() => {
     let running = 0;
     let stalled = 0;
@@ -709,31 +534,12 @@ export function useProcesses(options: UseProcessesOptions = {}) {
       }
     }
 
-    let swarmRunning = 0;
-    let swarmBlocked = 0;
-    let swarmCompleted = 0;
-    let swarmFailed = 0;
-    for (const agent of swarmAgents) {
-      if (agent.status === "blocked") swarmBlocked += 1;
-      else if (
-        agent.status === "running" ||
-        agent.status === "spawned" ||
-        agent.status === "ready"
-      ) {
-        swarmRunning += 1;
-      } else if (agent.status === "completed" || agent.status === "stopped") {
-        swarmCompleted += 1;
-      } else if (agent.status === "failed" || agent.status === "crashed") {
-        swarmFailed += 1;
-      }
-    }
-
     return {
-      all: tasks.length + swarmAgents.length,
-      running: running + swarmRunning,
-      stalled: stalled + swarmBlocked,
-      completed: completed + swarmCompleted,
-      failed: failed + swarmFailed,
+      all: tasks.length,
+      running,
+      stalled,
+      completed,
+      failed,
       active: running + stalled,
       finished: completed + failed,
       taskRunning: running,
@@ -741,9 +547,9 @@ export function useProcesses(options: UseProcessesOptions = {}) {
       taskCompleted: completed,
       taskFailed: failed,
     };
-  }, [stallThresholdSecs, swarmAgents, tasks]);
+  }, [stallThresholdSecs, tasks]);
 
-  const hasActiveTasks = counts.active > 0 || swarmSummary.active > 0;
+  const hasActiveTasks = counts.active > 0;
   const nowMs = useProcessSecondTick(hasActiveTasks);
 
   // Sorted and filtered tasks
@@ -767,42 +573,18 @@ export function useProcesses(options: UseProcessesOptions = {}) {
     );
   }, [filter, searchQuery, sortedTasks, stallThresholdSecs]);
 
-  const filteredSwarmAgents = React.useMemo(() => {
-    return swarmAgents.filter(
-      (agent) =>
-        matchesSwarmAgentFilter(agent, filter) &&
-        matchesSwarmAgentSearch(agent, searchQuery),
-    );
-  }, [filter, searchQuery, swarmAgents]);
-
   const groupedTasks = React.useMemo(
     () => groupProcesses(filteredTasks),
     [filteredTasks],
   );
 
-  const selectedSwarmAgent = React.useMemo(() => {
-    if (selectedSwarmAgentId) {
-      const exact = swarmAgents.find(
-        (a) =>
-          a.agentId === selectedSwarmAgentId ||
-          a.sessionId === selectedSwarmAgentId,
-      );
-      if (exact) return exact;
-    }
-    if (tasks.length === 0 && filteredSwarmAgents.length > 0) {
-      return filteredSwarmAgents[0] ?? null;
-    }
-    return null;
-  }, [filteredSwarmAgents, selectedSwarmAgentId, swarmAgents, tasks.length]);
-
   const selectedTask = React.useMemo(() => {
-    if (selectedSwarmAgent) return null;
     if (selectedTaskId) {
       const exact = tasks.find((t) => t.taskId === selectedTaskId);
       if (exact) return exact;
     }
     return filteredTasks[0] ?? sortedTasks[0] ?? null;
-  }, [filteredTasks, selectedSwarmAgent, selectedTaskId, sortedTasks, tasks]);
+  }, [filteredTasks, selectedTaskId, sortedTasks, tasks]);
 
   const primaryTask = React.useMemo(() => {
     return (
@@ -814,19 +596,6 @@ export function useProcesses(options: UseProcessesOptions = {}) {
   }, [sortedTasks, stallThresholdSecs]);
 
   // RPC Actions
-  const refreshSwarm = React.useCallback(async (): Promise<SwarmStatusView | null> => {
-    setIsRefreshingSwarm(true);
-    try {
-      const res = await callRpc("swarm.status", undefined);
-      setActiveSwarm(res.swarm ?? null);
-      return res.swarm ?? null;
-    } catch {
-      return useAppStore.getState().activeSwarm;
-    } finally {
-      setIsRefreshingSwarm(false);
-    }
-  }, [setActiveSwarm]);
-
   const refreshProcesses = React.useCallback(
     async (sessionId?: string, nextScope?: ProcessScopeMode) => {
       const effectiveScope = nextScope ?? scope;
@@ -873,112 +642,6 @@ export function useProcesses(options: UseProcessesOptions = {}) {
     }
     void refreshProcesses(activeSessionId, "session").catch(() => {});
   }, [activeSessionId, refreshProcesses, setBackgroundTasks]);
-
-  // Refresh live swarm status when drawer opens inside VS Code webview
-  React.useEffect(() => {
-    if (!isDrawerOpen || !isVsCodeWebview()) return;
-    void refreshSwarm();
-  }, [isDrawerOpen, refreshSwarm]);
-
-  // Extension Host already polls active swarm status every 3s and pushes snapshots;
-  // only fall back to webview polling if no host-pushed snapshot is present.
-  React.useEffect(() => {
-    if (
-      !isDrawerOpen ||
-      !isVsCodeWebview() ||
-      swarmSummary.active === 0 ||
-      Boolean(activeSwarm)
-    ) {
-      return undefined;
-    }
-    const timer = setInterval(() => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      void refreshSwarm();
-    }, 3_000);
-    return () => clearInterval(timer);
-  }, [activeSwarm, isDrawerOpen, refreshSwarm, swarmSummary.active]);
-
-  const resolveSwarmTarget = React.useCallback((agentId: string): string => {
-    const found = (useAppStore.getState().activeSwarm?.agents ?? []).find(
-      (a) => a.agentId === agentId || a.sessionId === agentId,
-    );
-    return found?.sessionId || agentId;
-  }, []);
-
-  const stopSwarmAgent = React.useCallback(
-    async (agentId: string) => {
-      try {
-        const res = await callRpc("swarm.kill", {
-          agentId: resolveSwarmTarget(agentId),
-        });
-        if (res && res.ok === false) {
-          toast.error(res.message || "Could not stop swarm worker.");
-        }
-        await refreshSwarm();
-      } catch (err) {
-        toast.error(
-          err instanceof Error ? err.message : "Failed to stop swarm worker.",
-        );
-      }
-    },
-    [refreshSwarm, resolveSwarmTarget],
-  );
-
-  const resumeSwarmAgent = React.useCallback(
-    async (agentId: string) => {
-      try {
-        const res = await callRpc("swarm.kill", {
-          agentId: resolveSwarmTarget(agentId),
-          resume: true,
-        });
-        if (res && res.ok === false) {
-          toast.error(res.message || "Could not resume swarm worker.");
-        }
-        await refreshSwarm();
-      } catch (err) {
-        toast.error(
-          err instanceof Error ? err.message : "Failed to resume swarm worker.",
-        );
-      }
-    },
-    [refreshSwarm, resolveSwarmTarget],
-  );
-
-  const sendSwarmAgentDm = React.useCallback(
-    async (agentId: string, message: string) => {
-      try {
-        const res = await callRpc("swarm.dm", {
-          agentId: resolveSwarmTarget(agentId),
-          message,
-        });
-        if (res && res.ok === false) {
-          toast.error(res.message || "Could not send message to worker.");
-        }
-        await refreshSwarm();
-      } catch (err) {
-        toast.error(
-          err instanceof Error
-            ? err.message
-            : "Failed to send message to worker.",
-        );
-      }
-    },
-    [refreshSwarm, resolveSwarmTarget],
-  );
-
-  const openSwarmView = React.useCallback(() => {
-    setBackgroundDrawerOpen(false);
-    openSettingsSection("swarm");
-  }, [openSettingsSection, setBackgroundDrawerOpen]);
-
-  const openSwarmAgentChat = React.useCallback(
-    (sessionId: string, label: string) => {
-      if (!sessionId) return;
-      setBackgroundDrawerOpen(false);
-      setActiveSession(sessionId, label);
-    },
-    [setActiveSession, setBackgroundDrawerOpen],
-  );
 
   const resolveTaskSessionId = React.useCallback(
     (taskId: string): string | undefined => {
@@ -1207,10 +870,6 @@ export function useProcesses(options: UseProcessesOptions = {}) {
     sortedTasks,
     filteredTasks,
     groupedTasks,
-    activeSwarm,
-    swarmAgents,
-    filteredSwarmAgents,
-    swarmSummary,
     counts,
     runningCount: counts.taskRunning,
     stalledCount: counts.taskStalled,
@@ -1218,13 +877,11 @@ export function useProcesses(options: UseProcessesOptions = {}) {
     failedCount: counts.taskFailed,
     activeCount: counts.active,
     finishedCount: counts.finished,
-    hasTasks: tasks.length > 0 || swarmAgents.length > 0,
+    hasTasks: tasks.length > 0,
     hasActiveTasks,
     primaryTask,
     selectedTask,
     selectedTaskId: selectedTask?.taskId ?? null,
-    selectedSwarmAgent,
-    selectedSwarmAgentId: selectedSwarmAgent?.agentId ?? null,
     selectedOutput,
     outputsByTaskId,
     scope,
@@ -1234,11 +891,9 @@ export function useProcesses(options: UseProcessesOptions = {}) {
     isDrawerOpen,
     isLoadingList,
     isLoadingOutput,
-    isRefreshingSwarm,
     nowMs,
     activeSessionId,
     selectTask,
-    selectSwarmAgent,
     setScope,
     toggleScope,
     setFilter,
@@ -1247,7 +902,6 @@ export function useProcesses(options: UseProcessesOptions = {}) {
     setDrawerOpen: setBackgroundDrawerOpen,
     toggleDrawer: toggleBackgroundDrawer,
     refreshProcesses,
-    refreshSwarm,
     fetchProcessStatus,
     fetchProcessOutput,
     cancelProcess,
@@ -1258,10 +912,5 @@ export function useProcesses(options: UseProcessesOptions = {}) {
     backgroundActiveTool: handoffForegroundToBackground,
     openOutputFileInEditor,
     copyProcessOutput,
-    stopSwarmAgent,
-    resumeSwarmAgent,
-    sendSwarmAgentDm,
-    openSwarmView,
-    openSwarmAgentChat,
   };
 }

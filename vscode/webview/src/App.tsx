@@ -61,10 +61,94 @@ function RoutePanel({
   );
 }
 
+/**
+ * Ultra-lightweight dedicated Swarm Tab surface (`surface === "swarmTab"`).
+ * Deliberately mounts ZERO chat `<LiveTraceController />`, ZERO `useLiveTraceStore`
+ * subscriptions, and ZERO composer/session queries so token streaming in chat
+ * never triggers reducer work or retains duplicate chat memory inside the Swarm tab.
+ */
+function SwarmTabApp() {
+  const queryClient = useQueryClient();
+  const daemonStatus = useAppStore((s) => s.daemonStatus);
+  const authBypassed = useAppStore((s) => s.authBypassed);
+  const authDialogOpen = useAppStore((s) => s.authDialogOpen);
+  const setAuthBypassed = useAppStore((s) => s.setAuthBypassed);
+  const setAuthDialogOpen = useAppStore((s) => s.setAuthDialogOpen);
+
+  React.useEffect(() => {
+    const unsubscribe = onHostMessage((msg: HostToWebviewMessage) => {
+      if (msg.type === "rayucode.host.init") {
+        if (msg.daemonStatus.state === "connected") {
+          void queryClient.invalidateQueries({ queryKey: ["vscode-swarm"] });
+        }
+        return;
+      }
+      if (msg.type === "rayucode.daemon.statusChanged") {
+        if (msg.status.state === "connected") {
+          void queryClient.invalidateQueries({ queryKey: ["vscode-swarm"] });
+        }
+        return;
+      }
+      if (
+        msg.type === "rayucode.config.changed" ||
+        msg.type === "rayucode.models.changed"
+      ) {
+        void queryClient.invalidateQueries({
+          queryKey: ["vscode-swarm", "models"],
+        });
+      }
+    });
+    return unsubscribe;
+  }, [queryClient]);
+
+  const isDaemonOffline =
+    (daemonStatus.state === "disconnected" || daemonStatus.state === "error") &&
+    !daemonStatus.reconnect &&
+    !authBypassed;
+
+  if (authDialogOpen || isDaemonOffline) {
+    return (
+      <div
+        data-testid={isDaemonOffline ? "rayu-offline-gate" : "rayu-auth-gate"}
+        className="h-screen w-screen overflow-hidden bg-canvas"
+      >
+        <AuthWelcomeScreen
+          onContinue={() => {
+            setAuthDialogOpen(false);
+            setAuthBypassed(true);
+          }}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <main
+      data-slot="vscode-swarm-tab-surface"
+      data-testid="vscode-swarm-tab-surface"
+      className="h-screen w-screen overflow-hidden bg-canvas"
+    >
+      <RoutePanel
+        title="Swarm studio failed to load"
+        fallback={<SwarmSkeleton />}
+      >
+        <SwarmView />
+      </RoutePanel>
+    </main>
+  );
+}
+
 export function App() {
+  const surface = useAppStore((s) => s.surface);
+  if (surface === "swarmTab") {
+    return <SwarmTabApp />;
+  }
+  return <WorkbenchApp />;
+}
+
+function WorkbenchApp() {
   const queryClient = useQueryClient();
 
-  const surface = useAppStore((s) => s.surface);
   const activeRoute = useAppStore((s) => s.activeRoute);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const daemonStatus = useAppStore((s) => s.daemonStatus);
@@ -604,19 +688,6 @@ export function App() {
             }}
           />
         </div>
-      ) : surface === "swarmTab" ? (
-        <main
-          data-slot="vscode-swarm-tab-surface"
-          data-testid="vscode-swarm-tab-surface"
-          className="h-screen w-screen overflow-hidden bg-canvas"
-        >
-          <RoutePanel
-            title="Swarm studio failed to load"
-            fallback={<SwarmSkeleton />}
-          >
-            <SwarmView />
-          </RoutePanel>
-        </main>
       ) : (
         <AppShell
           backgroundDockSlot={

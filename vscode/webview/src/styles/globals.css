@@ -926,27 +926,18 @@
   }
 }
 
-@keyframes rayuSwarmBarPulse {
-  0%,
-  100% {
-    opacity: 0.72;
-  }
-  50% {
-    opacity: 1;
-  }
+.rayu-swarm-packet {
+  contain: strict;
+  will-change: offset-distance, opacity;
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .rayu-swarm-packet {
     animation: rayuSwarmPacketTravel 2.2s cubic-bezier(0.3, 0, 0.2, 1) infinite;
   }
-  .rayu-swarm-active-bar {
-    animation: rayuSwarmBarPulse 2s ease-in-out infinite;
-  }
 }
 
-[data-swarm-motion-paused="true"] .rayu-swarm-packet,
-[data-swarm-motion-paused="true"] .rayu-swarm-active-bar {
+[data-swarm-motion-paused="true"] .rayu-swarm-packet {
   animation: none !important;
 }
 
@@ -957,8 +948,7 @@
 [data-reduce-motion="true"] .rayu-dot-orbit,
 [data-reduce-motion="true"] .rayu-animate-fade,
 [data-reduce-motion="true"] .rayu-animate-pop,
-[data-reduce-motion="true"] .rayu-swarm-packet,
-[data-reduce-motion="true"] .rayu-swarm-active-bar {
+[data-reduce-motion="true"] .rayu-swarm-packet {
   animation: none !important;
   transition: none !important;
 }
@@ -971,8 +961,7 @@
   .rayu-dot-orbit,
   .rayu-animate-fade,
   .rayu-animate-pop,
-  .rayu-swarm-packet,
-  .rayu-swarm-active-bar {
+  .rayu-swarm-packet {
     animation: none;
   }
 }
