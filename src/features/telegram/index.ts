@@ -4,6 +4,8 @@ export {
 } from "./components/telegram-view"
 
 export {
+  TelegramLinkObserver,
+  resetTelegramLinkObserverForTests,
   useConnectBotToken,
   useResolveTelegramApproval,
   useSelectTelegramSession,
@@ -11,6 +13,7 @@ export {
   useSetTelegramMode,
   useStartHostedPairing,
   useTelegramBridgeActions,
+  useTelegramLinkObserver,
   useTelegramState,
 } from "./hooks/use-telegram"
 

@@ -6096,7 +6096,14 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     "remote.telegram.status": async (): Promise<TelegramStatusView> => {
       const daemonOnline = deps.bridgeManager.getStatus().state === "connected";
       if (!daemonOnline) {
-        pendingTelegramPairing = null;
+        // Keep any unexpired pendingTelegramPairing intact across transient
+        // daemon disconnects so QR metadata recovers when the daemon returns.
+        if (
+          pendingTelegramPairing?.pairingExpiresAtMs &&
+          pendingTelegramPairing.pairingExpiresAtMs <= Date.now()
+        ) {
+          pendingTelegramPairing = null;
+        }
         throw new HarnessError(
           "disconnected",
           "Start the local Rayu daemon to manage Telegram remote.",
@@ -6196,6 +6203,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         }
       }
 
+      const lastError =
+        typeof data.last_error === "string" && data.last_error.trim()
+          ? data.last_error.trim()
+          : null;
+
       return {
         linked,
         configured,
@@ -6252,6 +6264,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
             ? data.qr_path
             : activePairing?.qrPath ?? null,
         daemonError: null,
+        lastError,
         bridgeRunning:
           typeof data.bridge_running === "boolean"
             ? data.bridge_running
@@ -6267,6 +6280,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
             typeof data.bridge_warning === "string" && data.bridge_warning.trim()
               ? data.bridge_warning.trim()
               : null,
+          lastError,
           drivingSession:
             typeof data.selected_session === "string" &&
             data.selected_session.trim().length > 0

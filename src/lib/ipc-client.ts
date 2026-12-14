@@ -1331,6 +1331,7 @@ export interface TelegramState {
   commands: Array<{ command: string; description: string }>
   linked?: boolean
   configured?: boolean
+  expired?: boolean
   statusLabel?: string
   bridgeMode?: "hosted" | "botfather" | null
   daemonConnected?: boolean
@@ -1340,6 +1341,7 @@ export interface TelegramState {
   qrPath?: string | null
   pendingUntil?: number | null
   daemonError?: string | null
+  lastError?: string | null
   eligibleSessions?: TelegramEligibleSession[]
 }
 

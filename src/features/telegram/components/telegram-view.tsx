@@ -48,6 +48,7 @@ import {
   useSetRemoteUninstall,
   useStartHostedPairing,
   useTelegramBridgeActions,
+  useTelegramLinkObserver,
   useTelegramState,
 } from "../hooks/use-telegram"
 import {
@@ -318,8 +319,9 @@ export function TelegramView({ className }: TelegramViewProps) {
     Math.floor(Date.now() / 1000)
   )
 
+  useTelegramLinkObserver()
+
   const prevLinkedRef = React.useRef<boolean | undefined>(undefined)
-  const autoBoundLinkRef = React.useRef<string | null>(null)
 
   React.useEffect(() => {
     const prevLinked = prevLinkedRef.current
@@ -327,38 +329,9 @@ export function TelegramView({ className }: TelegramViewProps) {
     if (prevLinked === false && currentLinked === true && data) {
       setSelectedTab("connected")
       setHostedError(null)
-      toast.success(
-        `Telegram connected (${data.connectedBotHandle} · Chat ID ${data.chatId})`
-      )
-      const currentDriving = data.drivingSession?.trim()
-      const hasDriving =
-        Boolean(currentDriving) && currentDriving.toLowerCase() !== "none"
-      const bindKey = `${data.connectedBotHandle}:${data.chatId}:${activeSessionId ?? ""}`
-      const isLiveSession = isValidTelegramSessionId(
-        activeSessionId,
-        import.meta.env.MODE === "test"
-      )
-      if (
-        !hasDriving &&
-        data.bridgeRunning !== false &&
-        isLiveSession &&
-        autoBoundLinkRef.current !== bindKey
-      ) {
-        autoBoundLinkRef.current = bindKey
-        void selectSessionMutation
-          .mutateAsync(activeSessionId!)
-          .then((res) => {
-            if (res.ok) {
-              toast.success(
-                `Auto-attached active session (${activeSessionId}) to Telegram`
-              )
-            }
-          })
-          .catch(() => {})
-      }
     }
     prevLinkedRef.current = currentLinked
-  }, [activeSessionId, data, selectSessionMutation])
+  }, [data])
 
   React.useEffect(() => {
     if (!data?.pendingUntil || data.linked) return
@@ -430,7 +403,7 @@ export function TelegramView({ className }: TelegramViewProps) {
 
   const handleDisconnect = async (localOnly = false) => {
     if (!data) return
-    setSelectedTab("connected")
+    setSelectedTab("hosted")
     const result = await disconnect(localOnly)
     if (!result.ok) {
       toast.error(result.error)
@@ -584,7 +557,8 @@ export function TelegramView({ className }: TelegramViewProps) {
   const showBridgeWarning =
     !isDaemonOffline && Boolean(data.configured) && data.bridgeRunning === false
   const isQrExpired = Boolean(
-    !isLinked && data.pendingUntil && data.pendingUntil <= nowSec
+    !isLinked &&
+      (data.expired || (data.pendingUntil && data.pendingUntil <= nowSec))
   )
   const hasActiveQr = Boolean(data.qrPath && data.qrSize && !isQrExpired)
   const remainingMinutes = data.pendingUntil

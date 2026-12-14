@@ -1105,6 +1105,7 @@ export const TelegramStatusViewSchema = z.object({
   qrSize: z.number().int().positive().nullable().optional(),
   qrPath: z.string().nullable().optional(),
   daemonError: z.string().nullable().optional(),
+  lastError: z.string().nullable().optional(),
   bridgeRunning: z.boolean().optional(),
   bridgeWarning: z.string().nullable().optional(),
   approvals: z.array(TelegramApprovalViewSchema),
@@ -3220,6 +3221,7 @@ export const HostToWebviewMessageSchema = z.union([
         swarmId: z.string().optional(),
         sessionId: z.string().optional(),
         focusAgentId: z.string().optional(),
+        focusSeq: z.number().int().nonnegative().optional(),
         turnActivity: z.record(z.string(), z.unknown()).optional(),
       })
       .optional(),
@@ -3301,6 +3303,7 @@ export const HostToWebviewMessageSchema = z.union([
     swarmId: z.string().optional(),
     sessionId: z.string().optional(),
     focusAgentId: z.string().optional(),
+    focusSeq: z.number().int().nonnegative().optional(),
     turnActivity: z.record(z.string(), z.unknown()).optional(),
   }),
   z.object({

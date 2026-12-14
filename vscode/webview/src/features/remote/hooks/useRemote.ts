@@ -15,6 +15,7 @@ import type {
 
 import {
   TELEGRAM_CHAT_COMMANDS,
+  getTelegramPollIntervalMs,
   isValidTelegramSessionId,
 } from "../../../../../../electron/shared/telegram-constants.js";
 import { useAppStore } from "@/lib/app-store";
@@ -102,6 +103,97 @@ function swallow<T>(promise: Promise<T>): Promise<T | undefined> {
 const IS_TEST_MODE =
   (import.meta as unknown as { env?: { MODE?: string } }).env?.MODE === "test";
 
+let lastObservedVscodeTelegramLinked: boolean | undefined = undefined;
+let lastAutoBoundVscodeTelegramKey: string | null = null;
+
+/**
+ * Persistent background observer mounted in VS Code webview App root so
+ * switching away from the Remote view while scanning a Telegram QR code keeps
+ * polling active, emits the connected toast, and auto-attaches activeSessionId.
+ */
+export function useVscodeTelegramLinkObserver() {
+  const queryClient = useQueryClient();
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const queryKey = telegramStatusQueryOptions().queryKey;
+  const [cached, setCached] = React.useState<TelegramStatusView | undefined>(
+    () => queryClient.getQueryData<TelegramStatusView>(queryKey),
+  );
+
+  React.useEffect(() => {
+    const sync = () => {
+      setCached(queryClient.getQueryData<TelegramStatusView>(queryKey));
+    };
+    sync();
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (
+        event.query.queryKey[0] === "remote" &&
+        event.query.queryKey[1] === "telegram" &&
+        event.query.queryKey[2] === "status"
+      ) {
+        sync();
+      }
+    });
+  }, [queryClient, queryKey]);
+
+  const shouldPollInBackground = Boolean(
+    cached &&
+      !cached.linked &&
+      !cached.expired &&
+      (cached.qrPath || cached.pairingUrl || cached.configured),
+  );
+
+  const liveQuery = useQuery({
+    ...telegramStatusQueryOptions(),
+    enabled: shouldPollInBackground,
+    refetchInterval: (query) => getTelegramPollIntervalMs(query.state.data),
+  });
+  const data = liveQuery.data ?? cached;
+
+  React.useEffect(() => {
+    const prev = lastObservedVscodeTelegramLinked;
+    const next = data?.linked;
+    if (prev === false && next === true && data) {
+      const handle = data.botHandle
+        ? `@${data.botHandle.replace(/^@+/, "")}`
+        : "Telegram";
+      toast.success(
+        `Telegram connected (${handle}${data.chatId ? ` · Chat ID ${data.chatId}` : ""}).`,
+      );
+      const bindKey = `${handle}:${data.chatId ?? ""}:${activeSessionId ?? ""}`;
+      const isLiveRayuSession = isValidTelegramSessionId(
+        activeSessionId,
+        IS_TEST_MODE,
+      );
+      if (
+        !data.boundSessionId &&
+        data.bridgeRunning !== false &&
+        isLiveRayuSession &&
+        activeSessionId &&
+        lastAutoBoundVscodeTelegramKey !== bindKey
+      ) {
+        lastAutoBoundVscodeTelegramKey = bindKey;
+        void callRpc("remote.telegram.driveSession", {
+          sessionId: activeSessionId,
+        })
+          .then((res) => {
+            if (res.ok) {
+              void queryClient.invalidateQueries({ queryKey });
+            }
+          })
+          .catch(() => {});
+      }
+    }
+    if (next !== undefined) {
+      lastObservedVscodeTelegramLinked = next;
+    }
+  }, [activeSessionId, data, queryClient, queryKey]);
+}
+
+export function VscodeTelegramLinkObserver() {
+  useVscodeTelegramLinkObserver();
+  return null;
+}
+
 export function useRemote() {
   const queryClient = useQueryClient();
   const activeSessionId = useAppStore((s) => s.activeSessionId);
@@ -120,24 +212,15 @@ export function useRemote() {
 
   const telegramQuery = useQuery({
     ...telegramStatusQueryOptions(),
-    refetchInterval: (query) => {
-      const state = query.state.data;
-      if (!state || !state.daemonOnline) return false;
-      if (!state.linked && Boolean(state.qrPath || state.pairingUrl)) {
-        return 2_000;
-      }
-      if (state.linked) {
-        return 5_000;
-      }
-      return false;
-    },
+    refetchInterval: (query) => getTelegramPollIntervalMs(query.state.data),
   });
+
+  useVscodeTelegramLinkObserver();
 
   const infraQuery = useQuery(remoteInfraQueryOptions());
   const sessionsQuery = useQuery(remoteSessionsQueryOptions());
 
   const prevLinkedRef = React.useRef<boolean | undefined>(undefined);
-  const autoBoundLinkRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     const prev = prevLinkedRef.current;
     const next = telegramQuery.data?.linked;
@@ -150,34 +233,9 @@ export function useRemote() {
         kind: "info",
         text: `Telegram connected (${handle}${telegramQuery.data.chatId ? ` · Chat ID ${telegramQuery.data.chatId}` : ""}).`,
       });
-      const bindKey = `${handle}:${telegramQuery.data.chatId ?? ""}:${activeSessionId ?? ""}`;
-      const isLiveRayuSession = isValidTelegramSessionId(
-        activeSessionId,
-        IS_TEST_MODE,
-      );
-      if (
-        !telegramQuery.data.boundSessionId &&
-        telegramQuery.data.bridgeRunning !== false &&
-        isLiveRayuSession &&
-        activeSessionId &&
-        autoBoundLinkRef.current !== bindKey
-      ) {
-        autoBoundLinkRef.current = bindKey;
-        void callRpc("remote.telegram.driveSession", {
-          sessionId: activeSessionId,
-        })
-          .then((res) => {
-            if (res.ok) {
-              void queryClient.invalidateQueries({
-                queryKey: telegramStatusQueryOptions().queryKey,
-              });
-            }
-          })
-          .catch(() => {});
-      }
     }
     prevLinkedRef.current = next;
-  }, [activeSessionId, queryClient, telegramQuery.data]);
+  }, [telegramQuery.data]);
 
   const effectiveSetupMode: TelegramSetupMode =
     setupMode ??

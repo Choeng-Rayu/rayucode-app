@@ -322,6 +322,16 @@ export function syncRayuCredentialsToInstanceHome(
     }
   }
 
+  // Share Telegram remote settings (~/.rayu/telegram-remote.json) so even legacy
+  // isolated Desktop daemon instances observe the same pairing state as CLI/VS Code.
+  const telegramSource = path.join(userHome, "telegram-remote.json")
+  const telegramDest = path.join(instanceHome, "telegram-remote.json")
+  if (fs.existsSync(telegramSource)) {
+    safeSymlinkFile(telegramSource, telegramDest)
+  } else {
+    unlinkIfSymlink(telegramDest)
+  }
+
   // Migrate any legacy isolated sessions from ~/.rayu/desktop-instance/sessions
   // into the canonical shared ~/.rayu/sessions directory so CLI, VS Code, and
   // Desktop all see the same unified session store.

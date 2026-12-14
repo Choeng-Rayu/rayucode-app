@@ -474,4 +474,101 @@ describe("RayuTelegramManager", () => {
     await manager.disconnect(true)
     expect(calls).toContainEqual(["disconnect", "local_only"])
   })
+
+  it("preserves pending QR state across transient daemon errors so polling never dies", async () => {
+    let phase: "pair" | "offline" | "linked" = "pair"
+    const adapter = createMockAdapter(async (_cmd, args) => {
+      const sub = args?.[0]
+      if (sub === "link_hosted") {
+        return {
+          command: "telegram",
+          message: "Pairing link generated",
+          data: {
+            generation: "gen-transient",
+            username: "rayu_clawbot",
+            status: "Waiting for pairing",
+            pairing_url: "https://t.me/rayu_clawbot?start=keepme123",
+            pairing_code: "keepme123",
+            qr_size: 33,
+            qr_path: "M2 2h7v1h-7z",
+            pending_until: Math.floor(Date.now() / 1000) + 600,
+          },
+        }
+      }
+      if (phase === "offline") {
+        throw new Error("Transient socket EOF")
+      }
+      if (sub === "status") {
+        return {
+          command: "telegram",
+          message: phase === "linked" ? "Linked" : "Waiting",
+          data: {
+            generation: "gen-transient",
+            linked: phase === "linked",
+            configured: true,
+            status: phase === "linked" ? "Linked" : "Waiting for pairing",
+            expired: false,
+            active_account: true,
+            username: "rayu_clawbot",
+            mode: "hosted",
+            owner_chat_id: phase === "linked" ? 888999 : null,
+            bridge_running: true,
+          },
+        }
+      }
+      return { command: "telegram", message: "ok", data: { approvals: [], count: 0 } }
+    })
+
+    const manager = new RayuTelegramManager(adapter, () => "/tmp/repo")
+    const paired = await manager.startHosted(false)
+    expect(paired.qrPath).toBe("M2 2h7v1h-7z")
+
+    // Transient daemon error must keep QR and pairing metadata intact.
+    phase = "offline"
+    const duringOutage = await manager.getState()
+    expect(duringOutage.daemonConnected).toBe(false)
+    expect(duringOutage.daemonError).toContain("Transient socket EOF")
+    expect(duringOutage.qrPath).toBe("M2 2h7v1h-7z")
+    expect(duringOutage.pairingLink).toBe("https://t.me/rayu_clawbot?start=keepme123")
+    expect(duringOutage.configured).toBe(true)
+
+    // Once daemon recovers and Telegram finishes linking, manager transitions cleanly.
+    phase = "linked"
+    const recovered = await manager.getState()
+    expect(recovered.daemonConnected).toBe(true)
+    expect(recovered.linked).toBe(true)
+    expect(recovered.chatId).toBe("888999")
+    expect(recovered.qrPath).toBeNull()
+  })
+
+  it("forwards expired and last_error from daemon status and uses @rayu_clawbot fallback handle", async () => {
+    const adapter = createMockAdapter(async (_cmd, args) => {
+      if (args?.[0] === "status") {
+        return {
+          command: "telegram",
+          message: "Expired",
+          data: {
+            generation: "gen-exp",
+            linked: false,
+            configured: true,
+            status: "Pairing expired",
+            expired: true,
+            active_account: true,
+            username: null,
+            mode: "hosted",
+            bridge_running: true,
+            last_error: "Telegram connection failed: dns error",
+          },
+        }
+      }
+      return { command: "telegram", message: "ok", data: { approvals: [], count: 0 } }
+    })
+
+    const manager = new RayuTelegramManager(adapter, () => "/tmp/repo")
+    const state = await manager.getState()
+    expect(state.expired).toBe(true)
+    expect(state.lastError).toBe("Telegram connection failed: dns error")
+    expect(state.connectedBotHandle).toBe("@rayu_clawbot")
+    expect(state.bridgeWarning).toContain("dns error")
+  })
 })

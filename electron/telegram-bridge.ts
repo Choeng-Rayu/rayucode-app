@@ -2,6 +2,7 @@ import type { RuntimeCommand } from "@rayu-dev/rayucode-sdk"
 
 import type { DaemonConnectionStatus } from "./daemon-client.js"
 import {
+  DEFAULT_HOSTED_BOT_HANDLE,
   TELEGRAM_CHAT_COMMANDS as SHARED_TELEGRAM_CHAT_COMMANDS,
   deriveTelegramHealthWarning,
   type TelegramEligibleSession,
@@ -37,6 +38,7 @@ export interface TelegramState {
   commands: TelegramCommandItem[]
   linked?: boolean
   configured?: boolean
+  expired?: boolean
   statusLabel?: string
   bridgeMode?: "hosted" | "botfather" | null
   daemonConnected?: boolean
@@ -44,6 +46,7 @@ export interface TelegramState {
   qrPath?: string | null
   pendingUntil?: number | null
   daemonError?: string | null
+  lastError?: string | null
   bridgeRunning?: boolean
   bridgeWarning?: string | null
   eligibleSessions?: TelegramEligibleSession[]
@@ -94,6 +97,7 @@ interface RustTelegramStatusData {
   uninstall_enabled?: boolean
   bridge_running?: boolean
   bridge_warning?: string | null
+  last_error?: string | null
 }
 
 interface RustTelegramSessionRaw {
@@ -159,7 +163,7 @@ function formatRelativeTime(isoTimestamp?: string): string {
 
 function asBotHandle(username: string | null | undefined): string {
   const clean = (username ?? "").trim().replace(/^@+/, "")
-  return clean ? `@${clean}` : "@RayuCodeBot"
+  return clean ? `@${clean}` : DEFAULT_HOSTED_BOT_HANDLE
 }
 
 export class RayuTelegramManager {
@@ -292,10 +296,16 @@ export class RayuTelegramManager {
           })
         : []
 
+      const lastError =
+        typeof status.last_error === "string" && status.last_error.trim()
+          ? status.last_error.trim()
+          : null
+
       return {
         mode,
         linked,
         configured,
+        expired,
         statusLabel: status.status ?? (linked ? "Linked" : "Disconnected"),
         bridgeMode: status.mode ?? null,
         daemonConnected: true,
@@ -315,6 +325,7 @@ export class RayuTelegramManager {
         approvals,
         commands: [...TELEGRAM_CHAT_COMMANDS],
         daemonError: null,
+        lastError,
         bridgeRunning:
           typeof status.bridge_running === "boolean"
             ? status.bridge_running
@@ -327,36 +338,52 @@ export class RayuTelegramManager {
               ? status.bridge_running
               : undefined,
           bridgeWarning: status.bridge_warning ?? null,
+          lastError,
           drivingSession: status.selected_session?.trim() || null,
           statusLabel: status.status ?? null,
         }),
         ...(eligibleSessions ? { eligibleSessions } : {}),
       }
     } catch (error) {
-      this.pendingPairing = null
+      // Keep any active pendingPairing cache intact across transient daemon
+      // errors so QR polling stays alive and recovers automatically.
+      const nowSec = Math.floor(Date.now() / 1000)
+      const activePairing =
+        this.pendingPairing &&
+        (!this.pendingPairing.pendingUntil ||
+          this.pendingPairing.pendingUntil > nowSec)
+          ? this.pendingPairing
+          : null
+      if (!activePairing) {
+        this.pendingPairing = null
+      }
       const message =
         error instanceof Error ? error.message : "Rust daemon is offline"
       return {
         mode: "hosted",
         linked: false,
-        configured: false,
+        configured: Boolean(activePairing),
+        expired: false,
         statusLabel: "Daemon offline",
-        bridgeMode: null,
+        bridgeMode: activePairing ? "hosted" : null,
         daemonConnected: false,
-        connectedBotHandle: "@RayuCodeBot",
+        connectedBotHandle: asBotHandle(activePairing?.username ?? null),
         chatId: "Not paired",
         drivingSession: "None",
         mediaDelivery: "Disabled until paired",
         authPath: "~/.rayu/telegram-remote.json",
-        pairingCommand: "rayu telegram link",
-        pairingLink: "",
-        qrSize: null,
-        qrPath: null,
-        pendingUntil: null,
+        pairingCommand: activePairing?.pairingCode
+          ? `/start ${activePairing.pairingCode}`
+          : "rayu telegram link",
+        pairingLink: activePairing?.pairingUrl ?? "",
+        qrSize: activePairing?.qrSize ?? null,
+        qrPath: activePairing?.qrPath ?? null,
+        pendingUntil: activePairing?.pendingUntil ?? null,
         remoteUninstallEnabled: false,
         approvals: [],
         commands: [...TELEGRAM_CHAT_COMMANDS],
         daemonError: message,
+        lastError: null,
       }
     }
   }
@@ -375,7 +402,7 @@ export class RayuTelegramManager {
     }
     this.pendingPairing = {
       generation: data.generation ?? null,
-      username: data.username ?? "RayuCodeBot",
+      username: data.username ?? DEFAULT_HOSTED_BOT_HANDLE.replace(/^@+/, ""),
       pairingUrl: data.pairing_url ?? "",
       pairingCode: data.pairing_code ?? "",
       qrSize: typeof data.qr_size === "number" ? data.qr_size : null,
@@ -416,7 +443,7 @@ export class RayuTelegramManager {
     if (!data.linked && data.pairing_url) {
       this.pendingPairing = {
         generation: data.generation ?? null,
-        username: data.username ?? "RayuCodeBot",
+        username: data.username ?? DEFAULT_HOSTED_BOT_HANDLE.replace(/^@+/, ""),
         pairingUrl: data.pairing_url,
         pairingCode: data.pairing_code ?? "",
         qrSize: typeof data.qr_size === "number" ? data.qr_size : null,

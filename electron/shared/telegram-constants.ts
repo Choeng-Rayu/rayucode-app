@@ -86,16 +86,49 @@ export const TELEGRAM_CHAT_COMMANDS: readonly TelegramCommandDefinition[] = [
   },
 ]
 
+export const DEFAULT_HOSTED_BOT_HANDLE = "@rayu_clawbot"
+
+export function getTelegramPollIntervalMs(state: {
+  linked?: boolean
+  configured?: boolean
+  expired?: boolean
+  qrPath?: string | null
+  pairingLink?: string | null
+  pairingUrl?: string | null
+  daemonConnected?: boolean
+  daemonOnline?: boolean
+} | null | undefined): number | false {
+  if (!state) return false
+  const hasPendingPairing = Boolean(
+    !state.linked &&
+      !state.expired &&
+      (state.qrPath || state.pairingLink || state.pairingUrl || state.configured)
+  )
+  const isOffline =
+    state.daemonConnected === false || state.daemonOnline === false
+  if (hasPendingPairing) {
+    return isOffline ? 3_000 : 2_000
+  }
+  if (state.linked) {
+    return 5_000
+  }
+  return false
+}
+
 export function deriveTelegramHealthWarning(state: {
   linked?: boolean
   configured?: boolean
   bridgeRunning?: boolean
   bridgeWarning?: string | null
+  lastError?: string | null
   drivingSession?: string | null
   statusLabel?: string | null
 }): string | null {
   if (state.bridgeWarning && state.bridgeWarning.trim().length > 0) {
     return state.bridgeWarning.trim()
+  }
+  if (state.lastError && state.lastError.trim().length > 0) {
+    return state.lastError.trim()
   }
   if (state.configured && state.bridgeRunning === false) {
     return "Telegram polling bridge is inactive. Restart the Rayu daemon or sign in with the linked Rayu account."
