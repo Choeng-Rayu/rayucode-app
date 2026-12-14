@@ -18,6 +18,14 @@ function normalizeDir(pathLike?: string | null): string {
   return (pathLike ?? "").trim().replace(/[\\/]+$/, "")
 }
 
+function isAbsolutePathLike(pathLike: string): boolean {
+  return (
+    pathLike.startsWith("/") ||
+    pathLike.startsWith("~") ||
+    /^[a-zA-Z]:[\\/]/.test(pathLike)
+  )
+}
+
 export function toSharedSwarmAgent(
   agent: SwarmAgent,
   coordinatorWorkingDir?: string
@@ -25,32 +33,20 @@ export function toSharedSwarmAgent(
   const normalizedWorktree = normalizeDir(agent.worktree)
   const normalizedCoord = normalizeDir(coordinatorWorkingDir)
   const hasIsolatedWorktree =
-    Boolean(normalizedWorktree) &&
-    normalizedWorktree !== "local checkout" &&
-    normalizedWorktree !== "root" &&
-    (!normalizedCoord || normalizedWorktree !== normalizedCoord)
+    Boolean(agent.worktreePath) ||
+    (isAbsolutePathLike(normalizedWorktree) &&
+      (!normalizedCoord || normalizedWorktree !== normalizedCoord))
   return {
-    id: agent.id,
-    name: agent.name,
-    role: agent.role,
-    worktree: agent.worktree,
-    worktreePath: hasIsolatedWorktree ? agent.worktree : undefined,
-    state: agent.state,
-    task: agent.task,
-    model: agent.model,
-    laneProgressLabel: agent.laneProgressLabel,
-    duration: agent.duration,
-    reportsTo: agent.reportsTo,
-    todoLane: agent.todoLane,
-    commands: agent.commands,
-    readFiles: agent.readFiles,
-    note: agent.note,
-    sessionId: agent.sessionId,
+    ...agent,
+    worktreePath:
+      agent.worktreePath ?? (hasIsolatedWorktree ? agent.worktree : undefined),
     canResume:
       agent.canResume !== undefined
         ? agent.canResume
         : agent.state === "paused" || agent.state === "failed",
-    isCoordinator: agent.id === "coordinator" || agent.state === "coordinating",
+    isCoordinator:
+      agent.isCoordinator ??
+      (agent.id === "coordinator" || agent.state === "coordinating"),
   }
 }
 
@@ -69,12 +65,17 @@ export function toSharedSwarmState(swarm: SwarmState): SharedSwarmState {
     ...(swarm.conflictCount !== undefined
       ? { conflictCount: swarm.conflictCount }
       : {}),
+    ...(swarm.conflicts ? { conflicts: swarm.conflicts } : {}),
+    ...(swarm.pendingProposals
+      ? { pendingProposals: swarm.pendingProposals }
+      : {}),
     agents: swarm.agents.map((a) => toSharedSwarmAgent(a, coordinatorDir)),
     messages: swarm.messages,
     planScopes: swarm.planScopes,
     worktrees: swarm.worktrees,
     available: swarm.available,
     unavailableReason: swarm.unavailableReason,
+    updatedAtMs: swarm.updatedAtMs,
   }
 }
 

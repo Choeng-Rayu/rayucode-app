@@ -15,6 +15,14 @@ import {
   type SessionTodoItem,
   type SwarmActivityModel,
 } from "@rayu-dev/rayucode-session-core/client"
+import {
+  normalizeRustSwarmStatus,
+  type SharedSwarmAgentKind,
+  type SharedSwarmBoardKind,
+  type SharedSwarmConflict,
+  type SharedSwarmPlanProposal,
+  type SharedSwarmToolIntent,
+} from "@rayu-dev/rayucode-message-ui/swarm"
 
 import { useAppStore } from "./app-store"
 import { findMcpBlueprint, REAL_MCP_BLUEPRINTS } from "./mcp-registry"
@@ -904,11 +912,39 @@ export interface SwarmAgent {
   laneProgressLabel: string
   duration: string
   reportsTo?: string
-  todoLane: Array<{ id: string; text: string; status: "done" | "now" | "pending" }>
+  todoLane: Array<{
+    id: string
+    text: string
+    status: "done" | "now" | "pending"
+    toolIntents?: SharedSwarmToolIntent[]
+  }>
   commands: ShellCommandStep[]
   readFiles?: string[]
   note?: string
+  kind?: SharedSwarmAgentKind
+  parentId?: string
+  prompt?: string
+  livePhase?: string
+  activeToolName?: string
+  activeToolIntent?: string
+  toolIntents?: SharedSwarmToolIntent[]
+  elapsedSecs?: number
+  startedAtMs?: number
+  outputTokens?: number
+  outputTps?: number
+  contextTokens?: number
+  contextLimit?: number
+  stalledSecs?: number
+  pendingAttention?: string
+  waitReason?: string
+  completionReport?: string
+  effort?: string
+  isCoordinator?: boolean
   sessionId?: string
+  branch?: string
+  worktreePath?: string
+  outputTail?: string
+  canSalvage?: boolean
   canResume?: boolean
 }
 
@@ -926,6 +962,13 @@ export interface SwarmBoardMessage {
   text: string
   tag: string
   isOk?: boolean
+  kind?: SharedSwarmBoardKind
+  seq?: number
+  fromId?: string
+  toId?: string
+  tldr?: string
+  channel?: string
+  timestampMs?: number
 }
 
 export interface SwarmPlanScope {
@@ -955,6 +998,8 @@ export interface SwarmState {
   credits?: string
   kvCachePct?: number
   conflictCount?: number
+  conflicts?: SharedSwarmConflict[]
+  pendingProposals?: SharedSwarmPlanProposal[]
   swarms?: SwarmSummary[]
   agents: SwarmAgent[]
   messages: SwarmBoardMessage[]
@@ -962,6 +1007,7 @@ export interface SwarmState {
   worktrees: SwarmWorktree[]
   available?: boolean
   unavailableReason?: string
+  updatedAtMs?: number
 }
 
 export interface OvernightRun {
@@ -4622,125 +4668,10 @@ function getFallbackAppVersion(): string {
   return cachedAppVersionInfo?.appVersion ?? "dev"
 }
 
-function formatDurationSecs(secs: number): string {
-  const safe = Math.max(0, Math.floor(secs))
-  if (safe < 60) return `${safe}s`
-  const mins = Math.floor(safe / 60)
-  const rem = safe % 60
-  if (mins < 60) return `${mins}m ${rem}s`
-  const hrs = Math.floor(mins / 60)
-  return `${hrs}h ${mins % 60}m`
-}
-
 function formatShortBasename(pathLike: string): string {
   const cleaned = pathLike.replace(/[\\/]+$/, "")
   const parts = cleaned.split(/[\\/]/).filter(Boolean)
   return parts[parts.length - 1] || cleaned || "workspace"
-}
-
-function mapRustMemberState(
-  rawStatus: string,
-  isCoordinator: boolean,
-  hasCompletionReport: boolean
-): SwarmAgent["state"] {
-  const normalized = rawStatus.trim().toLowerCase()
-  if (
-    isCoordinator &&
-    (normalized === "" ||
-      normalized === "ready" ||
-      normalized === "idle" ||
-      normalized === "running" ||
-      normalized === "active" ||
-      normalized === "coordinating")
-  ) {
-    return "coordinating"
-  }
-  if (
-    normalized === "running" ||
-    normalized === "working" ||
-    normalized === "busy" ||
-    normalized === "streaming" ||
-    normalized === "thinking" ||
-    normalized === "reasoning" ||
-    normalized === "sending" ||
-    normalized === "running_tool" ||
-    normalized === "active" ||
-    normalized === "in_progress"
-  ) {
-    return "running"
-  }
-  if (
-    normalized === "completed" ||
-    normalized === "done" ||
-    normalized === "finished"
-  ) {
-    return "completed"
-  }
-  if (
-    normalized === "failed" ||
-    normalized === "crashed" ||
-    normalized === "error"
-  ) {
-    return "failed"
-  }
-  if (
-    normalized === "stopped" ||
-    normalized === "closed" ||
-    normalized === "disconnected" ||
-    normalized === "cancelled" ||
-    normalized === "canceled" ||
-    normalized === "exited"
-  ) {
-    return "stopped"
-  }
-  if (normalized === "blocked") {
-    return "blocked"
-  }
-  if (
-    normalized === "paused" ||
-    normalized === "waiting" ||
-    normalized === "idle" ||
-    normalized === "ready"
-  ) {
-    return hasCompletionReport ? "completed" : "paused"
-  }
-  return "running"
-}
-
-function extractLiveStatusPhase(value: unknown): string | undefined {
-  if (typeof value === "string") {
-    const trimmed = value.trim()
-    return trimmed || undefined
-  }
-  if (value && typeof value === "object" && !Array.isArray(value)) {
-    const obj = value as Record<string, unknown>
-    if (typeof obj.phase === "string" && obj.phase.trim()) {
-      return obj.phase.trim()
-    }
-    if (typeof obj.status_detail === "string" && obj.status_detail.trim()) {
-      return obj.status_detail.trim()
-    }
-  }
-  return undefined
-}
-
-const SWARM_TLDR_MARKER = "\u200b\u200b"
-const SWARM_TLDR_STATES = new Set(["swarm-tldr:collapsed", "swarm-tldr:expanded"])
-
-function unwrapSwarmTldrText(raw: string): string {
-  if (!raw || !raw.startsWith(SWARM_TLDR_MARKER)) return raw
-  const afterStart = raw.slice(SWARM_TLDR_MARKER.length)
-  const secondIdx = afterStart.indexOf(SWARM_TLDR_MARKER)
-  if (secondIdx <= 0) return raw
-  const state = afterStart.slice(0, secondIdx)
-  if (!SWARM_TLDR_STATES.has(state)) return raw
-  const rest = afterStart.slice(secondIdx + SWARM_TLDR_MARKER.length)
-  const nl = rest.indexOf("\n")
-  if (nl >= 0) {
-    const body = rest.slice(nl + 1).trim()
-    return body || rest.slice(0, nl).trim()
-  }
-  return rest.trim()
 }
 
 export function mapRustSwarmSnapshotToSwarmState(
@@ -4759,500 +4690,21 @@ export function mapRustSwarmSnapshotToSwarmState(
     }
   }
 
-  if (!("members" in obj) && !("swarms" in obj) && !("enabled" in obj)) {
+  if (
+    !("members" in obj) &&
+    !("swarms" in obj) &&
+    !("subagents" in obj) &&
+    !("enabled" in obj)
+  ) {
     return null
   }
 
-  const allRawMembers = Array.isArray(obj.members)
-    ? (obj.members as Array<Record<string, unknown>>)
-    : []
-  const rawSwarms = Array.isArray(obj.swarms)
-    ? (obj.swarms as Array<Record<string, unknown>>)
-    : []
-  const allRawBoard = Array.isArray(obj.board)
-    ? (obj.board as Array<Record<string, unknown>>)
-    : []
-  const allRawPlans = Array.isArray(obj.plans)
-    ? (obj.plans as Array<Record<string, unknown>>)
-    : []
-
-  const swarmSummaryMap = new Map<string, SwarmSummary>()
-  for (const s of rawSwarms) {
-    const sid = typeof s.swarm_id === "string" ? s.swarm_id.trim() : ""
-    if (!sid) continue
-    const label =
-      (typeof s.label === "string" && s.label.trim()) ||
-      (typeof s.title === "string" && s.title.trim()) ||
-      (typeof s.name === "string" && s.name.trim()) ||
-      sid
-    const count =
-      typeof s.member_count === "number"
-        ? s.member_count
-        : Array.isArray(s.members)
-          ? s.members.length
-          : allRawMembers.filter((m) => String(m.swarm_id ?? "").trim() === sid).length
-    swarmSummaryMap.set(sid, {
-      swarmId: sid,
-      title: label,
-      memberCount: count,
-    })
-  }
-  for (const m of allRawMembers) {
-    const sid = typeof m.swarm_id === "string" ? m.swarm_id.trim() : ""
-    if (!sid || swarmSummaryMap.has(sid)) continue
-    swarmSummaryMap.set(sid, {
-      swarmId: sid,
-      title: sid,
-      memberCount: allRawMembers.filter((row) => String(row.swarm_id ?? "").trim() === sid).length,
-    })
-  }
-  const swarms = Array.from(swarmSummaryMap.values())
-
-  const requested = requestedSwarmId?.trim()
-  const matchedRequested =
-    requested && (swarmSummaryMap.has(requested) || allRawMembers.some((m) => String(m.swarm_id ?? "").trim() === requested))
-      ? requested
-      : undefined
-
-  const firstSwarmId =
-    matchedRequested ||
-    (typeof obj.swarm_id === "string" && obj.swarm_id.trim()
-      ? obj.swarm_id.trim()
-      : swarms[0]?.swarmId ?? "idle")
-
-  const selectedSwarmObj =
-    firstSwarmId !== "idle"
-      ? rawSwarms.find((s) => String(s.swarm_id ?? "").trim() === firstSwarmId)
-      : undefined
-  const selectedSwarmMembers =
-    selectedSwarmObj && Array.isArray(selectedSwarmObj.members)
-      ? (selectedSwarmObj.members as Array<Record<string, unknown>>)
-      : undefined
-
-  const hasPerSwarmTags = allRawMembers.some(
-    (m) => typeof m.swarm_id === "string" && m.swarm_id.trim().length > 0
-  )
-  const filteredTopLevelMembers =
-    firstSwarmId !== "idle" && hasPerSwarmTags
-      ? allRawMembers.filter((m) => {
-          const sid = typeof m.swarm_id === "string" ? m.swarm_id.trim() : ""
-          return !sid || sid === firstSwarmId
-        })
-      : allRawMembers
-  const rawMembers =
-    selectedSwarmMembers && selectedSwarmMembers.length > 0
-      ? selectedSwarmMembers
-      : filteredTopLevelMembers
-  const rawBoard =
-    firstSwarmId !== "idle" &&
-    allRawBoard.some((ev) => typeof ev.swarm_id === "string" && ev.swarm_id.trim().length > 0)
-      ? allRawBoard.filter((ev) => {
-          const sid = typeof ev.swarm_id === "string" ? ev.swarm_id.trim() : ""
-          return !sid || sid === firstSwarmId
-        })
-      : allRawBoard
-  const filteredTopLevelPlans =
-    firstSwarmId !== "idle" &&
-    allRawPlans.some((p) => typeof p.swarm_id === "string" && p.swarm_id.trim().length > 0)
-      ? allRawPlans.filter((p) => {
-          const sid = typeof p.swarm_id === "string" ? p.swarm_id.trim() : ""
-          return sid === firstSwarmId
-        })
-      : allRawPlans
-  const selectedSwarmPlan =
-    selectedSwarmObj?.plan &&
-    typeof selectedSwarmObj.plan === "object" &&
-    !Array.isArray(selectedSwarmObj.plan)
-      ? (selectedSwarmObj.plan as Record<string, unknown>)
-      : undefined
-  const rawPlans =
-    filteredTopLevelPlans.length > 0
-      ? filteredTopLevelPlans
-      : selectedSwarmPlan
-        ? [selectedSwarmPlan]
-        : []
-
-  const memberNameBySession = new Map<string, string>()
-  for (const m of rawMembers) {
-    const sid = String(m.session_id ?? m.id ?? "").trim()
-    const friendly =
-      typeof m.friendly_name === "string" && m.friendly_name.trim()
-        ? m.friendly_name.trim()
-        : sid.slice(0, 10) || "agent"
-    if (sid) memberNameBySession.set(sid, friendly)
-  }
-
-  const agents: SwarmAgent[] = rawMembers.map((m, idx) => {
-    const sessionId =
-      typeof m.session_id === "string" && m.session_id.trim()
-        ? m.session_id.trim()
-        : typeof m.id === "string" && m.id.trim()
-          ? m.id.trim()
-          : `agent-${idx + 1}`
-    const friendlyName =
-      typeof m.friendly_name === "string" && m.friendly_name.trim()
-        ? m.friendly_name.trim()
-        : sessionId.slice(0, 10)
-    const rawRole =
-      typeof m.role === "string" && m.role.trim() ? m.role.trim() : "worker"
-    const isCoordinator = rawRole.toLowerCase() === "coordinator"
-    const roleLabel = isCoordinator
-      ? "Coordinator"
-      : `${rawRole.charAt(0).toUpperCase()}${rawRole.slice(1)}`
-    const runtime =
-      m.runtime && typeof m.runtime === "object"
-        ? (m.runtime as Record<string, unknown>)
-        : {}
-    const completionReport =
-      typeof m.latest_completion_report === "string" &&
-      m.latest_completion_report.trim()
-        ? m.latest_completion_report.trim()
-        : undefined
-    const waitReason =
-      typeof m.wait_reason === "string" && m.wait_reason.trim()
-        ? m.wait_reason.trim()
-        : typeof runtime.wait_reason === "string" && runtime.wait_reason.trim()
-          ? runtime.wait_reason.trim()
-          : undefined
-    const detail =
-      typeof m.detail === "string" && m.detail.trim()
-        ? m.detail.trim()
-        : undefined
-    const liveStatusPhase =
-      extractLiveStatusPhase(m.live_status) ??
-      extractLiveStatusPhase(runtime.live_status)
-    const explicitStatus =
-      typeof m.status === "string" && m.status.trim()
-        ? m.status.trim()
-        : typeof runtime.status === "string" && runtime.status.trim()
-          ? runtime.status.trim()
-          : undefined
-    const explicitStatusLower = explicitStatus?.toLowerCase() ?? ""
-    const isExplicitTerminalStatus =
-      explicitStatusLower === "stopped" ||
-      explicitStatusLower === "closed" ||
-      explicitStatusLower === "disconnected" ||
-      explicitStatusLower === "cancelled" ||
-      explicitStatusLower === "canceled" ||
-      explicitStatusLower === "exited" ||
-      explicitStatusLower === "failed" ||
-      explicitStatusLower === "crashed" ||
-      explicitStatusLower === "error" ||
-      explicitStatusLower === "completed" ||
-      explicitStatusLower === "done"
-    const rawStatus = String(
-      isExplicitTerminalStatus
-        ? explicitStatus
-        : (liveStatusPhase ?? explicitStatus ?? "ready")
-    )
-    const state = mapRustMemberState(
-      rawStatus,
-      isCoordinator,
-      Boolean(completionReport)
-    )
-    const model =
-      typeof m.model === "string" && m.model.trim()
-        ? m.model.trim()
-        : typeof runtime.model === "string" && runtime.model.trim()
-          ? runtime.model.trim()
-          : "Inherited"
-    const workingDir =
-      typeof m.working_dir === "string" && m.working_dir.trim()
-        ? m.working_dir.trim()
-        : "local checkout"
-    const rawTodos = Array.isArray(m.todo_items)
-      ? (m.todo_items as Array<Record<string, unknown>>)
-      : []
-    const todoLane: SwarmAgent["todoLane"] = rawTodos.map((item, tIdx) => {
-      const st = String(item.status ?? "pending").toLowerCase()
-      const mappedStatus: "done" | "now" | "pending" =
-        st === "completed" || st === "done"
-          ? "done"
-          : st === "in_progress" || st === "now" || st === "active"
-            ? "now"
-            : "pending"
-      const text =
-        String(item.content ?? item.text ?? item.title ?? "").trim() ||
-        `Task ${tIdx + 1}`
-      return {
-        id:
-          typeof item.id === "string" && item.id.trim()
-            ? item.id.trim()
-            : `${sessionId}_todo_${tIdx + 1}`,
-        text,
-        status: mappedStatus,
-      }
-    })
-    const doneTodos = todoLane.filter((t) => t.status === "done").length
-    const todoProgressTuple =
-      Array.isArray(m.todo_progress) &&
-      m.todo_progress.length === 2 &&
-      typeof m.todo_progress[0] === "number" &&
-      typeof m.todo_progress[1] === "number"
-        ? `${m.todo_progress[0]} / ${m.todo_progress[1]} lane items`
-        : undefined
-    const laneProgressLabel =
-      todoProgressTuple ??
-      (typeof m.todo_progress === "string" && m.todo_progress.trim()
-        ? m.todo_progress.trim()
-        : todoLane.length > 0
-          ? `${doneTodos} / ${todoLane.length} lane items`
-          : isCoordinator
-            ? `${Math.max(1, rawPlans.length)} scope`
-            : state)
-    const elapsedSecs =
-      typeof m.elapsed_secs === "number"
-        ? m.elapsed_secs
-        : typeof runtime.elapsed_secs === "number"
-          ? runtime.elapsed_secs
-          : 0
-    const outputTail =
-      typeof m.output_tail === "string" && m.output_tail.trim()
-        ? m.output_tail.trim()
-        : null
-    const commands: SwarmAgent["commands"] = outputTail
-      ? [
-          {
-            id: `tail_${sessionId}`,
-            kind: "command",
-            command: `worker output (${friendlyName})`,
-            displayCommand: "Live output tail",
-            output: outputTail,
-            exitCode: state === "stopped" || state === "failed" ? 1 : 0,
-            statusLabel: liveStatusPhase ?? state,
-            isMono: true,
-          },
-        ]
-      : []
-    const filesTouchedRaw = Array.isArray(m.files_touched)
-      ? m.files_touched
-      : Array.isArray(runtime.files_touched)
-        ? runtime.files_touched
-        : []
-    const readFiles = filesTouchedRaw
-      .filter((f): f is string => typeof f === "string" && f.trim().length > 0)
-      .slice(0, 20)
-    const note = completionReport ?? waitReason ?? detail
-    const taskLabel =
-      typeof m.task_label === "string" && m.task_label.trim()
-        ? m.task_label.trim()
-        : note ?? (isCoordinator ? "Coordinating swarm" : "Assigned worker")
-    const reportsToRaw =
-      typeof m.report_back_to_session_id === "string" &&
-      m.report_back_to_session_id.trim()
-        ? m.report_back_to_session_id.trim()
-        : undefined
-    const reportsTo = reportsToRaw
-      ? memberNameBySession.get(reportsToRaw) ?? reportsToRaw
-      : undefined
-
-    const normalizedStatus = rawStatus.trim().toLowerCase()
-    const canResume =
-      !isCoordinator &&
-      (normalizedStatus === "paused" ||
-        normalizedStatus === "waiting" ||
-        normalizedStatus === "idle" ||
-        normalizedStatus === "ready" ||
-        normalizedStatus === "failed" ||
-        normalizedStatus === "crashed")
-
-    return {
-      id: sessionId,
-      sessionId,
-      name: friendlyName,
-      role: roleLabel,
-      worktree: workingDir,
-      state,
-      canResume,
-      task: taskLabel,
-      model,
-      laneProgressLabel,
-      duration: formatDurationSecs(elapsedSecs),
-      ...(reportsTo ? { reportsTo } : {}),
-      todoLane,
-      commands,
-      ...(readFiles.length > 0 ? { readFiles } : {}),
-      ...(note ? { note } : {}),
-    }
+  const normalized = normalizeRustSwarmStatus(raw, {
+    selectedSwarmId: requestedSwarmId,
   })
-
-  const messages: SwarmBoardMessage[] = rawBoard
-    .slice(-80)
-    .reverse()
-    .map((ev, idx) => {
-      const id =
-        typeof ev.id === "string" || typeof ev.id === "number"
-          ? `ev_${String(ev.id)}`
-          : `ev_${idx + 1}`
-      const tsMs = typeof ev.timestamp_ms === "number" ? ev.timestamp_ms : null
-      const time =
-        typeof ev.time === "string" && ev.time.trim()
-          ? ev.time.trim()
-          : tsMs
-            ? new Date(tsMs).toLocaleTimeString([], {
-                hour: "2-digit",
-                minute: "2-digit",
-                second: "2-digit",
-                hour12: false,
-              })
-            : "Live"
-      const sessionId = typeof ev.session_id === "string" ? ev.session_id : ""
-      const from =
-        typeof ev.from === "string" && ev.from.trim()
-          ? ev.from.trim()
-          : typeof ev.session_name === "string" && ev.session_name.trim()
-            ? ev.session_name.trim()
-            : memberNameBySession.get(sessionId) ||
-              sessionId.slice(0, 8) ||
-              "swarm"
-      let to =
-        typeof ev.to === "string" && ev.to.trim() ? ev.to.trim() : "@all"
-      let text = typeof ev.text === "string" ? ev.text : ""
-      let tag = typeof ev.tag === "string" && ev.tag.trim() ? ev.tag.trim() : "event"
-      let isOk: boolean | undefined =
-        typeof ev.isOk === "boolean" ? ev.isOk : undefined
-
-      if (!text && ev.event && typeof ev.event === "object") {
-        const eventObj = ev.event as Record<string, unknown>
-        const variantKey = Object.keys(eventObj)[0]
-        const payload =
-          variantKey && typeof eventObj[variantKey] === "object"
-            ? (eventObj[variantKey] as Record<string, unknown>)
-            : eventObj
-        if (typeof eventObj.type === "string") {
-          tag = eventObj.type
-        } else if (variantKey) {
-          tag = variantKey.toLowerCase()
-        }
-        if (typeof payload.to_session === "string" && payload.to_session.trim()) {
-          to =
-            memberNameBySession.get(payload.to_session.trim()) ??
-            payload.to_session.trim()
-        } else if (typeof payload.to === "string" && payload.to.trim()) {
-          to = payload.to.trim()
-        }
-        text = String(
-          payload.message ??
-            payload.content ??
-            payload.summary ??
-            payload.detail ??
-            payload.reason ??
-            payload.status ??
-            JSON.stringify(ev.event)
-        )
-        if (tag.includes("complete") || tag.includes("spawn") || tag.includes("ok")) {
-          isOk = true
-        }
-      } else if (!text && typeof ev.event === "string") {
-        text = ev.event
-      }
-
-      return {
-        id,
-        time,
-        from,
-        to,
-        text: unwrapSwarmTldrText(text || "Swarm update"),
-        tag,
-        ...(isOk !== undefined ? { isOk } : {}),
-      }
-    })
-
-  const firstPlan = rawPlans[0]
-  const planVersion =
-    firstPlan && (typeof firstPlan.version === "number" || typeof firstPlan.version === "string")
-      ? `v${String(firstPlan.version).replace(/^v/i, "")}`
-      : "v1"
-  const rawPlanItems =
-    firstPlan && Array.isArray(firstPlan.items)
-      ? (firstPlan.items as Array<Record<string, unknown>>)
-      : []
-  const planScopes: SwarmPlanScope[] = rawPlanItems.map((item, idx) => {
-    const owner =
-      typeof item.assigned_to === "string" && item.assigned_to.trim()
-        ? memberNameBySession.get(item.assigned_to.trim()) ??
-          item.assigned_to.trim()
-        : typeof item.owner === "string" && item.owner.trim()
-          ? item.owner.trim()
-          : "unassigned"
-    const status = String(item.status ?? "pending")
-    return {
-      id:
-        typeof item.id === "string" && item.id.trim()
-          ? item.id.trim()
-          : `plan_item_${idx + 1}`,
-      scopeLabel: `Scope ${idx + 1}`,
-      ownerRoute: owner,
-      description:
-        String(item.content ?? item.description ?? item.title ?? "").trim() ||
-        "Shared plan item",
-      statusTag: status,
-      isOk:
-        status === "completed" ||
-        status === "done" ||
-        status === "in_progress" ||
-        status === "running",
-    }
-  })
-
-  const normalizePath = (p?: string | null) =>
-    (p ?? "").trim().replace(/[\\/]+$/, "")
-  const coordinatorDir = normalizePath(
-    agents.find((a) => a.state === "coordinating")?.worktree ??
-      useAppStore.getState().activeWorkspacePath
-  )
-  const seenDirs = new Set<string>()
-  const worktrees: SwarmWorktree[] = []
-  for (const agent of agents) {
-    const dir = normalizePath(agent.worktree)
-    if (
-      !dir ||
-      dir === "local checkout" ||
-      dir === "root" ||
-      (coordinatorDir && dir === coordinatorDir) ||
-      seenDirs.has(dir)
-    ) {
-      continue
-    }
-    seenDirs.add(dir)
-    worktrees.push({
-      id: `wt_${worktrees.length + 1}`,
-      label: `wt-${worktrees.length + 1}`,
-      branch: formatShortBasename(dir),
-      owner: agent.name,
-      file: dir,
-      path: dir,
-      additions: 0,
-      deletions: 0,
-    })
-  }
-
-  const selectedSwarmLabel =
-    selectedSwarmObj &&
-    typeof selectedSwarmObj.label === "string" &&
-    selectedSwarmObj.label.trim() &&
-    selectedSwarmObj.label.trim() !== firstSwarmId
-      ? selectedSwarmObj.label.trim()
-      : undefined
-  const primaryWorker = agents.find((a) => a.state !== "coordinating") ?? agents[0]
-  const title =
-    agents.length === 0
-      ? "No active swarm"
-      : selectedSwarmLabel ??
-        (primaryWorker?.task && primaryWorker.task.length > 56
-          ? `${primaryWorker.task.slice(0, 53)}...`
-          : primaryWorker?.task || "Active swarm")
-
   return {
-    swarmId: firstSwarmId,
-    title,
-    planVersion,
-    ...(swarms.length > 0 ? { swarms } : {}),
-    agents,
-    messages,
-    planScopes,
-    worktrees,
-    available: true,
+    ...normalized.swarm,
+    ...(normalized.swarms.length > 0 ? { swarms: normalized.swarms } : {}),
   }
 }
 
@@ -8191,6 +7643,117 @@ export const ipcClient = {
           },
           ...mockSwarm.messages,
         ],
+      }
+      mockSwarm = updated
+      return structuredClone(updated)
+    },
+    async salvage(agentId: string, swarmId?: string): Promise<SwarmState> {
+      const targetSwarmId = swarmId?.trim() || undefined
+      if (!IS_TEST_ENV) {
+        const bridge = getBridge()
+        if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+          const args = targetSwarmId
+            ? ["salvage", "--swarm", targetSwarmId, agentId]
+            : ["salvage", agentId]
+          const res = await bridge.harness.globalRuntimeCommand("swarm", args)
+          const mapped = mapRustSwarmSnapshotToSwarmState(
+            res?.data,
+            targetSwarmId
+          )
+          if (mapped) return mapped
+          return ipcClient.swarm.getState(targetSwarmId)
+        }
+        throw new Error("Swarm salvage is unavailable in the connected daemon.")
+      }
+      return structuredClone(mockSwarm)
+    },
+    async decidePlan(
+      proposalId: string,
+      decision: "approve" | "reject",
+      swarmId?: string
+    ): Promise<SwarmState> {
+      const targetSwarmId = swarmId?.trim() || undefined
+      if (!IS_TEST_ENV) {
+        const bridge = getBridge()
+        if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+          const subcmd =
+            decision === "approve" ? "approve_plan" : "reject_plan"
+          const args = targetSwarmId
+            ? [subcmd, "--swarm", targetSwarmId, proposalId]
+            : [subcmd, proposalId]
+          const res = await bridge.harness.globalRuntimeCommand("swarm", args)
+          const mapped = mapRustSwarmSnapshotToSwarmState(
+            res?.data,
+            targetSwarmId
+          )
+          if (mapped) return mapped
+          return ipcClient.swarm.getState(targetSwarmId)
+        }
+        throw new Error(
+          "Swarm plan decisions are unavailable in the connected daemon."
+        )
+      }
+      const updated: SwarmState = {
+        ...mockSwarm,
+        pendingProposals: (mockSwarm.pendingProposals ?? []).map((p) =>
+          p.id === proposalId
+            ? {
+                ...p,
+                status: decision === "approve" ? "approved" : "rejected",
+              }
+            : p
+        ),
+      }
+      mockSwarm = updated
+      return structuredClone(updated)
+    },
+    async renameLabel(label: string, swarmId?: string): Promise<SwarmState> {
+      const trimmed = label.trim()
+      const targetSwarmId = swarmId?.trim() || undefined
+      if (!IS_TEST_ENV) {
+        const bridge = getBridge()
+        if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+          const args = targetSwarmId
+            ? ["label", "--swarm", targetSwarmId, trimmed]
+            : ["label", trimmed]
+          const res = await bridge.harness.globalRuntimeCommand("swarm", args)
+          const mapped = mapRustSwarmSnapshotToSwarmState(
+            res?.data,
+            targetSwarmId
+          )
+          if (mapped) return mapped
+          return ipcClient.swarm.getState(targetSwarmId)
+        }
+        throw new Error("Swarm rename is unavailable in the connected daemon.")
+      }
+      mockSwarm = { ...mockSwarm, title: trimmed || mockSwarm.title }
+      return structuredClone(mockSwarm)
+    },
+    async resumeAll(swarmId?: string): Promise<SwarmState> {
+      const targetSwarmId = swarmId?.trim() || undefined
+      if (!IS_TEST_ENV) {
+        const bridge = getBridge()
+        if (bridge?.harness?.globalRuntimeCommand && (await isHarnessLive())) {
+          const args = targetSwarmId
+            ? ["resume", "--swarm", targetSwarmId, "all"]
+            : ["resume", "all"]
+          const res = await bridge.harness.globalRuntimeCommand("swarm", args)
+          const mapped = mapRustSwarmSnapshotToSwarmState(
+            res?.data,
+            targetSwarmId
+          )
+          if (mapped) return mapped
+          return ipcClient.swarm.getState(targetSwarmId)
+        }
+        throw new Error(
+          "Swarm resume-all is unavailable in the connected daemon."
+        )
+      }
+      const updated: SwarmState = {
+        ...mockSwarm,
+        agents: mockSwarm.agents.map((a) =>
+          a.canResume ? { ...a, state: "running" } : a
+        ),
       }
       mockSwarm = updated
       return structuredClone(updated)

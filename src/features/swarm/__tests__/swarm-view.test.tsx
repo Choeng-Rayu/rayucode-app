@@ -15,6 +15,7 @@ import { useAppStore } from "@/lib/app-store"
 import { ipcClient, type SwarmState } from "@/lib/ipc-client"
 import { createQueryClient } from "@/lib/query-client"
 
+import { toSharedSwarmAgent } from "../adapter/desktop-swarm-adapter"
 import { SwarmView } from "../index"
 
 if (typeof globalThis.ResizeObserver === "undefined") {
@@ -439,12 +440,9 @@ describe("SwarmView orchestration surface", () => {
     expect(useAppStore.getState().activeCodeFile).toBe("src/retry/stream.rs")
     expect(useAppStore.getState().activeCodeLine).toBe(1)
 
-    // Select worker-2 from AgentRoster
-    const roster = screen.getByRole("region", { name: "Swarm roster" })
-    const worker2Btn = within(roster)
-      .getByText("worker-2")
-      .closest("button") as HTMLButtonElement
-    fireEvent.click(worker2Btn)
+    // Select worker-2 directly from Virtual Agent Floor
+    const canvas = screen.getByTestId("virtual-swarm-canvas")
+    fireEvent.click(within(canvas).getByTestId("select-agent-worker-2"))
 
     expect(inspector.getAttribute("data-agent-id")).toBe("worker-2")
     expect(within(inspector).getByText("GPT-6.1 Sol")).toBeInTheDocument()
@@ -462,11 +460,8 @@ describe("SwarmView orchestration surface", () => {
       within(inspector).getByText(/shard_lookup_50k time:/i)
     ).toBeInTheDocument()
 
-    // Select coordinator from AgentRoster
-    const coordBtn = within(roster)
-      .getByText("coordinator")
-      .closest("button") as HTMLButtonElement
-    fireEvent.click(coordBtn)
+    // Select coordinator from Virtual Agent Floor
+    fireEvent.click(within(canvas).getByTestId("select-agent-coordinator"))
 
     expect(inspector.getAttribute("data-agent-id")).toBe("coordinator")
     expect(
@@ -523,10 +518,10 @@ describe("SwarmView orchestration surface", () => {
       )
     })
 
-    // Roster immediately includes worker-3 and updates agent count to 5
-    const roster = screen.getByRole("region", { name: "Swarm roster" })
+    // Virtual Floor immediately includes worker-3 and updates agent count to 5
+    const canvas = screen.getByTestId("virtual-swarm-canvas")
     await waitFor(() => {
-      expect(within(roster).getByText("worker-3")).toBeInTheDocument()
+      expect(within(canvas).getByTestId("select-agent-worker-3")).toBeInTheDocument()
     })
     expect(
       document.querySelector("[data-slot='swarm-telemetry-strip']")?.textContent
@@ -564,10 +559,8 @@ describe("SwarmView orchestration surface", () => {
     ).toHaveTextContent("Closed")
     expect(within(inspector).queryByTestId("inspector-kill-btn")).toBeNull()
 
-    const worker1Row = document.querySelector(
-      "[data-slot='agent-roster-row'][data-agent-id='worker-1']"
-    )
-    expect(worker1Row?.textContent).toContain("stopped")
+    const worker1Node = screen.getByTestId("select-agent-worker-1")
+    expect(worker1Node).toHaveAttribute("data-agent-state", "stopped")
   })
 
   it("sends a steering DM to the Message Board and switches between Message Board, Shared Plan, and Worktrees tabs", async () => {
@@ -706,11 +699,134 @@ describe("SwarmView orchestration surface", () => {
       )
     })
 
-    // Transitions out of Launchpad into the live orchestration workbench
-    const roster = await screen.findByRole("region", { name: "Swarm roster" })
-    expect(within(roster).getByText("worker-1")).toBeInTheDocument()
+    // Transitions out of Launchpad into the live Virtual Agent Floor
+    const canvas = await screen.findByTestId("virtual-swarm-canvas")
+    expect(within(canvas).getByTestId("select-agent-worker-1")).toBeInTheDocument()
     expect(
       document.querySelector("[data-slot='swarm-launchpad']")
     ).toBeNull()
+  })
+
+  it("does not fabricate an isolated worktreePath from a relative workspace basename", () => {
+    const shared = toSharedSwarmAgent(
+      {
+        id: "w-local",
+        name: "local-worker",
+        role: "Worker",
+        worktree: "rayucode-app",
+        state: "running",
+        task: "Check files",
+        model: "sonnet",
+        laneProgressLabel: "running",
+        duration: "5s",
+        todoLane: [],
+        commands: [],
+      },
+      "/home/rayu/rayu/rayucode-app"
+    )
+    expect(shared.worktreePath).toBeUndefined()
+
+    const isolated = toSharedSwarmAgent(
+      {
+        id: "w-iso",
+        name: "iso-worker",
+        role: "Worker",
+        worktree: "/home/rayu/.rayu/worktrees/feat-1",
+        state: "running",
+        task: "Edit branch",
+        model: "sonnet",
+        laneProgressLabel: "running",
+        duration: "5s",
+        todoLane: [],
+        commands: [],
+      },
+      "/home/rayu/rayu/rayucode-app"
+    )
+    expect(isolated.worktreePath).toBe("/home/rayu/.rayu/worktrees/feat-1")
+  })
+
+  it("renders standalone turn-local subagents on the Virtual Floor even when daemon /swarm status is idle", async () => {
+    state = {
+      swarmId: "idle",
+      title: "No active swarm",
+      planVersion: "plan v1",
+      agents: [],
+      messages: [],
+      planScopes: [],
+      worktrees: [],
+      available: true,
+    }
+
+    useAppStore.getState().openSwarmTab({
+      sessionId: "ses_sub_only",
+      label: "Subagents",
+      runKey: "subagents:ses_sub_only:sub_audit",
+      activity: {
+        rootSessionId: "ses_sub_only",
+        agents: [
+          {
+            id: "ses_sub_only",
+            sessionId: "ses_sub_only",
+            name: "coordinator",
+            kind: "coordinator",
+            role: "coordinator",
+            status: "running",
+            todoItems: [],
+            todoCompleted: 0,
+            todoTotal: 0,
+            filesTouched: [],
+          },
+          {
+            id: "sub_audit",
+            sessionId: "sub_audit",
+            name: "security-reviewer",
+            kind: "review",
+            role: "reviewer",
+            parentSessionId: "ses_sub_only",
+            status: "running",
+            prompt: "Audit token storage",
+            todoItems: [],
+            todoCompleted: 0,
+            todoTotal: 0,
+            filesTouched: [],
+          },
+        ],
+        messages: [
+          {
+            id: "dm_sub_1",
+            kind: "subagent",
+            fromId: "ses_sub_only",
+            fromName: "coordinator",
+            toId: "sub_audit",
+            toName: "security-reviewer",
+            tldr: "Audit token storage",
+            body: "Audit token storage",
+          },
+        ],
+        planItems: [],
+        hasActiveWork: true,
+        updatedAtMs: Date.now(),
+      },
+    })
+
+    renderSwarmView()
+
+    const canvas = await screen.findByTestId("virtual-swarm-canvas")
+    expect(within(canvas).getByTestId("select-agent-sub_audit")).toBeInTheDocument()
+    // In-process subagents must not render a dead Chat attach button
+    fireEvent.click(within(canvas).getByTestId("select-agent-sub_audit"))
+    expect(screen.queryByTestId("inspector-open-chat-btn")).not.toBeInTheDocument()
+
+    // Switching sessions exits Full Swarm Tab cleanly; closing split cleans openDocTabs
+    useAppStore.getState().setSwarmTabMode("tab")
+    expect(useAppStore.getState().activeWorkspaceTab).toBe("swarm")
+    useAppStore.getState().setActiveSession("ses_other", "Other chat")
+    expect(useAppStore.getState().activeWorkspaceTab).toBe("chat")
+
+    useAppStore.getState().setSwarmTabMode("split")
+    expect(useAppStore.getState().openDocTabs.some((t) => t.tab === "swarm")).toBe(true)
+    useAppStore.getState().closeDocumentToContext()
+    expect(useAppStore.getState().swarmTab.open).toBe(false)
+    expect(useAppStore.getState().openDocTabs.some((t) => t.tab === "swarm")).toBe(false)
   })
 })

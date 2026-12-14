@@ -6,8 +6,12 @@ export {
 } from "./adapter/desktop-swarm-adapter"
 export {
   broadcastSwarmMessage,
+  decideSwarmPlanProposal,
   openWorktreeInVSCode,
   prefetchSwarmState,
+  renameSwarmLabel,
+  resumeAllSwarmWorkers,
+  salvageSwarmAgent,
   sendSwarmAgentDm,
   spawnSwarmWorker,
   swarmKeys,

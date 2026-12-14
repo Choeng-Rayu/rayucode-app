@@ -234,6 +234,74 @@ export async function toggleAllSwarmWorkers(
   }
 }
 
+export async function salvageSwarmAgent(
+  agentId: string,
+  swarmId?: string
+): Promise<ActionResult<SwarmState>> {
+  const parsed = toggleAgentStateInputSchema.safeParse({ agentId })
+  if (!parsed.success) {
+    return err("Agent ID is required to salvage tasks")
+  }
+  try {
+    const raw = await ipcClient.swarm.salvage(parsed.data.agentId, swarmId)
+    return ok(swarmStateSchema.parse(raw))
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to salvage agent tasks"
+    )
+  }
+}
+
+export async function decideSwarmPlanProposal(
+  proposalId: string,
+  decision: "approve" | "reject",
+  swarmId?: string
+): Promise<ActionResult<SwarmState>> {
+  const trimmed = proposalId.trim()
+  if (!trimmed) {
+    return err("Proposal ID is required")
+  }
+  try {
+    const raw = await ipcClient.swarm.decidePlan(trimmed, decision, swarmId)
+    return ok(swarmStateSchema.parse(raw))
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to decide plan proposal"
+    )
+  }
+}
+
+export async function renameSwarmLabel(
+  label: string,
+  swarmId?: string
+): Promise<ActionResult<SwarmState>> {
+  const trimmed = label.trim()
+  if (!trimmed) {
+    return err("Swarm label cannot be empty")
+  }
+  try {
+    const raw = await ipcClient.swarm.renameLabel(trimmed, swarmId)
+    return ok(swarmStateSchema.parse(raw))
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to rename swarm"
+    )
+  }
+}
+
+export async function resumeAllSwarmWorkers(
+  swarmId?: string
+): Promise<ActionResult<SwarmState>> {
+  try {
+    const raw = await ipcClient.swarm.resumeAll(swarmId)
+    return ok(swarmStateSchema.parse(raw))
+  } catch (error) {
+    return err(
+      error instanceof Error ? error.message : "Failed to resume swarm workers"
+    )
+  }
+}
+
 export async function openWorktreeInVSCode(
   worktreePath: string
 ): Promise<ActionResult<{ ok: boolean }>> {

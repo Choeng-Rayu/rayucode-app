@@ -736,13 +736,57 @@
   animation: rayuPanelContentIn var(--dur) var(--ease) both;
 }
 
+/* Virtual Swarm Floor — GPU-composited signal packets & active indicator */
+@keyframes rayuSwarmPacketTravel {
+  0% {
+    offset-distance: 0%;
+    opacity: 0;
+  }
+  12% {
+    opacity: 0.95;
+  }
+  88% {
+    opacity: 0.95;
+  }
+  100% {
+    offset-distance: 100%;
+    opacity: 0;
+  }
+}
+
+@keyframes rayuSwarmBarPulse {
+  0%,
+  100% {
+    opacity: 0.72;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .rayu-swarm-packet {
+    animation: rayuSwarmPacketTravel 2.2s cubic-bezier(0.3, 0, 0.2, 1) infinite;
+  }
+  .rayu-swarm-active-bar {
+    animation: rayuSwarmBarPulse 2s ease-in-out infinite;
+  }
+}
+
+[data-swarm-motion-paused="true"] .rayu-swarm-packet,
+[data-swarm-motion-paused="true"] .rayu-swarm-active-bar {
+  animation: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .rayu-auth-logo-enter,
   .rayu-auth-text-enter,
   .rayu-auth-actions-enter,
   .rayu-auth-footer-enter,
   .rayu-dot-orbit,
-  .rayu-panel-content-enter {
+  .rayu-panel-content-enter,
+  .rayu-swarm-packet,
+  .rayu-swarm-active-bar {
     animation: none;
   }
   .rayu-panel-slide {

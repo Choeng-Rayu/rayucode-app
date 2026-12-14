@@ -60,6 +60,7 @@ export function AppShell({
   contextSlot,
   documentSlot,
   previewFallback,
+  swarmSlot,
 }: AppShellProps) {
   const queryClient = useQueryClient()
   const activeRoute = useAppStore((s) => s.activeRoute)
@@ -258,6 +259,7 @@ export function AppShell({
                 contextSlot={contextSlot}
                 documentSlot={documentSlot}
                 previewFallback={previewFallback}
+                swarmSlot={swarmSlot}
               />
             )}
           </div>

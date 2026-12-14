@@ -45,6 +45,7 @@ export interface InspectorSidebarProps {
   previewFallback?:
     | React.ReactNode
     | ((tab: PreviewDocumentTab) => React.ReactNode)
+  swarmSlot?: React.ReactNode
   className?: string
 }
 
@@ -159,6 +160,7 @@ function DefaultPreviewPlaceholder({ tab }: { tab: PreviewDocumentTab }) {
 export function InspectorSidebar({
   mode,
   previewFallback,
+  swarmSlot,
   className,
 }: InspectorSidebarProps) {
   const storeMode = useAppStore((s) => s.rightMode)
@@ -179,6 +181,12 @@ export function InspectorSidebar({
         return <DiffTabPanel />
       case "files":
         return <FilesTabPanel />
+      case "swarm":
+        return (
+          <div className="min-h-0 flex-1 overflow-y-auto bg-canvas">
+            {swarmSlot ?? null}
+          </div>
+        )
       case "browser":
       case "excel":
       case "word":

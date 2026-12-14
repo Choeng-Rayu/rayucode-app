@@ -20,6 +20,7 @@ export interface RightInspectorHostProps {
   previewFallback?:
     | React.ReactNode
     | ((tab: PreviewDocumentTab) => React.ReactNode)
+  swarmSlot?: React.ReactNode
 }
 
 const SELF_HEADERED_TABS = new Set<RightTabId>([
@@ -27,6 +28,7 @@ const SELF_HEADERED_TABS = new Set<RightTabId>([
   "diff",
   "browser",
   "files",
+  "swarm",
 ])
 
 /** Minimum comfortable width of the chat session pane before snap-clipping (matches Codex). */
@@ -45,6 +47,8 @@ function getDefaultWidthClass(
   switch (activeRightTab) {
     case "diff":
       return "w-[64%] min-w-[420px] max-w-[calc(100%-320px)]"
+    case "swarm":
+      return "w-[58%] min-w-[440px] max-w-[calc(100%-320px)]"
     case "files":
       return "w-[60%] min-w-[400px] max-w-[calc(100%-320px)]"
     case "browser":
@@ -73,6 +77,7 @@ export function RightInspectorHost({
   contextSlot,
   documentSlot,
   previewFallback,
+  swarmSlot,
 }: RightInspectorHostProps) {
   const rightCollapsed = useAppStore((s) => s.rightCollapsed)
   const rightMode = useAppStore((s) => s.rightMode)
@@ -160,6 +165,7 @@ export function RightInspectorHost({
       <InspectorSidebar
         mode={rightMode}
         previewFallback={previewFallback ?? <PreviewsHost />}
+        swarmSlot={swarmSlot}
       />
     )
   }

@@ -9,10 +9,12 @@ import {
   MessagesSquare,
   Moon,
   MoreVertical,
+  Network,
   PanelRight,
   Presentation,
   Sun,
   Terminal,
+  X,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -574,6 +576,11 @@ export function TopBar() {
   const goBack = useAppStore((s) => s.goBack)
   const goForward = useAppStore((s) => s.goForward)
   const openRightTab = useAppStore((s) => s.openRightTab)
+  const swarmTab = useAppStore((s) => s.swarmTab)
+  const activeWorkspaceTab = useAppStore((s) => s.activeWorkspaceTab)
+  const setActiveWorkspaceTab = useAppStore((s) => s.setActiveWorkspaceTab)
+  const isFullSwarmTabActive =
+    swarmTab.open && swarmTab.mode === "tab" && activeWorkspaceTab === "swarm"
 
   const canGoBack = navHistoryIndex > 0
   const canGoForward = navHistoryIndex < navHistory.length - 1
@@ -712,11 +719,13 @@ export function TopBar() {
       )}
 
       {activeRoute === "home" || activeRoute === "workspace" ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
+        <div className="flex min-w-0 items-center gap-1.5">
+          {isFullSwarmTabActive ? (
             <button
               type="button"
-              className="inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-[7px] px-1.5 py-1 text-[13.5px] font-medium tracking-tight text-ink transition-colors hover:bg-hover data-[state=open]:bg-active"
+              data-testid="workspace-chat-tab-select"
+              onClick={() => setActiveWorkspaceTab("chat")}
+              className="inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-[7px] px-1.5 py-1 text-[13.5px] font-medium tracking-tight text-muted-ink transition-colors hover:bg-hover hover:text-ink"
             >
               {activeRoute === "workspace" && (
                 <Folder
@@ -726,48 +735,68 @@ export function TopBar() {
                 />
               )}
               <span className="truncate">{sessionTitle}</span>
-              {!leftCollapsed && (
-                <svg
-                  className="size-3 shrink-0 text-muted-ink"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.65"
-                  aria-hidden="true"
-                >
-                  <path d="m6 9 6 6 6-6" />
-                </svg>
-              )}
             </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="start"
-            sideOffset={6}
-            className="w-[210px] rounded-[14px] border border-premium bg-popover-solid p-1.5 shadow-rayu-2"
-          >
-            <DropdownMenuItem
-              onSelect={() => {
-                setActiveSession(null)
-                setActiveRoute("home")
-              }}
-              className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
-            >
-              <span>New chat</span>
-              <span className="ml-auto font-mono text-[11px] text-muted-ink">
-                ⌘N
-              </span>
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              onSelect={() => useAppStore.getState().toggleSideChat()}
-              className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
-            >
-              <span>Quick prompt</span>
-              <span className="ml-auto font-mono text-[11px] text-muted-ink">
-                ⌘;
-              </span>
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+          ) : (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  className="inline-flex min-w-0 cursor-pointer items-center gap-2 rounded-[7px] px-1.5 py-1 text-[13.5px] font-medium tracking-tight text-ink transition-colors hover:bg-hover data-[state=open]:bg-active"
+                >
+                  {activeRoute === "workspace" && (
+                    <Folder
+                      className="size-[15px] shrink-0 text-muted-ink"
+                      strokeWidth={1.6}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span className="truncate">{sessionTitle}</span>
+                  {!leftCollapsed && (
+                    <svg
+                      className="size-3 shrink-0 text-muted-ink"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.65"
+                      aria-hidden="true"
+                    >
+                      <path d="m6 9 6 6 6-6" />
+                    </svg>
+                  )}
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align="start"
+                sideOffset={6}
+                className="w-[210px] rounded-[14px] border border-premium bg-popover-solid p-1.5 shadow-rayu-2"
+              >
+                <DropdownMenuItem
+                  onSelect={() => {
+                    setActiveSession(null)
+                    setActiveRoute("home")
+                  }}
+                  className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+                >
+                  <span>New chat</span>
+                  <span className="ml-auto font-mono text-[11px] text-muted-ink">
+                    ⌘N
+                  </span>
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  onSelect={() => useAppStore.getState().toggleSideChat()}
+                  className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+                >
+                  <span>Quick prompt</span>
+                  <span className="ml-auto font-mono text-[11px] text-muted-ink">
+                    ⌘;
+                  </span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
+
+          <WorkspaceSwarmTabPill />
+        </div>
       ) : (
         <span className="truncate px-1.5 py-1 text-[13.5px] font-medium tracking-tight text-ink">
           {sessionTitle}
@@ -827,6 +856,54 @@ export function TopBar() {
         {!routeMeta.hasRightInspector && <MoreOptionsMenu />}
       </div>
     </header>
+  )
+}
+
+function WorkspaceSwarmTabPill() {
+  const swarmTab = useAppStore((s) => s.swarmTab)
+  const activeWorkspaceTab = useAppStore((s) => s.activeWorkspaceTab)
+  const setActiveWorkspaceTab = useAppStore((s) => s.setActiveWorkspaceTab)
+  const closeSwarmTab = useAppStore((s) => s.closeSwarmTab)
+
+  if (!swarmTab.open || swarmTab.mode !== "tab") {
+    return null
+  }
+
+  const isActive = activeWorkspaceTab === "swarm"
+
+  return (
+    <div
+      data-slot="workspace-swarm-tab-pill"
+      data-testid="workspace-swarm-tab-pill"
+      className={cn(
+        "inline-flex h-7 max-w-[220px] items-center gap-1 rounded-[7px] border pr-1 pl-2 text-[12px] font-medium transition-colors",
+        isActive
+          ? "border-brand/40 bg-active text-ink"
+          : "border-hairline bg-pane text-muted-ink hover:text-ink"
+      )}
+    >
+      <button
+        type="button"
+        data-testid="workspace-swarm-tab-select"
+        onClick={() => setActiveWorkspaceTab("swarm")}
+        className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 truncate"
+      >
+        <Network
+          className="size-3.5 shrink-0 text-brand-text"
+          aria-hidden="true"
+        />
+        <span className="truncate">{swarmTab.label || "Swarm"}</span>
+      </button>
+      <button
+        type="button"
+        data-testid="workspace-swarm-tab-close"
+        aria-label="Close Swarm tab"
+        onClick={() => closeSwarmTab()}
+        className="grid size-[18px] shrink-0 cursor-pointer place-items-center rounded-[5px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+      >
+        <X className="size-3" aria-hidden="true" />
+      </button>
+    </div>
   )
 }
 

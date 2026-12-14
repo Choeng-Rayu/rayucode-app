@@ -50,6 +50,20 @@ export type RightTabId =
   | "pdf"
   | "data"
   | "notebook"
+  | "swarm"
+
+export type SwarmTabDisplayMode = "split" | "tab"
+
+export interface SwarmTabState {
+  open: boolean
+  mode: SwarmTabDisplayMode
+  swarmId?: string
+  sessionId?: string
+  focusAgentId?: string
+  label?: string
+  runKey?: string | null
+  turnActivity?: SwarmActivityModel | null
+}
 
 export type DocPreviewKind =
   | "code"
@@ -258,6 +272,10 @@ export interface AppStoreState {
   sessionTokenUsageBySession: Record<string, SessionTokenUsageSnapshot>
   sessionModelInfoBySession: Record<string, SessionModelInfoSnapshot>
   selectedDiffFilePath: string | null
+  swarmTab: SwarmTabState
+  activeWorkspaceTab: "chat" | "swarm"
+  autoOpenSwarmTab: boolean
+  dismissedSwarmRunKey: string | null
 
   setVoiceInputEnabled: (enabled: boolean) => void
   setTheme: (theme: ThemePreference) => void
@@ -374,6 +392,23 @@ export interface AppStoreState {
   addSlide: (slide?: Partial<SlideItem>) => void
   openDiagramPreview: (source: string, title?: string) => void
   setActiveDiagramSource: (source: string) => void
+  openSwarmTab: (options?: {
+    swarmId?: string
+    sessionId?: string
+    focusAgentId?: string
+    label?: string
+    runKey?: string | null
+    mode?: SwarmTabDisplayMode
+    activity?: SwarmActivityModel | null
+  }) => void
+  setSwarmTabTurnActivity: (
+    sessionId: string,
+    activity: SwarmActivityModel | null
+  ) => void
+  closeSwarmTab: (dismissRunKey?: string | null) => void
+  setSwarmTabMode: (mode: SwarmTabDisplayMode) => void
+  setActiveWorkspaceTab: (tab: "chat" | "swarm") => void
+  setAutoOpenSwarmTab: (enabled: boolean) => void
 }
 
 const DEFAULT_SLIDE_DECK: SlideDeckState = {
@@ -468,6 +503,7 @@ const DEFAULT_TAB_PILLS: Record<RightTabId, string | null> = {
   pdf: "PDF",
   data: "Data",
   notebook: "Notebook",
+  swarm: "Swarm",
 }
 
 const DEFAULT_DIAGRAM_STATE: ActiveDiagramState = {
@@ -512,6 +548,15 @@ function readInitialTheme(): ThemePreference {
 function readInitialVoiceInput(): boolean {
   try {
     return window.localStorage.getItem("rayu-voice-input") !== "false"
+  } catch {
+    return true
+  }
+}
+
+function readInitialAutoOpenSwarmTab(): boolean {
+  if (typeof window === "undefined") return true
+  try {
+    return window.localStorage.getItem("rayu-swarm-auto-open") !== "false"
   } catch {
     return true
   }
@@ -644,6 +689,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   sessionTokenUsageBySession: {},
   sessionModelInfoBySession: {},
   selectedDiffFilePath: null,
+  swarmTab: {
+    open: false,
+    mode: "split",
+  },
+  activeWorkspaceTab: "chat",
+  autoOpenSwarmTab: readInitialAutoOpenSwarmTab(),
+  dismissedSwarmRunKey: null,
 
   setVoiceInputEnabled: (voiceInputEnabled) => {
     try {
@@ -728,6 +780,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         activeSessionTitle: resolvedTitle,
         activeDraft: activeSessionId ? null : state.activeDraft,
         activeRoute: resolvedRoute,
+        activeWorkspaceTab: "chat",
         navHistory: nextHistory,
         navHistoryIndex: nextHistory.length - 1,
         pendingPermission:
@@ -1157,21 +1210,45 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   toggleRightSidebar: () => {
-    set((state) => ({
-      rightCollapsed: !state.rightCollapsed,
-      fullView: state.rightCollapsed ? state.fullView : false,
-      chatCollapsedByRight: state.rightCollapsed
-        ? state.chatCollapsedByRight
-        : false,
-    }))
+    set((state) => {
+      const closingSwarm =
+        !state.rightCollapsed && state.activeRightTab === "swarm"
+      return {
+        rightCollapsed: !state.rightCollapsed,
+        fullView: state.rightCollapsed ? state.fullView : false,
+        chatCollapsedByRight: state.rightCollapsed
+          ? state.chatCollapsedByRight
+          : false,
+        ...(closingSwarm
+          ? {
+              swarmTab: { ...state.swarmTab, open: false },
+              dismissedSwarmRunKey:
+                state.swarmTab.runKey ?? state.dismissedSwarmRunKey,
+            }
+          : {}),
+      }
+    })
   },
 
   setRightCollapsed: (rightCollapsed) => {
-    set((state) => ({
-      rightCollapsed,
-      fullView: rightCollapsed ? false : state.fullView,
-      chatCollapsedByRight: rightCollapsed ? false : state.chatCollapsedByRight,
-    }))
+    set((state) => {
+      const closingSwarm = rightCollapsed && state.activeRightTab === "swarm"
+      return {
+        rightCollapsed,
+        fullView: rightCollapsed ? false : state.fullView,
+        chatCollapsedByRight: rightCollapsed
+          ? false
+          : state.chatCollapsedByRight,
+        ...(closingSwarm
+          ? {
+              swarmTab: { ...state.swarmTab, open: false },
+              dismissedSwarmRunKey:
+                state.swarmTab.runKey ?? state.dismissedSwarmRunKey,
+              openDocTabs: state.openDocTabs.filter((t) => t.tab !== "swarm"),
+            }
+          : {}),
+      }
+    })
   },
 
   openRightTab: (tab, pillLabel, filePath) => {
@@ -1424,11 +1501,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   closeDocTab: (pill) => {
     set((state) => {
+      const closedTab = state.openDocTabs.find((t) => t.pill === pill)
+      const closingSwarm = closedTab?.tab === "swarm"
+      const swarmPatch = closingSwarm
+        ? {
+            swarmTab: { ...state.swarmTab, open: false },
+            dismissedSwarmRunKey:
+              state.swarmTab.runKey ?? state.dismissedSwarmRunKey,
+          }
+        : {}
       const remaining = state.openDocTabs.filter((t) => t.pill !== pill)
       if (remaining.length === 0 || state.activeDocPill === pill) {
         const fallback = remaining[remaining.length - 1]
         if (!fallback) {
           return {
+            ...swarmPatch,
             openDocTabs: [],
             rightMode: "context",
             activeRightTab: "overview",
@@ -1462,23 +1549,35 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             pathPatch.activeCodeFile = fallback.filePath
         }
         return {
+          ...swarmPatch,
           ...pathPatch,
           openDocTabs: remaining,
           activeRightTab: fallback.tab,
           activeDocPill: fallback.pill,
         }
       }
-      return { openDocTabs: remaining }
+      return { ...swarmPatch, openDocTabs: remaining }
     })
   },
 
   closeDocumentToContext: () => {
-    set({
-      rightMode: "context",
-      activeRightTab: "overview",
-      activeDocPill: null,
-      fullView: false,
-      chatCollapsedByRight: false,
+    set((state) => {
+      const closingSwarm = state.activeRightTab === "swarm"
+      return {
+        rightMode: "context",
+        activeRightTab: "overview",
+        activeDocPill: null,
+        fullView: false,
+        chatCollapsedByRight: false,
+        ...(closingSwarm
+          ? {
+              swarmTab: { ...state.swarmTab, open: false },
+              dismissedSwarmRunKey:
+                state.swarmTab.runKey ?? state.dismissedSwarmRunKey,
+              openDocTabs: state.openDocTabs.filter((t) => t.tab !== "swarm"),
+            }
+          : {}),
+      }
     })
   },
 
@@ -1729,6 +1828,135 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       },
     }))
   },
+
+  openSwarmTab: (options) => {
+    const state = get()
+    const nextMode = options?.mode ?? state.swarmTab.mode ?? "split"
+    const pillLabel = options?.label?.trim() || "Swarm"
+    const nextSwarmTab: SwarmTabState = {
+      open: true,
+      mode: nextMode,
+      swarmId: options?.swarmId ?? state.swarmTab.swarmId,
+      sessionId:
+        options?.sessionId ?? state.activeSessionId ?? state.swarmTab.sessionId,
+      focusAgentId: options?.focusAgentId ?? state.swarmTab.focusAgentId,
+      label: pillLabel,
+      runKey:
+        options?.runKey !== undefined ? options.runKey : state.swarmTab.runKey,
+      turnActivity:
+        options?.activity !== undefined
+          ? options.activity
+          : state.swarmTab.turnActivity,
+    }
+
+    if (nextMode === "tab") {
+      set((prev) => ({
+        swarmTab: nextSwarmTab,
+        activeWorkspaceTab: "swarm",
+        activeRoute:
+          prev.activeRoute === "home" || prev.activeRoute === "workspace"
+            ? prev.activeRoute
+            : "workspace",
+        ...(prev.activeRightTab === "swarm"
+          ? {
+              rightCollapsed: true,
+              rightMode: "context" as RightPaneMode,
+              activeRightTab: "overview" as RightTabId,
+              activeDocPill: null,
+            }
+          : {}),
+      }))
+      return
+    }
+
+    set((prev) => ({
+      swarmTab: nextSwarmTab,
+      activeWorkspaceTab: "chat",
+      rightCollapsed: false,
+      rightMode: "document",
+      activeRightTab: "swarm",
+      activeDocPill: pillLabel,
+      openDocTabs: prev.openDocTabs.some((t) => t.tab === "swarm")
+        ? prev.openDocTabs.map((t) =>
+            t.tab === "swarm" ? { ...t, pill: pillLabel } : t
+          )
+        : [
+            ...prev.openDocTabs,
+            { tab: "swarm" as RightTabId, pill: pillLabel },
+          ].slice(-5),
+    }))
+  },
+
+  closeSwarmTab: (dismissRunKey) => {
+    set((state) => {
+      const keyToDismiss =
+        dismissRunKey !== undefined ? dismissRunKey : state.swarmTab.runKey
+      const closingRightSwarm = state.activeRightTab === "swarm"
+      return {
+        swarmTab: { ...state.swarmTab, open: false },
+        activeWorkspaceTab: "chat",
+        dismissedSwarmRunKey: keyToDismiss ?? state.dismissedSwarmRunKey,
+        openDocTabs: state.openDocTabs.filter((t) => t.tab !== "swarm"),
+        ...(closingRightSwarm
+          ? {
+              rightCollapsed: true,
+              rightMode: "context" as RightPaneMode,
+              activeRightTab: "overview" as RightTabId,
+              activeDocPill: null,
+              fullView: false,
+              chatCollapsedByRight: false,
+            }
+          : {}),
+      }
+    })
+  },
+
+  setSwarmTabTurnActivity: (sessionId, activity) => {
+    set((state) => {
+      if (!state.swarmTab.open) return state
+      if (state.swarmTab.sessionId && state.swarmTab.sessionId !== sessionId) {
+        return state
+      }
+      if (state.swarmTab.turnActivity === activity) return state
+      return {
+        swarmTab: {
+          ...state.swarmTab,
+          turnActivity: activity,
+        },
+      }
+    })
+  },
+
+  setSwarmTabMode: (mode) => {
+    const current = get().swarmTab
+    get().openSwarmTab({
+      swarmId: current.swarmId,
+      sessionId: current.sessionId,
+      focusAgentId: current.focusAgentId,
+      label: current.label,
+      runKey: current.runKey,
+      activity: current.turnActivity,
+      mode,
+    })
+  },
+
+  setActiveWorkspaceTab: (activeWorkspaceTab) => {
+    set({ activeWorkspaceTab })
+  },
+
+  setAutoOpenSwarmTab: (autoOpenSwarmTab) => {
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem(
+          "rayu-swarm-auto-open",
+          String(autoOpenSwarmTab)
+        )
+      } catch {
+        // Still apply preference in memory
+      }
+    }
+    set({ autoOpenSwarmTab })
+  },
 }))
 
 const VALID_ROUTES = new Set<AppRoute>([
@@ -1761,6 +1989,7 @@ const VALID_TABS = new Set<RightTabId>([
   "pdf",
   "data",
   "notebook",
+  "swarm",
 ])
 
 export function applyUrlQueryParamsToStore(search?: string): void {

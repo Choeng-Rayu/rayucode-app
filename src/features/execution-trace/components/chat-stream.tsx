@@ -11,12 +11,15 @@ import {
   shouldClearStaleLiveTurn,
 } from "@rayu-dev/rayucode-message-ui/helpers"
 import {
+  computeSwarmRunKey,
   deriveChatSwarmState,
   resolveSwarmControlTarget,
   SharedChatSwarmDock,
+  type SwarmTabOpenOptions,
 } from "@rayu-dev/rayucode-message-ui/swarm"
 import {
   normalizeRawSwarmSnapshot,
+  summarizeSwarmActivity,
   type SessionTodoItem,
   type SwarmAgentNode,
   type SwarmDialogueMessage,
@@ -631,11 +634,18 @@ export function ChatStream({
 
   const handleResumeSwarmAgent = React.useCallback(
     async (agent: SwarmAgentNode) => {
+      if (agent.status === "stopped") {
+        toast.error(`${agent.name} is closed and cannot be resumed`)
+        return
+      }
       const targetId = resolveSwarmControlTarget(agent)
       if (!targetId) return
       setIsSwarmMutating(true)
       try {
-        await ipcClient.swarm.toggleAgentState(targetId, "stopped")
+        await ipcClient.swarm.toggleAgentState(targetId, "paused", {
+          swarmId: agent.swarmId,
+          canResume: true,
+        })
         toast(`Resumed ${agent.name}`)
         await refreshSwarmSnapshot()
       } catch (err) {
@@ -653,9 +663,90 @@ export function ChatStream({
     useAppStore.getState().openCodeFile(filePath, 1)
   }, [])
 
+  const handleOpenSwarmTab = React.useCallback(
+    (options?: SwarmTabOpenOptions) => {
+      const store = useAppStore.getState()
+      const activeModel =
+        options?.activity ?? liveDockSwarmModel ?? mergedLatestSwarmActivity
+      const runKey = computeSwarmRunKey(activeModel, effectiveSessionId)
+      store.openSwarmTab({
+        swarmId: options?.swarmId ?? activeModel?.swarmId,
+        sessionId: options?.sessionId ?? effectiveSessionId,
+        focusAgentId: options?.focusAgentId,
+        label: activeModel?.label || "Swarm",
+        runKey,
+        activity: activeModel ?? null,
+      })
+    },
+    [effectiveSessionId, liveDockSwarmModel, mergedLatestSwarmActivity]
+  )
+
   const handleOpenSwarmView = React.useCallback(() => {
-    useAppStore.getState().setActiveRoute("swarm")
-  }, [])
+    handleOpenSwarmTab()
+  }, [handleOpenSwarmTab])
+
+  // Smart auto-open: when subagents or swarm workers start working, automatically
+  // open the dedicated Swarm tab (Split Beside Chat by default) once per run unless
+  // disabled via the Auto-open toggle or already dismissed by the user for this run.
+  const autoOpenSwarmTab = useAppStore((s) => s.autoOpenSwarmTab)
+  const dismissedSwarmRunKey = useAppStore((s) => s.dismissedSwarmRunKey)
+  const swarmTabOpen = useAppStore((s) => s.swarmTab.open)
+  const lastAutoOpenedRunRef = React.useRef<string | null>(null)
+  const activeRunKey = React.useMemo(
+    () =>
+      hasActiveSwarmWork
+        ? computeSwarmRunKey(
+            liveDockSwarmModel ?? mergedLatestSwarmActivity,
+            effectiveSessionId
+          )
+        : null,
+    [
+      effectiveSessionId,
+      hasActiveSwarmWork,
+      liveDockSwarmModel,
+      mergedLatestSwarmActivity,
+    ]
+  )
+
+  React.useEffect(() => {
+    if (!activeRunKey) return
+    if (!autoOpenSwarmTab) return
+    if (dismissedSwarmRunKey === activeRunKey) return
+    if (swarmTabOpen || lastAutoOpenedRunRef.current === activeRunKey) return
+
+    lastAutoOpenedRunRef.current = activeRunKey
+    const activeModel = liveDockSwarmModel ?? mergedLatestSwarmActivity
+    useAppStore.getState().openSwarmTab({
+      swarmId: activeModel?.swarmId,
+      sessionId: effectiveSessionId,
+      label: activeModel?.label || "Swarm",
+      runKey: activeRunKey,
+      activity: activeModel ?? null,
+    })
+  }, [
+    activeRunKey,
+    autoOpenSwarmTab,
+    dismissedSwarmRunKey,
+    effectiveSessionId,
+    liveDockSwarmModel,
+    mergedLatestSwarmActivity,
+    swarmTabOpen,
+  ])
+
+  // Keep open Swarm Tab hydrated with live turn-local subagents & talk messages
+  React.useEffect(() => {
+    if (!swarmTabOpen || !effectiveSessionId) return
+    const liveActivity = liveDockSwarmModel ?? mergedLatestSwarmActivity
+    if (!liveActivity) return
+    useAppStore
+      .getState()
+      .setSwarmTabTurnActivity(effectiveSessionId, liveActivity)
+  }, [
+    effectiveSessionId,
+    liveDockSwarmModel,
+    mergedLatestSwarmActivity,
+    swarmTabOpen,
+  ])
 
   const hostAdapter = useDesktopMessageHostAdapter({
     queryClient,
@@ -715,20 +806,33 @@ export function ChatStream({
     return hasSwarmCommand && (swarmFlag ? swarmFlag.enabled : true)
   }, [capabilitiesQuery.data])
 
+  const showBottomSwarmDock = Boolean(
+    liveDockSwarmModel &&
+      (!mergedLatestSwarmActivity ||
+        (liveDockSwarmModel.swarmId &&
+          mergedLatestSwarmActivity.swarmId &&
+          liveDockSwarmModel.swarmId !== mergedLatestSwarmActivity.swarmId) ||
+        (summarizeSwarmActivity(liveDockSwarmModel).hasActiveWork &&
+          !summarizeSwarmActivity(mergedLatestSwarmActivity).hasActiveWork))
+  )
+
   const beforeComposerSlot = (
     <>
-      <SharedChatSwarmDock
-        sessionId={effectiveSessionId}
-        model={liveDockSwarmModel}
-        canControlLifecycle={canControlSwarmLifecycle}
-        isMutating={isSwarmMutating}
-        onStopAgent={handleStopSwarmAgent}
-        onResumeAgent={handleResumeSwarmAgent}
-        onOpenFile={handleOpenSwarmFile}
-        onOpenSwarmView={handleOpenSwarmView}
-        slotName="chat-stream-swarm-dock-slot"
-        className="max-w-[780px] px-6"
-      />
+      {showBottomSwarmDock && (
+        <SharedChatSwarmDock
+          sessionId={effectiveSessionId}
+          model={liveDockSwarmModel}
+          canControlLifecycle={canControlSwarmLifecycle}
+          isMutating={isSwarmMutating}
+          onStopAgent={handleStopSwarmAgent}
+          onResumeAgent={handleResumeSwarmAgent}
+          onOpenFile={handleOpenSwarmFile}
+          onOpenSwarmTab={handleOpenSwarmTab}
+          onOpenSwarmView={handleOpenSwarmView}
+          slotName="chat-stream-swarm-dock-slot"
+          className="max-w-[780px] px-6"
+        />
+      )}
 
       {sessionTodos.length > 0 && (
         <div
@@ -764,6 +868,7 @@ export function ChatStream({
         onStopSwarmAgent={handleStopSwarmAgent}
         onResumeSwarmAgent={handleResumeSwarmAgent}
         onOpenSwarmFile={handleOpenSwarmFile}
+        onOpenSwarmTab={handleOpenSwarmTab}
         onOpenSwarmView={handleOpenSwarmView}
         pendingPermission={activePermission}
         pendingPermissionQueueCount={pendingPermissionQueueCount}

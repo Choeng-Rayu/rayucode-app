@@ -193,6 +193,24 @@ function ActiveWorkspaceStage() {
     [activeSessionId, isSubmitting, queryClient, setComposerDraft]
   )
 
+  const swarmTab = useAppStore((s) => s.swarmTab)
+  const activeWorkspaceTab = useAppStore((s) => s.activeWorkspaceTab)
+
+  if (swarmTab.open && swarmTab.mode === "tab" && activeWorkspaceTab === "swarm") {
+    return (
+      <div
+        data-slot="workspace-swarm-full-tab"
+        className="min-h-0 flex-1 overflow-y-auto bg-canvas"
+      >
+        <SectionErrorBoundary title="Swarm tab failed to render">
+          <React.Suspense fallback={<SwarmSkeleton />}>
+            <SwarmView embedded />
+          </React.Suspense>
+        </SectionErrorBoundary>
+      </div>
+    )
+  }
+
   return (
     <ChatStream
       sessionId={activeSessionId}
@@ -652,7 +670,10 @@ export function App() {
           <AuthWelcomeScreen />
         </React.Suspense>
       ) : (
-        <AppShell previewFallback={<PreviewsHost />}>
+        <AppShell
+          previewFallback={<PreviewsHost />}
+          swarmSlot={<SwarmView embedded />}
+        >
           <ActiveRouteCanvas />
         </AppShell>
       )}

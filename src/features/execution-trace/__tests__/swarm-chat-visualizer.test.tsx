@@ -50,7 +50,7 @@ function renderStream(turns?: ExecutionTurn[]) {
   )
 }
 
-describe("Desktop Main Chat Subagent & Swarm Visualizer", () => {
+describe("Desktop Main Chat Subagent & Swarm Trigger + Dedicated Tab", () => {
   beforeEach(() => {
     clearSessionLiveTurn(SESSION_ID)
     useAppStore.setState({
@@ -63,6 +63,13 @@ describe("Desktop Main Chat Subagent & Swarm Visualizer", () => {
       sessionTodosBySession: {},
       sessionSwarmSnapshotBySession: {},
       sessionSwarmPushMessagesBySession: {},
+      rightCollapsed: true,
+      rightMode: "context",
+      activeRightTab: "overview",
+      activeWorkspaceTab: "chat",
+      swarmTab: { open: false, mode: "split" },
+      autoOpenSwarmTab: true,
+      dismissedSwarmRunKey: null,
     })
   })
 
@@ -72,7 +79,7 @@ describe("Desktop Main Chat Subagent & Swarm Visualizer", () => {
     vi.restoreAllMocks()
   })
 
-  it("auto-expands Flow view during live swarm/subagent tool calls and auto-collapses when completed", async () => {
+  it("renders lightweight inline SwarmChatTriggerStrip during live subagent/swarm work, auto-opens the dedicated Swarm tab once per run, and remembers dismissal", async () => {
     const holder = captureHarnessListener()
     vi.spyOn(ipcClient.trace, "listTurns").mockResolvedValue([])
     vi.spyOn(ipcClient.trace, "sendPrompt").mockImplementation(
@@ -145,141 +152,40 @@ describe("Desktop Main Chat Subagent & Swarm Visualizer", () => {
       })
     })
 
-    const card = await screen.findByTestId("swarm-inline-activity-card")
-    expect(card).toHaveAttribute("data-expanded", "true")
-    expect(card).toHaveAttribute("data-active", "true")
-    expect(screen.getAllByText("auth-worker").length).toBeGreaterThan(0)
-    expect(screen.getAllByText("Map middleware call sites").length).toBeGreaterThan(0)
+    const strip = await screen.findByTestId("swarm-chat-trigger-strip")
+    expect(strip).toHaveAttribute("data-active", "true")
+    expect(screen.getByTestId("swarm-trigger-agent-auth-worker")).toBeInTheDocument()
+    expect(screen.getByTestId("swarm-trigger-latest-talk")).toHaveTextContent(
+      "Map middleware call sites"
+    )
+    // Heavy duplicate dock is NOT mounted when inline trigger is already shown
+    expect(screen.queryByTestId("swarm-live-dock")).not.toBeInTheDocument()
 
-    // Switch to Messages tab inside inline card and inspect Main Agent -> Agent communication
-    fireEvent.click(screen.getByTestId("swarm-tab-messages"))
-    expect(screen.getByText("Focus on token rotation")).toBeInTheDocument()
-
-    // Complete subagent + push completed swarm_status + done frame -> auto-collapses
-    act(() => {
-      holder.listener?.({
-        ev: "tool_done",
-        session_id: SESSION_ID,
-        call_id: "call_sub_1",
-        name: "subagent",
-        output: "Mapped 4 middleware files.",
-      })
-      holder.listener?.({
-        ev: "swarm_status",
-        session_id: SESSION_ID,
-        swarm_id: "swm_auth",
-        members: [
-          {
-            session_id: SESSION_ID,
-            name: "coordinator",
-            role: "coordinator",
-            status: "completed",
-          },
-          {
-            session_id: "ses_w1",
-            name: "auth-worker",
-            role: "worker",
-            status: "completed",
-            detail: "Updated src/auth/jwt.ts",
-          },
-        ],
-        subagents: [],
-      })
-      holder.listener?.({
-        ev: "text_delta",
-        session_id: SESSION_ID,
-        text: "All subagents finished the auth refactor.",
-      })
-      holder.listener?.({
-        ev: "turn_done",
-        session_id: SESSION_ID,
-      })
-    })
-
+    // Dedicated Swarm tab auto-opened in Split Beside Chat mode by default
     await waitFor(() => {
-      expect(screen.getByTestId("swarm-inline-activity-card")).toHaveAttribute(
-        "data-expanded",
-        "false"
-      )
+      expect(useAppStore.getState().swarmTab.open).toBe(true)
+      expect(useAppStore.getState().activeRightTab).toBe("swarm")
+      expect(useAppStore.getState().rightCollapsed).toBe(false)
     })
+
+    // Closing the tab remembers dismissal for this run (does not reopen automatically)
+    act(() => {
+      useAppStore.getState().closeSwarmTab()
+    })
+    expect(useAppStore.getState().swarmTab.open).toBe(false)
+    expect(useAppStore.getState().dismissedSwarmRunKey).not.toBeNull()
+
+    // Clicking an agent chip explicitly re-opens the Swarm tab focused on that agent
+    fireEvent.click(screen.getByTestId("swarm-trigger-agent-auth-worker"))
+    expect(useAppStore.getState().swarmTab.open).toBe(true)
+    expect(useAppStore.getState().swarmTab.focusAgentId).toBeTruthy()
   })
 
-  it("opens view-only agent inspector with Stop/Resume controls and NO DM steering input", async () => {
-    const holder = captureHarnessListener()
-    const toggleSpy = vi
-      .spyOn(ipcClient.swarm, "toggleAgentState")
-      .mockResolvedValue({
-        swarmId: "swm_ctl",
-        title: "Swarm",
-        planVersion: "v1",
-        credits: "0.00 cr",
-        kvCachePct: 0,
-        agents: [],
-        worktrees: [],
-        messages: [],
-        planScopes: [],
-        available: true,
-      })
-
-    renderStream([])
-
-    await waitFor(() => {
-      expect(holder.listener).not.toBeNull()
-    })
-
-    act(() => {
-      holder.listener?.({
-        ev: "swarm_status",
-        session_id: SESSION_ID,
-        swarm_id: "swm_ctl",
-        members: [
-          {
-            session_id: SESSION_ID,
-            name: "coordinator",
-            role: "coordinator",
-            status: "running",
-          },
-          {
-            session_id: "ses_worker_ctl",
-            name: "worker-api",
-            role: "worker",
-            status: "running",
-            detail: "Implementing pagination",
-          },
-        ],
-        subagents: [],
-      })
-    })
-
-    // Expand the live dock to inspect worker-api
-    const dockToggle = await screen.findByTestId("swarm-live-dock-toggle")
-    fireEvent.click(dockToggle)
-
-    const workerBtn = await screen.findByTestId(
-      "swarm-agent-card-ses_worker_ctl"
-    )
-    fireEvent.click(workerBtn)
-
-    const inspector = await screen.findByTestId(
-      "swarm-agent-inspector-ses_worker_ctl"
-    )
-    expect(inspector).toBeInTheDocument()
-    // Enforce user UX requirement: view-only inspector in Main Chat — NO steering DM input!
-    expect(inspector.querySelector("input")).toBeNull()
-    expect(inspector.querySelector("textarea")).toBeNull()
-
-    const stopBtn = screen.getByTestId("swarm-stop-agent-ses_worker_ctl")
-    fireEvent.click(stopBtn)
-
-    await waitFor(() => {
-      expect(toggleSpy).toHaveBeenCalledWith("ses_worker_ctl", "running")
-    })
-  })
-
-  it("renders SwarmLiveDock directly above TaskChecklistCard and updates on swarm_message push", async () => {
+  it("renders compact bottom dock above TaskChecklistCard for background daemon swarms and opens dedicated tab on click", async () => {
     const holder = captureHarnessListener()
 
     act(() => {
+      useAppStore.getState().setAutoOpenSwarmTab(false)
       useAppStore.getState().setSessionTodos(SESSION_ID, [
         {
           id: "t1",
@@ -344,46 +250,23 @@ describe("Desktop Main Chat Subagent & Swarm Visualizer", () => {
     )
     expect(dockSlot).toBeInTheDocument()
     expect(tasksSlot).not.toBeNull()
-    // SwarmLiveDock must precede TaskChecklistCard in DOM order
     expect(
       dockSlot.compareDocumentPosition(tasksSlot!) &
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
     expect(dockSlot).toHaveAttribute("data-active", "true")
+    expect(screen.getByTestId("swarm-trigger-latest-talk")).toHaveTextContent(
+      "14/14 unit tests passing"
+    )
+    // Auto-open is off, so Swarm tab stayed closed until clicked
+    expect(useAppStore.getState().swarmTab.open).toBe(false)
 
-    // Transition to completed -> dismiss button appears and dismisses cleanly
-    act(() => {
-      holder.listener?.({
-        ev: "swarm_status",
-        session_id: SESSION_ID,
-        swarm_id: "swm_dock",
-        members: [
-          {
-            session_id: SESSION_ID,
-            name: "coordinator",
-            role: "coordinator",
-            status: "completed",
-          },
-          {
-            session_id: "ses_worker_1",
-            name: "tests-worker",
-            role: "worker",
-            status: "completed",
-          },
-        ],
-        subagents: [],
-      })
-    })
-
-    const dismissBtn = await screen.findByTestId("swarm-live-dock-dismiss")
-    fireEvent.click(dismissBtn)
-
-    await waitFor(() => {
-      expect(screen.queryByTestId("swarm-live-dock")).not.toBeInTheDocument()
-    })
+    fireEvent.click(screen.getByTestId("swarm-open-tab-btn"))
+    expect(useAppStore.getState().swarmTab.open).toBe(true)
+    expect(useAppStore.getState().swarmTab.swarmId).toBe("swm_dock")
   })
 
-  it("reconstructs collapsed swarmActivity from persisted history replay and expands on click", () => {
+  it("reconstructs lightweight trigger strip from persisted history replay without auto-opening tab", () => {
     const turns = mapHistoryMessagesToTurns(SESSION_ID, [
       {
         role: "user",
@@ -430,19 +313,17 @@ describe("Desktop Main Chat Subagent & Swarm Visualizer", () => {
 
     renderStream(turns)
 
-    const card = screen.getByTestId("swarm-inline-activity-card")
-    // Completed historical turn starts collapsed
-    expect(card).toHaveAttribute("data-expanded", "false")
-    // No SwarmLiveDock rendered for historical archived turn with no active daemon swarm
-    expect(screen.queryByTestId("swarm-live-dock")).not.toBeInTheDocument()
+    const strip = screen.getByTestId("swarm-chat-trigger-strip")
+    expect(strip).toHaveAttribute("data-active", "false")
+    expect(screen.getByTestId("swarm-trigger-agent-lint-worker")).toBeInTheDocument()
+    expect(screen.getByTestId("swarm-trigger-latest-talk")).toHaveTextContent(
+      "Design tokens clean"
+    )
+    // Completed historical turn does NOT auto-open the Swarm tab
+    expect(useAppStore.getState().swarmTab.open).toBe(false)
 
-    // 1-click expand reveals Flow & Messages
-    fireEvent.click(screen.getByTestId("swarm-inline-toggle"))
-    expect(card).toHaveAttribute("data-expanded", "true")
-    expect(screen.getByText("lint-worker")).toBeInTheDocument()
-    expect(screen.getByText("Review protocol changes")).toBeInTheDocument()
-
-    fireEvent.click(screen.getByTestId("swarm-tab-messages"))
-    expect(screen.getByText("Design tokens clean")).toBeInTheDocument()
+    // Clicking Open Swarm Tab opens dedicated tab on demand
+    fireEvent.click(screen.getByTestId("swarm-open-tab-btn"))
+    expect(useAppStore.getState().swarmTab.open).toBe(true)
   })
 })
