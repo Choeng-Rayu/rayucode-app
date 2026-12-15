@@ -1,8 +1,8 @@
 # RayuCode Desktop–Rust Engine Function-by-Function Test Matrix
 
-This matrix catalogs **every** Desktop screen/surface, **all 202** `ipcClient` functions, **all 147** Electron `ipcMain.handle` channels, **all 10** Electron push events, **all 26** `daemon:invoke` ops, **all 12** registered Desktop SDK tools (+ **12** cloud fallback tools), **all 59** Rust `ApiRequest` variants, **all 65** `ApiEvent` variants, **all 37** `RuntimeCommand` variants, and **all 35** curated slash commands, with exact target disposition and pass/fail test oracle.
+This matrix catalogs **every** Desktop screen/surface, **all 207** `ipcClient` functions, **all 147** Electron `ipcMain.handle` channels, **all 10** Electron push events, **all 26** `daemon:invoke` ops, **all 12** registered Desktop SDK tools (+ **12** cloud fallback tools), **all 59** Rust `ApiRequest` variants, **all 65** `ApiEvent` variants, **all 37** `RuntimeCommand` variants, and **all 35** curated slash commands (+ built-in `/claude-code` & `/claude-desktop`), with exact target disposition and pass/fail test oracle.
 
-> **Corrected 2026-12-10.** Every count in the previous version of this header was wrong. The figures above were produced by an AST enumeration of `ipcClient` and `handleTrusted`, and by complete `awk` extraction over each engine enum — not by grep. Section B gained 53 rows (149 → 202) and every `Line` value in it was stale and has been repaired. Section C's own count-check line contradicted its table labels; both now match the code. Section D's `ApiRequest` / `ApiEvent` / slash-command lists were missing variants. See [QA_AUDIT_DESKTOP_2026-12-10.md](./QA_AUDIT_DESKTOP_2026-12-10.md) §7 for the enumerations and §1 for the defects behind them.
+> **Updated after 2026-12-10.** Section A.5 was updated from 28 to 35 curated slash commands (+ `/claude-code` and `/claude-desktop` built-in setup commands) and `capabilities.commands`. Section B was refreshed from 202 to **207** `ipcClient` methods (adding 5 `swarm` methods: `invalidateCache`, `salvage`, `decidePlan`, `renameLabel`, `resumeAll`) with current `src/lib/ipc-client.ts` line numbers. See [QA_AUDIT_DESKTOP_2026-12-10.md](./QA_AUDIT_DESKTOP_2026-12-10.md) §7 for the 2026-12-10 baseline enumerations and §1 for open defects.
 
 ---
 
@@ -53,7 +53,7 @@ This matrix catalogs **every** Desktop screen/surface, **all 202** `ipcClient` f
 | Project / Folder selector & New Folder, Git Branch checkout & Create Worktree | `composer.tsx:914,1248-1298,1945-2097` | `workspace.getInfo`, `workspace.listRecent`, `workspace.setPath`, `workspace.pickFolder`, `workspace.listBranches`, `workspace.checkoutBranch`, `workspace.createWorktree` | Dirty-tree `checkoutBranch` fails honestly (`ok: false`) with error toast instead of lying; `createWorktree` isolates branch/cwd. |
 | Model & Effort popover (`ModelEffortPopover`: catalog list, search, refresh models, effort selector `low`/`medium`/`high`/`xhigh`/`max`) | `model-effort-popover.tsx`, `composer.tsx:1391-1430` | `models.list`, `models.refresh`, `harness.setModel`, `harness.setReasoningEffort` | Force refresh discovers new models from updated provider catalogs (including OpenAI/Gemini/Cursor/Antigravity) and preserves last-good list on network failure; model & effort stick across session reload. |
 | Permission Mode popover (`PermissionPopover`) | `permission-popover.tsx`, `composer.tsx:1458` | `sessions.listPermissionModes`, `harness.setPermissionMode` | Syncs bidirectionally with Rust `PermissionModeChanged` events (`App.tsx`). |
-| Plus (`+`) menu: Slash commands (`/compact`, `/model`, `/effort`, `/mode`, `/clear`, `/fork`, `/rewind`, `/review`, etc. — all 28 curated commands), Skills, Templates, Attach Files, Appshot, Sketch, Pet toggle | `composer.tsx:785-832,1080-1241,1363-1493,2394-3174` | `harness.getCapabilities`, `plugins.getState`, `templates.list`, `workspace.pickFiles`, `workspace.captureAppshot`, `harness.compact`, `harness.runtimeCommand` | Slash menu merges live `capabilities.slash_commands` + enabled local skills; combined file/image attachments respect size guard; keyboard `ArrowUp/Down/Enter/Esc` navigates menu accurately. |
+| Plus (`+`) menu: Slash commands (`/compact`, `/model`, `/effort`, `/mode`, `/clear`, `/fork`, `/rewind`, `/review`, etc. — all 35 curated commands + built-in `/claude-code` & `/claude-desktop`), Skills, Templates, Attach Files, Appshot, Sketch, Pet toggle | `composer.tsx:785-832,1080-1241,1363-1493,2394-3174` | `harness.getCapabilities`, `plugins.getState`, `templates.list`, `workspace.pickFiles`, `workspace.captureAppshot`, `harness.compact`, `harness.runtimeCommand` | Slash menu merges live `capabilities.commands` + built-in Claude setup commands + enabled local skills; combined file/image attachments respect size guard; keyboard `ArrowUp/Down/Enter/Esc` navigates menu accurately. |
 | `@` File Mention autocomplete & Drag-and-Drop attachments + Attachment chips removal | `composer.tsx:637,2263-2353` | `workspace.listFiles` | Lists >250 workspace files accurately (ignoring `.git`/`node_modules`); handles spaces in filenames. |
 | Sketch Dialog (Pen, Eraser, Colors, Stroke width 2/4/8, Undo, Clear, Attach PNG) | `sketch-dialog.tsx:167-285` | In-memory canvas -> PNG dataUrl attachment | Attaches rendered PNG to composer tray without UI lag. |
 | Templates Carousel & Creator (`spreadsheet`, `presentation`, etc. save/delete/select) | `template-carousel.tsx:403-652`, `composer.tsx:1890,3386-3396` | `templates.list`, `templates.save`, `templates.remove` | Atomic JSON storage; saved template populates composer / Office tool flow cleanly. |
@@ -122,216 +122,221 @@ This matrix catalogs **every** Desktop screen/surface, **all 202** `ipcClient` f
 
 ---
 
-## Section B — All 202 `ipcClient` Functions (`src/lib/ipc-client.ts`)
+## Section B — All 207 `ipcClient` Functions (`src/lib/ipc-client.ts`)
 
-Rows 1–139 were written against an earlier revision. Rows 140–202 were added 2026-12-10 for methods that existed in code but had no row; for those rows the mechanism column is derived from the method body and the caller/test columns from a source scan, so they are descriptive rather than reviewed test contracts. **31 of the 53 added methods have no test reference at all**, and `media.inspect` and `updater.setPreferences` have no production caller.
+Rows 1–139 were written against an earlier revision, rows 140–192 were added 2026-12-10, and rows 193–197 were added for the five newer `swarm` methods (`invalidateCache`, `salvage`, `decidePlan`, `renameLabel`, `resumeAll`). For rows 140–197 the mechanism column is derived from the method body and the caller/test columns from a source scan, so they are descriptive rather than reviewed test contracts. `media.inspect` and `updater.setPreferences` have no production caller.
 
 Legend for **Caller Surface**: `[UI]` = direct production React caller; `[Adp]` = invoked via feature API / adapter / hook; `[Tool/Pre]` = invoked via Preload/Main tool push, capability helper, or internal helper (15 helpers covered explicitly by unit/contract tests); `[unused]` = no production caller found.
 
 | # | Line | `ipcClient` Function | Electron IPC Channel / Mechanism | Caller Surface | Test / Verification Target |
 |---|---|---|---|---|---|
-| 1 | 5821 | `sessions.list` | `rayu:harness:list-sessions`, `rayu:storage:get-sessions` | `[UI][Adp]` | `daemon-client.test`, `rust-engine-acceptance` |
-| 2 | 5919 | `sessions.listExternalProjects` | `rayu:harness:list-external-projects` | `[UI]` | `import-sessions-dialog`, `left-sidebar-projects.test` |
-| 3 | 5942 | `sessions.importExternal` | `rayu:harness:import-external-sessions` | `[UI]` | `import-sessions-dialog`, `GettingStartedCard` |
-| 4 | 5973 | `sessions.listProjects` | `rayu:harness:list-sessions`, `rayu:workspace:info` | `[UI][Adp]` | `left-sidebar-projects.test` |
-| 5 | 6043 | `sessions.listRecents` | `rayu:harness:list-sessions`, `rayu:storage:get-sessions` | `[UI]` | `left-sidebar-projects.test` |
-| 6 | 6078 | `sessions.getGettingStarted` | `rayu:storage:get-preferences` | `[UI]` | `GettingStartedCard` persistence test |
-| 7 | 6082 | `sessions.toggleGettingStarted` | `rayu:storage:update-preferences` | `[UI]` | `GettingStartedCard` persistence test |
-| 8 | 6098 | `sessions.createSession` | `rayu:harness:create-session` | `[UI][Adp]` | `App.tsx` home submit, `rust-engine-acceptance` |
-| 9 | 6241 | `sessions.archive` | `rayu:harness:archive-session` | `[UI]` | `sidebar-projects-pane` archive flow |
-| 10 | 6256 | `sessions.restore` | `rayu:harness:restore-session` | `[UI]` | `sidebar-projects-pane` undo archive |
-| 11 | 6295 | `sessions.rename` | `rayu:harness:rename-session` | `[UI]` | `sidebar-projects-pane` inline rename |
-| 11a | 6271 | `sessions.setSaved` | `rayu:harness:set-session-saved` | `[UI]` | `sidebar-projects-pane` pin/save chat (`SetSessionSaved`) |
-| 12 | 6317 | `sessions.listPermissionModes` | Static + `harness.getCapabilities` | `[UI]` | `permission-popover` |
-| 13 | 6347 | `models.list` | `rayu:daemon:invoke` (`models.list`) | `[UI]` | `model-effort-popover.test`, `settings-sync.test` |
-| 14 | 6446 | `models.refresh` | `rayu:harness:runtime-command` (`refresh_model_list` global) | `[UI]` | `model-effort-popover.test` + 4 Rust provider tests |
-| 15 | 6464 | `trace.listTurns` | `rayu:harness:get-history` | `[UI][Adp]` | `chat-stream-live.test`, `live-trace-persistence.test` |
-| 16 | 6546 | `trace.sendPrompt` | `rayu:harness:send-message` / `rayu:cloud:stream-chat` | `[UI][Adp]` | `composer`, `HomeView`, D5 auth rejection + draft retention |
-| 17 | 6732 | `trace.recordTurn` | `rayu:storage:save-sessions` | `[Adp]` | `live-trace-store` persistence |
-| 18 | 6784 | `trace.togglePin` | `rayu:storage:save-sessions` | `[UI]` | `turn-actions` pin toggle |
-| 19 | 6797 | `trace.forkTurn` | `rayu:harness:fork-session` | `[UI]` | `turn-actions` exact-boundary `upToMessageId` fork (`D16`) |
-| 20 | 6837 | `trace.cancel` | `rayu:harness:cancel` | `[UI]` | `composer` stop/abort active turn |
-| 21 | 6847 | `trace.softInterrupt` | `rayu:harness:soft-interrupt` | `[UI]` | `multi-session-steer-queue.test` |
-| 22 | 6882 | `trace.cancelSoftInterrupts` | `rayu:harness:cancel-soft-interrupts` | `[UI]` | `chat-stream-live.test` queue cancel/edit |
-| 23 | 6897 | `trace.respondToPermission` | `rayu:harness:permission-response` | `[UI]` | `chat-stream` per-session permission isolation (`D14`) |
-| 24 | 6914 | `inspector.getState` | `rayu:daemon:invoke` (`models.runtimeInfo`, `fileChanges.get`, `todos.get`) + `rayu:extensions:list` | `[UI][Adp]` | `context-panel.test` |
-| 25 | 7326 | `inspector.getCodeFile` | `rayu:workspace:read-file` | `[UI][Adp]` | `files-tab-panel`, `code-viewer` |
-| 26 | 7439 | `inspector.runTerminalCommand` | `rayu:terminal:run` | `[Tool/Pre]` | Legacy command execution helper tested in `terminal-bridge.test` |
-| 27 | 7464 | `workspace.getInfo` | `rayu:workspace:info` | `[UI]` | `composer`, `LeftSidebar`, `workspace-bridge.test` |
-| 28 | 7473 | `workspace.pickFolder` | `rayu:workspace:pick-folder` | `[UI]` | `create-project-dialog`, `context-panel`, `composer` |
-| 29 | 7478 | `workspace.pickFiles` | `rayu:workspace:pick-files` | `[UI]` | `composer` attachment picker |
-| 30 | 7491 | `workspace.captureAppshot` | `rayu:workspace:capture-appshot` | `[UI]` | `composer`, `browser-pane` screenshot |
-| 31 | 7496 | `workspace.setPath` | `rayu:workspace:set` | `[UI]` | `sidebar-projects-pane`, `composer` |
-| 32 | 7501 | `workspace.ensure` | `rayu:workspace:ensure` | `[UI]` | `create-project-dialog` |
-| 33 | 7537 | `workspace.importProjectGroup` | `rayu:workspace:import-project-group` | `[UI]` | `import-sessions-dialog` |
-| 34 | 7584 | `workspace.listFiles` | `rayu:workspace:list-files` | `[UI][Adp]` | `composer` `@` mentions, `files-tab-panel`, >250 file test |
-| 34b | 7561 | `workspace.resolveDroppedReferences` | `rayu:workspace:resolve-dropped` | `[UI]` | `composer` OS folder & file drag-and-drop resolution (`composer-slash-skills.test`) |
-| 35 | 7595 | `workspace.listRecent` | `rayu:workspace:list-recent` | `[UI]` | `composer` recent workspace dropdown |
-| 36 | 7606 | `workspace.listBranches` | `rayu:git:branches` | `[UI]` | `composer` branch selector |
-| 37 | 7626 | `workspace.checkoutBranch` | `rayu:git:checkout` | `[UI]` | `composer` dirty-checkout error test (`D2`) |
-| 38 | 7643 | `workspace.createWorktree` | `rayu:git:create-worktree` | `[UI]` | `composer` worktree creation (`D2`) |
-| 39 | 7684 | `previews.getState` | `rayu:workspace:info` + store | `[UI][Adp]` | `excel-pane.test`, `browser-pane` |
-| 40 | 7687 | `previews.updateExcelCell` | `rayu:office:write-excel` | `[UI][Adp]` | `excel-pane.test`, percent & sheet preservation (`D11`) |
-| 41 | 7726 | `previews.sendBrowserQuestion` | Real Rust session / ephemeral side ask (`D17`) | `[UI][Adp]` | `floating-ask-chat` real turn test |
-| 42 | 7789 | `swarm.getState` | `GlobalRuntimeCommand(Swarm)` + `capabilities.get` | `[UI][Adp]` | `swarm-view` 0-fake / 0-phantom-session test (`D1`, `D17`) |
-| 43 | 7814 | `swarm.spawnWorker` | `GlobalRuntimeCommand(Swarm, ["spawn", ...])` | `[UI][Adp]` | `swarm-launchpad` / capability-gate test |
-| 44 | 8009 | `swarm.toggleAgentState` | `GlobalRuntimeCommand(Swarm, ...)` | `[UI][Adp]` | `agent-inspector` capability-gate test |
-| 45 | 8086 | `swarm.sendDm` | `GlobalRuntimeCommand(Swarm, ...)` / session | `[UI][Adp]` | `agent-inspector` direct message test |
-| 46 | 8173 | `automations.getState` | `GlobalRuntimeCommand(Overnight)` + `GlobalRuntimeCommand(Schedules)` + `capabilities.get` | `[UI][Adp]` | `automations-view.test` (`D1`, `D17`) |
-| 47 | 8276 | `automations.launchOvernight` | `GlobalRuntimeCommand(Overnight, ...)` | `[UI][Adp]` | `automations-view.test` |
-| 48 | 8584 | `automations.toggleSchedule` | `GlobalRuntimeCommand(Schedules, ...)` / capability gate | `[UI][Adp]` | `automations-view.test` |
-| 49 | 8674 | `plugins.getState` | `rayu:extensions:list` | `[UI][Adp]` | `plugins-view.test` |
-| 50 | 9195 | `plugins.toggleInstall` | `rayu:storage:get-preferences` / `update-preferences` | `[UI][Adp]` | `plugins-view.test` |
-| 51 | 9273 | `plugins.upsertMcp` | `rayu:extensions:upsert-mcp` | `[UI]` | `plugins-view.test`, `storage-bridge.test` (`D3`, `D4`) |
-| 52 | 9307 | `plugins.removeMcp` | `rayu:extensions:remove-mcp` | `[UI]` | `storage-bridge.test` (`.mcp.json`, `~/.rayu/mcp.json`, `~/.mcp.json`) |
-| 53 | 9332 | `plugins.createSkill` | `rayu:extensions:create-skill` | `[UI]` | `plugins-view` skill creation |
-| 53b | 9356 | `plugins.installSkill` | `rayu:extensions:install-skill` | `[UI]` | `plugins-view` Obsidian Connectors & endorsed skill pack installation (`skill-installer.test`, `plugins-view.test`) |
-| 54 | 9413 | `plugins.toggleSkill` | `rayu:extensions:toggle-skill` | `[Tool/Pre][UI]` | Wire in `plugins-view` skill switch + `plugins-view.test` (`D19`) |
-| 55 | 9560 | `plugins.setFeatured` | `rayu:storage:update-preferences` | `[UI][Adp]` | `plugins-view.test` |
-| 56 | 9574 | `changes.getState` | `rayu:git:changes` + `fileChanges.get` | `[UI][Adp]` | `changes-view.test`, `git-bridge.test` (`D2`, >40 files) |
-| 57 | 9599 | `changes.acceptFile` | `rayu:file-changes:action` | `[UI][Adp]` | `changes-view.test`, `diff-tab-panel` |
-| 58 | 9624 | `changes.rejectFile` | `rayu:file-changes:action`, `rayu:git:discard-file` | `[UI][Adp]` | `git-bridge.test` staged-preserving discard (`D2`) |
-| 59 | 9649 | `changes.toggleStage` | `rayu:git:toggle-stage` | `[UI][Adp]` | `changes-view.test` |
-| 60 | 9664 | `changes.stageAll` | `rayu:git:stage-all` | `[UI][Adp]` | `changes-view.test` |
-| 61 | 9715 | `changes.commitStaged` | `rayu:git:commit` | `[UI][Adp]` | `changes-view.test` |
-| 62 | 9722 | `changes.createPullRequest` | `rayu:git:create-pr` | `[Tool/Pre][UI]` | Wire in `changes-view.tsx` PR modal + `changes-view.test` (`D19`) |
-| 63 | 9741 | `changes.getCommits` | `rayu:git:commits` | `[UI][Adp]` | `diff-tab-panel`, `changes-view.test` |
-| 63a | 9734 | `changes.getFileDiff` | `rayu:git:file-diff` | `[UI][Adp]` | `changes-view`, `wave3-engine-parity.test` lazy diff on deferred (>40) file |
-| 64 | 9780 | `telegram.getState` | `rayu:telegram:state` (`GlobalRuntimeCommand`) | `[UI][Adp]` | `telegram-view.test` + `0 phantom chats` (`D1`) |
-| 65 | 9790 | `telegram.setMode` | Local mode preference + `rayu:telegram:state` | `[UI][Adp]` | `telegram-view.test` |
-| 66 | 9799 | `telegram.startHosted` | `rayu:telegram:start-hosted` | `[UI][Adp]` | `telegram-view.test` |
-| 67 | 9827 | `telegram.connectBotToken` | `rayu:telegram:connect-bot-token` | `[UI][Adp]` | `telegram-view.test` |
-| 68 | 9857 | `telegram.disconnect` | `rayu:telegram:disconnect` | `[UI][Adp]` | `telegram-view.test` |
-| 69 | 9883 | `telegram.resolveApproval` | `rayu:telegram:resolve-approval` | `[UI][Adp]` | `telegram-view.test` |
-| 70 | 9908 | `telegram.setRemoteUninstall` | `rayu:telegram:set-remote-uninstall` | `[UI][Adp]` | `telegram-view.test` |
-| 71 | 9926 | `telegram.selectSession` | `rayu:telegram:select-session` | `[UI][Adp]` | `telegram-view.test` |
-| 72 | 9946 | `telegram.sendTestPing` | `rayu:telegram:ping` | `[UI][Adp]` | `telegram-view.test` |
-| 73 | 9971 | `settings.getState` | `rayu:storage:get-preferences` + `rayu:auth:state` + `rayu:daemon:status` + `harness.getConfig` | `[UI][Adp]` | `settings-sync.test`, `settings-view` |
-| 74 | 10082 | `settings.updatePreferences` | `rayu:storage:update-preferences` | `[UI][Adp]` | `appearance-panel`, `LeftSidebar`, `AuthWelcomeScreen` |
-| 75 | 10095 | `settings.setUseAllCredits` | `rayu:storage:update-preferences` / backend billing | `[UI][Adp]` | `settings-view` account billing toggle |
-| 76 | 10109 | `harness.onEvent` | `rayu:harness:event` listener | `[UI]` | `App.tsx`, `chat-stream`, `harness-adapter.test` |
-| 77 | 10120 | `harness.recordSyncedModel` | `harness-adapter` store | `[UI]` | `App.tsx:385`, `harness-adapter.test` |
-| 78 | 10131 | `harness.recordSyncedEffort` | `harness-adapter` store | `[UI]` | `App.tsx:387`, `harness-adapter.test` |
-| 79 | 10144 | `harness.stagePromptEffort` | `harness-adapter` store | `[UI]` | `home-view:158`, `App.tsx:129` |
-| 80 | 10153 | `harness.setModel` | `rayu:harness:set-model` | `[UI]` | `composer`, `model-effort-popover.test` |
-| 81 | 10168 | `harness.setReasoningEffort` | `rayu:harness:set-effort` | `[UI]` | `composer`, `model-effort-popover.test` |
-| 82 | 10185 | `harness.compact` | `rayu:harness:compact` | `[UI]` | `composer` `/compact` |
-| 83 | 10210 | `harness.runtimeCommand` | `rayu:harness:runtime-command` (routes global cmds cleanly!) | `[UI]` | `composer`, `settings-view` daemon reload (`D9`) |
-| 83a | 10221 | `harness.globalRuntimeCommand` | `rayu:harness:global-runtime-command` | `[UI][Adp]` | `settings-view` `server_reload`, `telegram`, `agents`, 0 phantom chats (`D1`, `D19`) |
-| 83b | 10234 | `harness.respondToQuestion` | `rayu:harness:question-response` | `[UI][Adp]` | `chat-stream` live `AskUserQuestion` card (`D15`, `wave3-engine-parity.test`) |
-| 84 | 10248 | `harness.getCapabilities` | `rayu:harness:get-capabilities` | `[UI][Adp]` | `composer`, `swarm`, `automations`, `contract-coverage` |
-| 85 | 10257 | `harness.getConfig` | `rayu:harness:get-config` | `[UI][Adp]` | `settings-view` Models/Config |
-| 86 | 10264 | `harness.patchConfig` | `rayu:harness:patch-config` | `[UI][Adp]` | `settings-view` optimistic revision + conflict error |
-| 87 | 10280 | `harness.setPermissionMode` | `rayu:harness:set-permission-mode` | `[UI]` | `App.tsx` awaited submit + `composer` + `permission-popover` |
-| 88 | 10300 | `daemon.getStatus` | `rayu:daemon:status` | `[UI]` | `App.tsx:311`, `DaemonBanner`, `settings-view` |
-| 89 | 10334 | `daemon.launch` | `rayu:daemon:launch` | `[UI]` | `settings-view:1916` |
-| 89a | 10364 | `daemon.updateEngine` | `rayu:daemon:update-engine` | `[UI]` | `AboutDialog`, `settings-view` |
-| 90 | 10390 | `daemon.onStatusChange` | `rayu:daemon:status-changed` listener | `[UI]` | `App.tsx:316`, `DaemonBanner` |
-| 91 | 10407 | `auth.getState` | `rayu:auth:state` | `[UI]` | `App.tsx:294`, `AuthWelcomeScreen` |
-| 92 | 10425 | `auth.refresh` | `rayu:auth:refresh` | `[UI]` | `App.tsx:298`, `LeftSidebar:520` |
-| 92a | 10445 | `auth.getModelAccessDetail` | `rayu:auth:model-access-detail` | `[UI]` | `ModelAccessModal` |
-| 92b | 10456 | `auth.acceptModelPolicy` | `rayu:auth:accept-model-policy` | `[UI]` | `ModelAccessModal` |
-| 92c | 10469 | `auth.cancelModelAccessRequest` | `rayu:auth:cancel-model-access-request` | `[UI]` | `ModelAccessModal` |
-| 93 | 10480 | `auth.signInWithBrowser` | `rayu:auth:sign-in-browser` | `[UI]` | `AuthWelcomeScreen`, `AuthSignInDialog` |
-| 94 | 10499 | `auth.cancelSignIn` | `rayu:auth:cancel-sign-in` | `[UI]` | `AuthWelcomeScreen`, `AuthSignInDialog` |
-| 95 | 10515 | `auth.signInWithApiKey` | `rayu:auth:sign-in-apikey` | `[UI]` | `AuthWelcomeScreen`, `AuthSignInDialog` |
-| 96 | 10534 | `auth.completeCallback` | `rayu:auth:complete-callback` | `[UI]` | `AuthWelcomeScreen`, `AuthSignInDialog` |
-| 97 | 10556 | `auth.signOut` | `rayu:auth:sign-out` | `[UI]` | `LeftSidebar:367`, `settings-view:578`, `AuthSignInDialog` |
-| 98 | 10577 | `auth.onAuthChange` | `rayu:auth:changed` listener | `[UI]` | `App.tsx:303` |
-| 99 | 10605 | `cloud.streamChat` | `rayu:cloud:stream-chat` | `[Tool/Pre]` | Invoked internally by `trace.sendPrompt` when signed out + cloud fallback |
-| 100 | 10653 | `cloud.cancelStream` | `rayu:cloud:cancel-stream` | `[Tool/Pre]` | Invoked internally by `trace.cancel` during cloud stream + `signOut` |
-| 101 | 10669 | `native.openInExcel` | `rayu:native:open-excel` | `[UI][Adp]` | `excel-pane`, `native-bridge.test` |
-| 102 | 10683 | `native.openInPowerPoint` | `rayu:native:open-powerpoint` | `[UI]` | `slide-pane`, `OpenInPowerPointPayloadSchema` fields intact |
-| 103 | 10719 | `native.openInVSCode` | `rayu:native:open-vscode` | `[UI][Adp]` | `files-tab-panel`, `code-viewer`, `changes-view`, `LeftSidebar`, `native-bridge.test` |
-| 104 | 10729 | `native.openExternal` | `rayu:native:open-external` | `[UI][Adp]` | `LeftSidebar`, `settings-view`, `plugin-detail`, `native-bridge.test` (`https:`/`http:` allowlist!) |
-| 105 | 10739 | `native.revealInFinder` | `rayu:native:reveal-in-finder` | `[UI]` | `sidebar-projects-pane` project menu |
-| 106 | 10755 | `native.setKeepAwake` | `rayu:native:keep-awake` | `[UI]` | `TopBar` More actions switch |
-| 107 | 10767 | `templates.list` | `rayu:storage:get-templates` | `[UI]` | `composer` template carousel |
-| 108 | 10789 | `templates.save` | `rayu:storage:save-template` | `[UI]` | `composer` `TemplateCreatorDialog` |
-| 109 | 10840 | `templates.remove` | `rayu:storage:delete-template` | `[UI]` | `composer` template delete |
-| 110 | 10862 | `sidebar.getState` | `rayu:storage:get-sidebar-state` | `[UI]` | `sidebar-projects-pane` |
-| 111 | 10899 | `sidebar.saveState` | `rayu:storage:save-sidebar-state` | `[UI]` | `sidebar-projects-pane` |
-| 112 | 10920 | `sidebar.onStateChange` | `rayu:storage:sidebar-changed` listener | `[UI]` | `sidebar-projects-pane` cross-window sync |
-| 113 | 10930 | `terminal.hasLivePty` | Preload bridge presence check | `[UI]` | `terminal-panel` |
-| 114 | 10939 | `terminal.ptyCreate` | `rayu:terminal:pty-create` | `[Tool/Pre][UI]` | `xterm-viewport.tsx` live PTY creation |
-| 115 | 10951 | `terminal.ptyWrite` | `rayu:terminal:pty-write` | `[UI]` | `xterm-viewport`, `terminal-panel` |
-| 116 | 10958 | `terminal.ptyResize` | `rayu:terminal:pty-resize` | `[UI]` | `xterm-viewport` |
-| 117 | 10969 | `terminal.ptyKill` | `rayu:terminal:pty-kill` | `[UI]` | `xterm-viewport`, `terminal-panel` (`D12` pgroup reap) |
-| 118 | 10976 | `terminal.onPtyData` | `rayu:terminal:pty-data` listener | `[UI]` | `xterm-viewport` UTF-8 decoder test (`D12`) |
-| 119 | 10985 | `terminal.onPtyExit` | `rayu:terminal:pty-exit` listener | `[UI]` | `xterm-viewport` generation-safe exit (`D12`) |
-| 120 | 10997 | `office.pickExcelFile` | `rayu:office:pick-excel` | `[UI]` | `excel-pane:298` |
-| 121 | 11004 | `office.readExcel` | `rayu:office:read-excel` | `[Tool/Pre]` | `office-bridge.test` (`D11` formulas/errors/bounds) |
-| 122 | 11011 | `office.writeExcel` | `rayu:office:write-excel` | `[UI]` | `excel-pane:314`, `office-bridge.test` (preserve sheets/percent) |
-| 123 | 11050 | `office.createPowerPoint` | `rayu:office:create-pptx` | `[Tool/Pre]` | `office-bridge.test` + Slide export |
-| 124 | 11173 | `desktop.onArtifact` | `rayu:desktop:artifact` listener | `[UI]` | `AppShell:76` live artifact preview focus |
-| 125 | 11183 | `browser.navigate` | `rayu:browser:cdp-navigate` | `[Tool/Pre]` | `browser-cdp.test` (`localhost` HTTP preserved `D13`) |
-| 126 | 11190 | `browser.snapshot` | `rayu:browser:cdp-snapshot` | `[Tool/Pre]` | `browser-cdp.test` |
-| 127 | 11204 | `browser.click` | `rayu:browser:cdp-click` | `[Tool/Pre]` | `browser-cdp.test` stale ref recovery (`D13`) |
-| 128 | 11211 | `browser.type` | `rayu:browser:cdp-type` | `[Tool/Pre]` | `browser-cdp.test` |
-| 129 | 11218 | `browser.screenshot` | `rayu:browser:cdp-screenshot` | `[Tool/Pre]` | `browser-cdp.test` |
-| 130 | 11231 | `browser.onEnsureOpen` | `rayu:browser:ensure-open` listener | `[UI]` | `AppShell:102` |
-| 131 | 11371 | `fileChanges.get` | `rayu:file-changes:get` | `[UI][Tool/Pre]` | `chat-stream:502`, `changes-api` |
-| 132 | 11394 | `fileChanges.diff` | `rayu:file-changes:diff` | `[UI]` | `diff-tab-panel:476` |
-| 133 | 11454 | `fileChanges.action` | `rayu:file-changes:action` | `[UI][Adp]` | `changes-api:124`, `diff-tab-panel:521` |
-| 134 | 11514 | `todos.get` | `rayu:todos:get` | `[UI][Tool/Pre]` | `chat-stream:528` |
-| 135 | 11534 | `agents.getState` | `rayu:agents:state` | `[UI][Adp]` | `agents-view.test` (`0 phantom sessions` `D1`) |
-| 136 | 11547 | `agents.setRoleModel` | `rayu:agents:set-role-model` | `[UI][Adp]` | `agents-view.test` |
-| 137 | 11583 | `agents.setSubagentModel` | `rayu:agents:set-subagent-model` | `[UI][Adp]` | `agents-view.test` |
-| 138 | 11610 | `agents.upsertProfile` | `rayu:agents:upsert-profile` | `[UI][Adp]` | `agents-view.test` (`--` description safety) |
-| 139 | 11652 | `agents.deleteProfile` | `rayu:agents:delete-profile` | `[UI][Adp]` | `agents-view.test` |
-| 140 | 7371 | `inspector.saveCodeFile` | bridge `workspace.writeFile` | `[UI][Adp]` | `inspector-api.ts`, `markdown-pane.tsx` → `context-panel.test` |
-| 141 | 7554 | `workspace.getDroppedFilePath` | none — renderer-local state only | `[UI]` | `composer.tsx` → `composer-slash-skills.test` |
-| 142 | 7572 | `workspace.findMentions` | `ipcClient.workspace.listFiles` | `[UI]` | `composer.tsx` → `composer-slash-skills.test` |
-| 143 | 7770 | `swarm.getRawSnapshot` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand` | `[UI]` | `chat-stream.tsx` → **none** |
-| 144 | 8053 | `swarm.stopAll` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.swarm.getState` | `[Adp]` | `swarm-api.ts` → `swarm-view.test` |
-| 145 | 8130 | `swarm.broadcast` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.swarm.getState` | `[Adp]` | `swarm-api.ts` → **none** |
-| 146 | 8335 | `automations.cancelOvernight` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.automations.getState` | `[Adp]` | `automations-api.ts` → `automations-view.test` |
-| 147 | 8367 | `automations.getOvernightLog` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand` | `[Adp]` | `automations-api.ts` → **none** |
-| 148 | 8410 | `automations.reviewOvernight` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand` | `[Adp]` | `automations-api.ts` → `automations-view.test` |
-| 149 | 8442 | `automations.createSchedule` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.automations.getState` | `[Adp]` | `automations-api.ts` → **none** |
-| 150 | 8506 | `automations.updateSchedule` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.automations.getState` | `[Adp]` | `automations-api.ts` → **none** |
-| 151 | 8607 | `automations.runScheduleNow` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.automations.getState` | `[Adp]` | `automations-api.ts` → `automations-view.test` |
-| 152 | 8623 | `automations.deleteSchedule` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.automations.getState` | `[Adp]` | `automations-api.ts` → **none** |
-| 153 | 8644 | `automations.decideAmbientApproval` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.automations.getState` | `[Adp]` | `automations-api.ts` → **none** |
-| 154 | 9065 | `plugins.toggleMcp` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand` | `[Adp]` | `plugins-api.ts` → **none** |
-| 155 | 9102 | `plugins.testMcp` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand` | `[Adp]` | `plugins-api.ts` → **none** |
-| 156 | 9138 | `plugins.setMemoryEnabled` | bridge `harness.globalRuntimeCommand`, bridge `harness.runtimeCommand`, `globalRuntimeCommand` | `[Adp]` | `plugins-api.ts` → **none** |
-| 157 | 9165 | `plugins.extractMemory` | bridge `harness.runtimeCommand`, `runtimeCommand` | `[Adp]` | `plugins-api.ts` → **none** |
-| 158 | 9441 | `plugins.readInstruction` | bridge `extensions.readInstruction` | `[UI]` | `plugins-view.tsx` → **none** |
-| 159 | 9457 | `plugins.writeInstruction` | bridge `extensions.writeInstruction` | `[UI]` | `plugins-view.tsx` → **none** |
-| 160 | 9494 | `plugins.addMemoryEntry` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand` | `[UI]` | `plugins-view.tsx` → **none** |
-| 161 | 9535 | `plugins.deleteMemoryEntry` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand` | `[UI]` | `plugins-view.tsx` → **none** |
-| 162 | 9672 | `changes.createBranch` | bridge `git.createBranch` | `[UI]` | `changes-view.tsx` → **none** |
-| 163 | 9682 | `changes.fetch` | `rayu:git:fetch` | `[UI]` | `changes-view.tsx` → **none** |
-| 164 | 9689 | `changes.pull` | `rayu:git:pull` | `[UI]` | `changes-view.tsx` → **none** |
-| 165 | 9696 | `changes.push` | bridge `git.push` | `[UI]` | `changes-view.tsx` → **none** |
-| 166 | 9708 | `changes.initRepo` | `rayu:git:init` | `[UI]` | `changes-view.tsx`, `diff-tab-panel.tsx` → **none** |
-| 167 | 10127 | `harness.clearSyncedModel` | none — renderer-local state only | `[Adp]` | `use-sessions.ts` → **none** |
-| 168 | 10140 | `harness.clearSyncedEffort` | none — renderer-local state only | `[Adp]` | `use-sessions.ts` → **none** |
-| 169 | 10194 | `harness.runSessionSlashRequest` | bridge `harness.runSessionSlashRequest` | `[UI]` | `composer.tsx` → `composer-slash-skills.test` |
-| 170 | 10676 | `native.openInWord` | bridge `native.openInWord` | `[Adp]` | `desktop-message-adapter.ts`, `previews-api.ts` → `excel-pane.test` |
-| 171 | 10746 | `native.openPath` | bridge `native.openPath` | `[UI]` | `audio-pane.tsx`, `image-pane.tsx` → `media-and-office-panes.test` |
-| 172 | 11034 | `office.pickPowerPointFile` | `rayu:office:pick-pptx` | `[UI]` | `slide-pane.tsx` → **none** |
-| 173 | 11041 | `office.readPowerPoint` | bridge `office.readPowerPoint` | `[UI]` | `slide-pane.tsx` → `media-and-office-panes.test`, `office-save.test` |
-| 174 | 11087 | `office.pickWordFile` | `rayu:office:pick-word` | `[UI]` | `word-pane.tsx` → **none** |
-| 175 | 11094 | `office.readWord` | bridge `office.readWord` | `[UI]` | `word-pane.tsx` → `excel-pane.test`, `office-save.test` |
-| 176 | 11101 | `office.writeWord` | `rayu:office:write-word` | `[UI]` | `word-pane.tsx` → `excel-pane.test`, `office-save.test` |
-| 177 | 11137 | `office.pickMarkdownFile` | `rayu:office:pick-markdown` | `[UI]` | `markdown-pane.tsx` → **none** |
-| 178 | 11144 | `office.readMarkdown` | bridge `office.readMarkdown` | `[UI]` | `markdown-pane.tsx` → **none** |
-| 179 | 11154 | `media.inspect` | bridge `media.inspect` | `[unused]` | — → `media-and-office-panes.test` |
-| 180 | 11161 | `media.pick` | bridge `media.pick` | `[UI]` | `audio-pane.tsx`, `image-pane.tsx` → **none** |
-| 181 | 11241 | `app.getVersionInfo` | `rayu:app:version-info` | `[UI]` | `AboutDialog.tsx`, `LeftSidebar.tsx` → `parity-adapters.test` |
-| 182 | 11267 | `updater.getState` | `rayu:updater:state` | `[UI]` | `AboutDialog.tsx`, `LeftSidebar.tsx` → `security-hardening.test`, `update-bridge.test` |
-| 183 | 11281 | `updater.checkNow` | `rayu:updater:check` | `[UI]` | `AboutDialog.tsx`, `UpdateBanner.tsx` → **none** |
-| 184 | 11299 | `updater.downloadUpdate` | `rayu:updater:download` | `[UI]` | `AboutDialog.tsx`, `UpdateBanner.tsx` → `update-bridge.test` |
-| 185 | 11313 | `updater.installUpdate` | `rayu:updater:install` | `[UI]` | `UpdateBanner.tsx`, `settings-view.tsx` → `update-bridge.test`, `update-banner.test` |
-| 186 | 11329 | `updater.dismissUpdate` | bridge `updater.dismissUpdate` | `[UI]` | `UpdateBanner.tsx` → `update-banner.test` |
-| 187 | 11344 | `updater.setPreferences` | bridge `updater.setPreferences` | `[unused]` | — → **none** |
-| 188 | 11361 | `updater.onStateChange` | bridge `updater.onStateChange` | `[UI]` | `AboutDialog.tsx`, `LeftSidebar.tsx` → `update-banner.test` |
-| 189 | 11686 | `notifications.getState` | `rayu:notifications:state` | `[UI]` | `NotificationsBell.tsx`, `PopMessagesModal.tsx` → `wave3-engine-parity.test`, `cross-agent-sync.test` |
-| 190 | 11698 | `notifications.refresh` | `rayu:notifications:refresh` | `[UI]` | `NotificationsBell.tsx` → `model-access-governance.test` |
-| 191 | 11710 | `notifications.markSeen` | bridge `notifications.markSeen` | `[UI]` | `NotificationsBell.tsx`, `PopMessagesModal.tsx` → **none** |
-| 192 | 11722 | `notifications.onChange` | bridge `notifications.onChange` | `[UI]` | `NotificationsBell.tsx`, `PopMessagesModal.tsx` → **none** |
+| 1 | 5358 | `sessions.list` | `rayu:harness:list-sessions`, `rayu:storage:get-sessions` | `[UI][Adp]` | `daemon-client.test`, `rust-engine-acceptance` |
+| 2 | 5456 | `sessions.listExternalProjects` | `rayu:harness:list-external-projects` | `[UI]` | `import-sessions-dialog`, `left-sidebar-projects.test` |
+| 3 | 5479 | `sessions.importExternal` | `rayu:harness:import-external-sessions` | `[UI]` | `import-sessions-dialog`, `GettingStartedCard` |
+| 4 | 5510 | `sessions.listProjects` | `rayu:harness:list-sessions`, `rayu:workspace:info` | `[UI][Adp]` | `left-sidebar-projects.test` |
+| 5 | 5580 | `sessions.listRecents` | `rayu:harness:list-sessions`, `rayu:storage:get-sessions` | `[UI]` | `left-sidebar-projects.test` |
+| 6 | 5615 | `sessions.getGettingStarted` | `rayu:storage:get-preferences` | `[UI]` | `GettingStartedCard` persistence test |
+| 7 | 5619 | `sessions.toggleGettingStarted` | `rayu:storage:update-preferences` | `[UI]` | `GettingStartedCard` persistence test |
+| 8 | 5635 | `sessions.createSession` | `rayu:harness:create-session` | `[UI][Adp]` | `App.tsx` home submit, `rust-engine-acceptance` |
+| 9 | 5778 | `sessions.archive` | `rayu:harness:archive-session` | `[UI]` | `sidebar-projects-pane` archive flow |
+| 10 | 5793 | `sessions.restore` | `rayu:harness:restore-session` | `[UI]` | `sidebar-projects-pane` undo archive |
+| 11 | 5832 | `sessions.rename` | `rayu:harness:rename-session` | `[UI]` | `sidebar-projects-pane` inline rename |
+| 11a | 5808 | `sessions.setSaved` | `rayu:harness:set-session-saved` | `[UI]` | `sidebar-projects-pane` pin/save chat (`SetSessionSaved`) |
+| 12 | 5854 | `sessions.listPermissionModes` | Static + `harness.getCapabilities` | `[UI]` | `permission-popover` |
+| 13 | 5884 | `models.list` | `rayu:daemon:invoke` (`models.list`) | `[UI]` | `model-effort-popover.test`, `settings-sync.test` |
+| 14 | 5983 | `models.refresh` | `rayu:harness:runtime-command` (`refresh_model_list` global) | `[UI]` | `model-effort-popover.test` + 4 Rust provider tests |
+| 15 | 6001 | `trace.listTurns` | `rayu:harness:get-history` | `[UI][Adp]` | `chat-stream-live.test`, `live-trace-persistence.test` |
+| 16 | 6083 | `trace.sendPrompt` | `rayu:harness:send-message` / `rayu:cloud:stream-chat` | `[UI][Adp]` | `composer`, `HomeView`, D5 auth rejection + draft retention |
+| 17 | 6269 | `trace.recordTurn` | `rayu:storage:save-sessions` | `[Adp]` | `live-trace-store` persistence |
+| 18 | 6321 | `trace.togglePin` | `rayu:storage:save-sessions` | `[UI]` | `turn-actions` pin toggle |
+| 19 | 6334 | `trace.forkTurn` | `rayu:harness:fork-session` | `[UI]` | `turn-actions` exact-boundary `upToMessageId` fork (`D16`) |
+| 20 | 6374 | `trace.cancel` | `rayu:harness:cancel` | `[UI]` | `composer` stop/abort active turn |
+| 21 | 6384 | `trace.softInterrupt` | `rayu:harness:soft-interrupt` | `[UI]` | `multi-session-steer-queue.test` |
+| 22 | 6419 | `trace.cancelSoftInterrupts` | `rayu:harness:cancel-soft-interrupts` | `[UI]` | `chat-stream-live.test` queue cancel/edit |
+| 23 | 6434 | `trace.respondToPermission` | `rayu:harness:permission-response` | `[UI]` | `chat-stream` per-session permission isolation (`D14`) |
+| 24 | 6451 | `inspector.getState` | `rayu:daemon:invoke` (`models.runtimeInfo`, `fileChanges.get`, `todos.get`) + `rayu:extensions:list` | `[UI][Adp]` | `context-panel.test` |
+| 25 | 6863 | `inspector.getCodeFile` | `rayu:workspace:read-file` | `[UI][Adp]` | `files-tab-panel`, `code-viewer` |
+| 26 | 6976 | `inspector.runTerminalCommand` | `rayu:terminal:run` | `[Tool/Pre]` | Legacy command execution helper tested in `terminal-bridge.test` |
+| 27 | 7001 | `workspace.getInfo` | `rayu:workspace:info` | `[UI]` | `composer`, `LeftSidebar`, `workspace-bridge.test` |
+| 28 | 7010 | `workspace.pickFolder` | `rayu:workspace:pick-folder` | `[UI]` | `create-project-dialog`, `context-panel`, `composer` |
+| 29 | 7015 | `workspace.pickFiles` | `rayu:workspace:pick-files` | `[UI]` | `composer` attachment picker |
+| 30 | 7028 | `workspace.captureAppshot` | `rayu:workspace:capture-appshot` | `[UI]` | `composer`, `browser-pane` screenshot |
+| 31 | 7033 | `workspace.setPath` | `rayu:workspace:set` | `[UI]` | `sidebar-projects-pane`, `composer` |
+| 32 | 7038 | `workspace.ensure` | `rayu:workspace:ensure` | `[UI]` | `create-project-dialog` |
+| 33 | 7074 | `workspace.importProjectGroup` | `rayu:workspace:import-project-group` | `[UI]` | `import-sessions-dialog` |
+| 34 | 7121 | `workspace.listFiles` | `rayu:workspace:list-files` | `[UI][Adp]` | `composer` `@` mentions, `files-tab-panel`, >250 file test |
+| 34b | 7098 | `workspace.resolveDroppedReferences` | `rayu:workspace:resolve-dropped` | `[UI]` | `composer` OS folder & file drag-and-drop resolution (`composer-slash-skills.test`) |
+| 35 | 7132 | `workspace.listRecent` | `rayu:workspace:list-recent` | `[UI]` | `composer` recent workspace dropdown |
+| 36 | 7143 | `workspace.listBranches` | `rayu:git:branches` | `[UI]` | `composer` branch selector |
+| 37 | 7163 | `workspace.checkoutBranch` | `rayu:git:checkout` | `[UI]` | `composer` dirty-checkout error test (`D2`) |
+| 38 | 7180 | `workspace.createWorktree` | `rayu:git:create-worktree` | `[UI]` | `composer` worktree creation (`D2`) |
+| 39 | 7221 | `previews.getState` | `rayu:workspace:info` + store | `[UI][Adp]` | `excel-pane.test`, `browser-pane` |
+| 40 | 7224 | `previews.updateExcelCell` | `rayu:office:write-excel` | `[UI][Adp]` | `excel-pane.test`, percent & sheet preservation (`D11`) |
+| 41 | 7263 | `previews.sendBrowserQuestion` | Real Rust session / ephemeral side ask (`D17`) | `[UI][Adp]` | `floating-ask-chat` real turn test |
+| 42 | 7324 | `swarm.getState` | `GlobalRuntimeCommand(Swarm)` + `capabilities.get` | `[UI][Adp]` | `swarm-view` 0-fake / 0-phantom-session test (`D1`, `D17`) |
+| 43 | 7344 | `swarm.spawnWorker` | `GlobalRuntimeCommand(Swarm, ["spawn", ...])` | `[UI][Adp]` | `swarm-launchpad` / capability-gate test |
+| 44 | 7541 | `swarm.toggleAgentState` | `GlobalRuntimeCommand(Swarm, ...)` | `[UI][Adp]` | `agent-inspector` capability-gate test |
+| 45 | 7621 | `swarm.sendDm` | `GlobalRuntimeCommand(Swarm, ...)` / session | `[UI][Adp]` | `agent-inspector` direct message test |
+| 46 | 7831 | `automations.getState` | `GlobalRuntimeCommand(Overnight)` + `GlobalRuntimeCommand(Schedules)` + `capabilities.get` | `[UI][Adp]` | `automations-view.test` (`D1`, `D17`) |
+| 47 | 7934 | `automations.launchOvernight` | `GlobalRuntimeCommand(Overnight, ...)` | `[UI][Adp]` | `automations-view.test` |
+| 48 | 8242 | `automations.toggleSchedule` | `GlobalRuntimeCommand(Schedules, ...)` / capability gate | `[UI][Adp]` | `automations-view.test` |
+| 49 | 8332 | `plugins.getState` | `rayu:extensions:list` | `[UI][Adp]` | `plugins-view.test` |
+| 50 | 8853 | `plugins.toggleInstall` | `rayu:storage:get-preferences` / `update-preferences` | `[UI][Adp]` | `plugins-view.test` |
+| 51 | 8931 | `plugins.upsertMcp` | `rayu:extensions:upsert-mcp` | `[UI]` | `plugins-view.test`, `storage-bridge.test` (`D3`, `D4`) |
+| 52 | 8965 | `plugins.removeMcp` | `rayu:extensions:remove-mcp` | `[UI]` | `storage-bridge.test` (`.mcp.json`, `~/.rayu/mcp.json`, `~/.mcp.json`) |
+| 53 | 8990 | `plugins.createSkill` | `rayu:extensions:create-skill` | `[UI]` | `plugins-view` skill creation |
+| 53b | 9014 | `plugins.installSkill` | `rayu:extensions:install-skill` | `[UI]` | `plugins-view` Obsidian Connectors & endorsed skill pack installation (`skill-installer.test`, `plugins-view.test`) |
+| 54 | 9071 | `plugins.toggleSkill` | `rayu:extensions:toggle-skill` | `[Tool/Pre][UI]` | Wire in `plugins-view` skill switch + `plugins-view.test` (`D19`) |
+| 55 | 9218 | `plugins.setFeatured` | `rayu:storage:update-preferences` | `[UI][Adp]` | `plugins-view.test` |
+| 56 | 9232 | `changes.getState` | `rayu:git:changes` + `fileChanges.get` | `[UI][Adp]` | `changes-view.test`, `git-bridge.test` (`D2`, >40 files) |
+| 57 | 9257 | `changes.acceptFile` | `rayu:file-changes:action` | `[UI][Adp]` | `changes-view.test`, `diff-tab-panel` |
+| 58 | 9282 | `changes.rejectFile` | `rayu:file-changes:action`, `rayu:git:discard-file` | `[UI][Adp]` | `git-bridge.test` staged-preserving discard (`D2`) |
+| 59 | 9307 | `changes.toggleStage` | `rayu:git:toggle-stage` | `[UI][Adp]` | `changes-view.test` |
+| 60 | 9322 | `changes.stageAll` | `rayu:git:stage-all` | `[UI][Adp]` | `changes-view.test` |
+| 61 | 9373 | `changes.commitStaged` | `rayu:git:commit` | `[UI][Adp]` | `changes-view.test` |
+| 62 | 9380 | `changes.createPullRequest` | `rayu:git:create-pr` | `[Tool/Pre][UI]` | Wire in `changes-view.tsx` PR modal + `changes-view.test` (`D19`) |
+| 63 | 9399 | `changes.getCommits` | `rayu:git:commits` | `[UI][Adp]` | `diff-tab-panel`, `changes-view.test` |
+| 63a | 9392 | `changes.getFileDiff` | `rayu:git:file-diff` | `[UI][Adp]` | `changes-view`, `wave3-engine-parity.test` lazy diff on deferred (>40) file |
+| 64 | 9438 | `telegram.getState` | `rayu:telegram:state` (`GlobalRuntimeCommand`) | `[UI][Adp]` | `telegram-view.test` + `0 phantom chats` (`D1`) |
+| 65 | 9448 | `telegram.setMode` | Local mode preference + `rayu:telegram:state` | `[UI][Adp]` | `telegram-view.test` |
+| 66 | 9457 | `telegram.startHosted` | `rayu:telegram:start-hosted` | `[UI][Adp]` | `telegram-view.test` |
+| 67 | 9485 | `telegram.connectBotToken` | `rayu:telegram:connect-bot-token` | `[UI][Adp]` | `telegram-view.test` |
+| 68 | 9515 | `telegram.disconnect` | `rayu:telegram:disconnect` | `[UI][Adp]` | `telegram-view.test` |
+| 69 | 9541 | `telegram.resolveApproval` | `rayu:telegram:resolve-approval` | `[UI][Adp]` | `telegram-view.test` |
+| 70 | 9566 | `telegram.setRemoteUninstall` | `rayu:telegram:set-remote-uninstall` | `[UI][Adp]` | `telegram-view.test` |
+| 71 | 9584 | `telegram.selectSession` | `rayu:telegram:select-session` | `[UI][Adp]` | `telegram-view.test` |
+| 72 | 9604 | `telegram.sendTestPing` | `rayu:telegram:ping` | `[UI][Adp]` | `telegram-view.test` |
+| 73 | 9629 | `settings.getState` | `rayu:storage:get-preferences` + `rayu:auth:state` + `rayu:daemon:status` + `harness.getConfig` | `[UI][Adp]` | `settings-sync.test`, `settings-view` |
+| 74 | 9740 | `settings.updatePreferences` | `rayu:storage:update-preferences` | `[UI][Adp]` | `appearance-panel`, `LeftSidebar`, `AuthWelcomeScreen` |
+| 75 | 9753 | `settings.setUseAllCredits` | `rayu:storage:update-preferences` / backend billing | `[UI][Adp]` | `settings-view` account billing toggle |
+| 76 | 9767 | `harness.onEvent` | `rayu:harness:event` listener | `[UI]` | `App.tsx`, `chat-stream`, `harness-adapter.test` |
+| 77 | 9778 | `harness.recordSyncedModel` | `harness-adapter` store | `[UI]` | `App.tsx:385`, `harness-adapter.test` |
+| 78 | 9789 | `harness.recordSyncedEffort` | `harness-adapter` store | `[UI]` | `App.tsx:387`, `harness-adapter.test` |
+| 79 | 9802 | `harness.stagePromptEffort` | `harness-adapter` store | `[UI]` | `home-view:158`, `App.tsx:129` |
+| 80 | 9811 | `harness.setModel` | `rayu:harness:set-model` | `[UI]` | `composer`, `model-effort-popover.test` |
+| 81 | 9826 | `harness.setReasoningEffort` | `rayu:harness:set-effort` | `[UI]` | `composer`, `model-effort-popover.test` |
+| 82 | 9843 | `harness.compact` | `rayu:harness:compact` | `[UI]` | `composer` `/compact` |
+| 83 | 9868 | `harness.runtimeCommand` | `rayu:harness:runtime-command` (routes global cmds cleanly!) | `[UI]` | `composer`, `settings-view` daemon reload (`D9`) |
+| 83a | 9879 | `harness.globalRuntimeCommand` | `rayu:harness:global-runtime-command` | `[UI][Adp]` | `settings-view` `server_reload`, `telegram`, `agents`, 0 phantom chats (`D1`, `D19`) |
+| 83b | 9892 | `harness.respondToQuestion` | `rayu:harness:question-response` | `[UI][Adp]` | `chat-stream` live `AskUserQuestion` card (`D15`, `wave3-engine-parity.test`) |
+| 84 | 9906 | `harness.getCapabilities` | `rayu:harness:get-capabilities` | `[UI][Adp]` | `composer`, `swarm`, `automations`, `contract-coverage` |
+| 85 | 9915 | `harness.getConfig` | `rayu:harness:get-config` | `[UI][Adp]` | `settings-view` Models/Config |
+| 86 | 9922 | `harness.patchConfig` | `rayu:harness:patch-config` | `[UI][Adp]` | `settings-view` optimistic revision + conflict error |
+| 87 | 9938 | `harness.setPermissionMode` | `rayu:harness:set-permission-mode` | `[UI]` | `App.tsx` awaited submit + `composer` + `permission-popover` |
+| 88 | 9958 | `daemon.getStatus` | `rayu:daemon:status` | `[UI]` | `App.tsx:311`, `DaemonBanner`, `settings-view` |
+| 89 | 9992 | `daemon.launch` | `rayu:daemon:launch` | `[UI]` | `settings-view:1916` |
+| 89a | 10022 | `daemon.updateEngine` | `rayu:daemon:update-engine` | `[UI]` | `AboutDialog`, `settings-view` |
+| 90 | 10048 | `daemon.onStatusChange` | `rayu:daemon:status-changed` listener | `[UI]` | `App.tsx:316`, `DaemonBanner` |
+| 91 | 10068 | `auth.getState` | `rayu:auth:state` | `[UI]` | `App.tsx:294`, `AuthWelcomeScreen` |
+| 92 | 10086 | `auth.refresh` | `rayu:auth:refresh` | `[UI]` | `App.tsx:298`, `LeftSidebar:520` |
+| 92a | 10106 | `auth.getModelAccessDetail` | `rayu:auth:model-access-detail` | `[UI]` | `ModelAccessModal` |
+| 92b | 10117 | `auth.acceptModelPolicy` | `rayu:auth:accept-model-policy` | `[UI]` | `ModelAccessModal` |
+| 92c | 10130 | `auth.cancelModelAccessRequest` | `rayu:auth:cancel-model-access-request` | `[UI]` | `ModelAccessModal` |
+| 93 | 10141 | `auth.signInWithBrowser` | `rayu:auth:sign-in-browser` | `[UI]` | `AuthWelcomeScreen`, `AuthSignInDialog` |
+| 94 | 10160 | `auth.cancelSignIn` | `rayu:auth:cancel-sign-in` | `[UI]` | `AuthWelcomeScreen`, `AuthSignInDialog` |
+| 95 | 10176 | `auth.signInWithApiKey` | `rayu:auth:sign-in-apikey` | `[UI]` | `AuthWelcomeScreen`, `AuthSignInDialog` |
+| 96 | 10195 | `auth.completeCallback` | `rayu:auth:complete-callback` | `[UI]` | `AuthWelcomeScreen`, `AuthSignInDialog` |
+| 97 | 10217 | `auth.signOut` | `rayu:auth:sign-out` | `[UI]` | `LeftSidebar:367`, `settings-view:578`, `AuthSignInDialog` |
+| 98 | 10238 | `auth.onAuthChange` | `rayu:auth:changed` listener | `[UI]` | `App.tsx:303` |
+| 99 | 10266 | `cloud.streamChat` | `rayu:cloud:stream-chat` | `[Tool/Pre]` | Invoked internally by `trace.sendPrompt` when signed out + cloud fallback |
+| 100 | 10314 | `cloud.cancelStream` | `rayu:cloud:cancel-stream` | `[Tool/Pre]` | Invoked internally by `trace.cancel` during cloud stream + `signOut` |
+| 101 | 10330 | `native.openInExcel` | `rayu:native:open-excel` | `[UI][Adp]` | `excel-pane`, `native-bridge.test` |
+| 102 | 10344 | `native.openInPowerPoint` | `rayu:native:open-powerpoint` | `[UI]` | `slide-pane`, `OpenInPowerPointPayloadSchema` fields intact |
+| 103 | 10380 | `native.openInVSCode` | `rayu:native:open-vscode` | `[UI][Adp]` | `files-tab-panel`, `code-viewer`, `changes-view`, `LeftSidebar`, `native-bridge.test` |
+| 104 | 10390 | `native.openExternal` | `rayu:native:open-external` | `[UI][Adp]` | `LeftSidebar`, `settings-view`, `plugin-detail`, `native-bridge.test` (`https:`/`http:` allowlist!) |
+| 105 | 10400 | `native.revealInFinder` | `rayu:native:reveal-in-finder` | `[UI]` | `sidebar-projects-pane` project menu |
+| 106 | 10416 | `native.setKeepAwake` | `rayu:native:keep-awake` | `[UI]` | `TopBar` More actions switch |
+| 107 | 10428 | `templates.list` | `rayu:storage:get-templates` | `[UI]` | `composer` template carousel |
+| 108 | 10450 | `templates.save` | `rayu:storage:save-template` | `[UI]` | `composer` `TemplateCreatorDialog` |
+| 109 | 10501 | `templates.remove` | `rayu:storage:delete-template` | `[UI]` | `composer` template delete |
+| 110 | 10523 | `sidebar.getState` | `rayu:storage:get-sidebar-state` | `[UI]` | `sidebar-projects-pane` |
+| 111 | 10560 | `sidebar.saveState` | `rayu:storage:save-sidebar-state` | `[UI]` | `sidebar-projects-pane` |
+| 112 | 10581 | `sidebar.onStateChange` | `rayu:storage:sidebar-changed` listener | `[UI]` | `sidebar-projects-pane` cross-window sync |
+| 113 | 10591 | `terminal.hasLivePty` | Preload bridge presence check | `[UI]` | `terminal-panel` |
+| 114 | 10600 | `terminal.ptyCreate` | `rayu:terminal:pty-create` | `[Tool/Pre][UI]` | `xterm-viewport.tsx` live PTY creation |
+| 115 | 10612 | `terminal.ptyWrite` | `rayu:terminal:pty-write` | `[UI]` | `xterm-viewport`, `terminal-panel` |
+| 116 | 10619 | `terminal.ptyResize` | `rayu:terminal:pty-resize` | `[UI]` | `xterm-viewport` |
+| 117 | 10630 | `terminal.ptyKill` | `rayu:terminal:pty-kill` | `[UI]` | `xterm-viewport`, `terminal-panel` (`D12` pgroup reap) |
+| 118 | 10637 | `terminal.onPtyData` | `rayu:terminal:pty-data` listener | `[UI]` | `xterm-viewport` UTF-8 decoder test (`D12`) |
+| 119 | 10646 | `terminal.onPtyExit` | `rayu:terminal:pty-exit` listener | `[UI]` | `xterm-viewport` generation-safe exit (`D12`) |
+| 120 | 10658 | `office.pickExcelFile` | `rayu:office:pick-excel` | `[UI]` | `excel-pane:298` |
+| 121 | 10665 | `office.readExcel` | `rayu:office:read-excel` | `[Tool/Pre]` | `office-bridge.test` (`D11` formulas/errors/bounds) |
+| 122 | 10672 | `office.writeExcel` | `rayu:office:write-excel` | `[UI]` | `excel-pane:314`, `office-bridge.test` (preserve sheets/percent) |
+| 123 | 10711 | `office.createPowerPoint` | `rayu:office:create-pptx` | `[Tool/Pre]` | `office-bridge.test` + Slide export |
+| 124 | 10834 | `desktop.onArtifact` | `rayu:desktop:artifact` listener | `[UI]` | `AppShell:76` live artifact preview focus |
+| 125 | 10844 | `browser.navigate` | `rayu:browser:cdp-navigate` | `[Tool/Pre]` | `browser-cdp.test` (`localhost` HTTP preserved `D13`) |
+| 126 | 10851 | `browser.snapshot` | `rayu:browser:cdp-snapshot` | `[Tool/Pre]` | `browser-cdp.test` |
+| 127 | 10865 | `browser.click` | `rayu:browser:cdp-click` | `[Tool/Pre]` | `browser-cdp.test` stale ref recovery (`D13`) |
+| 128 | 10872 | `browser.type` | `rayu:browser:cdp-type` | `[Tool/Pre]` | `browser-cdp.test` |
+| 129 | 10879 | `browser.screenshot` | `rayu:browser:cdp-screenshot` | `[Tool/Pre]` | `browser-cdp.test` |
+| 130 | 10892 | `browser.onEnsureOpen` | `rayu:browser:ensure-open` listener | `[UI]` | `AppShell:102` |
+| 131 | 11032 | `fileChanges.get` | `rayu:file-changes:get` | `[UI][Tool/Pre]` | `chat-stream:502`, `changes-api` |
+| 132 | 11055 | `fileChanges.diff` | `rayu:file-changes:diff` | `[UI]` | `diff-tab-panel:476` |
+| 133 | 11115 | `fileChanges.action` | `rayu:file-changes:action` | `[UI][Adp]` | `changes-api:124`, `diff-tab-panel:521` |
+| 134 | 11175 | `todos.get` | `rayu:todos:get` | `[UI][Tool/Pre]` | `chat-stream:528` |
+| 135 | 11195 | `agents.getState` | `rayu:agents:state` | `[UI][Adp]` | `agents-view.test` (`0 phantom sessions` `D1`) |
+| 136 | 11208 | `agents.setRoleModel` | `rayu:agents:set-role-model` | `[UI][Adp]` | `agents-view.test` |
+| 137 | 11244 | `agents.setSubagentModel` | `rayu:agents:set-subagent-model` | `[UI][Adp]` | `agents-view.test` |
+| 138 | 11271 | `agents.upsertProfile` | `rayu:agents:upsert-profile` | `[UI][Adp]` | `agents-view.test` (`--` description safety) |
+| 139 | 11313 | `agents.deleteProfile` | `rayu:agents:delete-profile` | `[UI][Adp]` | `agents-view.test` |
+| 140 | 6908 | `inspector.saveCodeFile` | bridge `workspace.writeFile` | `[UI][Adp]` | `inspector-api.ts`, `markdown-pane.tsx` → `context-panel.test` |
+| 141 | 7091 | `workspace.getDroppedFilePath` | none — renderer-local state only | `[UI]` | `composer.tsx` → `composer-slash-skills.test` |
+| 142 | 7109 | `workspace.findMentions` | `ipcClient.workspace.listFiles` | `[UI]` | `composer.tsx` → `composer-slash-skills.test` |
+| 143 | 7310 | `swarm.getRawSnapshot` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand` | `[UI]` | `chat-stream.tsx` → **none** |
+| 144 | 7586 | `swarm.stopAll` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.swarm.getState` | `[Adp]` | `swarm-api.ts` → `swarm-view.test` |
+| 145 | 7667 | `swarm.broadcast` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.swarm.getState` | `[Adp]` | `swarm-api.ts` → **none** |
+| 146 | 7993 | `automations.cancelOvernight` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.automations.getState` | `[Adp]` | `automations-api.ts` → `automations-view.test` |
+| 147 | 8025 | `automations.getOvernightLog` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand` | `[Adp]` | `automations-api.ts` → **none** |
+| 148 | 8068 | `automations.reviewOvernight` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand` | `[Adp]` | `automations-api.ts` → `automations-view.test` |
+| 149 | 8100 | `automations.createSchedule` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.automations.getState` | `[Adp]` | `automations-api.ts` → **none** |
+| 150 | 8164 | `automations.updateSchedule` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.automations.getState` | `[Adp]` | `automations-api.ts` → **none** |
+| 151 | 8265 | `automations.runScheduleNow` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.automations.getState` | `[Adp]` | `automations-api.ts` → `automations-view.test` |
+| 152 | 8281 | `automations.deleteSchedule` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.automations.getState` | `[Adp]` | `automations-api.ts` → **none** |
+| 153 | 8302 | `automations.decideAmbientApproval` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand`, `ipcClient.automations.getState` | `[Adp]` | `automations-api.ts` → **none** |
+| 154 | 8723 | `plugins.toggleMcp` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand` | `[Adp]` | `plugins-api.ts` → **none** |
+| 155 | 8760 | `plugins.testMcp` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand` | `[Adp]` | `plugins-api.ts` → **none** |
+| 156 | 8796 | `plugins.setMemoryEnabled` | bridge `harness.globalRuntimeCommand`, bridge `harness.runtimeCommand`, `globalRuntimeCommand` | `[Adp]` | `plugins-api.ts` → **none** |
+| 157 | 8823 | `plugins.extractMemory` | bridge `harness.runtimeCommand`, `runtimeCommand` | `[Adp]` | `plugins-api.ts` → **none** |
+| 158 | 9099 | `plugins.readInstruction` | bridge `extensions.readInstruction` | `[UI]` | `plugins-view.tsx` → **none** |
+| 159 | 9115 | `plugins.writeInstruction` | bridge `extensions.writeInstruction` | `[UI]` | `plugins-view.tsx` → **none** |
+| 160 | 9152 | `plugins.addMemoryEntry` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand` | `[UI]` | `plugins-view.tsx` → **none** |
+| 161 | 9193 | `plugins.deleteMemoryEntry` | bridge `harness.globalRuntimeCommand`, `globalRuntimeCommand` | `[UI]` | `plugins-view.tsx` → **none** |
+| 162 | 9330 | `changes.createBranch` | bridge `git.createBranch` | `[UI]` | `changes-view.tsx` → **none** |
+| 163 | 9340 | `changes.fetch` | `rayu:git:fetch` | `[UI]` | `changes-view.tsx` → **none** |
+| 164 | 9347 | `changes.pull` | `rayu:git:pull` | `[UI]` | `changes-view.tsx` → **none** |
+| 165 | 9354 | `changes.push` | bridge `git.push` | `[UI]` | `changes-view.tsx` → **none** |
+| 166 | 9366 | `changes.initRepo` | `rayu:git:init` | `[UI]` | `changes-view.tsx`, `diff-tab-panel.tsx` → **none** |
+| 167 | 9785 | `harness.clearSyncedModel` | none — renderer-local state only | `[Adp]` | `use-sessions.ts` → **none** |
+| 168 | 9798 | `harness.clearSyncedEffort` | none — renderer-local state only | `[Adp]` | `use-sessions.ts` → **none** |
+| 169 | 9852 | `harness.runSessionSlashRequest` | bridge `harness.runSessionSlashRequest` | `[UI]` | `composer.tsx` → `composer-slash-skills.test` |
+| 170 | 10337 | `native.openInWord` | bridge `native.openInWord` | `[Adp]` | `desktop-message-adapter.ts`, `previews-api.ts` → `excel-pane.test` |
+| 171 | 10407 | `native.openPath` | bridge `native.openPath` | `[UI]` | `audio-pane.tsx`, `image-pane.tsx` → `media-and-office-panes.test` |
+| 172 | 10695 | `office.pickPowerPointFile` | `rayu:office:pick-pptx` | `[UI]` | `slide-pane.tsx` → **none** |
+| 173 | 10702 | `office.readPowerPoint` | bridge `office.readPowerPoint` | `[UI]` | `slide-pane.tsx` → `media-and-office-panes.test`, `office-save.test` |
+| 174 | 10748 | `office.pickWordFile` | `rayu:office:pick-word` | `[UI]` | `word-pane.tsx` → **none** |
+| 175 | 10755 | `office.readWord` | bridge `office.readWord` | `[UI]` | `word-pane.tsx` → `excel-pane.test`, `office-save.test` |
+| 176 | 10762 | `office.writeWord` | `rayu:office:write-word` | `[UI]` | `word-pane.tsx` → `excel-pane.test`, `office-save.test` |
+| 177 | 10798 | `office.pickMarkdownFile` | `rayu:office:pick-markdown` | `[UI]` | `markdown-pane.tsx` → **none** |
+| 178 | 10805 | `office.readMarkdown` | bridge `office.readMarkdown` | `[UI]` | `markdown-pane.tsx` → **none** |
+| 179 | 10815 | `media.inspect` | bridge `media.inspect` | `[unused]` | — → `media-and-office-panes.test` |
+| 180 | 10822 | `media.pick` | bridge `media.pick` | `[UI]` | `audio-pane.tsx`, `image-pane.tsx` → **none** |
+| 181 | 10902 | `app.getVersionInfo` | `rayu:app:version-info` | `[UI]` | `AboutDialog.tsx`, `LeftSidebar.tsx` → `parity-adapters.test` |
+| 182 | 10928 | `updater.getState` | `rayu:updater:state` | `[UI]` | `AboutDialog.tsx`, `LeftSidebar.tsx` → `security-hardening.test`, `update-bridge.test` |
+| 183 | 10942 | `updater.checkNow` | `rayu:updater:check` | `[UI]` | `AboutDialog.tsx`, `UpdateBanner.tsx` → **none** |
+| 184 | 10960 | `updater.downloadUpdate` | `rayu:updater:download` | `[UI]` | `AboutDialog.tsx`, `UpdateBanner.tsx` → `update-bridge.test` |
+| 185 | 10974 | `updater.installUpdate` | `rayu:updater:install` | `[UI]` | `UpdateBanner.tsx`, `settings-view.tsx` → `update-bridge.test`, `update-banner.test` |
+| 186 | 10990 | `updater.dismissUpdate` | bridge `updater.dismissUpdate` | `[UI]` | `UpdateBanner.tsx` → `update-banner.test` |
+| 187 | 11005 | `updater.setPreferences` | bridge `updater.setPreferences` | `[unused]` | — → **none** |
+| 188 | 11022 | `updater.onStateChange` | bridge `updater.onStateChange` | `[UI]` | `AboutDialog.tsx`, `LeftSidebar.tsx` → `update-banner.test` |
+| 189 | 11347 | `notifications.getState` | `rayu:notifications:state` | `[UI]` | `NotificationsBell.tsx`, `PopMessagesModal.tsx` → `wave3-engine-parity.test`, `cross-agent-sync.test` |
+| 190 | 11359 | `notifications.refresh` | `rayu:notifications:refresh` | `[UI]` | `NotificationsBell.tsx` → `model-access-governance.test` |
+| 191 | 11371 | `notifications.markSeen` | bridge `notifications.markSeen` | `[UI]` | `NotificationsBell.tsx`, `PopMessagesModal.tsx` → **none** |
+| 192 | 11383 | `notifications.onChange` | bridge `notifications.onChange` | `[UI]` | `NotificationsBell.tsx`, `PopMessagesModal.tsx` → **none** |
+| 193 | 7307 | `swarm.invalidateCache` | none — renderer-local swarm status cache invalidation | `[Adp]` | `use-swarm.ts`, `live-trace-store.ts` → **none** |
+| 194 | 7709 | `swarm.salvage` | bridge `harness.globalRuntimeCommand` (`swarm salvage`) | `[Adp]` | `swarm-api.ts` → **none** |
+| 195 | 7731 | `swarm.decidePlan` | bridge `harness.globalRuntimeCommand` (`swarm approve_plan`/`reject_plan`) | `[Adp]` | `swarm-api.ts` → **none** |
+| 196 | 7773 | `swarm.renameLabel` | bridge `harness.globalRuntimeCommand` (`swarm label`) | `[Adp]` | `swarm-api.ts` → **none** |
+| 197 | 7797 | `swarm.resumeAll` | bridge `harness.globalRuntimeCommand` (`swarm resume all`) | `[Adp]` | `swarm-api.ts` → **none** |
 
 ---
 

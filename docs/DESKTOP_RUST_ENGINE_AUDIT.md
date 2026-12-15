@@ -1,5 +1,7 @@
 # RayuCode Desktop–Rust Engine Deep Architectural Audit & Gap Remediation Plan
 
+> **Historical Pre-Split Snapshot:** This document records an earlier point-in-time audit from when RayuCode Desktop lived under `desktop/` inside `rayucode-v2` (pre-split counts: 107 IPC channels, 139 `ipcClient` functions, 9 Desktop tools, 58 `ApiRequest`, 62 `ApiEvent`, 28 slash commands). RayuCode Desktop now lives at the root of `Choeng-Rayu/rayucode-app` (`src/`, `electron/`). For the current architecture, counts, and open defects, see [QA_AUDIT_DESKTOP_2026-12-10.md](./QA_AUDIT_DESKTOP_2026-12-10.md) and [DESKTOP_FUNCTION_TEST_MATRIX.md](./DESKTOP_FUNCTION_TEST_MATRIX.md).
+
 **Audit baseline:** `/home/rayu/rayu/rayucode-v2` (branch `rayu`, HEAD `107aa8a`)  
 **Engine target:** `rayucode-daemon` / `rayu api-bridge` (`crates/rayucode-protocol`, `crates/rayucode-harness-api`, `crates/rayucode-harness-api-server`, `crates/rayucode-app-core`, `src/cli/`)  
 **Desktop stack:** Electron Main + Preload + `sdk/typescript` (`@rayu-dev/rayucode-sdk`) + React 19 UI (`desktop/`)

@@ -336,6 +336,12 @@ export const KEYBOARD_SHORTCUT_GROUPS: readonly KeyboardShortcutGroup[] = [
         description: "Step forward in session and route history",
         keys: ["⌘", "]"],
       },
+      {
+        id: "restore-chat",
+        label: "Restore chat pane",
+        description: "Restore the chat pane when collapsed by the right inspector",
+        keys: ["⌘", "1"],
+      },
     ],
   },
   {
@@ -353,7 +359,14 @@ export const KEYBOARD_SHORTCUT_GROUPS: readonly KeyboardShortcutGroup[] = [
         id: "send-prompt",
         label: "Send prompt",
         description: "Submit the active message to the Rayu daemon",
-        keys: ["⌘", "Enter"],
+        keys: ["Enter"],
+      },
+      {
+        id: "toggle-steer-queue",
+        label: "Toggle steer / queue mid-turn",
+        description:
+          "Alternate between steering and queuing while a turn is running",
+        keys: ["⌥", "Enter"],
       },
       {
         id: "new-line",

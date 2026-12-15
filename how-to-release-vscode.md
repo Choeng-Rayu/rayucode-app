@@ -12,7 +12,7 @@ The extension published at **[RayuCode.rayucode](https://marketplace.visualstudi
 | Release script | `node scripts/publish_vscode.mjs` |
 | CI workflow | [`.github/workflows/publish-vscode.yml`](.github/workflows/publish-vscode.yml) (`vscode-v*` tags) |
 
-The extension is a **thin client** that automatically provisions and updates the Rust engine: it bundles the Harness bridge client rather than platform binaries, downloads and SHA-256 verifies the matching `rayu` binary from `Choeng-Rayu/rayucode-v2` GitHub Releases on first launch when no `rayu` CLI is installed, and checks for new engine releases automatically in the background (restarting cleanly once any active turn finishes). Releasing the extension never requires rebuilding CLI binaries, though an extension release that depends on a new Harness API frame requires the matching `rayucode-v2` engine release to be published first.
+The extension is a **thin client** that automatically provisions and updates the Rust engine: it bundles the Harness bridge client rather than platform binaries, downloads and SHA-256 verifies the matching `rayu` binary from `Choeng-Rayu/rayucode-v2` GitHub Releases on first launch when no `rayu` CLI is installed, and checks for new engine releases on startup, extension updates, and every hour in the background (`BACKGROUND_UPDATE_CHECK_INTERVAL_MS` in `vscode/host/runtime/bridgeManagerCore.ts`, restarting cleanly once any active turn finishes). Releasing the extension never requires rebuilding CLI binaries, though an extension release that depends on a new Harness API frame requires the matching `rayucode-v2` engine release to be published first.
 
 ## 1. Prepare the version
 
@@ -60,6 +60,11 @@ pnpm --filter @rayu-dev/rayucode-vscode package:vsix
 
 `build.mjs` stages `vscode/dist/extension/` (`extension.js`, `media/*`, `package.json`, `README.md`, `CHANGELOG.md`, `LICENSE`, generated icon font and Rayu Fox assets) and `package.mjs` runs `vsce package --no-dependencies` against that staged folder. Nothing is uploaded in this step.
 
+Note on test coverage:
+- `pnpm verify:vscode` runs `typecheck`, `lint:design`, `test` (`test:host` + `test:webview`), and `build`.
+- **`test:live-rust` is skipped in CI** (`.github/workflows/ci.yml` and `.github/workflows/publish-vscode.yml` do not run live Rust engine integration tests). Run `pnpm --filter @rayu-dev/rayucode-vscode test:live-rust` locally when testing contract parity against a real `rayu` binary.
+- `vscode/scripts/run-host-tests.mjs` runs 10 host test files (`binaryInstaller`, `bridgeManager`, `featureRouters`, `harnessSession`, `rayuHostAuthManager`, `reversePatch`, `securityHardening`, `sessionHub`, `swarmParity`, `workbenchPlacement`); `vscode/test/popMessagesManager.test.ts` exists in `vscode/test/` but is currently omitted from the default runner.
+
 Sanity-check the artifact before publishing:
 
 ```sh
@@ -80,11 +85,13 @@ Use a dedicated profile so the release build never mixes with a dev build. Verif
 
 - the RayuCode Fox button appears in the Editor Tab Bar and the Secondary Sidebar (`rayucode.chat`) opens,
 - Mission Control (`rayucode.workspace`) loads in an editor tab,
-- the bridge connects to an installed `rayu` (`rayu --no-update api-bridge`) and Runtime Doctor reports live version, PID, and latency rather than placeholders,
+- the Virtual Swarm editor tab (`rayucode.swarm`, via `rayucode.openSwarmTab` or active-swarm auto-open) opens and syncs with the sidebar,
+- **Open Changes** (`rayucode.openChanges` / `rayucode.scmOpenChanges`) routes cleanly to VS Code's native Source Control view (`workbench.view.scm`), while agent file review / Keep / Undo work inline in Chat,
+- the bridge connects to an installed `rayu` (`rayu --no-update api-bridge`) and Runtime Doctor reports live version, latency, and PID (showing `Shared` when attached to an externally owned shared daemon rather than a VS Code-spawned bridge),
 - one chat turn streams, and a tool approval round-trip works,
 - Warm Graphite Dark, Warm Paper Light, and Match VS Code Theme all render the webview.
 
-Alternatively launch the staged directory without a VSIX:
+Alternatively launch the staged directory without a VSIX (note: no `.vscode/launch.json` exists in `rayucode-app` or `vscode/`, so Extension Development Host runs use `--extensionDevelopmentPath`):
 
 ```sh
 code --extensionDevelopmentPath="$PWD/vscode/dist/extension" /path/to/a/trusted/workspace
@@ -178,8 +185,11 @@ Pre-release installs are opt-in in VS Code, and stable users never receive them.
 # Typecheck only
 pnpm --filter @rayu-dev/rayucode-vscode typecheck
 
-# Host + webview tests
+# Host + webview tests (10 host entries + webview Vitest)
 pnpm test:vscode
+
+# Live Rust contract suite (skipped in CI; requires local rayu binary)
+pnpm --filter @rayu-dev/rayucode-vscode test:live-rust
 
 # Design token / boundary lint
 pnpm lint:design:vscode
