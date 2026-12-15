@@ -510,10 +510,17 @@ export function SharedSwarmView({
         >
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-2 text-ink">
-            <Network
-              className="size-4 shrink-0 text-brand-text"
+            <span
               aria-hidden="true"
-            />
+              className={cn(
+                "grid size-7 shrink-0 place-items-center rounded-[8px] border transition-colors",
+                telemetry.runningCount > 0
+                  ? "border-brand/35 bg-brand-softer text-brand-text shadow-bevel-surface"
+                  : "border-hairline bg-pane text-muted-ink",
+              )}
+            >
+              <Network className="size-3.5" />
+            </span>
             {isRenaming && onRenameSwarm ? (
               <div className="flex flex-col gap-1">
                 <form
@@ -609,6 +616,19 @@ export function SharedSwarmView({
                 <h1 className="m-0 truncate text-[16px] font-semibold tracking-tight text-ink">
                   {swarm.title}
                 </h1>
+                {telemetry.runningCount > 0 ? (
+                  <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-brand/35 bg-brand-softer px-2 py-0.5 font-mono text-[10.5px] font-semibold text-brand-text">
+                    <span
+                      aria-hidden="true"
+                      className="size-1.5 rounded-full bg-brand shadow-[0_0_0_2px_var(--accent-soft)]"
+                    />
+                    <span>Live</span>
+                  </span>
+                ) : telemetry.pausedCount + telemetry.blockedCount > 0 ? (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warn/35 bg-warn-soft px-2 py-0.5 font-mono text-[10.5px] font-medium text-warn">
+                    Paused
+                  </span>
+                ) : null}
                 {onRenameSwarm && (
                   <button
                     type="button"
@@ -685,17 +705,17 @@ export function SharedSwarmView({
             />
           )}
 
-          <span className="font-mono text-xs text-muted-ink">
+          <span className="rounded-md border border-hairline bg-inset/80 px-2 py-0.5 font-mono text-[11px] font-medium text-body">
             {swarm.swarmId} · {telemetry.planLabel}
           </span>
         </div>
 
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
           {!compact && (
             <div
               role="group"
               aria-label="Swarm layout view"
-              className="inline-flex h-7 items-center rounded-[8px] border border-hairline bg-pane p-0.5"
+              className="inline-flex h-7 items-center gap-0.5 rounded-[9px] border border-hairline-strong bg-inset p-0.5"
             >
               <button
                 type="button"
@@ -703,10 +723,10 @@ export function SharedSwarmView({
                 aria-pressed={viewMode === "virtual"}
                 onClick={() => setViewMode("virtual")}
                 className={cn(
-                  "inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium transition-colors",
+                  "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[6px] border px-2.5 text-[11.5px] transition-colors",
                   viewMode === "virtual"
-                    ? "bg-active text-ink"
-                    : "text-muted-ink hover:text-ink",
+                    ? "border-brand/35 bg-brand-softer font-semibold text-brand-text shadow-bevel-surface"
+                    : "border-transparent font-medium text-muted-ink hover:text-ink",
                 )}
               >
                 <LayoutGrid className="size-3" aria-hidden="true" />
@@ -718,10 +738,10 @@ export function SharedSwarmView({
                 aria-pressed={viewMode === "roster"}
                 onClick={() => setViewMode("roster")}
                 className={cn(
-                  "inline-flex h-6 cursor-pointer items-center gap-1 rounded-[6px] px-2 text-[11px] font-medium transition-colors",
+                  "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[6px] border px-2.5 text-[11.5px] transition-colors",
                   viewMode === "roster"
-                    ? "bg-active text-ink"
-                    : "text-muted-ink hover:text-ink",
+                    ? "border-brand/35 bg-brand-softer font-semibold text-brand-text shadow-bevel-surface"
+                    : "border-transparent font-medium text-muted-ink hover:text-ink",
                 )}
               >
                 <List className="size-3" aria-hidden="true" />
@@ -742,15 +762,22 @@ export function SharedSwarmView({
                   : "Show Talk Stream, Shared Plan & Worktrees"
               }
               className={cn(
-                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] border px-2 text-[11px] font-medium transition-colors",
+                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] border px-2.5 text-[11.5px] font-medium transition-colors",
                 talkDrawerOpen
-                  ? "border-brand/40 bg-brand-softer text-brand-text"
-                  : "border-hairline bg-pane text-muted-ink hover:border-premium hover:text-ink",
+                  ? "border-brand/45 bg-brand-softer font-semibold text-brand-text shadow-bevel-surface"
+                  : "border-hairline-strong bg-pane text-body hover:border-premium hover:bg-hover hover:text-ink",
               )}
             >
-              <MessageSquareText className="size-3" aria-hidden="true" />
+              <MessageSquareText className="size-3.5" aria-hidden="true" />
               <span>Talk</span>
-              <span className="rounded-full bg-inset px-1.5 font-mono text-[10px] tabular-nums">
+              <span
+                className={cn(
+                  "rounded-full px-1.5 py-px font-mono text-[10px] font-semibold tabular-nums",
+                  talkDrawerOpen || swarm.messages.length > 0
+                    ? "bg-brand/15 text-brand-text"
+                    : "bg-inset text-muted-ink",
+                )}
+              >
                 {swarm.messages.length}
               </span>
             </button>
@@ -764,12 +791,19 @@ export function SharedSwarmView({
               onClick={() => onToggleAutoOpenSwarmTab(!autoOpenSwarmTab)}
               title="Automatically open Swarm tab when subagents or swarm workers start"
               className={cn(
-                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] border px-2 text-[11px] font-medium transition-colors",
+                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] border px-2.5 text-[11.5px] font-medium transition-colors",
                 autoOpenSwarmTab
                   ? "border-brand/40 bg-brand-softer text-brand-text"
-                  : "border-hairline bg-pane text-muted-ink hover:text-ink",
+                  : "border-hairline-strong bg-pane text-muted-ink hover:border-premium hover:bg-hover hover:text-ink",
               )}
             >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 rounded-full",
+                  autoOpenSwarmTab ? "bg-brand" : "bg-hairline-strong",
+                )}
+              />
               <span>Auto-open: {autoOpenSwarmTab ? "On" : "Off"}</span>
             </button>
           )}
@@ -785,6 +819,7 @@ export function SharedSwarmView({
             onClick={() => setSpawnBarOpen((prev) => !prev)}
             data-slot="toggle-spawn-worker-btn"
             data-testid="swarm-toggle-spawn-btn"
+            className="font-semibold active:scale-[0.98]"
           >
             <Plus className="size-3.5" aria-hidden="true" />
             <span>Spawn worker</span>
@@ -793,7 +828,7 @@ export function SharedSwarmView({
           {(onTogglePauseAll || onResumeAll) && (
             <UiButton
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
               disabled={
                 isTogglingAll ||
@@ -809,6 +844,10 @@ export function SharedSwarmView({
               }}
               data-slot="toggle-pause-all-btn"
               data-testid="swarm-pause-all-btn"
+              className={cn(
+                telemetry.allWorkersPaused &&
+                  "border-brand/45 bg-brand-softer font-semibold text-brand-text hover:bg-brand/20",
+              )}
             >
               {telemetry.allWorkersPaused ? (
                 <>
@@ -832,11 +871,12 @@ export function SharedSwarmView({
           {onStopSwarm && (
             <UiButton
               type="button"
-              variant="ghost"
+              variant="destructive"
               size="sm"
               disabled={isTogglingAll || !canPauseAll}
               onClick={() => void onStopSwarm()}
               data-testid="swarm-stop-btn"
+              className="font-medium"
             >
               <Square className="size-3.5" aria-hidden="true" />
               <span>Stop Swarm</span>
@@ -850,15 +890,15 @@ export function SharedSwarmView({
         data-slot="swarm-telemetry-strip"
         data-testid="swarm-telemetry-strip"
         className={cn(
-          "flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-body",
+          "flex flex-wrap items-center gap-x-3 gap-y-1.5 text-body",
           isFullVirtualMode
-            ? "rounded-[9px] border border-hairline/80 bg-pane/80 px-3 py-1.5 text-[11.5px]"
+            ? "rounded-[10px] border border-hairline bg-pane/90 px-3 py-1.5 text-[12px]"
             : "rounded-[12px] border border-hairline bg-pane px-3.5 py-2 text-[12.5px]",
         )}
       >
         <span
           data-testid="telemetry-total-agents"
-          className="inline-flex items-center gap-2 whitespace-nowrap"
+          className="inline-flex flex-wrap items-center gap-1.5 whitespace-nowrap"
         >
           <span
             aria-hidden="true"
@@ -869,16 +909,28 @@ export function SharedSwarmView({
                 : "bg-muted-ink",
             )}
           />
-          <span>
-            <strong className="font-semibold text-ink tabular-nums">
-              {telemetry.totalAgents} agents
-            </strong>{" "}
-            · {telemetry.runningCount} running, {telemetry.completedCount}{" "}
-            completed
-            {telemetry.stoppedCount > 0
-              ? `, ${telemetry.stoppedCount} stopped`
-              : ""}
+          <strong className="font-semibold text-ink tabular-nums">
+            {telemetry.totalAgents} agents
+          </strong>
+          <span className="text-hairline-strong">·</span>
+          <span
+            className={cn(
+              "rounded-full px-1.5 py-px font-medium tabular-nums",
+              telemetry.runningCount > 0
+                ? "bg-brand-softer font-semibold text-brand-text"
+                : "text-muted-ink",
+            )}
+          >
+            {telemetry.runningCount} running
           </span>
+          <span className="text-muted-ink tabular-nums">
+            , {telemetry.completedCount} completed
+          </span>
+          {telemetry.stoppedCount > 0 && (
+            <span className="rounded-full border border-hairline bg-inset px-1.5 py-px font-mono text-[11px] text-muted-ink tabular-nums">
+              , {telemetry.stoppedCount} stopped
+            </span>
+          )}
         </span>
 
         <span aria-hidden="true" className="text-hairline-strong">
@@ -893,7 +945,15 @@ export function SharedSwarmView({
             {telemetry.worktreeCount} worktrees
           </strong>
           {typeof swarm.conflictCount === "number" && (
-            <span>· {telemetry.conflictCount} file conflicts</span>
+            <span
+              className={cn(
+                telemetry.conflictCount > 0
+                  ? "rounded-full border border-warn/40 bg-warn-soft px-2 py-px font-semibold text-warn"
+                  : "text-muted-ink",
+              )}
+            >
+              · {telemetry.conflictCount} file conflicts
+            </span>
           )}
         </span>
 
@@ -903,7 +963,7 @@ export function SharedSwarmView({
 
         <span
           data-testid="telemetry-plan-label"
-          className="font-mono text-xs whitespace-nowrap text-muted-ink"
+          className="rounded-md bg-inset px-2 py-0.5 font-mono text-[11.5px] font-medium whitespace-nowrap text-body"
         >
           {telemetry.planLabel}
         </span>
@@ -913,7 +973,7 @@ export function SharedSwarmView({
             type="button"
             data-testid="telemetry-pending-proposals-btn"
             onClick={handleJumpToPlan}
-            className="cursor-pointer rounded-full border border-warn/45 bg-warn-soft px-2 py-px font-mono text-[11px] text-warn transition-colors hover:bg-warn/20"
+            className="cursor-pointer rounded-full border border-warn/45 bg-warn-soft px-2.5 py-0.5 font-mono text-[11px] font-semibold text-warn transition-colors hover:bg-warn/20"
           >
             {telemetry.pendingProposalCount} pending plan
           </button>
@@ -931,7 +991,7 @@ export function SharedSwarmView({
           return (
             <span
               data-testid="telemetry-cost-kv"
-              className="inline-flex items-center gap-1.5 font-mono text-xs whitespace-nowrap text-brand-text tabular-nums"
+              className="inline-flex items-center gap-1.5 rounded-full border border-brand/30 bg-brand-softer/70 px-2.5 py-0.5 font-mono text-[11.5px] font-semibold whitespace-nowrap text-brand-text tabular-nums"
             >
               {hasCredits && <span>{swarm.credits}</span>}
               {hasCredits && hasKv && <span aria-hidden="true">·</span>}

@@ -8,10 +8,15 @@ import {
   applyNodeOffsetsToLayout,
   compactSwarmActivityForSync,
   computeDynamicEdgePath,
+  computeSharedSwarmTelemetry,
   computeSwarmActivityDigest,
   computeVirtualSwarmLayout,
   computeVirtualSwarmStructureKey,
+  deriveChatSwarmState,
   extractSessionAnimalName,
+  extractSwarmActivityForTurn,
+  finalizeSwarmActivityOnTurnEnd,
+  mapRustStatusToSharedAgentState,
   mergeSwarmActivityIntoSharedState,
   normalizeRustSwarmStatus,
   normalizeRustToolIntents,
@@ -1937,5 +1942,547 @@ describe("Virtual Swarm Floor normalizer, layout engine, and performance contrac
     expect(onSelect).toHaveBeenCalledWith("w1");
 
     rafSpy.mockRestore();
+  });
+
+  it("matches exact Rust daemon notification_type variants, running_stale/connecting statuses, plan subsystems, and enriches polled snapshots with live pushed telemetry", () => {
+    const raw = {
+      enabled: true,
+      swarm_id: "swm_daemon_parity",
+      label: "Daemon Parity",
+      members: [
+        {
+          session_id: "session_owl_1",
+          friendly_name: "owl",
+          role: "coordinator",
+          status: "ready",
+        },
+        {
+          session_id: "session_fox_2",
+          friendly_name: "fox",
+          role: "agent",
+          status: "running_stale",
+          working_dir: "/repo/.worktrees/api-fix",
+        },
+        {
+          session_id: "session_otter_3",
+          friendly_name: "otter",
+          role: "agent",
+          status: "connecting",
+          live_status: {
+            phase: "tool_exec",
+            tool_name: "grep",
+            batch_progress: { completed: 2, total: 5 },
+          },
+        },
+      ],
+      board: [
+        {
+          id: 1,
+          swarm_id: "swm_daemon_parity",
+          session_id: "session_fox_2",
+          session_name: "fox",
+          event: {
+            type: "notification",
+            notification_type: "completion",
+            to_session: "session_owl_1",
+            message: "Completed API patch",
+          },
+        },
+        {
+          id: 2,
+          swarm_id: "swm_daemon_parity",
+          session_id: "session_owl_1",
+          session_name: "owl",
+          event: {
+            type: "notification",
+            notification_type: "plan_rejected",
+            to_session: "session_fox_2",
+            message: "Missing rollback test",
+          },
+        },
+        {
+          id: 3,
+          swarm_id: "swm_daemon_parity",
+          session_id: "session_owl_1",
+          session_name: "owl",
+          event: {
+            type: "notification",
+            notification_type: "role_assignment",
+            to_session: "session_otter_3",
+            message: "Assigned verifier role",
+          },
+        },
+        {
+          id: 4,
+          swarm_id: "swm_daemon_parity",
+          session_id: "session_otter_3",
+          session_name: "otter",
+          event: {
+            type: "notification",
+            notification_type: "channel_subscribe",
+            channel: "alerts",
+            message: "Subscribed to #alerts",
+          },
+        },
+      ],
+      plans: [
+        {
+          swarm_id: "swm_daemon_parity",
+          version: 3,
+          items: [
+            {
+              id: "p1",
+              subsystem: "auth-api",
+              content: "Harden JWT refresh",
+              status: "in_progress",
+              assigned_to: "session_fox_2",
+            },
+          ],
+        },
+      ],
+    };
+
+    const normalized = normalizeRustSwarmStatus(raw);
+    const fox = normalized.swarm.agents.find((a) => a.id === "session_fox_2")!;
+    const otter = normalized.swarm.agents.find((a) => a.id === "session_otter_3")!;
+    expect(fox.state).toBe("running");
+    expect(otter.state).toBe("running");
+    expect(otter.livePhase).toBe("grep (2/5 tools)");
+
+    // Exact Rust notification_type parity (fixes "completion".includes("complete") bug!)
+    expect(normalized.swarm.messages[0]?.kind).toBe("report");
+    expect(normalized.swarm.messages[1]?.kind).toBe("plan");
+    expect(normalized.swarm.messages[1]?.isOk).toBe(false);
+    expect(normalized.swarm.messages[2]?.kind).toBe("lifecycle");
+    expect(normalized.swarm.messages[3]?.kind).toBe("lifecycle");
+    expect(normalized.swarm.planScopes[0]?.scopeLabel).toBe("auth-api");
+
+    // Merge live pushed telemetry (files_touched, outputTps, outputTokens) onto polled snapshot
+    const merged = mergeSwarmActivityIntoSharedState(normalized.swarm, {
+      swarmId: "swm_daemon_parity",
+      agents: [
+        {
+          id: "session_fox_2",
+          sessionId: "session_fox_2",
+          name: "fox",
+          kind: "worker",
+          role: "agent",
+          status: "running",
+          todoItems: [],
+          todoCompleted: 0,
+          todoTotal: 0,
+          filesTouched: ["src/shared.ts"],
+          liveStatus: {
+            phase: "streaming",
+            toolName: "edit",
+            toolIntent: "Editing shared.ts",
+            outputTokens: 1400,
+            outputTps: 62,
+          },
+        },
+        {
+          id: "session_otter_3",
+          sessionId: "session_otter_3",
+          name: "otter",
+          kind: "worker",
+          role: "agent",
+          status: "running",
+          todoItems: [],
+          todoCompleted: 0,
+          todoTotal: 0,
+          filesTouched: ["src/shared.ts"],
+        },
+      ],
+      messages: [],
+      planItems: [],
+      hasActiveWork: true,
+      updatedAtMs: Date.now(),
+    })!;
+
+    const mergedFox = merged.agents.find((a) => a.id === "session_fox_2")!;
+    expect(mergedFox.worktree).toBe("wt/api-fix");
+    expect(mergedFox.outputTokens).toBe(1400);
+    expect(mergedFox.outputTps).toBe(62);
+    expect(mergedFox.activeToolIntent).toBe("Editing shared.ts");
+    // Merged live files_touched enables conflict detection even when polled snapshot omitted them
+    expect(merged.conflictCount).toBe(1);
+    expect(merged.conflicts?.[0]?.file).toBe("src/shared.ts");
+  });
+
+  it("prevents stale 'working/running' UI after turn completion: resolves Rust spawn session IDs, finalizes turn activity, maps coordinator running -> coordinating, suppresses ghost placeholder workers, and lets newer global snapshots override stale session pushes", () => {
+    // 1. Rust communicate.rs returns `"Spawned new agent: session_<animal>_<ts>_<hex>"`
+    const extracted = extractSwarmActivityForTurn({
+      toolCalls: [
+        {
+          id: "call_spawn_1",
+          name: "swarm",
+          input: { action: "spawn", label: "Build auth", prompt: "Implement PKCE" },
+          output:
+            "Spawned new agent: session_fox_1765770000_ab12\nLane lane_1: 2 todo item(s) prepopulated.",
+          status: "done",
+        },
+        {
+          id: "call_dm_1",
+          name: "swarm",
+          input: {
+            action: "message",
+            to_session: "session_fox_1765770000_ab12",
+            message: "Add tests too",
+          },
+          output: "Delivered",
+          status: "done",
+        },
+      ],
+      rootSessionId: "session_owl_1765769000_0001",
+      isTurnLive: true,
+    })!;
+
+    // Single deduplicated worker resolved to real daemon session ID (no duplicate worker:session_fox_...)
+    const workers = extracted.agents.filter((a) => a.kind === "worker");
+    expect(workers).toHaveLength(1);
+    expect(workers[0]?.id).toBe("session_fox_1765770000_ab12");
+    expect(workers[0]?.sessionId).toBe("session_fox_1765770000_ab12");
+    expect(extracted.messages.find((m) => m.kind === "spawn")?.toId).toBe(
+      "session_fox_1765770000_ab12",
+    );
+
+    // 2. Finalizing turn activity transitions coordinator + turn-local agents out of "running"
+    const finalized = finalizeSwarmActivityOnTurnEnd(extracted)!;
+    expect(finalized.hasActiveWork).toBe(false);
+    expect(finalized.agents.every((a) => a.status === "completed")).toBe(true);
+
+    // 3. Coordinator running/streaming/ready maps to "coordinating" (never inflates runningCount!)
+    expect(mapRustStatusToSharedAgentState("running", true)).toBe("coordinating");
+    expect(mapRustStatusToSharedAgentState("streaming", true)).toBe("coordinating");
+    expect(mapRustStatusToSharedAgentState("completed", true)).toBe("completed");
+
+    // 4. Merging stale turn-extracted placeholder worker + "Main Agent" coordinator onto a
+    //    completed daemon swarm must NOT append ghost "running" cards or show Live/runningCount > 0.
+    const daemonSnapshot = normalizeRustSwarmStatus({
+      enabled: true,
+      swarm_id: "swm_done",
+      label: "Auth",
+      members: [
+        {
+          session_id: "session_owl_1765769000_0001",
+          friendly_name: "owl",
+          role: "coordinator",
+          status: "running",
+        },
+        {
+          session_id: "session_fox_1765770000_ab12",
+          friendly_name: "fox",
+          role: "agent",
+          status: "ready",
+          task_label: "Build auth",
+          latest_completion_report: "PKCE implemented and tested.",
+          live_status: { phase: "ready", tool_name: "bash", output_tps: 48 },
+        },
+      ],
+      subagents: [
+        {
+          subagent_id: "sub_check_1",
+          parent_session_id: "session_owl_1765769000_0001",
+          kind: "review",
+          label: "Audit",
+          role: "review",
+          status: "running",
+        },
+      ],
+    });
+    const merged = mergeSwarmActivityIntoSharedState(daemonSnapshot.swarm, {
+      swarmId: "swm_done",
+      rootSessionId: "session_owl_1765769000_0001",
+      agents: [
+        {
+          id: "session_owl_1765769000_0001",
+          sessionId: "session_owl_1765769000_0001",
+          name: "Main Agent",
+          kind: "coordinator",
+          role: "coordinator",
+          status: "running",
+          todoItems: [],
+          todoCompleted: 0,
+          todoTotal: 0,
+          filesTouched: [],
+        },
+        {
+          // Unmatched legacy placeholder (e.g. from pre-fix history without session_id)
+          id: "spawn:call_legacy",
+          sessionId: "spawn:call_legacy",
+          name: "Legacy Task Label",
+          kind: "worker",
+          role: "worker",
+          status: "running",
+          todoItems: [],
+          todoCompleted: 0,
+          todoTotal: 0,
+          filesTouched: [],
+        },
+        {
+          // Single-shot subagent already completed via tool_done before next /swarm status poll
+          id: "sub_check_1",
+          sessionId: "sub_check_1",
+          name: "Audit",
+          kind: "review",
+          role: "review",
+          status: "completed",
+          todoItems: [],
+          todoCompleted: 1,
+          todoTotal: 1,
+          filesTouched: [],
+          completionReport: "Looks good",
+        },
+      ],
+      messages: [],
+      planItems: [],
+      hasActiveWork: true,
+      updatedAtMs: 5000,
+    })!;
+
+    // Exactly 3 agents: owl (coordinating), fox (completed), Audit (completed) — zero ghosts!
+    expect(merged.agents).toHaveLength(3);
+    const foxAgent = merged.agents.find((a) => a.sessionId === "session_fox_1765770000_ab12")!;
+    const subAgent = merged.agents.find((a) => a.id === "sub_check_1")!;
+    expect(foxAgent.state).toBe("completed");
+    expect(foxAgent.activeToolName).toBeUndefined();
+    expect(foxAgent.outputTps).toBeUndefined();
+    expect(subAgent.state).toBe("completed");
+    const telemetry = computeSharedSwarmTelemetry(merged);
+    expect(telemetry.runningCount).toBe(0);
+    expect(telemetry.completedCount).toBe(2);
+
+    // 5. deriveChatSwarmState: strictly newer polled globalSnapshot overrides stale running sessionSnapshot
+    const derived = deriveChatSwarmState({
+      turns: [],
+      sessionSnapshot: {
+        swarmId: "swm_done",
+        agents: [
+          {
+            id: "session_fox_1765770000_ab12",
+            sessionId: "session_fox_1765770000_ab12",
+            name: "fox",
+            kind: "worker",
+            role: "worker",
+            status: "running",
+            todoItems: [],
+            todoCompleted: 0,
+            todoTotal: 0,
+            filesTouched: [],
+          },
+        ],
+        messages: [],
+        planItems: [],
+        hasActiveWork: true,
+        updatedAtMs: 1000,
+      },
+      globalSnapshot: {
+        swarmId: "swm_done",
+        agents: [
+          {
+            id: "session_fox_1765770000_ab12",
+            sessionId: "session_fox_1765770000_ab12",
+            name: "fox",
+            kind: "worker",
+            role: "worker",
+            status: "completed",
+            todoItems: [],
+            todoCompleted: 0,
+            todoTotal: 0,
+            filesTouched: [],
+          },
+        ],
+        messages: [],
+        planItems: [],
+        hasActiveWork: false,
+        updatedAtMs: 5000,
+      },
+      pushMessages: [],
+    });
+    expect(derived.hasActiveSwarmWork).toBe(false);
+    expect(derived.liveDockSwarmModel?.agents[0]?.status).toBe("completed");
+  });
+
+  it("handles Rust tuple batch_progress, Vec<String> file_scope, cancelled/dead statuses, worker handle deduplication, in-flight spawns, and completed-vs-paused header pills", () => {
+    // 1. Rust wire schema: batch_progress as [u32, u32] tuple, file_scope as string[], cancelled/dead -> stopped
+    expect(mapRustStatusToSharedAgentState("cancelled", false)).toBe("stopped");
+    expect(mapRustStatusToSharedAgentState("canceled", false)).toBe("stopped");
+    expect(mapRustStatusToSharedAgentState("aborted", false)).toBe("stopped");
+    expect(mapRustStatusToSharedAgentState("dead", false)).toBe("stopped");
+
+    const normalized = normalizeRustSwarmStatus({
+      swarm_id: "swm_schema_audit",
+      label: "Schema Audit",
+      is_live: true,
+      members: [
+        {
+          session_id: "ses_coord",
+          friendly_name: "owl",
+          role: "coordinator",
+          status: "ready",
+        },
+        {
+          session_id: "ses_fox",
+          friendly_name: "fox",
+          role: "worker",
+          status: "running",
+          runtime: {
+            live_status: {
+              phase: "tool_running",
+              batch_progress: [2, 5],
+            },
+          },
+        },
+        {
+          session_id: "ses_bear",
+          friendly_name: "bear",
+          role: "worker",
+          status: "cancelled",
+          runtime: {
+            stalled_secs: 45,
+            pending_attention: { kind: "permission", summary: "Stale prompt" },
+            wait_reason: "Stale wait",
+            live_status: { phase: "thinking", output_tps_milli: 30000 },
+          },
+        },
+      ],
+      plan: {
+        version: 2,
+        items: [
+          {
+            id: "step-1",
+            title: "Audit router",
+            status: "in_progress",
+            assignee: "fox",
+            file_scope: ["src/router.rs", "src/auth.rs"],
+          },
+        ],
+      },
+    })!.swarm;
+
+    const fox = normalized.agents.find((a) => a.sessionId === "ses_fox")!;
+    expect(fox.livePhase).toContain("2/5");
+    const bear = normalized.agents.find((a) => a.sessionId === "ses_bear")!;
+    expect(bear.state).toBe("stopped");
+    expect(bear.stalledSecs).toBeUndefined();
+    expect(bear.pendingAttention).toBeUndefined();
+    expect(bear.waitReason).toBeUndefined();
+    expect(bear.outputTps).toBeUndefined();
+    expect(bear.livePhase).toBeUndefined();
+    expect(normalized.planScopes[0]?.scopeLabel).toBe("router.rs, auth.rs");
+
+    // 2. Deduplicating worker:fox handle against remapped session_fox_... worker
+    const deduped = extractSwarmActivityForTurn({
+      rootSessionId: "session_owl_2000_0001",
+      isTurnLive: true,
+      toolCalls: [
+        {
+          id: "c_spawn",
+          name: "swarm",
+          status: "done",
+          input: { action: "spawn", prompt: "Fix auth" },
+          output: "Spawned new agent: session_fox_2000_abcd\nLane lane_1: ready",
+        },
+        {
+          id: "c_stop",
+          name: "swarm",
+          status: "done",
+          input: { action: "stop", target_session: "fox" },
+          output: "Stopped fox",
+        },
+      ],
+    })!;
+    const workers = deduped.agents.filter((a) => a.kind === "worker");
+    expect(workers).toHaveLength(1);
+    expect(workers[0]?.sessionId).toBe("session_fox_2000_abcd");
+    expect(workers[0]?.status).toBe("stopped");
+    expect(deduped.agents.find((a) => a.kind === "coordinator")?.taskLabel).toBe(
+      "Orchestrating 1 agent",
+    );
+
+    // 3. In-flight spawn (status === "spawned") stays visible on daemon canvas,
+    // while stale legacy ghost `spawn:*` (status === "running") is still suppressed.
+    const mergedInFlight = mergeSwarmActivityIntoSharedState(normalized, {
+      swarmId: "swm_schema_audit",
+      rootSessionId: "ses_coord",
+      agents: [
+        {
+          id: "spawn:call_inflight",
+          sessionId: "spawn:call_inflight",
+          name: "new-worker",
+          kind: "worker",
+          role: "worker",
+          status: "spawned",
+          todoItems: [],
+          todoCompleted: 0,
+          todoTotal: 0,
+          filesTouched: [],
+        },
+        {
+          id: "spawn:call_stale_ghost",
+          sessionId: "spawn:call_stale_ghost",
+          name: "stale-ghost",
+          kind: "worker",
+          role: "worker",
+          status: "running",
+          todoItems: [],
+          todoCompleted: 0,
+          todoTotal: 0,
+          filesTouched: [],
+        },
+      ],
+      messages: [],
+      planItems: [],
+      hasActiveWork: true,
+      updatedAtMs: 6000,
+    })!;
+    expect(mergedInFlight.agents.some((a) => a.id === "spawn:call_inflight")).toBe(
+      true,
+    );
+    expect(
+      mergedInFlight.agents.some((a) => a.id === "spawn:call_stale_ghost"),
+    ).toBe(false);
+
+    // 4. SharedSwarmView must NOT show an amber "Paused" pill when all workers are completed
+    // (Rust workers with status "ready" + latest_completion_report have canResume: true & state: "completed").
+    const allCompletedSwarm = normalizeRustSwarmStatus({
+      swarm_id: "swm_completed_badge",
+      label: "All Done Swarm",
+      is_live: true,
+      members: [
+        {
+          session_id: "ses_coord_done",
+          friendly_name: "owl",
+          role: "coordinator",
+          status: "ready",
+        },
+        {
+          session_id: "ses_w_done",
+          friendly_name: "fox",
+          role: "worker",
+          status: "ready",
+          latest_completion_report: "Implemented and verified all checks",
+        },
+      ],
+    })!.swarm;
+    const completedWorker = allCompletedSwarm.agents.find(
+      (a) => a.sessionId === "ses_w_done",
+    )!;
+    expect(completedWorker.state).toBe("completed");
+    expect(completedWorker.canResume).toBe(true);
+
+    render(
+      <SharedSwarmView
+        swarm={allCompletedSwarm}
+        selectedAgentId="ses_w_done"
+        selectedAgent={completedWorker}
+        onSelectAgent={vi.fn()}
+        onSpawnWorker={vi.fn().mockResolvedValue({ ok: true })}
+        capabilities={{ canSpawn: true, canPauseAll: true }}
+      />,
+    );
+    const header = screen.getByTestId("swarm-header");
+    expect(header.textContent).not.toContain("Paused");
+    expect(header.textContent).toContain("Done");
   });
 });

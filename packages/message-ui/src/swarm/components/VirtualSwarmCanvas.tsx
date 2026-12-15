@@ -1052,28 +1052,28 @@ export function VirtualSwarmCanvas({
       {/* Bottom-left Legend Pill */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute bottom-2.5 left-3 hidden items-center gap-3 rounded-full border border-hairline bg-popover-solid/90 px-2.5 py-1 text-[10.5px] text-muted-ink sm:flex"
+        className="pointer-events-none absolute bottom-2.5 left-3 hidden items-center gap-3 rounded-full border border-hairline-strong/80 bg-popover-solid/95 px-3 py-1 text-[11px] font-medium text-body shadow-bevel-surface backdrop-blur-sm sm:flex"
       >
-        <span className="inline-flex items-center gap-1">
-          <span className="size-1.5 rounded-full bg-brand" />
-          <span>Active</span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="size-2 rounded-full bg-brand shadow-[0_0_0_2px_var(--accent-soft)]" />
+          <span className="text-ink">Active</span>
         </span>
-        <span className="inline-flex items-center gap-1">
-          <span className="size-1.5 rounded-full bg-info" />
+        <span className="inline-flex items-center gap-1.5">
+          <span className="size-2 rounded-full bg-info" />
           <span>Subagent</span>
         </span>
-        <span className="inline-flex items-center gap-1">
-          <span className="size-1.5 rounded-full bg-warn" />
+        <span className="inline-flex items-center gap-1.5">
+          <span className="size-2 rounded-full bg-warn" />
           <span>Paused</span>
         </span>
-        <span className="inline-flex items-center gap-1">
-          <span className="size-1.5 rounded-full border border-hairline-strong bg-inset" />
-          <span>Stopped</span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="size-2 rounded-full border border-hairline-strong bg-inset" />
+          <span className="text-muted-ink">Stopped</span>
         </span>
         {!inspectorOpen && (
           <>
             <span className="text-hairline-strong">·</span>
-            <span className="text-body">
+            <span className="text-muted-ink">
               Drag cards · Click to inspect &amp; DM
             </span>
           </>
@@ -1085,7 +1085,7 @@ export function VirtualSwarmCanvas({
         data-slot="virtual-canvas-hud"
         data-inspector-offset={inspectorOpen ? "true" : "false"}
         className={cn(
-          "absolute bottom-2.5 z-20 flex items-center gap-1 rounded-[10px] border border-hairline bg-popover-solid/95 p-1 shadow-bevel-surface transition-[right] duration-150",
+          "absolute bottom-2.5 z-20 flex items-center gap-1 rounded-[10px] border border-hairline-strong bg-popover-solid/95 p-1 shadow-rayu-1 backdrop-blur-sm transition-[right] duration-150",
           inspectorOpen ? "right-3 @min-[680px]/swarm:right-[414px]" : "right-3",
         )}
       >
@@ -1100,14 +1100,14 @@ export function VirtualSwarmCanvas({
               zoom: Number(Math.max(MIN_ZOOM, prev.zoom - 0.12).toFixed(2)),
             }));
           }}
-          className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+          className="grid size-6 cursor-pointer place-items-center rounded-md text-body transition-colors hover:bg-hover hover:text-ink"
         >
           <Minus className="size-3.5" aria-hidden="true" />
         </button>
 
         <span
           data-testid="virtual-zoom-pct"
-          className="min-w-[38px] text-center font-mono text-[10.5px] text-muted-ink tabular-nums"
+          className="min-w-[40px] text-center font-mono text-[11px] font-semibold text-ink tabular-nums"
         >
           {Math.round(viewport.zoom * 100)}%
         </span>
@@ -1123,7 +1123,7 @@ export function VirtualSwarmCanvas({
               zoom: Number(Math.min(MAX_ZOOM, prev.zoom + 0.12).toFixed(2)),
             }));
           }}
-          className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+          className="grid size-6 cursor-pointer place-items-center rounded-md text-body transition-colors hover:bg-hover hover:text-ink"
         >
           <Plus className="size-3.5" aria-hidden="true" />
         </button>
@@ -1137,7 +1137,7 @@ export function VirtualSwarmCanvas({
             userAdjustedViewportRef.current = false;
             fitToView();
           }}
-          className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+          className="grid size-6 cursor-pointer place-items-center rounded-md text-body transition-colors hover:bg-hover hover:text-ink"
         >
           <Maximize2 className="size-3" aria-hidden="true" />
         </button>
@@ -1149,14 +1149,14 @@ export function VirtualSwarmCanvas({
             aria-label="Reset card positions"
             title="Reset card positions to auto-layout"
             onClick={handleResetLayout}
-            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-brand/35 bg-brand-softer px-2 text-[11px] font-semibold text-brand-text transition-colors hover:bg-brand/20"
           >
             <RotateCcw className="size-3" aria-hidden="true" />
             <span className="hidden sm:inline">Reset</span>
           </button>
         )}
 
-        <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-hairline" />
+        <span aria-hidden="true" className="mx-0.5 h-3.5 w-px bg-hairline-strong" />
 
         <button
           type="button"
@@ -1165,10 +1165,10 @@ export function VirtualSwarmCanvas({
           title={motionPaused ? "Resume signal motion" : "Pause signal motion"}
           onClick={() => setMotionPaused((prev) => !prev)}
           className={cn(
-            "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-[10.5px] font-medium transition-colors",
+            "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors",
             motionPaused
-              ? "bg-active text-ink"
-              : "text-muted-ink hover:bg-hover hover:text-ink",
+              ? "border-warn/40 bg-warn-soft font-semibold text-warn"
+              : "border-transparent text-body hover:bg-hover hover:text-ink",
           )}
         >
           {motionPaused ? (

@@ -365,9 +365,12 @@ export function deriveChatSwarmState(params: {
 }): DerivedChatSwarmState {
   const { turns, sessionSnapshot, globalSnapshot = null, pushMessages } = params;
 
-  const effectiveSnapshot = globalSnapshot
-    ? mergeSwarmActivityModels(globalSnapshot, sessionSnapshot)
-    : sessionSnapshot;
+  const effectiveSnapshot =
+    globalSnapshot && sessionSnapshot
+      ? globalSnapshot.updatedAtMs > sessionSnapshot.updatedAtMs
+        ? mergeSwarmActivityModels(sessionSnapshot, globalSnapshot)
+        : mergeSwarmActivityModels(globalSnapshot, sessionSnapshot)
+      : (globalSnapshot ?? sessionSnapshot);
 
   let latestSwarmTurn: ChatSwarmTurnLike | null = null;
   for (let i = turns.length - 1; i >= 0; i -= 1) {

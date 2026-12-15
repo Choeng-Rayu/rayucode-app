@@ -228,11 +228,25 @@ export const SharedAgentInspector = React.memo(function SharedAgentInspector({
           )}
           <strong
             data-testid="inspector-agent-label"
-            className="font-mono text-[13.5px] font-semibold text-ink"
+            className="font-mono text-[14px] font-semibold tracking-[-0.01em] text-ink"
           >
             {agent.name}
           </strong>
-          <span className="rounded-full border border-hairline bg-inset px-2 py-px text-[11px] text-muted-ink">
+          <span
+            className={cn(
+              "rounded-full border px-2 py-px font-mono text-[10.5px] font-semibold",
+              agent.state === "running"
+                ? "border-brand/35 bg-brand-softer text-brand-text"
+                : agent.state === "failed"
+                  ? "border-danger/35 bg-danger-soft text-danger"
+                  : agent.state === "paused" || agent.state === "blocked"
+                    ? "border-warn/35 bg-warn-soft text-warn"
+                    : "border-hairline bg-inset text-muted-ink",
+            )}
+          >
+            {agent.state}
+          </span>
+          <span className="rounded-full border border-hairline bg-inset px-2 py-px text-[11px] font-medium text-body">
             {agent.role}
           </span>
           <span className="rounded-sm bg-inset px-1.5 py-0.5 font-mono text-[11px] text-body">
@@ -252,7 +266,7 @@ export const SharedAgentInspector = React.memo(function SharedAgentInspector({
             agent.kind !== "judge" && (
             <UiButton
               type="button"
-              variant="ghost"
+              variant="outline"
               size="sm"
               data-testid="inspector-open-chat-btn"
               onClick={() => onOpenChat(agent)}
@@ -266,10 +280,11 @@ export const SharedAgentInspector = React.memo(function SharedAgentInspector({
             onBroadcast && (
               <UiButton
                 type="button"
-                variant="ghost"
+                variant="outline"
                 size="sm"
                 disabled={isBroadcasting || !canBroadcast}
                 data-testid="swarm-broadcast-plan-btn"
+                className="border-brand/40 bg-brand-softer font-semibold text-brand-text hover:bg-brand/20"
                 onClick={() => {
                   const activeTodoTexts = agent.todoLane
                     .filter((t) => t.status !== "done")
@@ -301,7 +316,7 @@ export const SharedAgentInspector = React.memo(function SharedAgentInspector({
                 >
                   <UiButton
                     type="button"
-                    variant="ghost"
+                    variant="outline"
                     size="sm"
                     onClick={() => void onOpenWorktree?.(agent)}
                   >
@@ -345,6 +360,10 @@ export const SharedAgentInspector = React.memo(function SharedAgentInspector({
                         onClick={() => void onToggleAgentState(agent.id)}
                         data-slot="agent-lifecycle-toggle"
                         data-testid="inspector-kill-btn"
+                        className={cn(
+                          isWakeable &&
+                            "border-brand/45 bg-brand-softer font-semibold text-brand-text hover:bg-brand/20",
+                        )}
                       >
                         {isWakeable ? (
                           <>

@@ -220,21 +220,31 @@ export const VirtualAgentNode = React.memo(
           className={cn(
             "group relative flex h-full w-full flex-col justify-between overflow-hidden rounded-[12px] border text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring group-data-[dragging=true]/card:cursor-grabbing group-data-[dragging=true]/card:border-brand group-data-[dragging=true]/card:bg-raised group-data-[dragging=true]/card:shadow-rayu-2 group-data-[dragging=true]/card:ring-2 group-data-[dragging=true]/card:ring-brand/45",
             isDragging ? "cursor-grabbing" : "cursor-grab active:cursor-grabbing",
-            isSubagent ? "bg-raised/90" : "bg-pane",
+            isSubagent ? "bg-raised/95" : "bg-pane",
             isDragging
               ? "border-brand bg-raised shadow-rayu-2 ring-2 ring-brand/45"
               : isSelected
-                ? "border-brand bg-active shadow-[0_0_0_2px_var(--accent-soft)]"
+                ? "border-brand bg-active shadow-rayu-2 ring-2 ring-brand/40"
                 : isSpotlit
-                  ? "border-brand/70 bg-raised shadow-[0_0_0_2px_var(--accent-softer)]"
-                  : "border-hairline hover:border-premium hover:bg-raised",
+                  ? "border-brand/75 bg-raised ring-2 ring-brand/25"
+                  : isRunning && isSubagent
+                    ? "border-info/45 shadow-bevel-surface ring-1 ring-info/20 hover:border-info/70 hover:bg-raised"
+                    : isRunning
+                      ? "border-brand/40 shadow-bevel-surface ring-1 ring-brand/15 hover:border-brand/70 hover:bg-raised"
+                      : agent.state === "failed"
+                        ? "border-danger/45 hover:border-danger/70 hover:bg-raised"
+                        : agent.state === "paused" || agent.state === "blocked"
+                          ? "border-warn/40 hover:border-warn/65 hover:bg-raised"
+                          : isStopped
+                            ? "border-hairline/80 bg-pane/90 hover:border-premium"
+                            : "border-hairline-strong/80 hover:border-premium hover:bg-raised",
           )}
         >
-          {/* Top 2px semantic accent bar */}
+          {/* Top 3px semantic accent bar */}
           <span
             aria-hidden="true"
             className={cn(
-              "h-[2px] w-full shrink-0",
+              "h-[3px] w-full shrink-0",
               getAccentBarClass(agent),
             )}
           />
@@ -265,13 +275,13 @@ export const VirtualAgentNode = React.memo(
                   title={
                     animalLabel ? `${animalLabel} · @${agent.name}` : undefined
                   }
-                  className="inline-flex shrink-0 items-center text-[13px] leading-none"
+                  className="inline-flex shrink-0 items-center text-[14px] leading-none"
                 >
                   {animalEmoji}
                 </span>
               )}
 
-              <span className="truncate font-mono text-[12.5px] font-semibold text-ink">
+              <span className="truncate font-mono text-[13px] font-semibold tracking-[-0.01em] text-ink">
                 @{agent.name}
               </span>
 
@@ -341,24 +351,44 @@ export const VirtualAgentNode = React.memo(
             </div>
 
             {/* Row 3: Live tool / phase / task ticker */}
-            <div className="flex items-center gap-1 truncate text-[11px] text-body">
+            <div
+              className={cn(
+                "flex items-center gap-1.5 truncate text-[11.5px]",
+                isRunning && (agent.activeToolName || agent.activeToolIntent)
+                  ? "font-medium text-ink"
+                  : "text-body",
+              )}
+            >
               {agent.activeToolName && (
                 <Wrench
-                  className="size-2.5 shrink-0 text-brand-text"
+                  className="size-3 shrink-0 text-brand-text"
                   aria-hidden="true"
                 />
               )}
               <span className="truncate">{activeTicker}</span>
             </div>
 
-            {/* Row 4: Telemetry footer + 2px progress bar */}
+            {/* Row 4: Telemetry footer + 3px progress bar */}
             <div className="flex flex-col gap-1">
-              <div className="flex items-center justify-between gap-1 font-mono text-[10px] text-muted-ink tabular-nums">
+              <div className="flex items-center justify-between gap-1 font-mono text-[10.5px] text-muted-ink tabular-nums">
                 <span className="inline-flex min-w-0 items-center gap-1 truncate">
                   <Cpu className="size-2.5 shrink-0 text-faint" aria-hidden="true" />
                   <span className="truncate">{agent.model}</span>
                 </span>
-                <span className="shrink-0">
+                <span
+                  className={cn(
+                    "shrink-0",
+                    agent.outputTps && agent.outputTps > 0
+                      ? "font-semibold text-brand-text"
+                      : agent.state === "failed"
+                        ? "font-semibold text-danger"
+                        : agent.state === "paused" || agent.state === "blocked"
+                          ? "font-medium text-warn"
+                          : agent.state === "stopped"
+                            ? "text-faint"
+                            : "text-muted-ink",
+                  )}
+                >
                   {agent.outputTps && agent.outputTps > 0
                     ? `${Math.round(agent.outputTps)} t/s`
                     : totalTodos > 0
@@ -372,7 +402,7 @@ export const VirtualAgentNode = React.memo(
               {(todoPct !== null || contextPct !== null) && (
                 <div
                   aria-hidden="true"
-                  className="h-[2px] w-full overflow-hidden rounded-full bg-inset"
+                  className="h-[3px] w-full overflow-hidden rounded-full bg-inset"
                 >
                   <div
                     style={{ width: `${todoPct ?? contextPct ?? 0}%` }}

@@ -1,6 +1,8 @@
 import {
+  extractSwarmActivityFromToolCalls,
   formatSwarmElapsed,
   formatSwarmLivePhase,
+  isSwarmAgentActiveStatus,
   unwrapSwarmTldrContent,
   type SwarmActivityModel,
   type SwarmAgentKind,
@@ -8,8 +10,11 @@ import {
   type SwarmAgentNode,
   type SwarmDialogueKind,
   type SwarmDialogueMessage,
+  type SwarmSyntheticNotice,
+  type SwarmToolCallRecord,
 } from "@rayu-dev/rayucode-session-core/client";
 
+import { extractSessionAnimalName } from "./animalIdentity";
 import { basenameOfPath, isCoordinatorAgent } from "./helpers";
 import type {
   SharedSwarmAgent,
@@ -48,6 +53,10 @@ const TERMINAL_RUST_STATUSES = new Set([
   "left",
   "exited",
   "terminated",
+  "cancelled",
+  "canceled",
+  "aborted",
+  "dead",
 ]);
 
 const SALVAGEABLE_RUST_STATUSES = new Set([
@@ -177,15 +186,40 @@ export function mapRustStatusToSharedAgentState(
   isCoordinator: boolean,
 ): SharedSwarmAgentState {
   const status = (rawStatus || "").trim().toLowerCase();
-  if (isCoordinator && (!status || status === "ready" || status === "idle" || status === "active")) {
+  if (
+    isCoordinator &&
+    (!status ||
+      status === "coordinating" ||
+      status === "ready" ||
+      status === "idle" ||
+      status === "active" ||
+      status === "running" ||
+      status === "running_stale" ||
+      status === "running_tool" ||
+      status === "streaming" ||
+      status === "thinking" ||
+      status === "reasoning" ||
+      status === "sending" ||
+      status === "connecting" ||
+      status === "working" ||
+      status === "spawned" ||
+      status === "starting" ||
+      status === "in_progress" ||
+      status === "busy")
+  ) {
     return "coordinating";
   }
   switch (status) {
     case "coordinating":
       return "coordinating";
     case "running":
+    case "running_stale":
+    case "running_tool":
     case "streaming":
     case "thinking":
+    case "reasoning":
+    case "sending":
+    case "connecting":
     case "active":
     case "working":
     case "spawned":
@@ -219,6 +253,10 @@ export function mapRustStatusToSharedAgentState(
     case "left":
     case "terminated":
     case "exited":
+    case "cancelled":
+    case "canceled":
+    case "aborted":
+    case "dead":
       return "stopped";
     default:
       return isCoordinator ? "coordinating" : "paused";
@@ -435,23 +473,46 @@ export function normalizeRustBoardEvent(
         MAX_TEXT_FIELD_CHARS,
       );
       const toSession = asString(payload.to_session) || undefined;
-      const channel = asString(payload.channel) || undefined;
+      let channel = asString(payload.channel) || undefined;
+      if (!channel && notifType.startsWith("#")) {
+        channel = notifType.slice(1);
+      }
       const to =
         asString(payload.to_name) ||
         (toSession ? nameBySessionId.get(toSession) ?? toSession : undefined) ||
         (channel ? `#${channel}` : "all");
 
       let kind: SharedSwarmBoardKind = "broadcast";
+      let tag = notifType || kind;
       if (
+        notifType === "completion" ||
+        notifType.includes("complet") ||
         notifType.includes("report") ||
-        notifType.includes("complete") ||
         notifType.includes("output")
       ) {
         kind = "report";
+        tag = notifType || "report";
+      } else if (
+        notifType === "plan_rejected" ||
+        notifType === "plan_approved" ||
+        notifType === "plan_proposal"
+      ) {
+        kind = "plan";
+        tag = notifType.replace(/_/g, " ");
+      } else if (
+        notifType === "role_assignment" ||
+        notifType === "channel_subscribe" ||
+        notifType === "channel_unsubscribe" ||
+        notifType === "swarm_label"
+      ) {
+        kind = "lifecycle";
+        tag = notifType.replace(/_/g, " ");
       } else if (channel) {
         kind = "channel";
+        tag = `#${channel}`;
       } else if (toSession || (to !== "all" && to !== "swarm")) {
         kind = "dm";
+        tag = notifType || "dm";
       }
 
       return {
@@ -466,9 +527,12 @@ export function normalizeRustBoardEvent(
         channel,
         tldr,
         text: body || tldr || "Notification",
-        tag: notifType || kind,
+        tag,
         kind,
-        isOk: !notifType.includes("error") && !notifType.includes("fail"),
+        isOk:
+          !notifType.includes("error") &&
+          !notifType.includes("fail") &&
+          !notifType.includes("reject"),
       };
     }
 
@@ -820,12 +884,16 @@ export function normalizeRustSwarmStatus(
       asNumber(m.elapsed_secs) ?? asNumber(runtime?.elapsed_secs);
     const activityAgeSecs =
       asNumber(m.activity_age_secs) ?? asNumber(runtime?.activity_age_secs);
-    const stalledSecs =
-      asNumber(m.stalled_secs) ??
-      asNumber(runtime?.stalled_secs) ??
-      (state === "running" && activityAgeSecs !== undefined && activityAgeSecs >= 60
-        ? activityAgeSecs
-        : undefined);
+    const isActiveMemberState = state === "running" || state === "blocked";
+    const isTerminalMemberState =
+      state === "completed" || state === "stopped" || state === "failed";
+    const stalledSecs = isTerminalMemberState
+      ? undefined
+      : asNumber(m.stalled_secs) ??
+        asNumber(runtime?.stalled_secs) ??
+        (state === "running" && activityAgeSecs !== undefined && activityAgeSecs >= 60
+          ? activityAgeSecs
+          : undefined);
 
     const filesTouchedRaw = Array.isArray(m.files_touched)
       ? m.files_touched
@@ -843,12 +911,32 @@ export function normalizeRustSwarmStatus(
       asString(liveStatus?.tool_intent) || asString(liveStatus?.toolIntent);
     const statusDetail =
       asString(liveStatus?.status_detail) || asString(liveStatus?.statusDetail);
-    const livePhase =
-      toolIntent ||
-      (toolName ? `Running ${toolName}` : "") ||
-      statusDetail ||
-      phase ||
-      undefined;
+    const batchProgress = (() => {
+      const rawBp = liveStatus?.batch_progress ?? liveStatus?.batchProgress;
+      if (Array.isArray(rawBp) && rawBp.length >= 2) {
+        const completed = asNumber(rawBp[0]);
+        const total = asNumber(rawBp[1]);
+        if (completed !== undefined && total !== undefined && total > 0) {
+          return `${completed}/${total} tools`;
+        }
+      }
+      const bp = asRecord(rawBp);
+      const completed = asNumber(bp?.completed);
+      const total = asNumber(bp?.total);
+      if (completed !== undefined && total !== undefined && total > 0) {
+        return `${completed}/${total} tools`;
+      }
+      return "";
+    })();
+    const livePhase = isActiveMemberState
+      ? toolIntent ||
+        (toolName && batchProgress ? `${toolName} (${batchProgress})` : "") ||
+        (toolName ? `Running ${toolName}` : "") ||
+        statusDetail ||
+        batchProgress ||
+        phase ||
+        undefined
+      : undefined;
 
     const taskLabel =
       asString(m.task_label) ||
@@ -864,14 +952,15 @@ export function normalizeRustSwarmStatus(
       asNumber(m.output_tokens) ??
       asNumber(runtime?.output_tokens) ??
       asNumber(liveStatus?.output_tokens);
-    const outputTps = parseOutputTps(liveStatus);
-    const pendingAttention =
-      formatRustAgentAttention(m.pending_attention) ||
-      formatRustAgentAttention(runtime?.pending_attention) ||
-      asString(m.wait_reason).trim() ||
-      asString(runtime?.wait_reason).trim() ||
-      asString(runtime?.todo_blocked_reason).trim() ||
-      undefined;
+    const outputTps = isTerminalMemberState ? undefined : parseOutputTps(liveStatus);
+    const pendingAttention = isTerminalMemberState
+      ? undefined
+      : formatRustAgentAttention(m.pending_attention) ||
+        formatRustAgentAttention(runtime?.pending_attention) ||
+        asString(m.wait_reason).trim() ||
+        asString(runtime?.wait_reason).trim() ||
+        asString(runtime?.todo_blocked_reason).trim() ||
+        undefined;
 
     agents.push({
       id,
@@ -903,15 +992,17 @@ export function normalizeRustSwarmStatus(
         undefined,
       completionReport,
       livePhase,
-      activeToolName: toolName || undefined,
-      activeToolIntent: toolIntent || undefined,
+      activeToolName: isActiveMemberState && toolName ? toolName : undefined,
+      activeToolIntent: isActiveMemberState && toolIntent ? toolIntent : undefined,
       contextTokens,
       contextLimit,
       outputTokens,
       outputTps,
       stalledSecs,
       pendingAttention,
-      waitReason: asString(m.wait_reason) || asString(runtime?.wait_reason) || undefined,
+      waitReason: isTerminalMemberState
+        ? undefined
+        : asString(m.wait_reason) || asString(runtime?.wait_reason) || undefined,
       isCoordinator: isCoord,
       sessionId: sessionId || undefined,
       outputTail: (() => {
@@ -979,6 +1070,7 @@ export function normalizeRustSwarmStatus(
     const statusDetail = asString(liveStatus?.status_detail);
     const phase = asString(liveStatus?.phase);
 
+    const isActiveSubagentState = state === "running" || state === "blocked";
     agents.push({
       id: subId,
       sessionId: subId,
@@ -997,16 +1089,18 @@ export function normalizeRustSwarmStatus(
       reportsTo,
       todoLane: [],
       commands: [],
-      livePhase:
-        toolIntent ||
-        (toolName ? `Running ${toolName}` : "") ||
-        statusDetail ||
-        phase ||
-        undefined,
-      activeToolName: toolName || undefined,
-      activeToolIntent: toolIntent || undefined,
+      livePhase: isActiveSubagentState
+        ? toolIntent ||
+          (toolName ? `Running ${toolName}` : "") ||
+          statusDetail ||
+          phase ||
+          undefined
+        : undefined,
+      activeToolName: isActiveSubagentState && toolName ? toolName : undefined,
+      activeToolIntent:
+        isActiveSubagentState && toolIntent ? toolIntent : undefined,
       outputTokens: asNumber(liveStatus?.output_tokens),
-      outputTps: parseOutputTps(liveStatus),
+      outputTps: isActiveSubagentState ? parseOutputTps(liveStatus) : undefined,
       isCoordinator: false,
       canResume: false,
       canSalvage: false,
@@ -1039,6 +1133,10 @@ export function normalizeRustSwarmStatus(
   }
 
   // Pass 5: Shared plan items (preserving real Rust statuses like queued/failed, without bleeding foreign swarms)
+  const rootMatchesSelected =
+    !requestedSwarmId ||
+    !asString(root.swarm_id).trim() ||
+    asString(root.swarm_id).trim() === requestedSwarmId;
   const rawPlans = Array.isArray(root.plans) ? root.plans : [];
   const matchingPlan =
     asRecord(selectedSwarmRec?.plan) ??
@@ -1047,7 +1145,8 @@ export function normalizeRustSwarmStatus(
           const sid = asString(asRecord(p)?.swarm_id);
           return sid === requestedSwarmId || !sid;
         })
-      : rawPlans[0]);
+      : rawPlans[0]) ??
+    (rootMatchesSelected ? asRecord(root.plan) : undefined);
   const planRec = asRecord(matchingPlan);
   const planVersionNum = asNumber(planRec?.version) ?? 1;
   const rawPlanItems = Array.isArray(planRec?.items) ? planRec.items : [];
@@ -1058,9 +1157,32 @@ export function normalizeRustSwarmStatus(
     const ownerName = assignedTo
       ? nameBySessionId.get(assignedTo) ?? assignedTo
       : "unassigned";
+    const fileScopeLabel = (() => {
+      if (typeof p.file_scope === "string" && p.file_scope.trim()) {
+        return p.file_scope.trim();
+      }
+      if (Array.isArray(p.file_scope)) {
+        const files = p.file_scope
+          .map((entry) => asString(entry).trim())
+          .filter(Boolean);
+        if (files.length === 1) return basenameOfPath(files[0]!) || files[0]!;
+        if (files.length > 1) {
+          const head = files
+            .slice(0, 2)
+            .map((entry) => basenameOfPath(entry) || entry)
+            .join(", ");
+          return files.length > 2 ? `${head} +${files.length - 2}` : head;
+        }
+      }
+      return "";
+    })();
     return {
       id: asString(p.id) || `plan_${idx}`,
-      scopeLabel: asString(p.id) || `Task ${idx + 1}`,
+      scopeLabel:
+        asString(p.subsystem) ||
+        fileScopeLabel ||
+        asString(p.id) ||
+        `Task ${idx + 1}`,
       ownerRoute: ownerName,
       description:
         asString(p.content) ||
@@ -1080,10 +1202,6 @@ export function normalizeRustSwarmStatus(
   const selectedProposals = Array.isArray(selectedSwarmRec?.pending_proposals)
     ? selectedSwarmRec.pending_proposals
     : null;
-  const rootMatchesSelected =
-    !requestedSwarmId ||
-    !asString(root.swarm_id).trim() ||
-    asString(root.swarm_id).trim() === requestedSwarmId;
   const rawProposals =
     selectedProposals !== null
       ? selectedProposals
@@ -1158,12 +1276,242 @@ export function normalizeRustSwarmStatus(
   };
 }
 
+function extractRustSpawnSessionId(output: string | undefined): string | undefined {
+  if (!output) return undefined;
+  const patterns = [
+    /spawned(?:\s+new)?\s+(?:agent|worker|session)\s*[:=#]\s*`?([A-Za-z0-9_.:-]+)`?/i,
+    /\b(session_[a-z0-9-]+_\d+(?:_[0-9a-f]+)?)\b/i,
+  ];
+  for (const re of patterns) {
+    const match = output.match(re);
+    if (match?.[1]) return match[1].trim();
+  }
+  return undefined;
+}
+
+function isPlaceholderSwarmAgentId(id: string | undefined): boolean {
+  if (!id) return false;
+  const lower = id.trim().toLowerCase();
+  return (
+    lower.startsWith("spawn:") ||
+    lower.startsWith("worker:") ||
+    lower.startsWith("member_") ||
+    lower.startsWith("sub:") ||
+    lower.startsWith("call_") ||
+    lower.startsWith("toolu_")
+  );
+}
+
+/**
+ * Shared turn-level swarm/subagent extractor wrapping `extractSwarmActivityFromToolCalls`.
+ * Resolves Rust `communicate.rs` `"Spawned new agent: session_<animal>_<ts>_<hex>"`
+ * outputs into real daemon session IDs (so turn-local workers deduplicate 1:1
+ * with live daemon snapshots instead of leaving ghost placeholder cards).
+ */
+export function extractSwarmActivityForTurn(options: {
+  toolCalls: readonly SwarmToolCallRecord[];
+  syntheticNotices?: readonly SwarmSyntheticNotice[];
+  rootSessionId?: string | null;
+  rootName?: string;
+  rootModel?: string;
+  isTurnLive?: boolean;
+}): SwarmActivityModel | null {
+  const raw = extractSwarmActivityFromToolCalls(options);
+  if (!raw) return null;
+
+  const spawnIdByCallId = new Map<string, string>();
+  for (const call of options.toolCalls) {
+    const sid = extractRustSpawnSessionId(call.output);
+    if (sid) {
+      spawnIdByCallId.set(call.id, sid);
+    }
+  }
+
+  const remappedAnimalToSession = new Map<string, string>();
+  for (const sid of spawnIdByCallId.values()) {
+    const animal = extractSessionAnimalName(sid);
+    if (animal && !remappedAnimalToSession.has(animal)) {
+      remappedAnimalToSession.set(animal, sid);
+    }
+  }
+
+  const remapId = (candidateId: string): string => {
+    if (candidateId.startsWith("spawn:")) {
+      const callId = candidateId.slice("spawn:".length);
+      return spawnIdByCallId.get(callId) ?? candidateId;
+    }
+    if (candidateId.startsWith("worker:")) {
+      const inner = candidateId.slice("worker:".length).trim();
+      const parsed = extractRustSpawnSessionId(inner);
+      if (parsed) return parsed;
+      const byAnimal = remappedAnimalToSession.get(inner.toLowerCase());
+      if (byAnimal) return byAnimal;
+      return candidateId;
+    }
+    return candidateId;
+  };
+
+  let remappedAny = false;
+  const idRedirect = new Map<string, string>();
+  const dedupedAgents: SwarmAgentNode[] = [];
+  const agentIndexBySession = new Map<string, number>();
+
+  for (const agent of raw.agents) {
+    const nextId = remapId(agent.id);
+    const nextSessionId = remapId(agent.sessionId);
+    const resolvedId = nextId !== agent.id ? nextId : nextSessionId;
+    if (resolvedId !== agent.id || resolvedId !== agent.sessionId) {
+      remappedAny = true;
+      idRedirect.set(agent.id, resolvedId);
+      idRedirect.set(agent.sessionId, resolvedId);
+    }
+    const normalizedAgent: SwarmAgentNode =
+      resolvedId !== agent.id || resolvedId !== agent.sessionId
+        ? { ...agent, id: resolvedId, sessionId: resolvedId }
+        : agent;
+
+    const lookupKey = normalizedAgent.sessionId.toLowerCase();
+    const existingIdx = agentIndexBySession.get(lookupKey);
+    if (existingIdx === undefined) {
+      agentIndexBySession.set(lookupKey, dedupedAgents.length);
+      dedupedAgents.push(normalizedAgent);
+    } else {
+      remappedAny = true;
+      const existing = dedupedAgents[existingIdx]!;
+      // Preserve richer spawn metadata (friendly label, prompt, model, workingDir)
+      // while adopting any newer terminal status/completion report from later calls.
+      const keepName =
+        existing.name.toLowerCase() !== lookupKey
+          ? existing.name
+          : normalizedAgent.name;
+      dedupedAgents[existingIdx] = {
+        ...existing,
+        name: keepName,
+        taskLabel: existing.taskLabel ?? normalizedAgent.taskLabel,
+        prompt: existing.prompt ?? normalizedAgent.prompt,
+        model: existing.model ?? normalizedAgent.model,
+        workingDir: existing.workingDir ?? normalizedAgent.workingDir,
+        status: !isSwarmAgentActiveStatus(normalizedAgent.status)
+          ? normalizedAgent.status
+          : existing.status,
+        completionReport:
+          normalizedAgent.completionReport ?? existing.completionReport,
+      };
+    }
+  }
+
+  if (!remappedAny) return raw;
+
+  const remappedMessages = raw.messages.map((msg) => {
+    const nextFromId = idRedirect.get(msg.fromId) ?? msg.fromId;
+    const nextToId = msg.toId ? (idRedirect.get(msg.toId) ?? msg.toId) : undefined;
+    if (nextFromId === msg.fromId && nextToId === msg.toId) return msg;
+    return {
+      ...msg,
+      fromId: nextFromId,
+      ...(nextToId !== undefined ? { toId: nextToId } : {}),
+    };
+  });
+
+  const nonCoordAgents = dedupedAgents.filter((a) => a.kind !== "coordinator");
+  const nonCoordActive = nonCoordAgents.some((a) =>
+    isSwarmAgentActiveStatus(a.status),
+  );
+  const finalAgents = dedupedAgents.map((agent) => {
+    if (agent.kind !== "coordinator") return agent;
+    const updatedTaskLabel =
+      agent.taskLabel && /^Orchestrating \d+ agents?$/i.test(agent.taskLabel)
+        ? `Orchestrating ${nonCoordAgents.length} agent${nonCoordAgents.length === 1 ? "" : "s"}`
+        : agent.taskLabel;
+    const updatedStatus: SwarmAgentLifecycleStatus =
+      nonCoordActive || options.isTurnLive ? "running" : "completed";
+    if (
+      updatedTaskLabel === agent.taskLabel &&
+      updatedStatus === agent.status
+    ) {
+      return agent;
+    }
+    return {
+      ...agent,
+      taskLabel: updatedTaskLabel,
+      status: updatedStatus,
+    };
+  });
+  return {
+    ...raw,
+    agents: finalAgents,
+    messages: remappedMessages,
+    hasActiveWork: nonCoordActive,
+  };
+}
+
+/**
+ * Transitions any turn-local active agents inside a `SwarmActivityModel` to a
+ * settled state when the coordinator's live turn finishes (`turn_done` /
+ * `turn_stopped` / cancel). Authoritative live daemon snapshots still override
+ * worker statuses if a background worker genuinely remains running.
+ */
+export function finalizeSwarmActivityOnTurnEnd(
+  activity: SwarmActivityModel | null | undefined,
+  outcome: "completed" | "stopped" | "failed" = "completed",
+): SwarmActivityModel | null {
+  if (!activity) return null;
+  let changed = activity.hasActiveWork;
+  const nextAgents = activity.agents.map((agent) => {
+    if (!isSwarmAgentActiveStatus(agent.status)) {
+      if (agent.liveStatus) {
+        changed = true;
+        return { ...agent, liveStatus: undefined };
+      }
+      return agent;
+    }
+    changed = true;
+    const nextTodoCompleted =
+      outcome === "completed" &&
+      agent.kind !== "coordinator" &&
+      agent.kind !== "worker" &&
+      agent.todoTotal > 0
+        ? agent.todoTotal
+        : agent.todoCompleted;
+    return {
+      ...agent,
+      status: outcome,
+      liveStatus: undefined,
+      todoCompleted: nextTodoCompleted,
+      ...(agent.detail === "Working on delegated task…"
+        ? {
+            detail:
+              outcome === "failed"
+                ? "Failed"
+                : outcome === "stopped"
+                  ? "Stopped"
+                  : "Completed",
+          }
+        : {}),
+    };
+  });
+  if (!changed) return activity;
+  return {
+    ...activity,
+    agents: nextAgents,
+    hasActiveWork: false,
+    updatedAtMs: Date.now(),
+  };
+}
+
 function mapSwarmNodeToSharedAgent(
   node: SwarmAgentNode,
   coordinatorId: string | undefined,
 ): SharedSwarmAgent {
   const isCoord = node.kind === "coordinator";
-  const state = mapRustStatusToSharedAgentState(node.status, isCoord);
+  const baseState = mapRustStatusToSharedAgentState(node.status, isCoord);
+  const state: SharedSwarmAgentState =
+    !isCoord &&
+    node.completionReport?.trim() &&
+    node.status === "ready"
+      ? "completed"
+      : baseState;
+  const isActiveNode = state === "running" || state === "blocked";
   const todoLane: SharedSwarmTodoItem[] = node.todoItems.map((item, idx) => ({
     id: item.id || `todo_${idx}`,
     text: item.content,
@@ -1175,16 +1523,33 @@ function mapSwarmNodeToSharedAgent(
           : "pending",
     ...(item.toolIntents && item.toolIntents.length > 0
       ? {
-          toolIntents: item.toolIntents.map((ti) => ({
-            toolName: ti.toolName,
-            intent: ti.intent,
-            status: ti.done ? "completed" : "running",
-          })),
+          toolIntents: item.toolIntents.map((ti) => {
+            const rawStatus = (
+              (ti as { status?: string }).status ?? ""
+            ).toLowerCase();
+            const status: "running" | "completed" | "error" =
+              rawStatus === "error" || rawStatus === "failed"
+                ? "error"
+                : rawStatus === "completed" || rawStatus === "done"
+                  ? "completed"
+                  : rawStatus === "running" || rawStatus === "in_progress"
+                    ? "running"
+                    : ti.done || !isActiveNode
+                      ? "completed"
+                      : "running";
+            return {
+              toolName: ti.toolName,
+              intent: ti.intent,
+              status,
+            };
+          }),
         }
       : {}),
   }));
   const toolIntents = todoLane.flatMap((t) => t.toolIntents ?? []);
-  const livePhase = formatSwarmLivePhase(node) || node.liveStatus?.phase || undefined;
+  const livePhase = isActiveNode
+    ? formatSwarmLivePhase(node) || node.liveStatus?.phase || undefined
+    : undefined;
   const worktreeLabel =
     node.kind === "subagent" || node.kind === "review" || node.kind === "judge"
       ? "in-process"
@@ -1237,11 +1602,11 @@ function mapSwarmNodeToSharedAgent(
       ? truncateTail(node.outputTail, MAX_OUTPUT_TAIL_CHARS)
       : undefined,
     livePhase,
-    activeToolName: node.liveStatus?.toolName,
-    activeToolIntent: node.liveStatus?.toolIntent,
+    activeToolName: isActiveNode ? node.liveStatus?.toolName : undefined,
+    activeToolIntent: isActiveNode ? node.liveStatus?.toolIntent : undefined,
     outputTokens: node.liveStatus?.outputTokens,
-    outputTps: node.liveStatus?.outputTps,
-    waitReason: node.waitReason,
+    outputTps: isActiveNode ? node.liveStatus?.outputTps : undefined,
+    waitReason: isActiveNode ? node.waitReason : undefined,
     isCoordinator: isCoord,
     canResume: canResumeRustStatus(
       node.status as SwarmAgentLifecycleStatus,
@@ -1300,27 +1665,142 @@ export function mergeSwarmActivityIntoSharedState(
     activity?.rootSessionId;
 
   if (activity) {
+    const hasAuthoritativeDaemonSwarm = Boolean(
+      base &&
+        base.swarmId &&
+        base.swarmId !== "idle" &&
+        base.swarmId !== "session-subagents",
+    );
+    const baseWorkers = agents.filter(
+      (a) => !isCoordinatorAgent(a) && (a.kind === "worker" || !a.kind),
+    );
+    const baseHasRunningWorkers = baseWorkers.some(
+      (a) => a.state === "running" || a.state === "blocked",
+    );
+    const activityWorkerCount = activity.agents.filter(
+      (a) => a.kind === "worker",
+    ).length;
+
     for (const node of activity.agents) {
       const mapped = mapSwarmNodeToSharedAgent(node, coordinatorId);
-      const existingIdx = agents.findIndex(
-        (existing) =>
-          existing.id === mapped.id ||
-          (mapped.sessionId && existing.sessionId === mapped.sessionId) ||
-          existing.name.toLowerCase() === mapped.name.toLowerCase(),
-      );
+      const mappedIsCoord = isCoordinatorAgent(mapped);
+      const mappedIsPlaceholder =
+        isPlaceholderSwarmAgentId(mapped.id) ||
+        isPlaceholderSwarmAgentId(mapped.sessionId);
+
+      let existingIdx = mappedIsCoord
+        ? agents.findIndex((existing) => isCoordinatorAgent(existing))
+        : -1;
       if (existingIdx === -1) {
-        agents.push(mapped);
+        existingIdx = agents.findIndex(
+          (existing) =>
+            existing.id === mapped.id ||
+            (mapped.sessionId && existing.sessionId === mapped.sessionId) ||
+            existing.name.toLowerCase() === mapped.name.toLowerCase(),
+        );
+      }
+      if (
+        existingIdx === -1 &&
+        mappedIsPlaceholder &&
+        mapped.kind === "worker"
+      ) {
+        const mappedNameLower = mapped.name.trim().toLowerCase();
+        const mappedTaskLower = mapped.task.trim().toLowerCase();
+        existingIdx = agents.findIndex((existing) => {
+          if (isCoordinatorAgent(existing)) return false;
+          if (existing.kind && existing.kind !== "worker") return false;
+          const existingTaskLower = existing.task.trim().toLowerCase();
+          return (
+            Boolean(existingTaskLower) &&
+            (existingTaskLower === mappedNameLower ||
+              existingTaskLower === mappedTaskLower)
+          );
+        });
+      }
+      if (existingIdx === -1) {
+        // Never append a ghost placeholder worker (`spawn:*` / `worker:*`) on top
+        // of an authoritative daemon swarm whose worker roster is already known
+        // (e.g. when Rust named workers by animal while tool-call extraction used
+        // the task label). Preserve genuinely in-flight `spawn` tool calls
+        // (`node.status === "spawned"`) until the daemon reports them.
+        const isInFlightSpawn = node.status === "spawned";
+        const isSuppressedGhostWorker =
+          hasAuthoritativeDaemonSwarm &&
+          mappedIsPlaceholder &&
+          mapped.kind === "worker" &&
+          !isInFlightSpawn &&
+          baseWorkers.length > 0 &&
+          (mapped.id.startsWith("worker:") ||
+            !baseHasRunningWorkers ||
+            baseWorkers.length >= activityWorkerCount);
+        if (!isSuppressedGhostWorker) {
+          agents.push(mapped);
+        }
       } else {
         const existing = agents[existingIdx]!;
-        // Enrich missing fields from activity without clobbering authoritative daemon state
+        // Enrich missing live telemetry from pushed SwarmActivityModel (since Rust
+        // `/swarm status` omits dynamic runtime telemetry that `SwarmStatus` pushes carry)
+        // without clobbering authoritative daemon lifecycle state or worktrees.
+        const mergedReadFiles = (() => {
+          const baseFiles = existing.readFiles ?? [];
+          const pushedFiles = mapped.readFiles ?? [];
+          if (pushedFiles.length === 0) return existing.readFiles;
+          if (baseFiles.length === 0) return pushedFiles;
+          return Array.from(new Set([...baseFiles, ...pushedFiles])).slice(
+            -MAX_FILES_PER_AGENT,
+          );
+        })();
+        const isSingleShotSubagent =
+          existing.kind === "subagent" ||
+          existing.kind === "review" ||
+          existing.kind === "judge" ||
+          mapped.kind === "subagent" ||
+          mapped.kind === "review" ||
+          mapped.kind === "judge";
+        const mappedIsTerminal =
+          mapped.state === "completed" ||
+          mapped.state === "failed" ||
+          mapped.state === "stopped";
+        const resolvedState: SharedSwarmAgentState =
+          isSingleShotSubagent &&
+          (existing.state === "running" || existing.state === "blocked") &&
+          mappedIsTerminal
+            ? mapped.state
+            : existing.state;
+        const resolvedActive =
+          resolvedState === "running" || resolvedState === "blocked";
         agents[existingIdx] = {
           ...existing,
+          state: resolvedState,
           prompt: existing.prompt ?? mapped.prompt,
           kind: existing.kind ?? mapped.kind,
           parentId: existing.parentId ?? mapped.parentId,
-          livePhase: existing.livePhase ?? mapped.livePhase,
-          activeToolName: existing.activeToolName ?? mapped.activeToolName,
-          activeToolIntent: existing.activeToolIntent ?? mapped.activeToolIntent,
+          livePhase: resolvedActive
+            ? existing.livePhase ?? mapped.livePhase
+            : undefined,
+          activeToolName: resolvedActive
+            ? existing.activeToolName ?? mapped.activeToolName
+            : undefined,
+          activeToolIntent: resolvedActive
+            ? existing.activeToolIntent ?? mapped.activeToolIntent
+            : undefined,
+          readFiles: mergedReadFiles,
+          outputTokens: existing.outputTokens ?? mapped.outputTokens,
+          outputTps: resolvedActive
+            ? existing.outputTps ?? mapped.outputTps
+            : undefined,
+          contextTokens: existing.contextTokens ?? mapped.contextTokens,
+          contextLimit: existing.contextLimit ?? mapped.contextLimit,
+          stalledSecs: resolvedActive
+            ? existing.stalledSecs ?? mapped.stalledSecs
+            : undefined,
+          pendingAttention: resolvedActive
+            ? existing.pendingAttention ?? mapped.pendingAttention
+            : undefined,
+          waitReason: resolvedActive
+            ? existing.waitReason ?? mapped.waitReason
+            : undefined,
+          elapsedSecs: existing.elapsedSecs ?? mapped.elapsedSecs,
           outputTail: existing.outputTail ?? mapped.outputTail,
           completionReport: existing.completionReport ?? mapped.completionReport,
           todoLane:

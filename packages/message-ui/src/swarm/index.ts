@@ -107,6 +107,8 @@ export {
   computeAgentFileConflicts,
   computeSwarmActivityDigest,
   computeSwarmRunKey,
+  extractSwarmActivityForTurn,
+  finalizeSwarmActivityOnTurnEnd,
   formatRustRoleLabel,
   mapRustStatusToSharedAgentState,
   mergeSwarmActivityIntoSharedState,

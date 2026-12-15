@@ -199,7 +199,12 @@ export const SwarmChatTriggerStrip = React.memo(function SwarmChatTriggerStrip({
           type="button"
           data-testid="swarm-open-tab-btn"
           onClick={() => openTab()}
-          className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-hairline bg-inset px-2 text-[11px] font-medium text-ink transition-colors hover:border-brand/50 hover:bg-brand-softer hover:text-brand-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className={cn(
+            "inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            isRunning
+              ? "border-brand/45 bg-brand-softer text-brand-text hover:bg-brand/20"
+              : "border-hairline-strong bg-inset text-ink hover:border-brand/50 hover:bg-brand-softer hover:text-brand-text",
+          )}
         >
           <span>Open Swarm Tab</span>
           <ArrowUpRight className="size-3" aria-hidden="true" />

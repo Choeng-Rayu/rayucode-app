@@ -265,12 +265,12 @@ export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
                 stroke={stroke}
                 strokeWidth={
                   isEmphasized
-                    ? 2.2
+                    ? 2.4
                     : edge.edgeStatus === "active"
                       ? talk
-                        ? 1.75
-                        : 1.5
-                      : 1.2
+                        ? 1.9
+                        : 1.65
+                      : 1.25
                 }
                 strokeDasharray={dash}
                 strokeLinecap="round"
@@ -319,11 +319,10 @@ export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
               highlightedAgentId &&
               (edge.fromId === highlightedAgentId ||
                 edge.toId === highlightedAgentId);
-            const packetOpacity = hasSpotlight
-              ? matchesPair || matchesAgent
-                ? 0.96
-                : 0.14
-              : 1;
+            // CSS keyframe rayuSwarmPacketTravel animates opacity directly, so
+            // hide non-emphasized packets with visibility during spotlighting.
+            const hideForSpotlight =
+              hasSpotlight && !matchesPair && !matchesAgent;
             return (
               <span
                 key={`packet-${edge.id}`}
@@ -338,7 +337,8 @@ export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
                 style={
                   {
                     backgroundColor: stroke,
-                    opacity: packetOpacity,
+                    boxShadow: `0 0 6px ${stroke}`,
+                    visibility: hideForSpotlight ? "hidden" : "visible",
                     offsetPath: `path("${edge.path}")`,
                     offsetRotate: "0deg",
                   } as React.CSSProperties
@@ -382,18 +382,18 @@ export const VirtualEdgeLayer = React.memo(function VirtualEdgeLayer({
             onMouseEnter={() => onHoverEdge?.(edge)}
             onMouseLeave={() => onHoverEdge?.(null)}
             className={cn(
-              "absolute top-0 left-0 z-10 inline-flex max-w-[180px] cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] leading-tight transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              "absolute top-0 left-0 z-10 inline-flex max-w-[188px] cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-[10.5px] font-medium leading-tight shadow-bevel-surface transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
               edge.kind === "conflict" || edge.edgeStatus === "failed"
-                ? "border-danger/50 bg-danger-soft text-danger"
+                ? "border-danger/55 bg-danger-soft text-danger"
                 : isStopped
-                  ? "border-hairline bg-inset/90 text-faint"
+                  ? "border-hairline bg-inset/90 text-faint shadow-none"
                   : edge.edgeStatus === "paused"
                     ? "border-warn/45 bg-popover-solid text-warn"
                     : edge.kind === "report"
-                      ? "border-brand/40 bg-popover-solid text-brand-text"
+                      ? "border-brand/45 bg-popover-solid text-brand-text"
                       : edge.kind === "dm"
                         ? "border-premium bg-popover-solid text-ink"
-                        : "border-hairline bg-popover-solid text-muted-ink",
+                        : "border-hairline-strong bg-popover-solid text-body",
               dimmed
                 ? "opacity-25"
                 : isStopped
