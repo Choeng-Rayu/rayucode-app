@@ -2,6 +2,10 @@ import * as React from "react"
 import { redactRayuSecretsForDisplay } from "../../../../electron/shared/session-slash-requests.js"
 import { reconcileChatTurns } from "@rayu-dev/rayucode-message-ui/helpers"
 import {
+  compactSwarmActivityForSync,
+  finalizeSwarmActivityOnTurnEnd,
+} from "@rayu-dev/rayucode-message-ui/swarm"
+import {
   extractActiveEditorSelectionFromPrompt,
   extractTodosFromHarnessFrame,
   formatActiveProductLabel,
@@ -719,6 +723,53 @@ export function editMidTurnMessage(sessionId: string, itemId: string): void {
   store.requestComposerFocus()
 }
 
+function refreshPostTurnSwarmState(
+  sessionId: string,
+  queryClient: QueryClient | null,
+  hadTurnSwarmActivity = false,
+  finalizedTurnActivity?: ExecutionTurn["swarmActivity"],
+  outcome: "completed" | "stopped" | "failed" = "completed"
+): void {
+  const store = useAppStore.getState()
+  // Keep Desktop's dedicated Swarm Tab updated even in Full Tab mode (`mode: "tab"`),
+  // where `<ChatStream />` is unmounted and cannot run its debounced sync effect.
+  if (store.swarmTab.open && store.swarmTab.sessionId === sessionId) {
+    const nextTabActivity = finalizedTurnActivity
+      ? finalizeSwarmActivityOnTurnEnd(finalizedTurnActivity, outcome)
+      : store.swarmTabTurnActivity
+        ? finalizeSwarmActivityOnTurnEnd(store.swarmTabTurnActivity, outcome)
+        : null
+    if (nextTabActivity) {
+      store.setSwarmTabTurnActivity(
+        sessionId,
+        compactSwarmActivityForSync(nextTabActivity)
+      )
+    }
+  }
+  const hadSessionSnapshot = Boolean(
+    store.sessionSwarmSnapshotBySession[sessionId]
+  )
+  const shouldRefresh =
+    hadTurnSwarmActivity || hadSessionSnapshot || store.swarmTab.open
+  if (!shouldRefresh) return
+  ipcClient.swarm.invalidateCache?.()
+  if (queryClient) {
+    void queryClient.invalidateQueries({ queryKey: ["swarm"] })
+  }
+  if (hadSessionSnapshot || hadTurnSwarmActivity) {
+    void ipcClient.swarm
+      .getRawSnapshot()
+      .then((raw) => {
+        if (!raw) return
+        const normalized = normalizeRawSwarmSnapshot(raw, sessionId)
+        useAppStore
+          .getState()
+          .setSessionSwarmSnapshot(sessionId, normalized, "poll")
+      })
+      .catch(() => {})
+  }
+}
+
 export function stopActiveSessionTurn(sessionId: string): void {
   if (!sessionId) return
   const store = useAppStore.getState()
@@ -739,6 +790,7 @@ export function stopActiveSessionTurn(sessionId: string): void {
     tracker.turnActive = false
     tracker.turnCompleted = true
     tracker.toolInputs.clear()
+    tracker.swarmToolCalls = []
   }
 
   if (existingLive && hasRenderableTurnContent(existingLive)) {
@@ -754,6 +806,15 @@ export function stopActiveSessionTurn(sessionId: string): void {
       ...existingLive,
       isLive: false,
       activeToolStatus: null,
+      ...(existingLive.swarmActivity
+        ? {
+            swarmActivity:
+              finalizeSwarmActivityOnTurnEnd(
+                existingLive.swarmActivity,
+                "stopped"
+              ) ?? undefined,
+          }
+        : {}),
       workedDuration: finalWorkedDuration,
     }
     if (
@@ -840,8 +901,22 @@ export function stopActiveSessionTurn(sessionId: string): void {
       queryKey: traceKeys.turns(sessionId),
     })
   }
+  const stoppedSwarmActivity = existingLive?.swarmActivity
+    ? finalizeSwarmActivityOnTurnEnd(existingLive.swarmActivity, "stopped") ??
+      undefined
+    : undefined
   void ipcClient.trace.cancelSoftInterrupts(sessionId).catch(() => {})
-  void ipcClient.trace.cancel(sessionId)
+  void Promise.resolve(ipcClient.trace.cancel(sessionId))
+    .catch(() => {})
+    .finally(() => {
+      refreshPostTurnSwarmState(
+        sessionId,
+        activeControllerQueryClient,
+        Boolean(existingLive?.swarmActivity),
+        stoppedSwarmActivity,
+        "stopped"
+      )
+    })
 }
 
 function getOrCreateBatcher(
@@ -947,6 +1022,13 @@ function getOrCreateBatcher(
       void queryClient.invalidateQueries({
         queryKey: traceKeys.turns(sessionId),
       })
+      refreshPostTurnSwarmState(
+        sessionId,
+        queryClient,
+        Boolean(finalTurn.swarmActivity),
+        finalTurn.swarmActivity,
+        wasAbnormalStop ? "stopped" : "completed"
+      )
       useAppStore.getState().clearPendingPermission(sessionId)
       useAppStore.getState().clearPendingQuestion(sessionId)
       clearSessionLiveTurn(sessionId)
@@ -1406,6 +1488,8 @@ export function processHarnessFrame(
   if (isTerminalFrame && !useLiveTraceStore.getState().liveTurnsBySession[targetSessionId]) {
     tracker.turnActive = false
     tracker.turnCompleted = true
+    tracker.toolInputs.clear()
+    tracker.swarmToolCalls = []
     pendingSoftInterruptsAtDoneBySession.delete(targetSessionId)
     useLiveTraceStore.setState((state) => ({
       daemonSessionStatusBySession: {
@@ -1426,6 +1510,7 @@ export function processHarnessFrame(
     void queryClient.invalidateQueries({
       queryKey: traceKeys.turns(targetSessionId),
     })
+    refreshPostTurnSwarmState(targetSessionId, queryClient)
     return
   }
 
@@ -1450,6 +1535,7 @@ export function processHarnessFrame(
       void queryClient.invalidateQueries({
         queryKey: traceKeys.turns(targetSessionId),
       })
+      refreshPostTurnSwarmState(targetSessionId, queryClient)
     }
     return
   }

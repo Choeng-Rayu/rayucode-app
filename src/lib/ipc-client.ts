@@ -5300,9 +5300,12 @@ let inFlightSessionsList: Promise<SessionSummary[]> | null = null
 
 const SWARM_STATUS_CACHE_TTL_MS = 2_000
 let swarmStatusInFlight: Promise<unknown> | null = null
+let swarmStatusInFlightGen = 0
+let swarmStatusGeneration = 0
 let swarmStatusCache: { data: unknown; fetchedAtMs: number } | null = null
 
 function invalidateSwarmStatusCache(): void {
+  swarmStatusGeneration += 1
   swarmStatusCache = null
 }
 
@@ -5322,7 +5325,8 @@ async function fetchCoalescedRawSwarmStatus(): Promise<unknown> {
   ) {
     return swarmStatusCache.data
   }
-  if (swarmStatusInFlight) {
+  const gen = swarmStatusGeneration
+  if (swarmStatusInFlight && swarmStatusInFlightGen === gen) {
     return swarmStatusInFlight
   }
   const bridge = getBridge()
@@ -5334,7 +5338,9 @@ async function fetchCoalescedRawSwarmStatus(): Promise<unknown> {
     .globalRuntimeCommand("swarm", ["status"])
     .then((res) => {
       const data = res?.data ?? null
-      swarmStatusCache = { data, fetchedAtMs: Date.now() }
+      if (swarmStatusGeneration === gen) {
+        swarmStatusCache = { data, fetchedAtMs: Date.now() }
+      }
       return data
     })
     .finally(() => {
@@ -5343,6 +5349,7 @@ async function fetchCoalescedRawSwarmStatus(): Promise<unknown> {
       }
     })
   swarmStatusInFlight = promise
+  swarmStatusInFlightGen = gen
   return promise
 }
 
@@ -7540,8 +7547,7 @@ export const ipcClient = {
       const shouldResume =
         options?.canResume !== undefined
           ? options.canResume
-          : currentState === "stopped" ||
-            currentState === "paused" ||
+          : currentState === "paused" ||
             (currentState as string | undefined) === "failed"
       if (!IS_TEST_ENV) {
         const bridge = getBridge()

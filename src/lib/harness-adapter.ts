@@ -7,12 +7,15 @@ import {
   splitBatchOutputSections,
 } from "@rayu-dev/rayucode-message-ui/helpers"
 import {
+  extractSwarmActivityForTurn,
+  finalizeSwarmActivityOnTurnEnd,
+} from "@rayu-dev/rayucode-message-ui/swarm"
+import {
   formatRayuCredits,
   formatRayuCreditsExact,
 } from "@rayu-dev/rayucode-sdk/browser"
 import { isHostedModelRoute, presentModelRoute } from "../../electron/shared/model-presentation.js"
 import {
-  extractSwarmActivityFromToolCalls,
   filterVisibleHistory,
   formatDaemonVersionLabel,
   isSwarmOrSubagentToolName,
@@ -1181,7 +1184,7 @@ export function mapHistoryMessagesToTurns(
           : finalAttempt.status
       : undefined
 
-    const swarmActivity = extractSwarmActivityFromToolCalls({
+    const swarmActivity = extractSwarmActivityForTurn({
       toolCalls: turnSwarmToolCalls,
       syntheticNotices: turnSwarmNotices,
       rootSessionId: sessionId,
@@ -1608,7 +1611,7 @@ function upsertTrackerSwarmCall(
   } else {
     tracker.swarmToolCalls.push(record)
   }
-  return extractSwarmActivityFromToolCalls({
+  return extractSwarmActivityForTurn({
     toolCalls: tracker.swarmToolCalls,
     rootSessionId,
     isTurnLive: true,
@@ -2053,6 +2056,7 @@ export function mapHarnessFrameToLiveEvents(
     tracker.lastModelFallbackNotice = undefined
     resetTrackerPhase(tracker)
     tracker.toolInputs.clear()
+    tracker.swarmToolCalls = []
     return []
   }
 
@@ -2176,12 +2180,13 @@ export function mapHarnessFrameToLiveEvents(
         type: "tool-status",
         label: describeActiveTool(name, args),
       })
-      if (isSwarmOrSubagentToolName(name) && callId) {
+      const normalizedToolName = name.trim().toLowerCase().replace(/^functions\./, "")
+      if (isSwarmOrSubagentToolName(normalizedToolName) && callId) {
         const activity = upsertTrackerSwarmCall(
           tracker,
           {
             id: callId,
-            name,
+            name: normalizedToolName,
             input: args,
             status: "running",
             timestampMs: Date.now(),
@@ -2223,12 +2228,13 @@ export function mapHarnessFrameToLiveEvents(
         type: "tool-status",
         label: describeActiveTool(name, args),
       })
-      if (isSwarmOrSubagentToolName(name) && callId) {
+      const normalizedExecName = name.trim().toLowerCase().replace(/^functions\./, "")
+      if (isSwarmOrSubagentToolName(normalizedExecName) && callId) {
         const activity = upsertTrackerSwarmCall(
           tracker,
           {
             id: callId,
-            name,
+            name: normalizedExecName,
             input: args,
             status: "running",
             timestampMs: Date.now(),
@@ -2756,8 +2762,31 @@ export function mapHarnessFrameToLiveEvents(
       const fallbackNotice = tracker.lastModelFallbackNotice
       tracker.lastModelFallbackKey = undefined
       tracker.lastModelFallbackNotice = undefined
+      const erroredSwarmActivity =
+        tracker.swarmToolCalls.length > 0
+          ? finalizeSwarmActivityOnTurnEnd(
+              extractSwarmActivityForTurn({
+                toolCalls: tracker.swarmToolCalls.map((call) =>
+                  call.status === "running"
+                    ? { ...call, status: "error", error: settled.message }
+                    : call
+                ),
+                rootSessionId:
+                  typeof frame.session_id === "string"
+                    ? frame.session_id
+                    : undefined,
+                isTurnLive: true,
+              }),
+              "failed"
+            )
+          : null
+      tracker.toolInputs.clear()
+      tracker.swarmToolCalls = []
       const events: MappedLiveTraceEvent[] = [
         { type: "tool-status", label: null },
+        ...(erroredSwarmActivity
+          ? [{ type: "swarm-activity" as const, activity: erroredSwarmActivity }]
+          : []),
         {
           type: "answer-delta",
           delta: `\n\n**Error:** ${settled.message}`,
@@ -2794,17 +2823,57 @@ export function mapHarnessFrameToLiveEvents(
         Math.floor((Date.now() - tracker.startedAtMs) / 1000)
       )
       const events: MappedLiveTraceEvent[] = [{ type: "tool-status", label: null }]
+      const stopReason =
+        typeof frame.reason === "string"
+          ? frame.reason.trim().toLowerCase()
+          : ""
+      const isErrorStop =
+        ev === "turn_stopped" &&
+        (stopReason === "failure" || stopReason === "crash")
+      const turnOutcome: "completed" | "stopped" | "failed" = isErrorStop
+        ? "failed"
+        : ev === "turn_stopped" && stopReason !== "completed"
+          ? "stopped"
+          : "completed"
+      if (tracker.swarmToolCalls.length > 0) {
+        const finalizedActivity =
+          turnOutcome === "completed"
+            ? extractSwarmActivityForTurn({
+                toolCalls: tracker.swarmToolCalls.map((call) =>
+                  call.status === "running" ? { ...call, status: "done" } : call
+                ),
+                rootSessionId:
+                  typeof frame.session_id === "string"
+                    ? frame.session_id
+                    : undefined,
+                isTurnLive: false,
+              })
+            : finalizeSwarmActivityOnTurnEnd(
+                extractSwarmActivityForTurn({
+                  toolCalls: tracker.swarmToolCalls.map((call) =>
+                    call.status === "running" && turnOutcome === "failed"
+                      ? { ...call, status: "error" }
+                      : call
+                  ),
+                  rootSessionId:
+                    typeof frame.session_id === "string"
+                      ? frame.session_id
+                      : undefined,
+                  isTurnLive: true,
+                }),
+                turnOutcome
+              )
+        if (finalizedActivity) {
+          events.push({ type: "swarm-activity", activity: finalizedActivity })
+        }
+      }
       if (
         ev === "turn_stopped" &&
         typeof frame.message === "string" &&
         frame.message.trim()
       ) {
         const stopMsg = frame.message.trim()
-        const stopReason =
-          typeof frame.reason === "string"
-            ? frame.reason.trim().toLowerCase()
-            : ""
-        if (stopReason === "failure" || stopReason === "crash") {
+        if (isErrorStop) {
           events.push({
             type: "answer-delta",
             delta: `\n\n**Error:** ${stopMsg}`,
@@ -2849,6 +2918,7 @@ export function mapHarnessFrameToLiveEvents(
       tracker.lastModelFallbackKey = undefined
       tracker.lastModelFallbackNotice = undefined
       tracker.toolInputs.clear()
+      tracker.swarmToolCalls = []
       resetTrackerPhase(tracker)
       return events
     }

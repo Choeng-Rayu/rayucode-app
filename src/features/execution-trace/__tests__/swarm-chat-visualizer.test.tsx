@@ -11,11 +11,19 @@ import {
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useAppStore } from "@/lib/app-store"
-import { mapHistoryMessagesToTurns } from "@/lib/harness-adapter"
+import {
+  createHarnessStreamTracker,
+  mapHarnessFrameToLiveEvents,
+  mapHistoryMessagesToTurns,
+} from "@/lib/harness-adapter"
 import { ipcClient, type ExecutionTurn } from "@/lib/ipc-client"
 import { createQueryClient } from "@/lib/query-client"
 
-import { clearSessionLiveTurn } from "../hooks/live-trace-store"
+import {
+  clearSessionLiveTurn,
+  processHarnessFrame,
+  startSessionLiveTurn,
+} from "../hooks/live-trace-store"
 import { ChatStream } from "../index"
 
 if (typeof globalThis.ResizeObserver === "undefined") {
@@ -393,5 +401,200 @@ describe("Desktop Main Chat Subagent & Swarm Trigger + Dedicated Tab", () => {
     // Closing Swarm tab frees swarmTabTurnActivity immediately
     store.closeSwarmTab()
     expect(useAppStore.getState().swarmTabTurnActivity).toBeNull()
+  })
+
+  it("finalizes turn swarmActivity on turn_done (resolving Rust spawn session IDs) and resets tracker.swarmToolCalls across turns", () => {
+    const tracker = createHarnessStreamTracker()
+    mapHarnessFrameToLiveEvents(
+      { ev: "turn_start", session_id: "session_owl_1000_0001" },
+      tracker
+    )
+    mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_exec",
+        session_id: "session_owl_1000_0001",
+        call_id: "call_sw_1",
+        name: "swarm",
+        input: { action: "spawn", label: "Implement auth", prompt: "Add PKCE" },
+      },
+      tracker
+    )
+    const doneToolEvents = mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_done",
+        session_id: "session_owl_1000_0001",
+        call_id: "call_sw_1",
+        name: "swarm",
+        input: { action: "spawn", label: "Implement auth", prompt: "Add PKCE" },
+        output:
+          "Spawned new agent: session_fox_1000_beef\nLane lane_1: 1 todo item(s) prepopulated.",
+      },
+      tracker
+    )
+    const liveSwarmEv = doneToolEvents.find((e) => e.type === "swarm-activity")
+    expect(liveSwarmEv?.type).toBe("swarm-activity")
+    if (liveSwarmEv?.type === "swarm-activity") {
+      expect(liveSwarmEv.activity.hasActiveWork).toBe(true)
+      expect(
+        liveSwarmEv.activity.agents.find((a) => a.kind === "worker")?.sessionId
+      ).toBe("session_fox_1000_beef")
+    }
+
+    // Main agent finishes response -> turn_done MUST finalize swarmActivity (no stuck "running")
+    const turnDoneEvents = mapHarnessFrameToLiveEvents(
+      { ev: "turn_done", session_id: "session_owl_1000_0001" },
+      tracker
+    )
+    const finalSwarmEv = turnDoneEvents.find((e) => e.type === "swarm-activity")
+    expect(finalSwarmEv?.type).toBe("swarm-activity")
+    if (finalSwarmEv?.type === "swarm-activity") {
+      expect(finalSwarmEv.activity.hasActiveWork).toBe(false)
+      expect(
+        finalSwarmEv.activity.agents.every((a) => a.status === "completed")
+      ).toBe(true)
+    }
+    // Tracker cleared so Turn 2 never leaks Turn 1's swarm calls
+    expect(tracker.swarmToolCalls).toHaveLength(0)
+  })
+
+  it("marks swarmActivity failed on error, stopped on user_cancel turn_stopped, recognizes functions.swarm prefix, and settles Full Swarm Tab without ChatStream mounted", async () => {
+    // 1. functions.swarm prefix + error frame -> "failed" outcome and cleared tracker
+    const errTracker = createHarnessStreamTracker()
+    mapHarnessFrameToLiveEvents(
+      { ev: "turn_start", session_id: "session_owl_err_1" },
+      errTracker
+    )
+    const startEvs = mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_start",
+        session_id: "session_owl_err_1",
+        call_id: "c_fn_1",
+        name: "functions.swarm",
+        input: { action: "spawn", label: "Builder", prompt: "Build API" },
+      },
+      errTracker
+    )
+    expect(startEvs.some((e) => e.type === "swarm-activity")).toBe(true)
+    const errorEvs = mapHarnessFrameToLiveEvents(
+      {
+        ev: "error",
+        session_id: "session_owl_err_1",
+        message: "Upstream gateway timeout",
+      },
+      errTracker
+    )
+    const errSwarmEv = errorEvs.find((e) => e.type === "swarm-activity")
+    expect(errSwarmEv?.type).toBe("swarm-activity")
+    if (errSwarmEv?.type === "swarm-activity") {
+      expect(errSwarmEv.activity.hasActiveWork).toBe(false)
+      expect(
+        errSwarmEv.activity.agents.some((a) => a.status === "failed")
+      ).toBe(true)
+    }
+    expect(errTracker.swarmToolCalls).toHaveLength(0)
+
+    // 2. turn_stopped with user_cancel -> "stopped" outcome (NOT falsely "completed")
+    const cancelTracker = createHarnessStreamTracker()
+    mapHarnessFrameToLiveEvents(
+      { ev: "turn_start", session_id: "session_owl_cancel_1" },
+      cancelTracker
+    )
+    mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_done",
+        session_id: "session_owl_cancel_1",
+        call_id: "c_cancel_1",
+        name: "swarm",
+        input: { action: "spawn", label: "Audit", prompt: "Audit code" },
+        output: "Spawned new agent: session_fox_999_beef",
+      },
+      cancelTracker
+    )
+    const cancelEvs = mapHarnessFrameToLiveEvents(
+      {
+        ev: "turn_stopped",
+        session_id: "session_owl_cancel_1",
+        reason: "user_cancel",
+      },
+      cancelTracker
+    )
+    const cancelSwarmEv = cancelEvs.find((e) => e.type === "swarm-activity")
+    expect(cancelSwarmEv?.type).toBe("swarm-activity")
+    if (cancelSwarmEv?.type === "swarm-activity") {
+      expect(cancelSwarmEv.activity.hasActiveWork).toBe(false)
+      expect(
+        cancelSwarmEv.activity.agents.find((a) => a.kind === "worker")?.status
+      ).toBe("stopped")
+    }
+
+    // 3. Full Swarm Tab mode (ChatStream UNMOUNTED!): turn_done settles swarmTabTurnActivity directly
+    const fullTabSession = "ses_full_swarm_tab"
+    clearSessionLiveTurn(fullTabSession)
+    vi.spyOn(ipcClient.swarm, "getRawSnapshot").mockResolvedValue(null)
+    useAppStore.getState().openSwarmTab({
+      sessionId: fullTabSession,
+      mode: "tab",
+      activity: {
+        rootSessionId: fullTabSession,
+        agents: [
+          {
+            id: fullTabSession,
+            sessionId: fullTabSession,
+            name: "Main Agent",
+            kind: "coordinator",
+            role: "coordinator",
+            status: "running",
+            todoItems: [],
+            todoCompleted: 0,
+            todoTotal: 0,
+            filesTouched: [],
+          },
+          {
+            id: "sub_full_1",
+            sessionId: "sub_full_1",
+            name: "Verifier",
+            kind: "subagent",
+            role: "verifier",
+            parentSessionId: fullTabSession,
+            status: "running",
+            todoItems: [],
+            todoCompleted: 0,
+            todoTotal: 0,
+            filesTouched: [],
+          },
+        ],
+        messages: [],
+        planItems: [],
+        hasActiveWork: true,
+        updatedAtMs: 1000,
+      },
+    })
+
+    const qc = createQueryClient()
+    startSessionLiveTurn({ sessionId: fullTabSession, userPrompt: "Verify" })
+    processHarnessFrame(
+      {
+        ev: "tool_done",
+        session_id: fullTabSession,
+        call_id: "c_full_1",
+        name: "subagent",
+        input: { name: "Verifier", prompt: "Verify" },
+        output: "All checks green",
+      },
+      qc
+    )
+    processHarnessFrame(
+      { ev: "turn_done", session_id: fullTabSession },
+      qc
+    )
+
+    await waitFor(() => {
+      const synced = useAppStore.getState().swarmTabTurnActivity
+      expect(synced?.hasActiveWork).toBe(false)
+      expect(
+        synced?.agents.every((a) => a.status === "completed")
+      ).toBe(true)
+    })
+    clearSessionLiveTurn(fullTabSession)
   })
 })

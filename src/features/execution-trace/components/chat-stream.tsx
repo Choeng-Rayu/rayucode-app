@@ -590,9 +590,7 @@ export function ChatStream({
       const raw = await ipcClient.swarm.getRawSnapshot()
       if (!raw) return
       const normalized = normalizeRawSwarmSnapshot(raw, effectiveSessionId)
-      if (normalized) {
-        setSessionSwarmSnapshot(effectiveSessionId, normalized)
-      }
+      setSessionSwarmSnapshot(effectiveSessionId, normalized, "poll")
     } catch {
       // Gracefully ignore when daemon does not expose swarm status
     } finally {

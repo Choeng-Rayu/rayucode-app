@@ -17,6 +17,7 @@ import { ipcClient, type SwarmState } from "@/lib/ipc-client"
 import { createQueryClient } from "@/lib/query-client"
 
 import { toSharedSwarmAgent } from "../adapter/desktop-swarm-adapter"
+import { toggleAllSwarmWorkers } from "../api/swarm-api"
 import { SwarmView } from "../index"
 
 if (typeof globalThis.ResizeObserver === "undefined") {
@@ -875,5 +876,32 @@ describe("SwarmView orchestration surface", () => {
       })
     })
     expect(await screen.findByTestId("virtual-inspector-drawer")).toBeInTheDocument()
+  })
+
+  it("never calls unscoped stopAll in multi-swarm mode without a target swarmId, but scopes stopAll when swarmId is provided", async () => {
+    const fixture = createInitialSwarmFixture()
+    const stopAllSpy = vi
+      .spyOn(ipcClient.swarm, "stopAll")
+      .mockResolvedValue(fixture)
+    const toggleSpy = vi
+      .spyOn(ipcClient.swarm, "toggleAgentState")
+      .mockResolvedValue(fixture)
+
+    // Multi-swarm without swarmId -> must NOT call unscoped stopAll()
+    await toggleAllSwarmWorkers(fixture.agents, true, {
+      isMultiSwarm: true,
+    })
+    expect(stopAllSpy).not.toHaveBeenCalled()
+    expect(toggleSpy).toHaveBeenCalled()
+
+    // Multi-swarm WITH explicit swarmId -> calls scoped stopAll(swarmId)
+    stopAllSpy.mockClear()
+    toggleSpy.mockClear()
+    await toggleAllSwarmWorkers(fixture.agents, true, {
+      swarmId: "swm_a41f",
+      isMultiSwarm: true,
+    })
+    expect(stopAllSpy).toHaveBeenCalledWith("swm_a41f")
+    expect(toggleSpy).not.toHaveBeenCalled()
   })
 })

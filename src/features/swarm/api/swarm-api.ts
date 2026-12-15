@@ -199,9 +199,11 @@ export async function toggleAllSwarmWorkers(
   }
 
   try {
+    // Rust `/swarm stop [--swarm <id>] all` natively supports multi-swarm scoping,
+    // but never send an unscoped `stop all` in multi-swarm mode without a target swarmId.
     if (
       shouldStop &&
-      !options?.isMultiSwarm &&
+      (!options?.isMultiSwarm || Boolean(swarmId)) &&
       typeof ipcClient.swarm.stopAll === "function"
     ) {
       const stopped = swarmId

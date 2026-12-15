@@ -1,4 +1,5 @@
 import * as React from "react"
+import { finalizeSwarmActivityOnTurnEnd } from "@rayu-dev/rayucode-message-ui/swarm"
 
 import { formatDurationSeconds } from "@/lib/harness-adapter"
 import type { PromptImageAttachment } from "@/lib/ipc-client"
@@ -218,6 +219,13 @@ export function applyTraceEvents(
           isLive: false,
           activeToolStatus: null,
           connectionPhaseLabel: null,
+          ...(next.swarmActivity
+            ? {
+                swarmActivity:
+                  finalizeSwarmActivityOnTurnEnd(next.swarmActivity) ??
+                  undefined,
+              }
+            : {}),
           workedDuration: event.workedDuration,
           credits: event.credits ?? next.credits,
           creditsExact: event.creditsExact ?? next.creditsExact,

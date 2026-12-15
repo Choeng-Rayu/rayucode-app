@@ -202,6 +202,20 @@ export function useSwarm(): UseSwarmResult {
       swarmTabTurnActivity && sessionSwarmSnapshot
         ? mergeSwarmActivityModels(swarmTabTurnActivity, sessionSwarmSnapshot)
         : (sessionSwarmSnapshot ?? swarmTabTurnActivity ?? null)
+    // Never bleed Session A's turn activity onto a different swarm selected in the switcher.
+    const isAuthoritativeBase = Boolean(
+      base && base.swarmId && base.swarmId !== "idle"
+    )
+    const activityMatchesBaseSwarm =
+      !isAuthoritativeBase ||
+      (!combinedActivity?.swarmId &&
+        (!selectedSwarmId ||
+          !swarmTabSwarmId ||
+          selectedSwarmId === swarmTabSwarmId)) ||
+      combinedActivity?.swarmId === base?.swarmId
+    if (!activityMatchesBaseSwarm) {
+      return base ?? undefined
+    }
     const merged = mergeSwarmActivityIntoSharedState(
       base,
       combinedActivity,
@@ -210,8 +224,10 @@ export function useSwarm(): UseSwarmResult {
     return merged ?? base ?? undefined
   }, [
     query.data,
+    selectedSwarmId,
     sessionPushMessages,
     sessionSwarmSnapshot,
+    swarmTabSwarmId,
     swarmTabTurnActivity,
   ])
 
@@ -365,13 +381,15 @@ export function useSwarm(): UseSwarmResult {
       agents,
       shouldStop,
       isMultiSwarm,
+      targetSwarmId,
     }: {
       agents: SwarmAgent[]
       shouldStop: boolean
       isMultiSwarm: boolean
+      targetSwarmId?: string
     }) =>
       toggleAllSwarmWorkers(agents, shouldStop, {
-        swarmId: selectedSwarmId,
+        swarmId: targetSwarmId,
         isMultiSwarm,
       }),
     onSuccess: (result, variables) => {
@@ -469,39 +487,60 @@ export function useSwarm(): UseSwarmResult {
     [selectedSwarmId, showLaunchpad, spawnMutation]
   )
 
+  const findControlAgent = React.useCallback(
+    (agentId: string) =>
+      query.data?.agents.find(
+        (a) => a.id === agentId || a.sessionId === agentId || a.name === agentId
+      ) ??
+      sharedSwarm?.agents.find(
+        (a) => a.id === agentId || a.sessionId === agentId || a.name === agentId
+      ),
+    [query.data?.agents, sharedSwarm?.agents]
+  )
+
   const toggleAgentState = React.useCallback(
     (agentId: string) => {
-      const target = query.data?.agents.find((a) => a.id === agentId)
+      const target = findControlAgent(agentId)
       return toggleAgentMutation.mutateAsync({
-        agentId,
+        agentId: target?.sessionId || target?.id || agentId,
         currentState: target?.state,
         canResume: target?.canResume,
       })
     },
-    [query.data?.agents, toggleAgentMutation]
+    [findControlAgent, toggleAgentMutation]
   )
 
   const stopAgent = React.useCallback(
     (agentId: string) => {
-      const target = query.data?.agents.find((a) => a.id === agentId)
+      const target = findControlAgent(agentId)
       return toggleAgentMutation.mutateAsync({
-        agentId,
+        agentId: target?.sessionId || target?.id || agentId,
         currentState: target?.state,
         canResume: false,
       })
     },
-    [query.data?.agents, toggleAgentMutation]
+    [findControlAgent, toggleAgentMutation]
   )
 
   const salvageAgent = React.useCallback(
-    (agentId: string) => salvageMutation.mutateAsync(agentId),
-    [salvageMutation]
+    (agentId: string) => {
+      const target = findControlAgent(agentId)
+      return salvageMutation.mutateAsync(
+        target?.sessionId || target?.id || agentId
+      )
+    },
+    [findControlAgent, salvageMutation]
   )
 
   const sendDm = React.useCallback(
-    (agentId: string, message: string) =>
-      sendDmMutation.mutateAsync({ agentId, message }),
-    [sendDmMutation]
+    (agentId: string, message: string) => {
+      const target = findControlAgent(agentId)
+      return sendDmMutation.mutateAsync({
+        agentId: target?.sessionId || target?.id || agentId,
+        message,
+      })
+    },
+    [findControlAgent, sendDmMutation]
   )
 
   const broadcastPlan = React.useCallback(
@@ -513,8 +552,18 @@ export function useSwarm(): UseSwarmResult {
     const agents = query.data?.agents ?? []
     const shouldStop = !allWorkersWakeable
     const isMultiSwarm = (query.data?.swarms?.length ?? 0) > 1
-    return toggleAllMutation.mutateAsync({ agents, shouldStop, isMultiSwarm })
-  }, [allWorkersWakeable, query.data, toggleAllMutation])
+    const targetSwarmId =
+      selectedSwarmId ??
+      (isMultiSwarm && query.data?.swarmId && query.data.swarmId !== "idle"
+        ? query.data.swarmId
+        : undefined)
+    return toggleAllMutation.mutateAsync({
+      agents,
+      shouldStop,
+      isMultiSwarm,
+      targetSwarmId,
+    })
+  }, [allWorkersWakeable, query.data, selectedSwarmId, toggleAllMutation])
 
   const resumeAll = React.useCallback(
     () => resumeAllMutation.mutateAsync(),
