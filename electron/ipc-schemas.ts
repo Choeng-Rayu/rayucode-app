@@ -413,6 +413,10 @@ export const AuthCallbackUrlPayloadSchema = z.object({
   callbackUrl: z.string().trim().min(8).max(4096),
 })
 
+export const AuthLimitModePayloadSchema = z.object({
+  mode: z.enum(["gated", "full_credits"]),
+})
+
 export const AuthModelAccessCodePayloadSchema = z.object({
   modelCode: z.string().trim().min(1).max(256),
 })

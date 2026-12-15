@@ -208,7 +208,7 @@ export const PLAN_LADDER_TIERS: readonly PlanLadderTier[] = [
     id: "free",
     name: "Free",
     price: "$0",
-    summary: "BYOK only (30+ providers) · 50 turns/day · Full CLI & MCP tools",
+    summary: "Starter Rayu access · 50 turns/day · Full CLI & MCP tools",
   },
   {
     id: "basic",

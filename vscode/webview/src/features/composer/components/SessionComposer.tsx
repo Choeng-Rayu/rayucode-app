@@ -1,4 +1,9 @@
 import { formatSlashResult, inferencePickerStage, isBuiltinClaudeSetupInput, isSkillDispatchCommand, parseSessionSlashRequest } from "../../../../../../electron/shared/session-slash-requests.js";
+import {
+  normalizeTurnNotice,
+  showTurnNoticeToast,
+  toModelAccessPromptPayload,
+} from "@rayu-dev/rayucode-message-ui";
 import { chatHistoryQueryKey, discardCompletedTurns } from "@/features/chat";
 import { useAttachmentTasks } from "../../../../../../src/lib/use-attachment-tasks.js";
 import {
@@ -1566,7 +1571,16 @@ export function SessionComposer({
         if (!overrides?.preserveDraft) {
           setImages((current) => current.length ? current : payload.images ?? []);
         }
-        toast.error(error instanceof Error ? error.message : "Rayu could not submit the prompt.");
+        const notice = normalizeTurnNotice(error, {
+          fallbackMessage: "Rayu could not submit the prompt.",
+        });
+        if (notice.category === "model_access") {
+          state.openModelAccessPrompt(
+            toModelAccessPromptPayload(notice, effectiveSessionId ?? undefined),
+          );
+          return;
+        }
+        showTurnNoticeToast(toast, notice);
       });
     },
     [

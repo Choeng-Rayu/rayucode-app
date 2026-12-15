@@ -1,5 +1,6 @@
 import * as React from "react"
 import { finalizeSwarmActivityOnTurnEnd } from "@rayu-dev/rayucode-message-ui/swarm"
+import { mergeTurnNotices } from "@rayu-dev/rayucode-message-ui"
 
 import { formatDurationSeconds } from "@/lib/harness-adapter"
 import type { PromptImageAttachment } from "@/lib/ipc-client"
@@ -211,6 +212,10 @@ export function applyTraceEvents(
       }
       case "connection-phase": {
         next.connectionPhaseLabel = event.phase
+        break
+      }
+      case "turn-notice": {
+        next.turnNotice = mergeTurnNotices(next.turnNotice, event.notice)
         break
       }
       case "complete": {

@@ -209,8 +209,8 @@ async function startMockRayuServer(options?: {
           sendJson(401, { message: "Unauthorized" });
           return;
         }
-        limitMode =
-          parsedBody?.limitMode === "full_credits" ? "full_credits" : "gated";
+        const incoming = parsedBody?.mode ?? parsedBody?.limitMode;
+        limitMode = incoming === "full_credits" ? "full_credits" : "gated";
         sendJson(200, { limitMode });
         return;
       }
@@ -459,7 +459,7 @@ test("VS Code deep-link OAuth flow exchanges at /vscode/token, writes 0600 rayu-
           (r) => r.method === "PUT" && r.path === "/api/billing/limit-mode",
         );
         assert.ok(limitReq);
-        assert.deepEqual(limitReq.body, { limitMode: "full_credits" });
+        assert.deepEqual(limitReq.body, { mode: "full_credits" });
         assert.equal(manager.getAccountStatusSnapshot().bypassPacing, true);
       } finally {
         manager.dispose();
@@ -1654,6 +1654,40 @@ test("deepLinkSupported=false (Cursor/Windsurf/Insiders) automatically uses loop
         assert.equal(manager.getAccountStatusSnapshot().signedIn, true);
         assert.equal(manager.getAccountStatusSnapshot().signingIn, false);
         assert.equal(fs.existsSync(path.join(rayuHome, "auth", "vscode.json")), true);
+      } finally {
+        manager.setProductIsolation(false);
+        manager.dispose();
+      }
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+test("setBypassPacing sends canonical { mode: 'full_credits' } payload to PUT /api/billing/limit-mode", async () => {
+  const mock = await startMockRayuServer();
+  try {
+    await withIsolatedAuthEnv(mock.baseUrl, async () => {
+      const manager = new RayuHostAuthManager();
+      try {
+        manager.setProductIsolation(true);
+        const started = await manager.startBrowserSignIn("vscode");
+        const state = new URL(started.authUrl).searchParams.get("state")!;
+        await manager.handleUriCallback(
+          `vscode://rayucode.rayucode/auth?code=pacing_vs_1&state=${state}`,
+        );
+
+        const res = await manager.setBypassPacing(true);
+        assert.equal(res.ok, true);
+        assert.equal(res.enabled, true);
+        assert.equal(manager.getAccountStatusSnapshot().bypassPacing, true);
+
+        const putReq = mock.requests.find(
+          (r) => r.method === "PUT" && r.path === "/api/billing/limit-mode",
+        );
+        assert.ok(putReq, "expected PUT /api/billing/limit-mode request");
+        assert.equal(putReq?.body?.mode, "full_credits");
+        assert.equal(putReq?.body?.limitMode, undefined);
       } finally {
         manager.setProductIsolation(false);
         manager.dispose();

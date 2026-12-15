@@ -322,6 +322,8 @@ const rayuApi = {
       ipcRenderer.invoke("rayu:auth:sign-in-apikey", { apiKey }),
     completeCallback: (callbackUrl) =>
       ipcRenderer.invoke("rayu:auth:complete-callback", { callbackUrl }),
+    setLimitMode: (mode) =>
+      ipcRenderer.invoke("rayu:auth:set-limit-mode", { mode }),
     signOut: () => ipcRenderer.invoke("rayu:auth:sign-out"),
     onAuthChange: (callback) => {
       const listener = (_event, state) => {

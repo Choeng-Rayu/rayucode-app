@@ -43,6 +43,7 @@ import { LiveElapsedClock } from "./LiveElapsedClock";
 import { ToolVisualIcon } from "./ToolVisualIcon";
 import { TurnActions } from "./TurnActions";
 import { TurnFileSummaryCard } from "./TurnFileSummaryCard";
+import { TurnNoticeCard } from "./TurnNoticeCard";
 import { WorkTrace } from "./WorkTrace";
 
 export function formatTurnResponseMarkdown(turn: MessageTurn): string {
@@ -473,6 +474,13 @@ export const TurnView = React.memo(function TurnView({
                 </ol>
               )}
             </div>
+          )}
+
+          {turn.turnNotice && (
+            <TurnNoticeCard
+              notice={turn.turnNotice}
+              onRetry={onRetry ? () => onRetry(turn.id) : undefined}
+            />
           )}
 
           {hasPrimaryDiff && turn.diffCard && (

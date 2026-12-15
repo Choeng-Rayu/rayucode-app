@@ -76,6 +76,23 @@ export {
   type TurnFileSummaryCardProps,
 } from "./components/TurnFileSummaryCard";
 export {
+  TurnNoticeCard,
+  type TurnNoticeCardProps,
+} from "./components/TurnNoticeCard";
+export {
+  extractModelAccessBlockedFromFrame,
+  extractRequestId,
+  formatCountdownSeconds,
+  formatResetEta,
+  formatTurnNoticeToast,
+  mergeTurnNotices,
+  normalizeTurnNotice,
+  showTurnNoticeToast,
+  toModelAccessPromptPayload,
+  type NormalizeTurnNoticeOptions,
+  type TurnNoticeToastSink,
+} from "./lib/turn-notice";
+export {
   formatTurnResponseMarkdown,
   TurnView,
   type TurnViewProps,

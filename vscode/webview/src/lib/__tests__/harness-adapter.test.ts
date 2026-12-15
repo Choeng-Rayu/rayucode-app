@@ -178,8 +178,11 @@ describe("vscode harness-adapter", () => {
     );
     expect(errEvents).toContainEqual({ type: "tool-status", label: null });
     expect(errEvents).toContainEqual({
-      type: "answer-delta",
-      delta: "\n\n**Error:** Provider rate limited (429)",
+      type: "turn-notice",
+      notice: expect.objectContaining({
+        severity: "limit",
+        transient: true,
+      }),
     });
     expect(errEvents.some((e) => e.type === "complete")).toBe(true);
     expect(tracker.turnActive).toBe(false);

@@ -191,16 +191,11 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
     fireEvent.click(screen.getByTestId("toggle-plan-ladder-btn"));
     expect(screen.getByTestId("plan-ladder-grid").children.length).toBe(7);
 
-    // Switch provider tabs: Native (10) -> OpenAI-Compatible (45) -> Enterprise (2)
-    expect(screen.getByTestId("providers-tab-native").textContent).toContain(
-      "Native (10)",
-    );
-    expect(
-      screen.getByTestId("providers-tab-openai-compatible").textContent,
-    ).toContain("OpenAI-Compatible (45)");
-
-    fireEvent.click(screen.getByTestId("providers-tab-openai-compatible"));
-    expect(screen.getByTestId("provider-row-deepseek")).toBeTruthy();
+    // Rayu-only builds show only the Rayu provider row and hide third-party provider tabs
+    expect(screen.getByTestId("provider-row-rayu")).toBeTruthy();
+    expect(screen.queryByTestId("providers-tab-native")).toBeNull();
+    expect(screen.queryByTestId("providers-tab-openai-compatible")).toBeNull();
+    expect(screen.queryByTestId("provider-row-deepseek")).toBeNull();
   });
 
   it("updates Appearance theme, accent, and density and posts rayucode.ui.setAppearance to host", async () => {
@@ -653,17 +648,17 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
         expect(screen.getByTestId("settings-section-account")).toBeTruthy();
       });
 
-      // 1. Provider setApiKey returning { ok: false } retains input and leaves status unchanged (not Ready)
+      // 1. Provider setApiKey returning { ok: false } retains input and leaves status unchanged
       const statusBefore =
-        screen.getByTestId("provider-status-anthropic").textContent;
-      fireEvent.click(screen.getByTestId("provider-connect-btn-anthropic"));
+        screen.getByTestId("provider-status-rayu").textContent;
+      fireEvent.click(screen.getByTestId("provider-connect-btn-rayu"));
       const keyInput = (await screen.findByTestId(
-        "provider-key-input-anthropic",
+        "provider-key-input-rayu",
       )) as HTMLInputElement;
       fireEvent.change(keyInput, {
-        target: { value: "sk-ant-api03-retained-on-error" },
+        target: { value: "rayu_sk_live_retained_on_error" },
       });
-      fireEvent.click(screen.getByTestId("provider-key-save-anthropic"));
+      fireEvent.click(screen.getByTestId("provider-key-save-rayu"));
 
       await waitFor(() => {
         expect(toastErrorSpy).toHaveBeenCalledWith(
@@ -672,15 +667,12 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
       });
       expect(toastSuccessSpy).not.toHaveBeenCalled();
       expect(
-        (screen.getByTestId("provider-key-input-anthropic") as HTMLInputElement)
+        (screen.getByTestId("provider-key-input-rayu") as HTMLInputElement)
           .value,
-      ).toBe("sk-ant-api03-retained-on-error");
+      ).toBe("rayu_sk_live_retained_on_error");
       expect(
-        screen.getByTestId("provider-status-anthropic").textContent,
+        screen.getByTestId("provider-status-rayu").textContent,
       ).toBe(statusBefore);
-      expect(
-        screen.getByTestId("provider-status-anthropic").textContent,
-      ).not.toBe("Ready");
 
       // 2. Account setBypassPacing returning { ok: false } shows toast.error and does not mutate account cache
       toastErrorSpy.mockClear();

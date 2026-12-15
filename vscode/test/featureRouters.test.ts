@@ -1022,15 +1022,19 @@ test("featureRouters matches Rust v1.14 RuntimeCommand wire contracts 1:1", asyn
   assert.equal(externalUrlsOpened.length, 1);
   assert.equal(externalUrlsOpened[0], signIn.authUrl);
 
-  // 8. settings.providers.list reads `data.providers` ARRAY
+  // 8. settings.providers.list reads `data.providers` ARRAY and filters to Rayu-only
   const provs = await router.call("settings.providers.list", undefined);
-  assert.equal(
-    provs.providers.find((p) => p.id === "anthropic")?.status,
-    "ready",
+  assert.deepEqual(
+    provs.providers.map((p) => p.id),
+    ["rayu"],
   );
   assert.equal(
-    provs.providers.find((p) => p.id === "openai")?.status,
-    "env_key",
+    provs.providers.find((p) => p.id === "anthropic"),
+    undefined,
+  );
+  assert.equal(
+    provs.providers.find((p) => p.id === "openai"),
+    undefined,
   );
 
   // 9. settings.models.get & refresh preserve exact backend route ordering
@@ -1434,37 +1438,33 @@ test("featureRouters wires settings.account.* to authManager and normalizes prov
   const signedOut = await router.call("settings.account.signOut", undefined);
   assert.equal(signedOut.signedIn, false);
 
-  // Provider credential mutations normalize IDs and notify daemon
-  await router.call("settings.providers.setApiKey", {
+  // Rayu-only builds reject non-Rayu provider credential mutations and allow Rayu
+  const blockedSetAnt = await router.call("settings.providers.setApiKey", {
     providerId: "anthropic",
     apiKey: "sk-ant-test",
   });
-  await router.call("settings.providers.setApiKey", {
+  assert.equal(blockedSetAnt.ok, false);
+  const blockedSetOpenAi = await router.call("settings.providers.setApiKey", {
     providerId: "openai",
     apiKey: "sk-openai-test",
   });
-  await router.call("settings.providers.clearApiKey", {
+  assert.equal(blockedSetOpenAi.ok, false);
+  const blockedClear = await router.call("settings.providers.clearApiKey", {
     providerId: "anthropic",
   });
-  await router.call("settings.providers.logout", {
+  assert.equal(blockedClear.ok, false);
+  const blockedLogout = await router.call("settings.providers.logout", {
     providerId: "anthropic",
   });
+  assert.equal(blockedLogout.ok, false);
   await router.call("settings.providers.logout", {
     providerId: "rayu-cloud",
   });
 
-  assert.deepEqual(apiKeyCalls, [
-    { action: "set", provider: "claude-api", key: "sk-ant-test" },
-    { action: "notify", provider: "claude-api" },
-    { action: "set", provider: "openai-api", key: "sk-openai-test" },
-    { action: "notify", provider: "openai-api" },
-    { action: "clear", provider: "claude-api" },
-    { action: "notify", provider: "claude-api" },
-    { action: "notify", provider: "claude-api" },
-  ]);
-  assert.deepEqual(
-    runtimeCommandsCalled.find((c) => c.command === "logout")?.args,
-    ["claude", "confirm"],
+  assert.deepEqual(apiKeyCalls, []);
+  assert.equal(
+    runtimeCommandsCalled.find((c) => c.command === "logout"),
+    undefined,
   );
   assert.ok(authCalls.includes("signInBrowser:vscode"));
   assert.ok(authCalls.includes("signInBrowser:loopback"));

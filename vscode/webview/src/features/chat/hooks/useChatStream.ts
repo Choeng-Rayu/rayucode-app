@@ -1,5 +1,11 @@
 import * as React from "react";
 import { toast } from "sonner";
+import {
+  normalizeTurnNotice,
+  showTurnNoticeToast,
+  toModelAccessPromptPayload,
+  type MessageTurnNotice,
+} from "@rayu-dev/rayucode-message-ui";
 import { reconcileChatTurns } from "@rayu-dev/rayucode-message-ui/helpers";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
@@ -59,6 +65,7 @@ export interface ChatTurnView
   baseHistoryTurnCount?: number;
   compactedNotice?: string;
   modelFallbackNotice?: string;
+  turnNotice?: MessageTurnNotice;
   userRefFiles?: string;
   userImages?: Array<{ name: string; dataUrl: string }>;
   userMeta?: string;
@@ -750,11 +757,18 @@ export function useChatStream(
           if (useAppStore.getState().activeSessionId === targetSessionId) {
             useAppStore.getState().setIsStreamActive(false);
           }
-          toast.error(
-            error instanceof Error
-              ? error.message
-              : "Rayu could not submit the prompt.",
-          );
+          const notice = normalizeTurnNotice(error, {
+            fallbackMessage: "Rayu could not submit the prompt.",
+          });
+          if (notice.category === "model_access") {
+            useAppStore
+              .getState()
+              .openModelAccessPrompt(
+                toModelAccessPromptPayload(notice, targetSessionId),
+              );
+            return;
+          }
+          showTurnNoticeToast(toast, notice);
         })
         .finally(() => acknowledgeSessionTurn(targetSessionId, submittedTurn.id));
     },

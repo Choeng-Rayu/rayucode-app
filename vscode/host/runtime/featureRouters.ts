@@ -7224,51 +7224,73 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         });
       }
 
-      return { providers };
+      // Rayu-only builds expose only the Rayu provider; third-party providers are paused.
+      return { providers: providers.filter((p) => p.id === "rayu") };
     },
     "settings.providers.setApiKey": async (params) => {
       const normalized = normalizeCredentialProviderId(params.providerId);
-      if (normalized === "rayu" && deps.authManager) {
+      if (normalized !== "rayu") {
+        return {
+          ok: false,
+          message:
+            "Only the Rayu provider is supported in this build. Use RayuCode Auth or a Rayu API key.",
+        };
+      }
+      if (deps.authManager) {
         await deps.authManager.signInWithApiKey(params.apiKey);
         return { ok: true };
       }
       // Transmit straight to Rust daemon — never write secrets to VS Code storage
       const client = await deps.sessionHub.getClient();
-      await client.setApiKey(normalized, params.apiKey);
+      await client.setApiKey("rayu", params.apiKey);
       if (deps.sessionHub.notifyDaemonAuthChanged) {
-        await deps.sessionHub.notifyDaemonAuthChanged(normalized).catch(() => {});
+        await deps.sessionHub.notifyDaemonAuthChanged("rayu").catch(() => {});
       } else {
-        await client.notifyAuthChanged?.(normalized).catch(() => {});
+        await client.notifyAuthChanged?.("rayu").catch(() => {});
       }
       return { ok: true };
     },
     "settings.providers.clearApiKey": async (params) => {
       const normalized = normalizeCredentialProviderId(params.providerId);
-      if (normalized === "rayu" && deps.authManager) {
+      if (normalized !== "rayu") {
+        return {
+          ok: false,
+          message:
+            "Only the Rayu provider is supported in this build. Use RayuCode Auth or a Rayu API key.",
+        };
+      }
+      if (deps.authManager) {
         await deps.authManager.clearSavedApiKeyOnly();
         return { ok: true };
       }
       const client = await deps.sessionHub.getClient();
-      await client.clearApiKey(normalized);
+      await client.clearApiKey("rayu");
       if (deps.sessionHub.notifyDaemonAuthChanged) {
-        await deps.sessionHub.notifyDaemonAuthChanged(normalized).catch(() => {});
+        await deps.sessionHub.notifyDaemonAuthChanged("rayu").catch(() => {});
       } else {
-        await client.notifyAuthChanged?.(normalized).catch(() => {});
+        await client.notifyAuthChanged?.("rayu").catch(() => {});
       }
       return { ok: true };
     },
     "settings.providers.logout": async (params) => {
       const normalized = normalizeLogoutProviderId(params.providerId);
-      if (normalized === "rayu" && deps.authManager) {
+      if (normalized !== "rayu") {
+        return {
+          ok: false,
+          message:
+            "Only the Rayu provider is supported in this build. Use RayuCode Auth or a Rayu API key.",
+        };
+      }
+      if (deps.authManager) {
         await deps.authManager.signOut();
         return { ok: true, message: "Signed out of Rayu." };
       }
       const { message } = await requireRuntimeCmd("logout", [
-        normalized,
+        "rayu",
         "confirm",
       ]);
       await deps.sessionHub
-        .notifyDaemonAuthChanged?.(normalizeCredentialProviderId(normalized))
+        .notifyDaemonAuthChanged?.("rayu")
         .catch(() => {});
       return { ok: true, message: message || undefined };
     },

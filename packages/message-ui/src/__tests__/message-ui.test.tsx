@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom/vitest";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -11,14 +11,19 @@ import {
   coalesceTraceGroups,
   EditorialMarkdown,
   extractThinkingPreviewTail,
+  formatTurnNoticeToast,
   InlineDiffCard,
+  mergeTurnNotices,
   MessageHostProvider,
   MessageStream,
   MidTurnQueueStrip,
+  normalizeTurnNotice,
   ShellCard,
   ToolStepCard,
+  toModelAccessPromptPayload,
   TurnActions,
   TurnFileSummaryCard,
+  TurnNoticeCard,
   TurnView,
   WorkTrace,
   type MessageFileChangesSnapshot,
@@ -682,5 +687,205 @@ describe("@rayu-dev/rayucode-message-ui", () => {
     const banner = screen.getByTestId("model-fallback-notice");
     expect(banner).toHaveAttribute("role", "status");
     expect(banner).toHaveTextContent(notice);
+  });
+
+  it("normalizes usage limit errors vs real system errors without HTTP status noise or raw Error labels", () => {
+    const pacing = normalizeTurnNotice({
+      message:
+        'Rayu Gateway request denied: Weekly credit allowance reached. You still have monthly credits remaining. (HTTP 429)\nrequest_id: req_pace_1\n{"reason":"weekly_limit","scope":"personal","resetSeconds":14400,"transient":false}',
+    });
+    expect(pacing.severity).toBe("limit");
+    expect(pacing.category).toBe("pacing_limit");
+    expect(pacing.reason).toBe("weekly_limit");
+    expect(pacing.canEnableUseAllCredits).toBe(true);
+    expect(pacing.transient).toBe(false);
+    expect(pacing.resetSeconds).toBe(14_400);
+    expect(pacing.requestId).toBe("req_pace_1");
+    expect(pacing.message).not.toMatch(/HTTP 429/i);
+
+    const period = normalizeTurnNotice({
+      message:
+        '{"error":{"message":"Monthly credit limit reached","rayu_code":"period_limit"},"reason":"period_limit","resetSeconds":172800,"transient":false}',
+    });
+    expect(period.severity).toBe("limit");
+    expect(period.category).toBe("credit_limit");
+    expect(period.actionUrl).toBe("https://rayucode.com/dashboard/plan");
+    expect(period.secondaryUrl).toBe("https://rayucode.com/dashboard/credits");
+
+    const apiKeyCap = normalizeTurnNotice({
+      message: "API key credit limit reached for this key (HTTP 429)",
+    });
+    expect(apiKeyCap.severity).toBe("limit");
+    expect(apiKeyCap.category).toBe("api_key_limit");
+    expect(apiKeyCap.actionUrl).toBe("https://rayucode.com/dashboard/api-keys");
+
+    const serverOutage = normalizeTurnNotice({
+      message:
+        "Upstream Gateway service temporarily unavailable (HTTP 503)\nrequest_id: req_503_abc",
+    });
+    expect(serverOutage.severity).toBe("error");
+    expect(serverOutage.category).toBe("service_unavailable");
+    expect(serverOutage.requestId).toBe("req_503_abc");
+
+    const modelAccess = normalizeTurnNotice({
+      detail_code: "model_policy_acceptance_required",
+      model_code: "rayu-pro-restricted",
+      request_url: "https://rayucode.com/dashboard/models/request/rayu-pro-restricted",
+      message: "Policy acceptance required (HTTP 403)",
+    });
+    expect(modelAccess.severity).toBe("limit");
+    expect(modelAccess.category).toBe("model_access");
+    expect(toModelAccessPromptPayload(modelAccess, "ses_m")).toEqual({
+      modelCode: "rayu-pro-restricted",
+      accessStatus: "policy_acceptance_required",
+      requestUrl: "https://rayucode.com/dashboard/models/request/rayu-pro-restricted",
+      message: "Policy acceptance required",
+      sessionId: "ses_m",
+    });
+
+    const merged = mergeTurnNotices(pacing, {
+      severity: "error",
+      category: "internal",
+      title: "Request error",
+      message: "Turn failed.",
+      requestId: "req_from_err",
+      transient: false,
+    });
+    expect(merged.severity).toBe("limit");
+    expect(merged.category).toBe("pacing_limit");
+    expect(merged.requestId).toBe("req_pace_1");
+
+    const structuredPacing = normalizeTurnNotice({
+      notice: {
+        severity: "limit",
+        category: "pacing_limit",
+        reason: "weekly_limit",
+        title: "Weekly credit allowance reached",
+        message: 'Turn on "Use all credits" to continue.',
+        can_enable_use_all_credits: true,
+      },
+    });
+    const heuristicFallback = normalizeTurnNotice(
+      "Weekly credit limit reached\nrequest_id: req_wk_9",
+    );
+    expect(heuristicFallback.category).toBe("pacing_limit");
+    expect(heuristicFallback.reason).toBe("weekly_limit");
+    const structuredMerged = mergeTurnNotices(structuredPacing, heuristicFallback);
+    expect(structuredMerged.title).toBe("Weekly credit allowance reached");
+    expect(structuredMerged.requestId).toBe("req_wk_9");
+
+    const toastWarn = formatTurnNoticeToast(pacing);
+    expect(toastWarn.level).toBe("warning");
+    expect(toastWarn.description).toContain("Resets in about 4 hours");
+  });
+
+  it("renders amber limit card with 1-step Use all credits confirm + Retry, and red error card with collapsible Details", async () => {
+    vi.useFakeTimers();
+    try {
+      const onEnableUseAllCredits = vi.fn().mockResolvedValue(true);
+      const onOpenUsageView = vi.fn();
+      const onRetry = vi.fn();
+      const host = createMockHost({
+        onEnableUseAllCredits,
+        onOpenUsageView,
+      });
+
+      const pacingNotice = normalizeTurnNotice({
+        notice: {
+          severity: "limit",
+          category: "pacing_limit",
+          reason: "session_window_limit",
+          title: "Session credit allowance reached",
+          message:
+            'You have reached your 5-hour session credit pacing allowance. Turn on "Use all credits" to continue.',
+          reset_seconds: 10_800,
+          transient: false,
+          action_url: "https://rayucode.com/dashboard/plan",
+          can_enable_use_all_credits: true,
+        },
+      });
+
+      const { rerender } = render(
+        <MessageHostProvider adapter={host}>
+          <TurnNoticeCard notice={pacingNotice} onRetry={onRetry} />
+        </MessageHostProvider>,
+      );
+
+      const limitCard = screen.getByTestId("turn-notice-card");
+      expect(limitCard).toHaveAttribute("role", "status");
+      expect(limitCard).toHaveTextContent("Session credit allowance reached");
+      expect(screen.getByTestId("turn-notice-reset-badge")).toHaveTextContent(
+        "Resets in about 3 hours",
+      );
+      expect(screen.queryByTestId("turn-error-details-toggle")).toBeNull();
+
+      fireEvent.click(screen.getByTestId("view-usage-btn"));
+      expect(onOpenUsageView).toHaveBeenCalledTimes(1);
+
+      fireEvent.click(screen.getByTestId("use-all-credits-btn"));
+      expect(screen.getByTestId("use-all-credits-confirm")).toBeInTheDocument();
+
+      vi.useRealTimers();
+      fireEvent.click(screen.getByTestId("confirm-use-all-credits-btn"));
+      await waitFor(() => {
+        expect(onEnableUseAllCredits).toHaveBeenCalledTimes(1);
+        expect(host.onNotify).toHaveBeenCalledWith(
+          "Use all credits enabled — credit pacing is off until your next billing renewal.",
+          "success",
+        );
+      });
+      fireEvent.click(screen.getByTestId("turn-notice-retry-btn"));
+      expect(onRetry).toHaveBeenCalledTimes(1);
+
+      // Transient countdown check
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date("2026-12-15T10:00:00Z"));
+      const transientLimit = normalizeTurnNotice(
+        {
+          notice: {
+            severity: "limit",
+            category: "rate_limit",
+            reason: "upstream_rate_limit",
+            title: "Too many requests",
+            message: "Sending requests too quickly. Wait a moment and retry.",
+            reset_seconds: 3,
+            transient: true,
+          },
+        },
+        { nowMs: Date.now() },
+      );
+      rerender(
+        <MessageHostProvider adapter={host}>
+          <TurnNoticeCard notice={transientLimit} onRetry={onRetry} />
+        </MessageHostProvider>,
+      );
+      expect(screen.getByTestId("turn-notice-reset-badge")).toHaveTextContent("Retry in 3s");
+      act(() => {
+        vi.advanceTimersByTime(3_000);
+      });
+      expect(screen.getByTestId("turn-notice-reset-badge")).toHaveTextContent("Ready to retry");
+
+      // Real error card with collapsible technical details & Sign in CTA
+      const authErr = normalizeTurnNotice({
+        code: "auth_required",
+        message: "Rayu Cloud session expired (HTTP 401)\nrequest_id: req_auth_99",
+      });
+      const onOpenSignIn = vi.fn();
+      rerender(
+        <MessageHostProvider adapter={createMockHost({ onOpenSignIn })}>
+          <TurnNoticeCard notice={authErr} />
+        </MessageHostProvider>,
+      );
+      const errCard = screen.getByTestId("turn-error-card");
+      expect(errCard).toHaveAttribute("role", "alert");
+      expect(screen.queryByTestId("turn-error-details")).toBeNull();
+      fireEvent.click(screen.getByTestId("turn-error-details-toggle"));
+      const details = screen.getByTestId("turn-error-details");
+      expect(details).toHaveTextContent("req_auth_99");
+      fireEvent.click(screen.getByTestId("sign-in-again-btn"));
+      expect(onOpenSignIn).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

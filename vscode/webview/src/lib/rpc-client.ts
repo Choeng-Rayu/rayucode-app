@@ -204,7 +204,29 @@ export async function requestHarnessAck(frame: Record<string, unknown>): Promise
       clearTimeout(timer);
       stop();
       if (reply.ev === "error") {
-        reject(new Error(typeof reply.message === "string" ? reply.message : "Rayu could not submit the prompt."));
+        const message =
+          typeof reply.message === "string"
+            ? reply.message
+            : "Rayu could not submit the prompt.";
+        const enriched = Object.assign(new Error(message), {
+          ...(typeof reply.code === "string" ? { code: reply.code } : {}),
+          ...(typeof reply.detail_code === "string"
+            ? { detail_code: reply.detail_code }
+            : {}),
+          ...(typeof reply.model_code === "string"
+            ? { model_code: reply.model_code }
+            : {}),
+          ...(typeof reply.request_url === "string"
+            ? { request_url: reply.request_url }
+            : {}),
+          ...(typeof reply.retry_after_secs === "number"
+            ? { retry_after_secs: reply.retry_after_secs }
+            : {}),
+          ...(reply.notice && typeof reply.notice === "object"
+            ? { notice: reply.notice }
+            : {}),
+        });
+        reject(enriched);
       } else {
         resolve();
       }

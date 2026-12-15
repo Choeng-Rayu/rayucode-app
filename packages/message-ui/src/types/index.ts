@@ -182,12 +182,37 @@ export interface MessageImageAttachment {
   mediaType?: string;
 }
 
+export type MessageTurnNoticeSeverity = "limit" | "error";
+
+export interface MessageTurnNotice {
+  severity: MessageTurnNoticeSeverity;
+  category: string;
+  reason?: string;
+  title: string;
+  message: string;
+  scope?: string;
+  resetSeconds?: number;
+  /** Epoch ms target computed when received, driving live countdowns on transient limits. */
+  resetAtMs?: number;
+  transient?: boolean;
+  httpStatus?: number;
+  code?: string;
+  requestId?: string;
+  rawMessage?: string;
+  actionUrl?: string;
+  secondaryUrl?: string;
+  modelCode?: string;
+  creditLimit?: number;
+  canEnableUseAllCredits?: boolean;
+}
+
 export interface MessageTurn {
   id: string;
   sessionId: string;
   userMessageIndex?: number;
   compactedNotice?: string;
   modelFallbackNotice?: string;
+  turnNotice?: MessageTurnNotice;
   userRefFiles?: string;
   userImages?: MessageImageAttachment[];
   userPrompt: string;

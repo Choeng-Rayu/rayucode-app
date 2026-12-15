@@ -69,6 +69,7 @@ import {
 import {
   AuthApiKeyPayloadSchema,
   AuthCallbackUrlPayloadSchema,
+  AuthLimitModePayloadSchema,
   AuthModelAccessCodePayloadSchema,
   AuthAcceptModelPolicyPayloadSchema,
   BrowserCdpClickSchema,
@@ -1427,6 +1428,11 @@ function registerIpcHandlers(): void {
       return state
     }
   )
+
+  handleTrusted("rayu:auth:set-limit-mode", async (_event, rawPayload: unknown) => {
+    const parsed = AuthLimitModePayloadSchema.parse(rawPayload)
+    return authManager.setLimitMode(parsed.mode)
+  })
 
   handleTrusted("rayu:auth:sign-out", async () => {
     const state = await authManager.signOut()

@@ -348,6 +348,26 @@ export function activate(context: vscode.ExtensionContext): void {
       bridgeManager.notifyTurnIdle();
     }
   });
+  let turnCreditsRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  sessionHub.on("turnCreditsDirty", () => {
+    if (turnCreditsRefreshTimer) {
+      clearTimeout(turnCreditsRefreshTimer);
+    }
+    turnCreditsRefreshTimer = setTimeout(() => {
+      turnCreditsRefreshTimer = null;
+      if (!authManager.getAccountStatusSnapshot().signedIn) return;
+      void authManager.refreshAccountDetails().catch(() => {});
+    }, 1_500);
+  });
+  context.subscriptions.push({
+    dispose: () => {
+      if (turnCreditsRefreshTimer) {
+        clearTimeout(turnCreditsRefreshTimer);
+        turnCreditsRefreshTimer = null;
+      }
+    },
+  });
+
   sessionHub.on(
     "fileChangesUpdated",
     ({ sessionId }: { sessionId: string }) => {

@@ -5,6 +5,12 @@ import {
   finalizeSwarmActivityOnTurnEnd,
 } from "@rayu-dev/rayucode-message-ui/swarm";
 import {
+  mergeTurnNotices,
+  normalizeTurnNotice,
+  showTurnNoticeToast,
+  toModelAccessPromptPayload,
+} from "@rayu-dev/rayucode-message-ui";
+import {
   extractActiveEditorSelectionFromPrompt,
   extractTodosFromHarnessFrame,
   formatActiveProductLabel,
@@ -21,6 +27,7 @@ import { create } from "zustand";
 import {
   createHarnessStreamTracker,
   createStreamBatcher,
+  extractModelAccessBlockedFromFrame,
   formatDurationSeconds,
   makeTurnDurationKey,
   mapHarnessFrameToLiveEvents,
@@ -122,6 +129,14 @@ const trackersBySession = new Map<string, HarnessStreamTracker>();
 const batchersBySession = new Map<string, StreamBatcher<MappedLiveTraceEvent>>();
 const startedAtBySession = new Map<string, number>();
 const abnormalStopBySession = new Map<string, boolean>();
+const lastAbnormalCompletedTurnBySession = new Map<
+  string,
+  { turnId: string; atMs: number }
+>();
+const lastStandaloneNoticeToastBySession = new Map<
+  string,
+  { fingerprint: string; atMs: number }
+>();
 const awaitingAcceptance = new Map<string, string>();
 const drainHandlersBySession = new Map<
   string,
@@ -299,6 +314,9 @@ export function applyTraceEvents(
         next.activeToolStatus = null;
         next.connectionPhaseLabel = null;
         break;
+      case "turn-notice":
+        next.turnNotice = mergeTurnNotices(next.turnNotice, ev.notice);
+        break;
       case "swarm-activity":
         next.swarmActivity = ev.activity;
         break;
@@ -388,7 +406,8 @@ function hasAssistantOrWorkContent(turn: ChatTurnView): boolean {
     turn.diffCard.lines.length > 0 ||
     (turn.artifacts?.length ?? 0) > 0 ||
     Boolean(turn.swarmActivity) ||
-    Boolean(turn.modelFallbackNotice)
+    Boolean(turn.modelFallbackNotice) ||
+    Boolean(turn.turnNotice)
   );
 }
 
@@ -463,6 +482,8 @@ export function startSessionLiveTurn(
       : Date.now();
   startedAtBySession.set(input.sessionId, startedAt);
   abnormalStopBySession.delete(input.sessionId);
+  lastAbnormalCompletedTurnBySession.delete(input.sessionId);
+  lastStandaloneNoticeToastBySession.delete(input.sessionId);
   const hasImplicitCompletedTurns =
     (useLiveTraceStore.getState().completedTurnsBySession[input.sessionId]
       ?.length ?? 0) > 0;
@@ -704,6 +725,8 @@ export function resetAllLiveTraces(): void {
   trackersBySession.clear();
   startedAtBySession.clear();
   abnormalStopBySession.clear();
+  lastAbnormalCompletedTurnBySession.clear();
+  lastStandaloneNoticeToastBySession.clear();
   awaitingAcceptance.clear();
   completedTurnIds.clear();
   if (elapsedTimer) {
@@ -739,6 +762,15 @@ function getOrCreateBatcher(
     const hasComplete = events.some((ev) => ev.type === "complete");
     if (hasComplete) {
       const wasAbnormalStop = Boolean(abnormalStopBySession.get(sessionId));
+      const nowMs = Date.now();
+      if (wasAbnormalStop) {
+        lastAbnormalCompletedTurnBySession.set(sessionId, {
+          turnId: updated.id,
+          atMs: nowMs,
+        });
+      } else {
+        lastAbnormalCompletedTurnBySession.delete(sessionId);
+      }
       if (!completedTurnIds.has(updated.id)) {
         completedTurnIds.add(updated.id);
         let finalTurn = updated;
@@ -1223,6 +1255,133 @@ export function processHarnessFrame(
   ) {
     awaitingAcceptance.delete(targetSessionId);
   }
+  if (
+    isTerminalFrame &&
+    !useLiveTraceStore.getState().liveTurnsBySession[targetSessionId]
+  ) {
+    const nowMs = Date.now();
+    const tracker = getOrCreateTracker(targetSessionId);
+    tracker.turnActive = false;
+    tracker.turnCompleted = true;
+    tracker.stoppedInTurn = true;
+    tracker.toolInputs.clear();
+    tracker.swarmToolCalls = [];
+
+    const stopReason =
+      typeof frame.reason === "string"
+        ? frame.reason.trim().toLowerCase()
+        : "";
+    const isCancelledOrCompletedStop =
+      stopReason === "completed" ||
+      stopReason === "interrupted" ||
+      stopReason === "user_cancel" ||
+      stopReason === "cancelled";
+    const isAbnormalTerminal =
+      frame.ev === "error" ||
+      (frame.ev === "turn_stopped" && !isCancelledOrCompletedStop);
+
+    if (isAbnormalTerminal) {
+      const incomingNotice = normalizeTurnNotice(frame, {
+        stopReason: stopReason || undefined,
+      });
+      const blocked = extractModelAccessBlockedFromFrame(
+        frame,
+        incomingNotice.message,
+      );
+      if (blocked) {
+        useAppStore
+          .getState()
+          .openModelAccessPrompt(
+            toModelAccessPromptPayload(
+              {
+                ...incomingNotice,
+                code: blocked.code,
+                reason: blocked.code,
+                modelCode: blocked.modelCode ?? incomingNotice.modelCode,
+                actionUrl: blocked.requestUrl ?? incomingNotice.actionUrl,
+                message: blocked.message,
+              },
+              targetSessionId,
+            ),
+          );
+      }
+
+      const recentAbnormal =
+        lastAbnormalCompletedTurnBySession.get(targetSessionId);
+      const isPairedFollowUp = Boolean(
+        recentAbnormal && nowMs - recentAbnormal.atMs <= 10_000,
+      );
+      if (isPairedFollowUp && recentAbnormal) {
+        useLiveTraceStore.setState((state) => {
+          const prevCompleted = state.completedTurnsBySession[targetSessionId] ?? [];
+          let changed = false;
+          const nextCompleted = prevCompleted.map((turn) => {
+            if (turn.id !== recentAbnormal.turnId) return turn;
+            changed = true;
+            return {
+              ...turn,
+              turnNotice: mergeTurnNotices(turn.turnNotice, incomingNotice),
+            };
+          });
+          return changed
+            ? {
+                completedTurnsBySession: {
+                  ...state.completedTurnsBySession,
+                  [targetSessionId]: nextCompleted,
+                },
+              }
+            : state;
+        });
+        queryClient.setQueryData<ChatTurnView[]>(
+          chatHistoryQueryKey(targetSessionId),
+          (prev) => {
+            if (!Array.isArray(prev)) return prev;
+            let changed = false;
+            const next = prev.map((turn) => {
+              if (turn.id !== recentAbnormal.turnId) return turn;
+              changed = true;
+              return {
+                ...turn,
+                turnNotice: mergeTurnNotices(turn.turnNotice, incomingNotice),
+              };
+            });
+            return changed ? next : prev;
+          },
+        );
+      } else if (!blocked) {
+        const toastFingerprint = `${incomingNotice.severity}:${incomingNotice.category}:${incomingNotice.reason ?? incomingNotice.title}`;
+        const recentToast =
+          lastStandaloneNoticeToastBySession.get(targetSessionId);
+        const isDuplicateToast = Boolean(
+          recentToast &&
+            nowMs - recentToast.atMs <= 10_000 &&
+            (recentToast.fingerprint === toastFingerprint ||
+              frame.ev === "error" ||
+              frame.ev === "turn_stopped"),
+        );
+        if (!isDuplicateToast) {
+          lastStandaloneNoticeToastBySession.set(targetSessionId, {
+            fingerprint: toastFingerprint,
+            atMs: nowMs,
+          });
+          showTurnNoticeToast(toast, incomingNotice);
+        }
+      }
+    }
+
+    useAppStore.getState().clearPendingPermission(targetSessionId);
+    setSessionPendingQuestion(targetSessionId, null);
+    settleSessionTurnQueue(
+      targetSessionId,
+      frame.ev === "turn_stopped" || frame.ev === "error",
+    );
+    void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+    void queryClient.invalidateQueries({
+      queryKey: chatHistoryQueryKey(targetSessionId),
+    });
+    return;
+  }
+
   const tracker = getOrCreateTracker(targetSessionId);
   const mapped = mapHarnessFrameToLiveEvents(frame, tracker);
   if (mapped.length === 0) {
@@ -1240,21 +1399,17 @@ export function processHarnessFrame(
   const traceEvents: MappedLiveTraceEvent[] = [];
   for (const ev of mapped) {
     if (ev.type === "model-access-blocked") {
-      const accessStatus =
-        ev.code === "model_policy_acceptance_required"
-          ? "policy_acceptance_required"
-          : ev.code === "model_access_request_pending"
-            ? "request_pending"
-            : ev.code === "model_permission_required"
-              ? "permission_required"
-              : "request_required";
-      useAppStore.getState().openModelAccessPrompt({
-        modelCode: ev.modelCode || "restricted-model",
-        accessStatus,
-        ...(ev.requestUrl ? { requestUrl: ev.requestUrl } : {}),
-        message: ev.message,
-        sessionId: ev.sessionId || targetSessionId,
-      });
+      useAppStore.getState().openModelAccessPrompt(
+        toModelAccessPromptPayload(
+          normalizeTurnNotice({
+            detail_code: ev.code,
+            model_code: ev.modelCode,
+            request_url: ev.requestUrl,
+            message: ev.message,
+          }),
+          ev.sessionId || targetSessionId,
+        ),
+      );
       continue;
     }
     if (ev.type === "permission-request") {

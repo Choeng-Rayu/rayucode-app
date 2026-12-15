@@ -1,4 +1,5 @@
 import * as React from "react"
+import { toModelAccessPromptPayload } from "@rayu-dev/rayucode-message-ui"
 import type {
   MessageApprovalRequest,
   MessageArtifactExtraAction,
@@ -67,6 +68,7 @@ export function toMessageTurn(turn: ExecutionTurn): MessageTurn {
     sessionId: turn.sessionId,
     compactedNotice: turn.compactedNotice,
     modelFallbackNotice: turn.modelFallbackNotice,
+    turnNotice: turn.turnNotice,
     userRefFiles: turn.userRefFiles,
     userImages: turn.userImages,
     userPrompt: turn.userPrompt,
@@ -541,6 +543,41 @@ export function createDesktopMessageHostAdapter(
       } else {
         toast.error(result.error)
       }
+    },
+    onEnableUseAllCredits: async () => {
+      try {
+        const nextAuth = await ipcClient.auth.setLimitMode("full_credits")
+        useAppStore.getState().setAuthState(nextAuth)
+        if (queryClient) {
+          void queryClient.invalidateQueries({ queryKey: ["settings"] })
+        }
+        return true
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : "Couldn't enable Use all credits right now."
+        toast.error(message)
+        return false
+      }
+    },
+    onOpenUsageView: () => {
+      useAppStore.getState().setActiveRoute("settings")
+    },
+    onOpenModelPicker: () => {
+      if (typeof document === "undefined") return
+      const trigger = document.querySelector<HTMLButtonElement>(
+        '[data-testid="model-effort-trigger"]'
+      )
+      trigger?.click()
+    },
+    onOpenSignIn: () => {
+      useAppStore.getState().setAuthDialogOpen(true)
+    },
+    onOpenModelAccessPrompt: (notice) => {
+      useAppStore
+        .getState()
+        .openModelAccessPrompt(toModelAccessPromptPayload(notice))
     },
   }
 }

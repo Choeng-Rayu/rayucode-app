@@ -377,6 +377,7 @@ export class SessionHubCore extends EventEmitter {
   private readonly appliedTierBySession = new Map<string, ServiceTier>();
   private readonly appliedPermissionBySession = new Map<string, PermissionModeId>();
   private readonly newlyCreatedSessions = new Set<string>();
+  private readonly meteredTurnSessions = new Set<string>();
   private readonly creditsAccumulator = new RayuCreditsAccumulator();
 
   private readonly socketPool: SessionSocketPool<RayucodeClient>;
@@ -1843,6 +1844,20 @@ export class SessionHubCore extends EventEmitter {
           this.clearPendingPermissionsForSession(resolvedSessionId);
         }
         this.setSessionTurnStreaming(resolvedSessionId, isFocusedSession, false);
+        const wasMetered =
+          (resolvedSessionId ? this.meteredTurnSessions.delete(resolvedSessionId) : false) ||
+          this.meteredTurnSessions.delete("__active__");
+        const stopReason =
+          typeof frame.reason === "string" ? frame.reason.trim().toLowerCase() : "";
+        const isAbnormal =
+          frame.ev === "turn_stopped" &&
+          stopReason !== "completed" &&
+          stopReason !== "interrupted" &&
+          stopReason !== "user_cancel" &&
+          stopReason !== "cancelled";
+        if (wasMetered || isAbnormal) {
+          this.emit("turnCreditsDirty");
+        }
         if (this.activeSwarm || hadSwarmTool) {
           void this.refreshSwarmStatus().catch(() => {});
         }
@@ -1888,12 +1903,15 @@ export class SessionHubCore extends EventEmitter {
           );
           if (resolvedSessionId) {
             this.clearPendingPermissionsForSession(resolvedSessionId);
+            this.meteredTurnSessions.delete(resolvedSessionId);
           }
+          this.meteredTurnSessions.delete("__active__");
           this.setSessionTurnStreaming(
             resolvedSessionId,
             isFocusedSession,
             false,
           );
+          this.emit("turnCreditsDirty");
           if (this.activeSwarm || hadSwarmTool) {
             void this.refreshSwarmStatus().catch(() => {});
           }
@@ -2043,6 +2061,7 @@ export class SessionHubCore extends EventEmitter {
         break;
       }
       case "rayu_credits": {
+        this.meteredTurnSessions.add(resolvedSessionId || "__active__");
         if (typeof frame.turn_credits === "number") {
           this.creditsAccumulator.syncTurnTotal(frame.turn_credits);
         } else if (typeof frame.credits === "number") {
@@ -3538,6 +3557,22 @@ export class SessionHubCore extends EventEmitter {
         ...(!isTurnMutation ? { non_turn: true } : {}),
         code,
         message,
+        ...(error instanceof HarnessError && error.detailCode
+          ? { detail_code: error.detailCode }
+          : {}),
+        ...(error instanceof HarnessError && error.modelCode
+          ? { model_code: error.modelCode }
+          : {}),
+        ...(error instanceof HarnessError && error.requestUrl
+          ? { request_url: error.requestUrl }
+          : {}),
+        ...(error instanceof HarnessError &&
+        typeof error.retryAfterSecs === "number"
+          ? { retry_after_secs: error.retryAfterSecs }
+          : {}),
+        ...(error instanceof HarnessError && error.notice
+          ? { notice: error.notice }
+          : {}),
       });
     }
   }

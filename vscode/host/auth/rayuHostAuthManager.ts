@@ -553,7 +553,7 @@ export function buildRayuPlanLadder(
       name: "Free",
       priceLabel: "$0",
       current: matches("free"),
-      highlights: ["BYOK & local models", "Starter Rayu access"],
+      highlights: ["Starter Rayu access", "Full CLI & VS Code tools"],
     },
     {
       id: "pro",
@@ -1544,7 +1544,7 @@ export class RayuHostAuthManager extends EventEmitter {
         Authorization: `Bearer ${jwt}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ limitMode }),
+      body: JSON.stringify({ mode: limitMode }),
       redirect: "manual",
     });
 
@@ -1557,7 +1557,7 @@ export class RayuHostAuthManager extends EventEmitter {
         // ignore
       }
       throw new Error(
-        `Failed to update pacing mode (HTTP ${res.status})${detail ? `: ${detail}` : "."}`,
+        detail || `Couldn't update credit pacing (status ${res.status}).`,
       );
     }
 

@@ -17,6 +17,7 @@ import {
   ShellCard as SharedShellCard,
   summarizeWorkTraceMetrics,
   ToolStepCard as SharedToolStepCard,
+  toModelAccessPromptPayload,
   TurnActions as SharedTurnActions,
   TurnFileSummaryCard as SharedTurnFileSummaryCard,
   WorkTrace as SharedWorkTrace,
@@ -171,6 +172,7 @@ export function toSharedTurn(turn: ChatTurnView): MessageTurn {
     sourceEndMessageId: turn.sourceEndMessageId,
     compactedNotice: turn.compactedNotice,
     modelFallbackNotice: turn.modelFallbackNotice,
+    turnNotice: turn.turnNotice,
     userRefFiles: turn.userRefFiles,
     userImages: turn.userImages,
     userPrompt: turn.userPrompt,
@@ -348,7 +350,7 @@ export function useVsCodeMessageHostAdapter(
           });
         }
       },
-      onCopyText: async (text) => {
+      onCopyText: async (text, feedbackMessage) => {
         postToHost({ type: "rayucode.editor.copy", text });
         try {
           if (
@@ -359,6 +361,16 @@ export function useVsCodeMessageHostAdapter(
           }
         } catch {
           // ignore clipboard errors in restricted webview contexts
+        }
+        if (feedbackMessage) {
+          toast(feedbackMessage);
+        }
+      },
+      onNotify: (message, level) => {
+        if (level === "error") {
+          toast.error(message);
+        } else {
+          toast(message);
         }
       },
       highlightCodeLines: (lines, language) =>
@@ -582,6 +594,49 @@ export function useVsCodeMessageHostAdapter(
             err instanceof Error ? err.message : "Failed to export session.",
           );
         }
+      },
+      onEnableUseAllCredits: async () => {
+        try {
+          const res = await callRpc("settings.account.setBypassPacing", {
+            enabled: true,
+          });
+          if (!res?.ok) return false;
+          const currentAccount = useAppStore.getState().accountStatus;
+          if (currentAccount) {
+            useAppStore.getState().setAccountStatus({
+              ...currentAccount,
+              bypassPacing: true,
+            });
+          }
+          return true;
+        } catch (err) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : "Couldn't enable Use all credits right now.";
+          toast.error(msg);
+          return false;
+        }
+      },
+      onOpenUsageView: () => {
+        useAppStore.getState().openSettingsSection("account");
+      },
+      onOpenModelPicker: () => {
+        if (typeof document === "undefined") return;
+        const trigger = document.querySelector<HTMLButtonElement>(
+          '[data-testid="model-effort-trigger"]',
+        );
+        trigger?.click();
+      },
+      onOpenSignIn: () => {
+        useAppStore.getState().setAuthDialogOpen(true);
+      },
+      onOpenModelAccessPrompt: (notice) => {
+        useAppStore
+          .getState()
+          .openModelAccessPrompt(
+            toModelAccessPromptPayload(notice, scopedSessionId ?? undefined),
+          );
       },
     }),
     [

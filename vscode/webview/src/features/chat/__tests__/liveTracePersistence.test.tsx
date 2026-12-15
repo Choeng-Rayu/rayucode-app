@@ -138,4 +138,61 @@ describe("VS Code live trace persistence and shared 1s timer", () => {
       "false",
     );
   });
+
+  it("merges paired turn_stopped and error frames into a single TurnNoticeCard without duplicate banners", () => {
+    const client = createQueryClient();
+
+    render(
+      <QueryClientProvider client={client}>
+        <LiveTraceController />
+        <ChatWorkspaceView sessionId="ses_pair_1" />
+      </QueryClientProvider>,
+    );
+
+    act(() => {
+      useAppStore.setState({ activeSessionId: "ses_pair_1" });
+      startSessionLiveTurn({
+        sessionId: "ses_pair_1",
+        userPrompt: "Run big analysis",
+      });
+    });
+
+    act(() => {
+      __dispatchHostMessageForTest({
+        type: "rayucode.harness.frame",
+        frame: {
+          ev: "turn_stopped",
+          session_id: "ses_pair_1",
+          reason: "limit_reached",
+          message: "Weekly credit allowance reached.",
+          notice: {
+            severity: "limit",
+            category: "pacing_limit",
+            reason: "weekly_limit",
+            title: "Weekly credit allowance reached",
+            message:
+              'You have reached your weekly pacing limit. Turn on "Use all credits" to continue.',
+            reset_seconds: 14400,
+            transient: false,
+            can_enable_use_all_credits: true,
+          },
+        },
+      });
+      __dispatchHostMessageForTest({
+        type: "rayucode.harness.frame",
+        frame: {
+          ev: "error",
+          session_id: "ses_pair_1",
+          message: "Weekly credit limit reached\nrequest_id: req_pair_123",
+        },
+      });
+      vi.advanceTimersByTime(50);
+    });
+
+    expect(screen.getAllByTestId("turn-notice-card")).toHaveLength(1);
+    expect(screen.getByTestId("turn-notice-card").textContent).toContain(
+      "Weekly credit allowance reached",
+    );
+    expect(screen.queryByTestId("turn-error-card")).toBeNull();
+  });
 });

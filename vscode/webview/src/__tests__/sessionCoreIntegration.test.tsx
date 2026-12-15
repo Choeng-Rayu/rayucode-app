@@ -82,7 +82,7 @@ describe("VS Code webview integration with @rayu-dev/rayucode-session-core", () 
       queryClient,
     );
 
-    // Live turn is settled and moved to completedTurns with error text
+    // Live turn is settled and moved to completedTurns with structured error notice
     expect(
       useLiveTraceStore.getState().liveTurnsBySession["ses_err_1"],
     ).toBeUndefined();
@@ -90,7 +90,12 @@ describe("VS Code webview integration with @rayu-dev/rayucode-session-core", () 
       useLiveTraceStore.getState().completedTurnsBySession["ses_err_1"] ?? [];
     expect(completed).toHaveLength(1);
     expect(completed[0]?.isLive).toBe(false);
-    expect(completed[0]?.answerIntro).toContain("Daemon returned 503");
+    expect(completed[0]?.turnNotice).toMatchObject({
+      severity: "error",
+      category: "service_unavailable",
+      transient: true,
+      rawMessage: "Daemon returned 503",
+    });
 
     // Both ["sessions"] and ["chat", "history", sessionId] were invalidated
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["sessions"] });

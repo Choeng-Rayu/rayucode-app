@@ -522,7 +522,8 @@ export function ChatStream({
             (trailing.timeline?.length ?? 0) > 0 ||
             trailing.diffCard.lines.length > 0 ||
             trailing.outputArtifact ||
-            Boolean(trailing.swarmActivity))
+            Boolean(trailing.swarmActivity) ||
+            Boolean(trailing.turnNotice))
       )
       if (trailing && trailingHasUserInput && !trailingHasAssistantOrWork) {
         effectiveLiveTurn = {
@@ -795,6 +796,33 @@ export function ChatStream({
     () => allTurns.map(toMessageTurn),
     [allTurns]
   )
+
+  const handleRetryTurn = React.useCallback(
+    (turnId: string) => {
+      if (!effectiveSessionId) return
+      const target = allTurns.find((t) => t.id === turnId)
+      if (!target) return
+      const hasPrompt = Boolean(target.userPrompt?.trim())
+      const hasImages = Boolean(target.userImages && target.userImages.length > 0)
+      if (!hasPrompt && !hasImages) return
+      const sessionMeta = (sessionsQuery.data ?? []).find(
+        (s) => s.id === effectiveSessionId
+      )
+      useAppStore.getState().setPendingStreamPrompt({
+        sessionId: effectiveSessionId,
+        prompt: target.userPrompt,
+        ...(hasImages ? { images: target.userImages } : {}),
+        ...(target.userRefFiles && target.userRefFiles.length > 0
+          ? { refFiles: target.userRefFiles }
+          : {}),
+        ...(sessionMeta?.modelId ? { modelId: sessionMeta.modelId } : {}),
+        modelLabel: sessionMeta?.modelLabel || "Auto",
+        ...(sessionMeta?.effort ? { effort: sessionMeta.effort } : {}),
+        startedAtMs: Date.now(),
+      })
+    },
+    [allTurns, effectiveSessionId, sessionsQuery.data]
+  )
   const sharedFileChanges = React.useMemo(
     () =>
       sessionFileChanges
@@ -938,6 +966,7 @@ export function ChatStream({
         onCancelMidTurnMessage={(id) => {
           void cancelMidTurnMessage(effectiveSessionId, id)
         }}
+        onRetryTurn={handleRetryTurn}
         beforeComposerSlot={beforeComposerSlot}
         composerSlot={bottomComposer}
         containerClassName="max-w-[780px] px-3.5 pt-5 pb-10 @min-[520px]/chat:px-6"

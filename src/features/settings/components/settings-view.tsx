@@ -864,7 +864,9 @@ export function SettingsView({
                         Plan limits &amp; pacing
                       </h2>
                       <p className="mb-3 text-xs text-muted-ink">
-                        BYOK traffic never consumes Rayu credits.
+                        {usage.useAllCredits
+                          ? "5-hour and weekly pacing limits are paused — drawing directly from your monthly credits until renewal."
+                          : "Pacing smooths usage across 5-hour and weekly windows. Turn on Use all credits below to remove both pacing limits."}
                       </p>
 
                       <div className="space-y-4 rounded-xl border border-hairline bg-pane p-4">
@@ -876,24 +878,28 @@ export function SettingsView({
                                 5-hour session window
                               </div>
                               <div className="text-xs text-muted-ink">
-                                5% of weekly budget (
-                                {usage.fiveHourCap.toLocaleString()} cr cap) ·
-                                Resets in{" "}
-                                {formatResetDuration(
-                                  authState?.credits?.windowResetSeconds
-                                )}
+                                {usage.useAllCredits
+                                  ? "Bypassed while Use all credits is enabled"
+                                  : `5% of weekly budget (${usage.fiveHourCap.toLocaleString()} cr cap) · Resets in ${formatResetDuration(authState?.credits?.windowResetSeconds)}`}
                               </div>
                             </div>
                             <span className="text-xs font-medium text-body tabular-nums">
-                              {usage.fiveHourLeft.toLocaleString()} /{" "}
-                              {usage.fiveHourCap.toLocaleString()} cr (
-                              {fiveHourPct}% left)
+                              {usage.useAllCredits
+                                ? "Paused — using all credits"
+                                : `${usage.fiveHourLeft.toLocaleString()} / ${usage.fiveHourCap.toLocaleString()} cr (${fiveHourPct}% left)`}
                             </span>
                           </div>
                           <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-active">
                             <div
-                              className="rayu-effort-bar h-full rounded-full transition-all"
-                              style={{ width: `${fiveHourPct}%` }}
+                              className={cn(
+                                "h-full rounded-full transition-all",
+                                usage.useAllCredits
+                                  ? "bg-muted-ink/30"
+                                  : "rayu-effort-bar"
+                              )}
+                              style={{
+                                width: usage.useAllCredits ? "100%" : `${fiveHourPct}%`,
+                              }}
                             />
                           </div>
                         </div>
@@ -906,24 +912,28 @@ export function SettingsView({
                                 Weekly pacing budget
                               </div>
                               <div className="text-xs text-muted-ink">
-                                Rolling 7-day pace (
-                                {usage.weeklyCap.toLocaleString()} cr) · Resets
-                                in{" "}
-                                {formatResetDuration(
-                                  authState?.credits?.weekResetSeconds
-                                )}
+                                {usage.useAllCredits
+                                  ? "Bypassed while Use all credits is enabled"
+                                  : `Rolling 7-day pace (${usage.weeklyCap.toLocaleString()} cr) · Resets in ${formatResetDuration(authState?.credits?.weekResetSeconds)}`}
                               </div>
                             </div>
                             <span className="text-xs font-medium text-body tabular-nums">
-                              {usage.weeklyLeft.toLocaleString()} /{" "}
-                              {usage.weeklyCap.toLocaleString()} cr (
-                              {weeklyPct}% left)
+                              {usage.useAllCredits
+                                ? "Paused — using all credits"
+                                : `${usage.weeklyLeft.toLocaleString()} / ${usage.weeklyCap.toLocaleString()} cr (${weeklyPct}% left)`}
                             </span>
                           </div>
                           <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-active">
                             <div
-                              className="rayu-effort-bar h-full rounded-full transition-all"
-                              style={{ width: `${weeklyPct}%` }}
+                              className={cn(
+                                "h-full rounded-full transition-all",
+                                usage.useAllCredits
+                                  ? "bg-muted-ink/30"
+                                  : "rayu-effort-bar"
+                              )}
+                              style={{
+                                width: usage.useAllCredits ? "100%" : `${weeklyPct}%`,
+                              }}
                             />
                           </div>
                         </div>

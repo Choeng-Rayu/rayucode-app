@@ -678,7 +678,7 @@ export const FULL_PLAN_LADDER = [
     name: "Free",
     priceLabel: "$0",
     current: false,
-    highlights: ["BYOK across 55+ providers", "Local CLI & VS Code extension"],
+    highlights: ["Starter Rayu access", "Local CLI & VS Code extension"],
   },
   {
     id: "pro",

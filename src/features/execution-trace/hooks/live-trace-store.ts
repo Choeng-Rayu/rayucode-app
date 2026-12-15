@@ -6,6 +6,12 @@ import {
   finalizeSwarmActivityOnTurnEnd,
 } from "@rayu-dev/rayucode-message-ui/swarm"
 import {
+  mergeTurnNotices,
+  normalizeTurnNotice,
+  showTurnNoticeToast,
+  toModelAccessPromptPayload,
+} from "@rayu-dev/rayucode-message-ui"
+import {
   extractActiveEditorSelectionFromPrompt,
   extractTodosFromHarnessFrame,
   formatActiveProductLabel,
@@ -27,6 +33,7 @@ import {
 } from "@/lib/app-store"
 import {
   createHarnessStreamTracker,
+  extractModelAccessBlockedFromFrame,
   formatDurationSeconds,
   mapHarnessFrameToLiveEvents,
   type HarnessStreamTracker,
@@ -93,7 +100,8 @@ function hasRenderableTurnContent(turn: ExecutionTurn): boolean {
     turn.diffCard.lines.length > 0 ||
     Boolean(turn.outputArtifact) ||
     Boolean(turn.swarmActivity) ||
-    Boolean(turn.modelFallbackNotice)
+    Boolean(turn.modelFallbackNotice) ||
+    Boolean(turn.turnNotice)
   )
 }
 
@@ -107,7 +115,8 @@ function hasAssistantOrWorkContent(turn: ExecutionTurn): boolean {
     turn.diffCard.lines.length > 0 ||
     Boolean(turn.outputArtifact) ||
     Boolean(turn.swarmActivity) ||
-    Boolean(turn.modelFallbackNotice)
+    Boolean(turn.modelFallbackNotice) ||
+    Boolean(turn.turnNotice)
   )
 }
 
@@ -195,6 +204,14 @@ const trackersBySession = new Map<string, HarnessStreamTracker>()
 const batchersBySession = new Map<string, StreamBatcher<LiveTraceEvent>>()
 const startedAtBySession = new Map<string, number>()
 const abnormalStopBySession = new Map<string, boolean>()
+const lastAbnormalCompletedTurnBySession = new Map<
+  string,
+  { turnId: string; atMs: number }
+>()
+const lastStandaloneNoticeToastBySession = new Map<
+  string,
+  { fingerprint: string; atMs: number }
+>()
 const pendingSoftInterruptsAtDoneBySession = new Map<string, number>()
 const awaitingAcceptance = new Map<string, string>()
 const baseHistoryCountByTurnId = new Map<string, number>()
@@ -329,6 +346,8 @@ export function startSessionLiveTurn(input: StartLiveTurnInput): ExecutionTurn {
       : Date.now()
   startedAtBySession.set(input.sessionId, startedAt)
   abnormalStopBySession.delete(input.sessionId)
+  lastAbnormalCompletedTurnBySession.delete(input.sessionId)
+  lastStandaloneNoticeToastBySession.delete(input.sessionId)
   const hasImplicitHistoryContext =
     activeControllerQueryClient !== null ||
     (useLiveTraceStore.getState().completedLiveTurnsBySession[input.sessionId]
@@ -449,6 +468,8 @@ export function resetAllLiveTraces(): void {
   trackersBySession.clear()
   startedAtBySession.clear()
   abnormalStopBySession.clear()
+  lastAbnormalCompletedTurnBySession.clear()
+  lastStandaloneNoticeToastBySession.clear()
   pendingSoftInterruptsAtDoneBySession.clear()
   awaitingAcceptance.clear()
   baseHistoryCountByTurnId.clear()
@@ -982,6 +1003,14 @@ function getOrCreateBatcher(
           hasAssistantOrWorkContent(finalTurn))
 
       if (shouldPersistAndDisplay) {
+        if (wasAbnormalStop) {
+          lastAbnormalCompletedTurnBySession.set(sessionId, {
+            turnId: finalTurn.id,
+            atMs: nowMs,
+          })
+        } else {
+          lastAbnormalCompletedTurnBySession.delete(sessionId)
+        }
         if (!completedTurnIds.has(finalTurn.id)) {
           completedTurnIds.add(finalTurn.id)
           const priorCompleted = (
@@ -1491,6 +1520,108 @@ export function processHarnessFrame(
     tracker.toolInputs.clear()
     tracker.swarmToolCalls = []
     pendingSoftInterruptsAtDoneBySession.delete(targetSessionId)
+
+    const stopReason =
+      typeof frame.reason === "string"
+        ? frame.reason.trim().toLowerCase()
+        : ""
+    const isCancelledOrCompletedStop =
+      stopReason === "completed" ||
+      stopReason === "interrupted" ||
+      stopReason === "user_cancel" ||
+      stopReason === "cancelled"
+    const isAbnormalTerminal =
+      evName === "error" ||
+      (evName === "turn_stopped" && !isCancelledOrCompletedStop)
+
+    if (isAbnormalTerminal) {
+      const incomingNotice = normalizeTurnNotice(frame, {
+        stopReason: stopReason || undefined,
+      })
+      const blocked = extractModelAccessBlockedFromFrame(
+        frame,
+        incomingNotice.message
+      )
+      if (blocked) {
+        useAppStore.getState().openModelAccessPrompt(
+          toModelAccessPromptPayload(
+            {
+              ...incomingNotice,
+              code: blocked.code,
+              reason: blocked.code,
+              modelCode: blocked.modelCode ?? incomingNotice.modelCode,
+              actionUrl: blocked.requestUrl ?? incomingNotice.actionUrl,
+              message: blocked.message,
+            },
+            targetSessionId
+          )
+        )
+      }
+
+      const recentAbnormal =
+        lastAbnormalCompletedTurnBySession.get(targetSessionId)
+      const isPairedFollowUp = Boolean(
+        recentAbnormal && nowMs - recentAbnormal.atMs <= 10_000
+      )
+      if (isPairedFollowUp && recentAbnormal) {
+        useLiveTraceStore.setState((state) => {
+          const prevCompleted =
+            state.completedLiveTurnsBySession[targetSessionId] ?? []
+          let changed = false
+          const nextCompleted = prevCompleted.map((turn) => {
+            if (turn.id !== recentAbnormal.turnId) return turn
+            changed = true
+            return {
+              ...turn,
+              turnNotice: mergeTurnNotices(turn.turnNotice, incomingNotice),
+            }
+          })
+          return changed
+            ? {
+                completedLiveTurnsBySession: {
+                  ...state.completedLiveTurnsBySession,
+                  [targetSessionId]: nextCompleted,
+                },
+              }
+            : state
+        })
+        queryClient.setQueryData<ExecutionTurn[]>(
+          traceKeys.turns(targetSessionId),
+          (prev) => {
+            if (!Array.isArray(prev)) return prev
+            let changed = false
+            const next = prev.map((turn) => {
+              if (turn.id !== recentAbnormal.turnId) return turn
+              changed = true
+              return {
+                ...turn,
+                turnNotice: mergeTurnNotices(turn.turnNotice, incomingNotice),
+              }
+            })
+            return changed ? next : prev
+          }
+        )
+      } else if (!blocked) {
+        const toastFingerprint = `${incomingNotice.severity}:${incomingNotice.category}:${incomingNotice.reason ?? incomingNotice.title}`
+        const recentToast =
+          lastStandaloneNoticeToastBySession.get(targetSessionId)
+        const isDuplicateToast = Boolean(
+          recentToast &&
+            nowMs - recentToast.atMs <= 10_000 &&
+            (recentToast.fingerprint === toastFingerprint ||
+              evName === "error" ||
+              evName === "turn_stopped")
+        )
+        if (!isDuplicateToast) {
+          lastStandaloneNoticeToastBySession.set(targetSessionId, {
+            fingerprint: toastFingerprint,
+            atMs: nowMs,
+          })
+          showTurnNoticeToast(toast, incomingNotice)
+        }
+      }
+    }
+
     useLiveTraceStore.setState((state) => ({
       daemonSessionStatusBySession: {
         ...state.daemonSessionStatusBySession,
@@ -1544,21 +1675,17 @@ export function processHarnessFrame(
   const traceEvents: LiveTraceEvent[] = []
   for (const ev of mapped) {
     if (ev.type === "model-access-blocked") {
-      const accessStatus =
-        ev.code === "model_policy_acceptance_required"
-          ? "policy_acceptance_required"
-          : ev.code === "model_access_request_pending"
-            ? "request_pending"
-            : ev.code === "model_permission_required"
-              ? "permission_required"
-              : "request_required"
-      store.openModelAccessPrompt({
-        modelCode: ev.modelCode || "restricted-model",
-        accessStatus,
-        ...(ev.requestUrl ? { requestUrl: ev.requestUrl } : {}),
-        message: ev.message,
-        sessionId: ev.sessionId || targetSessionId,
-      })
+      store.openModelAccessPrompt(
+        toModelAccessPromptPayload(
+          normalizeTurnNotice({
+            detail_code: ev.code,
+            model_code: ev.modelCode,
+            request_url: ev.requestUrl,
+            message: ev.message,
+          }),
+          ev.sessionId || targetSessionId
+        )
+      )
       continue
     }
     if (ev.type === "permission-request") {
@@ -1716,22 +1843,20 @@ export function dispatchPendingStreamPrompt(
         } else if (!storeState.composerDraftBySession[sessionId]?.trim()) {
           storeState.setComposerDraft(sessionId, promptToSend.prompt)
         }
-        const rawCode =
-          error && typeof error === "object" && "code" in error
-            ? String((error as { code?: unknown }).code ?? "")
-            : ""
-        const rawMsg =
-          error instanceof Error
-            ? error.message
-            : "Failed to stream response from Rayu Cloud"
-        const isAuthError =
-          rawCode === "auth_required" ||
-          /auth_required|sign in|authenticate|not signed in/i.test(rawMsg)
-        toast.error(
-          isAuthError
-            ? "Sign in required before running a turn. Your draft has been kept."
-            : rawMsg
-        )
+        const notice = normalizeTurnNotice(error, {
+          fallbackMessage: "Failed to stream response from Rayu Cloud",
+        })
+        if (notice.category === "model_access") {
+          storeState.openModelAccessPrompt(
+            toModelAccessPromptPayload(notice, sessionId)
+          )
+        } else {
+          showTurnNoticeToast(toast, notice, {
+            ...(notice.category === "auth_required"
+              ? { descriptionSuffix: "Your draft has been kept." }
+              : {}),
+          })
+        }
       })
       .finally(() => {
         if (awaitingAcceptance.get(sessionId) === submittedTurn.id) awaitingAcceptance.delete(sessionId)
@@ -1764,9 +1889,10 @@ export function dispatchPendingStreamPrompt(
       } else if (!storeState.composerDraftBySession[sessionId]?.trim()) {
         storeState.setComposerDraft(sessionId, promptToSend.prompt)
       }
-      toast.error(
-        error instanceof Error ? error.message : "Failed to send prompt"
-      )
+      const notice = normalizeTurnNotice(error, {
+        fallbackMessage: "Failed to send prompt",
+      })
+      showTurnNoticeToast(toast, notice)
     })
 }
 

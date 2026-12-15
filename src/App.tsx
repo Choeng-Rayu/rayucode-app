@@ -391,12 +391,29 @@ function AuthQuerySync() {
         meteredSessions.add(sid)
         return
       }
-      if (frame.ev === "turn_done" || frame.ev === "turn_stopped") {
+      if (
+        frame.ev === "turn_done" ||
+        frame.ev === "turn_stopped" ||
+        frame.ev === "error"
+      ) {
         const sid =
           typeof frame.session_id === "string" && frame.session_id.trim()
             ? frame.session_id.trim()
             : "__active__"
-        if (meteredSessions.delete(sid) || meteredSessions.delete("__active__")) {
+        const wasMetered =
+          meteredSessions.delete(sid) || meteredSessions.delete("__active__")
+        const stopReason =
+          typeof frame.reason === "string"
+            ? frame.reason.trim().toLowerCase()
+            : ""
+        const isLimitOrErrorStop =
+          frame.ev === "error" ||
+          (frame.ev === "turn_stopped" &&
+            stopReason !== "interrupted" &&
+            stopReason !== "user_cancel" &&
+            stopReason !== "cancelled" &&
+            stopReason !== "completed")
+        if (wasMetered || isLimitOrErrorStop) {
           if (creditsRefreshTimer !== null) {
             clearTimeout(creditsRefreshTimer)
           }

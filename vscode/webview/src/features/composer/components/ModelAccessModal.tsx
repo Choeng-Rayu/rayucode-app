@@ -121,6 +121,8 @@ export function ModelAccessModal() {
     detail?.accessStatus ?? prompt.accessStatus
   ).toLowerCase();
   const isPolicyMode = effectiveStatus === "policy_acceptance_required";
+  const isIdentityVerification =
+    effectiveStatus === "identity_verification_required";
   const isPending = effectiveStatus === "request_pending";
   const isRejected = effectiveStatus === "request_rejected";
   const isDenied = effectiveStatus === "denied";
@@ -271,13 +273,15 @@ export function ModelAccessModal() {
                   ? `Access Active — ${displayLabel}`
                   : isPolicyMode
                     ? "Review & Accept Model Terms"
-                    : isPending
-                      ? "Access Request Pending"
-                      : isRejected
-                        ? "Access Request Declined"
-                        : isDenied
-                          ? "Model Access Revoked"
-                          : "Permission Required"}
+                    : isIdentityVerification
+                      ? "Identity Verification Required"
+                      : isPending
+                        ? "Access Request Pending"
+                        : isRejected
+                          ? "Access Request Declined"
+                          : isDenied
+                            ? "Model Access Revoked"
+                            : "Permission Required"}
               </DialogTitle>
               {policy?.riskLevel ? (
                 <Badge
@@ -381,13 +385,15 @@ export function ModelAccessModal() {
               <p className="text-xs leading-relaxed text-body">
                 {isAllowed
                   ? `Your access to ${modelCode} is now active. Click Refresh to sync your picker.`
-                  : isPending
-                    ? `Your access request for "${modelCode}" is pending review by the RayuCode team.`
-                    : isRejected
-                      ? `Your previous access request for "${modelCode}" was declined by the RayuCode team. You can review feedback or submit a new request.`
-                      : isDenied
-                        ? `Your access to "${modelCode}" was revoked by an administrator. Contact the RayuCode team if you believe this is an error.`
-                        : `You don't have permission to use "${modelCode}". Please request access from the RayuCode team to use this model.`}
+                  : isIdentityVerification
+                    ? `Identity verification is required before you can use "${modelCode}". Complete verification on the RayuCode web dashboard, then click Refresh.`
+                    : isPending
+                      ? `Your access request for "${modelCode}" is pending review by the RayuCode team.`
+                      : isRejected
+                        ? `Your previous access request for "${modelCode}" was declined by the RayuCode team. You can review feedback or submit a new request.`
+                        : isDenied
+                          ? `Your access to "${modelCode}" was revoked by an administrator. Contact the RayuCode team if you believe this is an error.`
+                          : `You don't have permission to use "${modelCode}". Please request access from the RayuCode team to use this model.`}
               </p>
 
               {detail?.deniedReason ? (
@@ -445,9 +451,11 @@ export function ModelAccessModal() {
                 <span>
                   {isPolicyMode
                     ? "Open on Web"
-                    : isPending
-                      ? "View Request Status"
-                      : "Request Access from RayuCode Team"}
+                    : isIdentityVerification
+                      ? "Verify Identity on Web"
+                      : isPending
+                        ? "View Request Status"
+                        : "Request Access from RayuCode Team"}
                 </span>
                 <ExternalLink className="ml-1.5 size-3.5" aria-hidden="true" />
               </Button>

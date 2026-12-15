@@ -11,7 +11,6 @@ import {
   LogIn,
   LogOut,
   RefreshCw,
-  Search,
   Trash2,
   User,
   X,
@@ -67,8 +66,6 @@ export interface AccountProvidersSectionProps {
   isRefreshingModels: boolean;
 }
 
-type ProviderTabCategory = "native" | "openai_compatible" | "enterprise";
-
 function getInitials(name?: string, email?: string): string {
   const clean = (name?.trim() || email?.trim() || "RC").trim();
   const parts = clean.split(/[\s@._-]+/).filter(Boolean);
@@ -104,9 +101,6 @@ export function AccountProvidersSection({
     "overview",
   );
   const [planLadderExpanded, setPlanLadderExpanded] = React.useState(false);
-  const [providerCategory, setProviderCategory] =
-    React.useState<ProviderTabCategory>("native");
-  const [providerSearch, setProviderSearch] = React.useState("");
   const [editingProviderId, setEditingProviderId] = React.useState<
     string | null
   >(null);
@@ -124,41 +118,30 @@ export function AccountProvidersSection({
 
   const webBase = account.webBase ?? "https://rayucode.com";
 
-  const nativeProviders = React.useMemo(
-    () => providers.filter((p) => p.category === "native"),
-    [providers],
-  );
-  const compatProviders = React.useMemo(
-    () => providers.filter((p) => p.category === "openai_compatible"),
-    [providers],
-  );
-  const enterpriseProviders = React.useMemo(
-    () => providers.filter((p) => p.category === "enterprise"),
-    [providers],
-  );
-
-  const visibleProviders = React.useMemo(() => {
-    const pool =
-      providerCategory === "native"
-        ? nativeProviders
-        : providerCategory === "openai_compatible"
-          ? compatProviders
-          : enterpriseProviders;
-    const q = providerSearch.trim().toLowerCase();
-    if (!q) return pool;
-    return pool.filter(
-      (p) =>
-        p.name.toLowerCase().includes(q) ||
-        p.id.toLowerCase().includes(q) ||
-        (p.baseUrl ?? "").toLowerCase().includes(q),
-    );
-  }, [
-    compatProviders,
-    enterpriseProviders,
-    nativeProviders,
-    providerCategory,
-    providerSearch,
-  ]);
+  // Rayu-only builds expose only the Rayu provider; third-party providers are paused.
+  const rayuProviders = React.useMemo(() => {
+    const matched = providers.filter((p) => p.id === "rayu");
+    if (matched.length > 0) return matched;
+    return [
+      {
+        id: "rayu",
+        name: "Rayu Cloud",
+        category: "native" as const,
+        status: account.signedIn ? ("ready" as const) : ("needs_key" as const),
+        authMethod:
+          account.authMethod === "apiKey"
+            ? ("api_key" as const)
+            : account.signedIn
+              ? ("oauth" as const)
+              : ("none" as const),
+        supportsOAuth: true,
+        supportsLogout: true,
+        accountLabel: account.signedIn
+          ? account.email ?? account.displayName ?? "Signed in"
+          : undefined,
+      },
+    ];
+  }, [account.authMethod, account.displayName, account.email, account.signedIn, providers]);
 
   const plans =
     account.planLadder && account.planLadder.length > 0
@@ -414,29 +397,73 @@ export function AccountProvidersSection({
                     data-testid="account-pacing-windows"
                     className="rayu-card-bevel space-y-3.5 rounded-xl border border-hairline bg-pane p-4"
                   >
-                    {account.windows.map((win) => (
-                      <div key={win.label}>
-                        <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-                          <span className="font-medium text-ink">
-                            {win.label}
-                          </span>
-                          <span className="font-mono text-[11px] text-muted-ink tabular-nums">
-                            {win.remainingPercent}% left
-                            {win.resetCountdown
-                              ? ` · ${win.resetCountdown}`
-                              : ""}
-                          </span>
+                    {account.windows.map((win) => {
+                      const isBypassed = Boolean(account.bypassPacing);
+                      return (
+                        <div key={win.label}>
+                          <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
+                            <span className="font-medium text-ink">
+                              {win.label}
+                            </span>
+                            <span className="font-mono text-[11px] text-muted-ink tabular-nums">
+                              {isBypassed
+                                ? "Paused — using all credits"
+                                : `${win.remainingPercent}% left${win.resetCountdown ? ` · ${win.resetCountdown}` : ""}`}
+                            </span>
+                          </div>
+                          <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-active">
+                            <div
+                              className={cn(
+                                "h-full rounded-full transition-all",
+                                isBypassed
+                                  ? "bg-muted-ink/30"
+                                  : "rayu-effort-bar",
+                              )}
+                              style={{
+                                width: isBypassed
+                                  ? "100%"
+                                  : `${win.remainingPercent}%`,
+                              }}
+                            />
+                          </div>
                         </div>
-                        <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-active">
-                          <div
-                            className="rayu-effort-bar h-full rounded-full transition-all"
-                            style={{ width: `${win.remainingPercent}%` }}
-                          />
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      postToHost({
+                        type: "rayucode.editor.openExternal",
+                        url: `${webBase}/dashboard/credits`,
+                      })
+                    }
+                    data-testid="account-topup-btn"
+                  >
+                    <span>Top up credits</span>
+                    <ExternalLink className="size-3.5" aria-hidden="true" />
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() =>
+                      postToHost({
+                        type: "rayucode.editor.openExternal",
+                        url: `${webBase}/dashboard/plan`,
+                      })
+                    }
+                    data-testid="account-upgrade-plan-btn"
+                  >
+                    <span>Upgrade plan</span>
+                    <ExternalLink className="size-3.5" aria-hidden="true" />
+                  </Button>
+                </div>
               </TabsContent>
 
               <TabsContent
@@ -593,8 +620,8 @@ export function AccountProvidersSection({
                     Not signed in
                   </h1>
                   <p className="mt-0.5 mb-0 text-xs text-muted-ink">
-                    Sign in to Rayu Cloud for hosted models, synced credits, and
-                    Swarms — or configure local BYOK providers below.
+                    Sign in with your Rayu account or Rayu API key for hosted
+                    models, synced credits, and Swarms.
                   </p>
                 </div>
               </div>
@@ -843,17 +870,16 @@ export function AccountProvidersSection({
         </div>
       </div>
 
-      {/* Part 2: All Providers & Multi-Account Readiness Table (10 Native + 45 OpenAI-Compat + 2 Enterprise) */}
+      {/* Part 2: Rayu Provider & Model Discovery (Rayu-only build) */}
       <div className="border-t border-hairline pt-6">
         <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="m-0 text-base font-semibold tracking-[-0.015em] text-ink">
-              Provider Runtimes &amp; Model Discovery
+              Rayu Provider &amp; Model Discovery
             </h2>
             <p className="mt-0.5 text-xs text-muted-ink">
-              {nativeProviders.length} native provider runtimes,{" "}
-              {compatProviders.length} OpenAI-compatible profiles, and{" "}
-              {enterpriseProviders.length} enterprise workspace integrations
+              Only the Rayu provider is active in this build (RayuCode Auth or
+              Rayu API key). Third-party providers are paused.
             </p>
           </div>
 
@@ -873,88 +899,12 @@ export function AccountProvidersSection({
           </Button>
         </div>
 
-        {/* Category Filter Tabs + Search Input */}
-        <div className="mb-3.5 flex flex-wrap items-center justify-between gap-2.5">
-          <div
-            role="tablist"
-            aria-label="Provider categories"
-            className="inline-flex max-w-full flex-wrap items-center rounded-md border border-hairline bg-pane p-[2px]"
-          >
-            <button
-              type="button"
-              role="tab"
-              data-testid="providers-tab-native"
-              aria-selected={providerCategory === "native"}
-              onClick={() => setProviderCategory("native")}
-              className={cn(
-                "cursor-pointer rounded-xs px-2.5 py-1 text-xs font-medium",
-                providerCategory === "native"
-                  ? "border border-premium bg-active text-ink"
-                  : "text-muted-ink hover:text-ink",
-              )}
-            >
-              Native ({nativeProviders.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              data-testid="providers-tab-openai-compatible"
-              aria-selected={providerCategory === "openai_compatible"}
-              onClick={() => setProviderCategory("openai_compatible")}
-              className={cn(
-                "cursor-pointer rounded-xs px-2.5 py-1 text-xs font-medium",
-                providerCategory === "openai_compatible"
-                  ? "border border-premium bg-active text-ink"
-                  : "text-muted-ink hover:text-ink",
-              )}
-            >
-              OpenAI-Compatible ({compatProviders.length})
-            </button>
-            <button
-              type="button"
-              role="tab"
-              data-testid="providers-tab-enterprise"
-              aria-selected={providerCategory === "enterprise"}
-              onClick={() => setProviderCategory("enterprise")}
-              className={cn(
-                "cursor-pointer rounded-xs px-2.5 py-1 text-xs font-medium",
-                providerCategory === "enterprise"
-                  ? "border border-premium bg-active text-ink"
-                  : "text-muted-ink hover:text-ink",
-              )}
-            >
-              Enterprise &amp; Workspace ({enterpriseProviders.length})
-            </button>
-          </div>
-
-          <div className="relative min-w-0 flex-1 @min-[520px]/settings-stage:min-w-[210px] @min-[520px]/settings-stage:flex-none">
-            <Search
-              className="pointer-events-none absolute top-2 left-2.5 size-3.5 text-muted-ink"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={providerSearch}
-              onChange={(e) => setProviderSearch(e.target.value)}
-              placeholder="Filter providers..."
-              aria-label="Filter providers"
-              data-testid="providers-search-input"
-              className="h-7 w-full rounded-md border border-control-border bg-inset pr-2.5 pl-8 text-xs text-ink placeholder:text-muted-ink focus-visible:border-ring focus-visible:outline-none"
-            />
-          </div>
-        </div>
-
-        {/* Provider Rows */}
+        {/* Rayu Provider Row */}
         <div
           data-testid="providers-list"
           className="rayu-card-bevel divide-y divide-hairline overflow-hidden rounded-xl border border-premium bg-pane"
         >
-          {visibleProviders.length === 0 ? (
-            <div className="px-4 py-5 text-center text-xs text-muted-ink">
-              No providers match the current filter.
-            </div>
-          ) : (
-            visibleProviders.map((provider) => {
+          {rayuProviders.map((provider) => {
             const isEditing = editingProviderId === provider.id;
             const isReady =
               provider.status === "ready" || provider.status === "env_key";
@@ -1024,7 +974,7 @@ export function AccountProvidersSection({
                       data-testid={`provider-connect-btn-${provider.id}`}
                     >
                       <KeyRound className="size-3" aria-hidden="true" />
-                      <span>{isReady ? "Set API Key" : "Connect"}</span>
+                      <span>{isReady ? "Set API Key" : "Use API Key"}</span>
                     </Button>
 
                     {isReady && (
@@ -1045,18 +995,18 @@ export function AccountProvidersSection({
                         </Button>
                         {provider.supportsOAuth &&
                           provider.supportsLogout !== false && (
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            onClick={() =>
-                              void onLogoutProvider(provider.id).catch(() => {})
-                            }
-                            data-testid={`provider-logout-btn-${provider.id}`}
-                          >
-                            <span>Logout</span>
-                          </Button>
-                        )}
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              onClick={() =>
+                                void onLogoutProvider(provider.id).catch(() => {})
+                              }
+                              data-testid={`provider-logout-btn-${provider.id}`}
+                            >
+                              <span>Logout</span>
+                            </Button>
+                          )}
                       </>
                     )}
                   </div>
@@ -1071,7 +1021,7 @@ export function AccountProvidersSection({
                       type="password"
                       value={apiKeyDraft}
                       onChange={(e) => setApiKeyDraft(e.target.value)}
-                      placeholder={`Enter ${provider.name} API key...`}
+                      placeholder="Enter Rayu API key (rayu_sk_live_...)"
                       data-testid={`provider-key-input-${provider.id}`}
                       className="h-7 min-w-0 flex-1 rounded border border-control-border bg-pane px-2 font-mono text-xs text-ink focus-visible:border-ring focus-visible:outline-none @min-[520px]/settings-stage:min-w-[200px]"
                     />
@@ -1088,8 +1038,7 @@ export function AccountProvidersSection({
                 )}
               </div>
             );
-          })
-          )}
+          })}
         </div>
       </div>
     </section>

@@ -7,6 +7,7 @@ import type {
   MessageOutputArtifact,
   MessageShellCommandStep,
   MessageToolStepData,
+  MessageTurnNotice,
 } from "../types";
 
 export interface HighlightedCodeToken {
@@ -144,6 +145,16 @@ export interface MessageHostAdapter {
     nextPinned: boolean,
   ) => Promise<boolean | void>;
   onExportSession?: (sessionId: string) => Promise<void>;
+  /** In-app "Use all credits" pacing toggle (called after 1-step confirmation). */
+  onEnableUseAllCredits?: () => Promise<boolean | void>;
+  /** Open in-app usage / account view. */
+  onOpenUsageView?: () => void;
+  /** Open the model picker to switch models. */
+  onOpenModelPicker?: () => void;
+  /** Open sign-in flow when session expires (HTTP 401). */
+  onOpenSignIn?: () => void;
+  /** Re-open the model access / policy modal from an inline model-access notice. */
+  onOpenModelAccessPrompt?: (notice: MessageTurnNotice) => void;
 }
 
 const DEFAULT_HOST_ADAPTER: MessageHostAdapter = {

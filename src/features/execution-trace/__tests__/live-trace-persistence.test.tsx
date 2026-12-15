@@ -359,10 +359,25 @@ describe("App-lifetime live trace persistence across screens & New chat", () => 
         expect.objectContaining({
           sessionId: "real_sess_err",
           isLive: false,
-          answerIntro: expect.stringContaining("Provider quota exceeded"),
+          turnNotice: expect.objectContaining({
+            severity: "limit",
+            message: expect.stringContaining("Provider quota exceeded"),
+          }),
         })
       )
     })
+    expect(screen.getByTestId("turn-notice-card")).toBeInTheDocument()
+
+    // A paired follow-up turn_stopped right after error enriches the same turn notice rather than duplicating cards
+    act(() => {
+      bus.emit({
+        ev: "turn_stopped",
+        session_id: "real_sess_err",
+        reason: "limit_reached",
+        message: "Provider quota exceeded",
+      })
+    })
+    expect(screen.getAllByTestId("turn-notice-card")).toHaveLength(1)
   })
 
   it("reconciles mid-stream history without duplicating user prompt bubbles while preserving intentional repeated prompts", async () => {

@@ -195,9 +195,12 @@ function formatResetCountdown(
 function computeWindowPctLeft(
   cap?: number | null,
   used?: number,
-  limitMode?: "gated" | "unlimited" | null
+  limitMode?: "gated" | "full_credits" | "unlimited" | null,
+  isPacingWindow = false
 ): number | null {
-  if (limitMode === "unlimited") return 100
+  if (limitMode === "unlimited" || (isPacingWindow && limitMode === "full_credits")) {
+    return 100
+  }
   if (!cap || cap <= 0) return null
   const left = Math.max(0, cap - (used ?? 0))
   return Math.max(0, Math.min(100, Math.round((left / cap) * 1000) / 10))
@@ -206,10 +209,12 @@ function computeWindowPctLeft(
 function formatWindowPctLeft(
   cap?: number | null,
   used?: number,
-  limitMode?: "gated" | "unlimited" | null
+  limitMode?: "gated" | "full_credits" | "unlimited" | null,
+  isPacingWindow = false
 ): string {
   if (limitMode === "unlimited") return "Unlimited"
-  const pct = computeWindowPctLeft(cap, used, limitMode)
+  if (isPacingWindow && limitMode === "full_credits") return "Bypassed"
+  const pct = computeWindowPctLeft(cap, used, limitMode, isPacingWindow)
   if (pct == null) return "—"
   return `${pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(1)}% left`
 }
@@ -270,18 +275,22 @@ export function IconRail() {
     ? computeWindowPctLeft(
         credits?.creditsPer5h,
         credits?.windowUsedCredits,
-        credits?.limitMode
+        credits?.limitMode,
+        true
       )
     : null
   const fiveHourLabel = isSignedIn
     ? formatWindowPctLeft(
         credits?.creditsPer5h,
         credits?.windowUsedCredits,
-        credits?.limitMode
+        credits?.limitMode,
+        true
       )
     : "—"
   const fiveHourResetLabel =
-    isSignedIn && credits?.limitMode !== "unlimited"
+    isSignedIn &&
+    credits?.limitMode !== "unlimited" &&
+    credits?.limitMode !== "full_credits"
       ? formatResetCountdown(
           credits?.windowResetSeconds,
           credits?.fetchedAt,
@@ -292,18 +301,22 @@ export function IconRail() {
     ? computeWindowPctLeft(
         credits?.creditsPerWeek,
         credits?.weekUsedCredits,
-        credits?.limitMode
+        credits?.limitMode,
+        true
       )
     : null
   const weeklyLabel = isSignedIn
     ? formatWindowPctLeft(
         credits?.creditsPerWeek,
         credits?.weekUsedCredits,
-        credits?.limitMode
+        credits?.limitMode,
+        true
       )
     : "—"
   const weeklyResetLabel =
-    isSignedIn && credits?.limitMode !== "unlimited"
+    isSignedIn &&
+    credits?.limitMode !== "unlimited" &&
+    credits?.limitMode !== "full_credits"
       ? formatResetCountdown(
           credits?.weekResetSeconds,
           credits?.fetchedAt,

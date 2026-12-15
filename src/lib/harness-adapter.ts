@@ -11,6 +11,11 @@ import {
   finalizeSwarmActivityOnTurnEnd,
 } from "@rayu-dev/rayucode-message-ui/swarm"
 import {
+  extractModelAccessBlockedFromFrame,
+  normalizeTurnNotice,
+  type MessageTurnNotice,
+} from "@rayu-dev/rayucode-message-ui"
+import {
   formatRayuCredits,
   formatRayuCreditsExact,
 } from "@rayu-dev/rayucode-sdk/browser"
@@ -212,6 +217,7 @@ export type MappedLiveTraceEvent =
   | { type: "answer-replace"; text: string }
   | { type: "text-done"; stopReason?: string }
   | { type: "connection-phase"; phase: string | null }
+  | { type: "turn-notice"; notice: MessageTurnNotice }
   | { type: "kv-cache-miss"; reason: string }
   | { type: "credits"; credits: string; creditsExact?: string }
   | {
@@ -2782,14 +2788,17 @@ export function mapHarnessFrameToLiveEvents(
           : null
       tracker.toolInputs.clear()
       tracker.swarmToolCalls = []
+      const notice = normalizeTurnNotice(frame, {
+        fallbackMessage: settled.message,
+      })
       const events: MappedLiveTraceEvent[] = [
         { type: "tool-status", label: null },
         ...(erroredSwarmActivity
           ? [{ type: "swarm-activity" as const, activity: erroredSwarmActivity }]
           : []),
         {
-          type: "answer-delta",
-          delta: `\n\n**Error:** ${settled.message}`,
+          type: "turn-notice",
+          notice,
         },
         {
           type: "complete",
@@ -2867,26 +2876,40 @@ export function mapHarnessFrameToLiveEvents(
           events.push({ type: "swarm-activity", activity: finalizedActivity })
         }
       }
-      if (
+      const isCancelledOrCompletedStop =
+        stopReason === "interrupted" ||
+        stopReason === "user_cancel" ||
+        stopReason === "cancelled" ||
+        stopReason === "completed"
+      const hasStopNoticePayload =
         ev === "turn_stopped" &&
-        typeof frame.message === "string" &&
-        frame.message.trim()
-      ) {
-        const stopMsg = frame.message.trim()
-        if (isErrorStop) {
+        !isCancelledOrCompletedStop &&
+        (Boolean(frame.notice && typeof frame.notice === "object") ||
+          (typeof frame.message === "string" && frame.message.trim().length > 0) ||
+          isErrorStop ||
+          stopReason === "limit_reached")
+      if (hasStopNoticePayload) {
+        const stopMsg =
+          typeof frame.message === "string" ? frame.message.trim() : ""
+        const notice = normalizeTurnNotice(frame, {
+          stopReason,
+          fallbackMessage: stopMsg || undefined,
+        })
+        events.push({
+          type: "turn-notice",
+          notice,
+        })
+        const blocked = extractModelAccessBlockedFromFrame(
+          frame,
+          stopMsg || notice.message
+        )
+        if (blocked) {
           events.push({
-            type: "answer-delta",
-            delta: `\n\n**Error:** ${stopMsg}`,
-          })
-        } else if (
-          stopReason !== "interrupted" &&
-          stopReason !== "user_cancel" &&
-          stopReason !== "cancelled" &&
-          stopReason !== "completed"
-        ) {
-          events.push({
-            type: "answer-delta",
-            delta: `\n\n${stopMsg}`,
+            type: "model-access-blocked",
+            ...(typeof frame.session_id === "string" && frame.session_id.trim()
+              ? { sessionId: frame.session_id.trim() }
+              : {}),
+            ...blocked,
           })
         }
       }
@@ -2927,90 +2950,4 @@ export function mapHarnessFrameToLiveEvents(
   }
 }
 
-const GOVERNANCE_DETAIL_CODES = new Set([
-  "model_access_request_required",
-  "model_access_request_pending",
-  "model_policy_acceptance_required",
-  "model_identity_verification_required",
-  "model_permission_required",
-])
-
-export function extractModelAccessBlockedFromFrame(
-  frame: Record<string, unknown>,
-  settledMessage: string
-): {
-  code: string
-  modelCode?: string
-  requestUrl?: string
-  message: string
-} | null {
-  const detailCode =
-    typeof frame.detail_code === "string" ? frame.detail_code.trim() : ""
-  const frameModelCode =
-    typeof frame.model_code === "string" && frame.model_code.trim()
-      ? frame.model_code.trim()
-      : undefined
-  const frameRequestUrl =
-    typeof frame.request_url === "string" && frame.request_url.trim()
-      ? frame.request_url.trim()
-      : undefined
-
-  const lower = settledMessage.toLowerCase()
-  const urlMatch = settledMessage.match(
-    /https?:\/\/[^\s"'<>)]+\/dashboard\/models\/request\/([^\s"'<>)?#]+)/i
-  )
-  const inferredUrl = urlMatch?.[0]
-  let inferredModelCode: string | undefined
-  if (urlMatch?.[1]) {
-    try {
-      inferredModelCode = decodeURIComponent(urlMatch[1])
-    } catch {
-      inferredModelCode = urlMatch[1]
-    }
-  }
-  if (!inferredModelCode) {
-    const quoted = settledMessage.match(/model\s+["']([^"']+)["']/i)
-    if (quoted?.[1]) inferredModelCode = quoted[1].trim()
-  }
-
-  let code = GOVERNANCE_DETAIL_CODES.has(detailCode) ? detailCode : ""
-  if (!code) {
-    if (
-      lower.includes("model_policy_acceptance_required") ||
-      lower.includes("accept the active usage policy") ||
-      lower.includes("usage policy acceptance")
-    ) {
-      code = "model_policy_acceptance_required"
-    } else if (
-      lower.includes("model_access_request_pending") ||
-      lower.includes("pending administrator review") ||
-      lower.includes("pending rayucode team review")
-    ) {
-      code = "model_access_request_pending"
-    } else if (
-      lower.includes("model_access_request_required") ||
-      lower.includes("/dashboard/models/request/")
-    ) {
-      code = "model_access_request_required"
-    } else if (
-      lower.includes("model_permission_required") ||
-      lower.includes("don't have permission to use model") ||
-      lower.includes("request access from the rayucode team")
-    ) {
-      code = "model_permission_required"
-    }
-  }
-
-  if (!code) return null
-
-  return {
-    code,
-    ...(frameModelCode || inferredModelCode
-      ? { modelCode: frameModelCode || inferredModelCode }
-      : {}),
-    ...(frameRequestUrl || inferredUrl
-      ? { requestUrl: frameRequestUrl || inferredUrl }
-      : {}),
-    message: settledMessage,
-  }
-}
+export { extractModelAccessBlockedFromFrame }

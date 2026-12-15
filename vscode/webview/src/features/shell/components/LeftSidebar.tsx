@@ -549,7 +549,7 @@ export function IconRail({
             <div className="truncate text-[11px] text-muted-ink">
               {isSignedIn
                 ? account?.email || `${account?.planName ?? "Plus"} plan`
-                : "BYOK & Rayu Cloud"}
+                : "Sign in to Rayu Cloud"}
             </div>
           </div>
           <DropdownMenuSeparator />

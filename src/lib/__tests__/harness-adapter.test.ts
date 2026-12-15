@@ -684,8 +684,11 @@ describe("harness-adapter", () => {
     expect(events).toEqual([
       { type: "tool-status", label: null },
       {
-        type: "answer-delta",
-        delta: "\n\n**Error:** Upstream provider rate limited (429)",
+        type: "turn-notice",
+        notice: expect.objectContaining({
+          severity: "limit",
+          transient: true,
+        }),
       },
       expect.objectContaining({
         type: "complete",
@@ -824,7 +827,13 @@ describe("harness-adapter", () => {
     )
     expect(crashEvents).toEqual([
       { type: "tool-status", label: null },
-      { type: "answer-delta", delta: "\n\n**Error:** Worker panicked cleanly" },
+      {
+        type: "turn-notice",
+        notice: expect.objectContaining({
+          severity: "error",
+          message: "Worker panicked cleanly",
+        }),
+      },
       expect.objectContaining({ type: "complete" }),
     ])
     expect(crashTracker.toolInputs.size).toBe(0)
@@ -843,7 +852,13 @@ describe("harness-adapter", () => {
       )
     ).toEqual([
       { type: "tool-status", label: null },
-      { type: "answer-delta", delta: "\n\nMax turn limit reached." },
+      {
+        type: "turn-notice",
+        notice: expect.objectContaining({
+          severity: "limit",
+          message: "Max turn limit reached.",
+        }),
+      },
       expect.objectContaining({ type: "complete" }),
     ])
 

@@ -93,7 +93,7 @@ export interface RayuCloudCredits {
   windowUsedCredits: number
   windowResetSeconds: number
   sessionWindowMinutes: number
-  limitMode: "gated" | "unlimited" | null
+  limitMode: "gated" | "full_credits" | "unlimited" | null
   fetchedAt: number
 }
 
@@ -205,6 +205,12 @@ export interface CloudStreamEvent {
   served_model_label?: string
   message?: string
   reason?: string
+  detail_code?: string
+  scope?: string
+  transient?: boolean
+  credit_limit?: number
+  retry_after_secs?: number
+  request_id?: string
 }
 
 const TOOL_IGNORED_DIRS = new Set([
@@ -1258,6 +1264,53 @@ export class RayuAuthManager extends EventEmitter {
     return this.refreshAccountDetails()
   }
 
+  async setLimitMode(mode: "gated" | "full_credits"): Promise<RayuAuthState> {
+    const jwt = await this.getValidAccessToken()
+    if (!jwt) {
+      throw new Error(
+        "Changing credit pacing requires an active Rayu account sign-in."
+      )
+    }
+    const res = await fetch(`${getRayuApiBase()}/billing/limit-mode`, {
+      method: "PUT",
+      headers: {
+        Authorization: `Bearer ${jwt}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ mode }),
+      redirect: "manual",
+    })
+    if (!res.ok) {
+      let detail = ""
+      try {
+        const body = (await res.json()) as {
+          message?: string
+          error?: string | { message?: string }
+        }
+        detail =
+          typeof body.message === "string"
+            ? body.message
+            : typeof body.error === "string"
+              ? body.error
+              : typeof body.error?.message === "string"
+                ? body.error.message
+                : ""
+      } catch {
+        // ignore
+      }
+      throw new Error(
+        detail || `Could not update credit pacing (HTTP ${res.status}).`
+      )
+    }
+    if (this.cachedCredits) {
+      this.cachedCredits = {
+        ...this.cachedCredits,
+        limitMode: mode,
+      }
+    }
+    return this.refreshAccountDetails()
+  }
+
   async signOut(): Promise<RayuAuthState> {
     this.authGeneration += 1
     this.preIsolationSignIn = null
@@ -1527,9 +1580,77 @@ export class RayuAuthManager extends EventEmitter {
 
         if (!res.ok) {
           const errText = await res.text().catch(() => "")
-          throw new Error(
-            `Rayu Cloud returned HTTP ${res.status}${errText ? `: ${errText.slice(0, 180)}` : ""}`
-          )
+          const limitHeader = res.headers.get("x-rayu-limit")?.trim() || undefined
+          const retryAfterRaw = res.headers.get("retry-after")?.trim()
+          const retryAfterSecs =
+            retryAfterRaw && /^\d+$/.test(retryAfterRaw)
+              ? Number.parseInt(retryAfterRaw, 10)
+              : undefined
+          const requestId =
+            res.headers.get("x-rayu-request-id")?.trim() ||
+            res.headers.get("x-request-id")?.trim() ||
+            undefined
+          let parsedBody: Record<string, unknown> | null = null
+          try {
+            const parsed = JSON.parse(errText) as unknown
+            if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+              parsedBody = parsed as Record<string, unknown>
+            }
+          } catch {
+            // keep raw text fallback
+          }
+          const errObj =
+            parsedBody?.error &&
+            typeof parsedBody.error === "object" &&
+            !Array.isArray(parsedBody.error)
+              ? (parsedBody.error as Record<string, unknown>)
+              : null
+          const reason =
+            limitHeader ||
+            (typeof parsedBody?.reason === "string" ? parsedBody.reason : undefined) ||
+            (typeof errObj?.rayu_code === "string" ? errObj.rayu_code : undefined) ||
+            (typeof errObj?.code === "string" ? errObj.code : undefined) ||
+            (typeof errObj?.type === "string" ? errObj.type : undefined)
+          const resetSeconds =
+            typeof parsedBody?.resetSeconds === "number"
+              ? parsedBody.resetSeconds
+              : retryAfterSecs
+          const scope =
+            typeof parsedBody?.scope === "string" && parsedBody.scope.trim()
+              ? parsedBody.scope.trim()
+              : undefined
+          const transient =
+            typeof parsedBody?.transient === "boolean"
+              ? parsedBody.transient
+              : res.status === 502 || res.status === 503 || res.status === 504
+          const creditLimit =
+            typeof parsedBody?.creditLimit === "number"
+              ? parsedBody.creditLimit
+              : undefined
+          const rawMsg =
+            (typeof errObj?.message === "string" && errObj.message.trim()
+              ? errObj.message.trim()
+              : "") ||
+            (errText.trim() ? errText.trim().slice(0, 360) : `HTTP ${res.status}`)
+          const isLimitStatus = res.status === 429 || res.status === 402
+          const messageWithMeta = requestId
+            ? `${rawMsg}\n  request_id: ${requestId}`
+            : rawMsg
+          input.onEvent({
+            ev: "turn_stopped",
+            session_id: input.sessionId,
+            reason: isLimitStatus ? "limit_reached" : "failure",
+            message: `HTTP ${res.status}: ${messageWithMeta}`,
+            ...(reason ? { detail_code: reason } : {}),
+            ...(scope ? { scope } : {}),
+            transient,
+            ...(typeof creditLimit === "number" ? { credit_limit: creditLimit } : {}),
+            ...(typeof resetSeconds === "number" && resetSeconds > 0
+              ? { retry_after_secs: resetSeconds }
+              : {}),
+            ...(requestId ? { request_id: requestId } : {}),
+          })
+          return
         }
 
         if (!res.body) {
@@ -1677,12 +1798,38 @@ export class RayuAuthManager extends EventEmitter {
               }
             } else if (type === "error") {
               terminated = true
-              const errObj = evt.error as { message?: string } | undefined
+              const errObj =
+                evt.error && typeof evt.error === "object" && !Array.isArray(evt.error)
+                  ? (evt.error as Record<string, unknown>)
+                  : null
+              const errMessage =
+                typeof errObj?.message === "string" && errObj.message.trim()
+                  ? errObj.message.trim()
+                  : "Rayu Cloud stream error"
+              const detailCode =
+                (typeof errObj?.rayu_code === "string" && errObj.rayu_code.trim()
+                  ? errObj.rayu_code.trim()
+                  : undefined) ||
+                (typeof errObj?.code === "string" && errObj.code.trim()
+                  ? errObj.code.trim()
+                  : undefined) ||
+                (typeof errObj?.type === "string" && errObj.type.trim()
+                  ? errObj.type.trim()
+                  : undefined)
+              const isLimitError =
+                detailCode === "rate_limit_exceeded" ||
+                detailCode === "weekly_limit" ||
+                detailCode === "session_window_limit" ||
+                detailCode === "period_limit" ||
+                detailCode === "pool_limit" ||
+                detailCode === "daily_turn_limit" ||
+                detailCode === "api_key_credit_limit"
               input.onEvent({
                 ev: "turn_stopped",
                 session_id: input.sessionId,
-                reason: "failure",
-                message: errObj?.message ?? "Rayu Cloud stream error",
+                reason: isLimitError ? "limit_reached" : "failure",
+                message: errMessage,
+                ...(detailCode ? { detail_code: detailCode } : {}),
               })
               return
             }

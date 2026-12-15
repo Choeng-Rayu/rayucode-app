@@ -1,4 +1,5 @@
 import type { SwarmActivityModel } from "@rayu-dev/rayucode-session-core/client"
+import type { MessageTurnNotice } from "@rayu-dev/rayucode-message-ui"
 import type {
   ExecutionTurn,
   FileChangeActionKind,
@@ -100,6 +101,7 @@ export type LiveTraceEvent =
       message: string
     }
   | { type: "connection-phase"; phase: string | null }
+  | { type: "turn-notice"; notice: MessageTurnNotice }
   | {
       type: "complete"
       workedDuration: string

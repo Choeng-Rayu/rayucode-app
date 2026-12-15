@@ -23,6 +23,7 @@ import {
   type SharedSwarmPlanProposal,
   type SharedSwarmToolIntent,
 } from "@rayu-dev/rayucode-message-ui/swarm"
+import type { MessageTurnNotice } from "@rayu-dev/rayucode-message-ui"
 
 import { useAppStore } from "./app-store"
 import { findMcpBlueprint, REAL_MCP_BLUEPRINTS } from "./mcp-registry"
@@ -498,6 +499,7 @@ export interface ExecutionTurn {
   sessionId: string
   compactedNotice?: string
   modelFallbackNotice?: string
+  turnNotice?: MessageTurnNotice
   userRefFiles?: string
   userImages?: PromptImageAttachment[]
   userPrompt: string
@@ -3587,7 +3589,7 @@ export interface RayuCloudCredits {
   windowUsedCredits?: number
   windowResetSeconds?: number
   sessionWindowMinutes?: number
-  limitMode?: "gated" | "unlimited" | null
+  limitMode?: "gated" | "full_credits" | "unlimited" | null
   fetchedAt?: number
 }
 
@@ -4121,6 +4123,7 @@ export interface RayuBridgeApi {
     cancelSignIn?: () => Promise<RayuAuthState>
     signInWithApiKey?: (apiKey: string) => Promise<RayuAuthState>
     completeCallback?: (callbackUrl: string) => Promise<RayuAuthState>
+    setLimitMode?: (mode: "gated" | "full_credits") => Promise<RayuAuthState>
     signOut?: () => Promise<RayuAuthState>
     onAuthChange?: (cb: (state: RayuAuthState) => void) => () => void
   }
@@ -9730,8 +9733,10 @@ export const ipcClient = {
           weeklyCap,
           weeklyLeft,
           useAllCredits:
-            credits.limitMode === "unlimited" ||
-            state.usage.useAllCredits,
+            credits.limitMode != null
+              ? credits.limitMode === "full_credits" ||
+                credits.limitMode === "unlimited"
+              : state.usage.useAllCredits,
           paygCredits: Math.round(credits.topupBalance ?? 0),
         }
       }
@@ -9751,11 +9756,17 @@ export const ipcClient = {
       return ipcClient.settings.getState()
     },
     async setUseAllCredits(useAllCredits: boolean): Promise<SettingsState> {
+      const bridge = getBridge()
+      if (!IS_TEST_ENV && bridge?.auth?.setLimitMode) {
+        const nextAuth = await bridge.auth.setLimitMode(
+          useAllCredits ? "full_credits" : "gated"
+        )
+        lastKnownAuthState = nextAuth
+      }
       mockSettings = {
         ...mockSettings,
         usage: { ...mockSettings.usage, useAllCredits },
       }
-      const bridge = getBridge()
       if (!IS_TEST_ENV && bridge?.storage?.updatePreferences) {
         await bridge.storage.updatePreferences({ useAllCredits }).catch(() => {})
       }
@@ -10136,6 +10147,19 @@ export const ipcClient = {
       }
       throw new Error(
         "Cancelling a model access request requires the RayuCode Desktop app (Electron)."
+      )
+    },
+    async setLimitMode(
+      mode: "gated" | "full_credits"
+    ): Promise<RayuAuthState> {
+      const bridge = getBridge()
+      if (bridge?.auth?.setLimitMode) {
+        const state = await bridge.auth.setLimitMode(mode)
+        lastKnownAuthState = state
+        return state
+      }
+      throw new Error(
+        "Changing credit pacing requires the RayuCode Desktop app (Electron)."
       )
     },
     async signInWithBrowser(): Promise<RayuAuthState> {

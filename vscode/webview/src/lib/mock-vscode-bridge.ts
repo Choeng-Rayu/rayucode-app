@@ -551,7 +551,7 @@ const mockState: MockBridgeState = {
         name: "Free",
         priceLabel: "$0",
         current: false,
-        highlights: ["BYOK across 55+ providers", "Local CLI & VS Code extension"],
+        highlights: ["Starter Rayu access", "Local CLI & VS Code extension"],
       },
       {
         id: "pro",
@@ -2898,7 +2898,7 @@ export async function handleMockRpcCall<M extends RpcMethod>(
                   status: mockState.account.signedIn ? "pass" : "warn",
                   detail: mockState.account.signedIn
                     ? "Authenticated as dev@rayucode.com"
-                    : "Not signed in (BYOK providers active)",
+                    : "Not signed in to Rayu Cloud",
                 },
               ],
         ranAtMs: Date.now(),

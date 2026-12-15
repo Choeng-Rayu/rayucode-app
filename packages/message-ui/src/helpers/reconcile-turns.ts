@@ -9,6 +9,7 @@ export interface ReconcilableTurnLike {
   kvCachePct?: number;
   kvCacheMissReason?: string;
   modelFallbackNotice?: string;
+  turnNotice?: unknown;
   baseHistoryTurnCount?: number;
   isLive?: boolean;
   steps?: readonly unknown[];
@@ -151,6 +152,9 @@ function hasAssistantContent(turn: ReconcilableTurnLike): boolean {
     return true;
   }
   if (Array.isArray(turn.toolGroups) && turn.toolGroups.length > 0) {
+    return true;
+  }
+  if (turn.turnNotice) {
     return true;
   }
   return false;
@@ -348,6 +352,8 @@ function mergeSettledMetadata<TTurn extends ReconcilableTurnLike>(
     !historyEntry.kvCacheMissReason && Boolean(settled.kvCacheMissReason);
   const needsModelFallbackNotice =
     !historyEntry.modelFallbackNotice && Boolean(settled.modelFallbackNotice);
+  const needsTurnNotice =
+    !historyEntry.turnNotice && Boolean(settled.turnNotice);
   if (
     !needsDuration &&
     !needsRefFiles &&
@@ -355,7 +361,8 @@ function mergeSettledMetadata<TTurn extends ReconcilableTurnLike>(
     !needsCreditsExact &&
     !needsKvCache &&
     !needsKvCacheMissReason &&
-    !needsModelFallbackNotice
+    !needsModelFallbackNotice &&
+    !needsTurnNotice
   ) {
     return historyEntry;
   }
@@ -372,6 +379,7 @@ function mergeSettledMetadata<TTurn extends ReconcilableTurnLike>(
     ...(needsModelFallbackNotice
       ? { modelFallbackNotice: settled.modelFallbackNotice }
       : {}),
+    ...(needsTurnNotice ? { turnNotice: settled.turnNotice } : {}),
   };
 }
 
