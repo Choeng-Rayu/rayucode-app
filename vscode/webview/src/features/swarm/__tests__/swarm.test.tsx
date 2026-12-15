@@ -8,6 +8,7 @@ import {
   SWARM_LAUNCH_PRESETS,
   SwarmLaunchpad,
   SwarmView,
+  toSharedSwarmState,
 } from "@/features/swarm";
 import * as rpcClient from "@/lib/rpc-client";
 import {
@@ -636,5 +637,64 @@ describe("Swarm Mission Control (Wave 3D, Spec 04)", () => {
       });
     });
     expect(screen.getByTestId("virtual-inspector-drawer")).toBeTruthy();
+  });
+
+  it("matches selectedAgentId by sessionId in toSharedSwarmState and strips stale live/wait telemetry on completed agents", () => {
+    const shared = toSharedSwarmState(
+      {
+        swarmId: "swm_sel_match",
+        label: "Selection Parity",
+        planVersion: 1,
+        isLive: true,
+        agents: [
+          {
+            agentId: "fox",
+            sessionId: "session_fox_1234_abcd",
+            label: "fox",
+            role: "worker",
+            depth: 1,
+            status: "ready",
+            liveStatus: "Stale running tool",
+            outputTps: 62,
+            stalledSecs: 90,
+            pendingAttention: "Stale permission",
+            waitReason: "Stale wait",
+            latestCompletionReport: "Implemented fix cleanly",
+          },
+        ],
+        board: [],
+        planItems: [],
+        pendingProposals: [],
+        worktrees: [],
+        conflicts: [],
+      },
+      {
+        selectedAgentId: "session_fox_1234_abcd",
+        selectedAgentTodos: [],
+        selectedAgentEntries: [
+          {
+            role: "tool",
+            name: "bash",
+            input: { command: "npm test" },
+            content: "PASS",
+          },
+          {
+            role: "assistant",
+            content: "All 12 unit tests passed cleanly.",
+          },
+        ],
+      },
+    );
+
+    const fox = shared.agents[0]!;
+    expect(fox.state).toBe("completed");
+    expect(fox.commands).toHaveLength(1);
+    expect(fox.commands[0]?.command).toBe("npm test");
+    expect(fox.outputTail).toBe("All 12 unit tests passed cleanly.");
+    expect(fox.livePhase).toBeUndefined();
+    expect(fox.outputTps).toBeUndefined();
+    expect(fox.stalledSecs).toBeUndefined();
+    expect(fox.pendingAttention).toBeUndefined();
+    expect(fox.waitReason).toBeUndefined();
   });
 });

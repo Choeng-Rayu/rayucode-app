@@ -1,6 +1,10 @@
 import * as React from "react";
 import { redactRayuSecretsForDisplay } from "../../../../../../electron/shared/session-slash-requests.js";
 import {
+  compactSwarmActivityForSync,
+  finalizeSwarmActivityOnTurnEnd,
+} from "@rayu-dev/rayucode-message-ui/swarm";
+import {
   extractActiveEditorSelectionFromPrompt,
   extractTodosFromHarnessFrame,
   formatActiveProductLabel,
@@ -21,6 +25,7 @@ import {
   makeTurnDurationKey,
   mapHarnessFrameToLiveEvents,
   onHarnessFrame,
+  postToHost,
   useAppStore,
   type HarnessStreamTracker,
   type InlineDiffCardData,
@@ -350,6 +355,13 @@ export function applyTraceEvents(
           activeToolStatus: null,
           connectionPhaseLabel: null,
           showLiveBackgroundPill: false,
+          ...(next.swarmActivity
+            ? {
+                swarmActivity:
+                  finalizeSwarmActivityOnTurnEnd(next.swarmActivity) ??
+                  undefined,
+              }
+            : {}),
           workedDuration: ev.workedDuration || next.workedDuration,
           credits: ev.credits ?? next.credits,
           kvCachePct: ev.kvCachePct ?? next.kvCachePct,
@@ -479,6 +491,7 @@ export function startSessionLiveTurn(
   tracker.lastModelFallbackKey = undefined;
   tracker.lastModelFallbackNotice = undefined;
   tracker.toolInputs.clear();
+  tracker.swarmToolCalls = [];
 
   const turn: ChatTurnView = {
     id: `live_turn_${Date.now()}_${turnSequence++}`,
@@ -793,6 +806,18 @@ function getOrCreateBatcher(
             },
           };
         });
+        if (
+          finalTurn.swarmActivity &&
+          useAppStore.getState().surface !== "swarmTab"
+        ) {
+          postToHost({
+            type: "rayucode.ui.syncSwarmActivity",
+            sessionId,
+            turnActivity: compactSwarmActivityForSync(
+              finalTurn.swarmActivity,
+            ) as unknown as Record<string, unknown>,
+          });
+        }
         void queryClient.invalidateQueries({ queryKey: ["sessions"] });
         void queryClient.invalidateQueries({
           queryKey: chatHistoryQueryKey(sessionId),
@@ -1202,6 +1227,8 @@ export function processHarnessFrame(
   const mapped = mapHarnessFrameToLiveEvents(frame, tracker);
   if (mapped.length === 0) {
     if (isTerminalFrame) {
+      tracker.toolInputs.clear();
+      tracker.swarmToolCalls = [];
       void queryClient.invalidateQueries({ queryKey: ["sessions"] });
       void queryClient.invalidateQueries({
         queryKey: chatHistoryQueryKey(targetSessionId),

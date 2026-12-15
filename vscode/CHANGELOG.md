@@ -1,5 +1,31 @@
 # Changelog
 
+## 3.0.21
+
+### Fixed
+
+- **Swarm & Subagent Completion State Sync:** Fixed the root causes that left swarm workers or subagents appearing as "working" after the main agent finished responding — resolving Rust `Spawned new agent: session_<animal>_...` IDs, finalizing turn-local activity on `turn_done`, `turn_stopped`, and `error` outcomes (`completed` / `stopped` / `failed`), flushing terminal completion immediately to the Virtual Swarm Editor Tab even when Chat unmounts or switches sessions, and stripping stale live/wait telemetry on finished agents.
+- **Extension Host Poll, Digest & Cache Reliability:** Fixed a promise-identity bug in `SessionHubCore.refreshSwarmStatus` that could wedge subsequent status polls, queued a fresh post-flight refresh when `turn_done` arrives mid-poll, expanded `computeSwarmDigest` so `paused -> completed` completion-report transitions always broadcast, stopped duplicate `swarm_status` frame coalescing, and cleared stale per-session swarm caches cleanly when a swarm ends without overwriting other sessions.
+- **Rust Wire Schema & Badge Accuracy:** Parsed Rust tuple `batch_progress` and array `file_scope` fields, mapped `cancelled`/`aborted`/`dead` statuses to `stopped`, fixed `"Done"` vs `"Paused"` header pills for completed workers with completion reports, matched `selectedAgentId` by `sessionId` for inspector trace/output tails, and prevented cross-swarm overlay bleed when switching swarms.
+
+## 3.0.20
+
+### Added
+
+- **Native Virtual Swarm Editor Tab:** Redesigned the multi-agent and subagent workspace into a full-screen 2D Virtual Agent Floor that opens in its own VS Code Editor Tab (`ViewColumn.Beside`), with click-to-inspect slide-over progress & direct messaging, collapsible Inter-Agent Talk Stream, Worktree Islands, and cross-webview `Auto-open` sync.
+- **60fps Draggable Agent Cards & Reset Layout:** Drag any agent or subagent card freely across the Virtual Floor with zero-render direct-DOM `requestAnimationFrame` tracking, live dynamic edge/island re-routing, per-swarm position persistence, negative-coordinate Fit-to-View, and a one-click **Reset** HUD button.
+- **Rust-Parity Animal Emoji Identities:** Added exact 125-entry Rust `SESSION_NAMES` animal emoji resolution across Virtual Floor cards, Agent Inspector, Roster, and inline Chat Swarm trigger chips.
+
+### Changed
+
+- **Lifecycle-Status-Aware Connecting Lines:** Structural tethers and inter-agent talk arcs follow each agent's lifecycle state — halting signal packets immediately when agents stop, pause, complete, or fail, with dotted lines and midpoint break markers for stopped agents.
+- **Swarm UI Highlights & Performance Optimization:** Upgraded Swarm header controls, segmented view switcher, semantic action buttons (`Wake All`, `Pause All`, `Stop Swarm`), active card rings, and telemetry pills; removed the duplicate composer input-bar swarm dock; isolated the Swarm tab from 60Hz chat streaming frames; and capped animated packets for low RAM and smooth 60fps rendering.
+
+### Fixed
+
+- **Rust Daemon Swarm Parity:** Field-merged live `swarm_status` push telemetry (`live_status`, `files_touched`, tokens, TPS, `stalled_secs`, `pending_attention`) with polled `/swarm status` metadata (`working_dir`, `latest_completion_report`, `subagents[]`, `board`, `plans`) so neither overwrites the other; fixed `"completion"` and plan/lifecycle notification classification, `SwarmLiveStatus` field parsing, `"closed"`/`"disconnected"`/`"running_stale"` statuses, Rust default `"agent"` role counting in the status bar, session-ID targeting on `salvage`, and duplicate `swarm_message` delivery.
+- **Telegram Remote Reliability:** Preserved pending QR state across transient polling errors, surfaced `lastError`, and kept the background link observer active while pairing.
+
 ## 3.0.19
 
 ### Fixed
@@ -97,7 +123,7 @@
 - **Explicit Offline Errors:** Commands issued while the engine is disconnected now fail with a clear error instead of reporting silent success.
 - **Stale Running State:** Settled turns no longer resurrect as stuck `running` on re-attach; session status is reconciled from engine idle snapshots and live events.
 - **Managed Binary Containment:** Tightened path containment checks for the auto-downloaded `rayu` binary.
-- **Live Engine Wiring:** Removed fabricated controls across Shell, Composer, Swarm, Automations, Plugins, Remote, and Settings, and wired the real engine capabilities behind them, including MCP OAuth login/logout, Wake All, exact turn-level fork, self-dev build/reload, and all nine lifecycle hooks.
+- **Live Engine Wiring:** Removed fabricated controls across Shell, Composer, Swarm, Automations, Plugins, Remote, and Settings, and wired the real engine capabilities behind them, including MCP OAuth status inspection (note: OAuth login/logout actions remain unsupported/gated in the UI), Wake All, exact turn-level fork, self-dev build/reload, and all nine lifecycle hooks.
 
 ## 3.0.11
 
@@ -208,7 +234,7 @@
 ### Added
 
 - **Zero-Setup Cross-Platform Engine Auto-Download & Auto-Update:** Single universal `.vsix` automatically downloads, SHA-256 verifies, and installs the matching `rayu` Rust binary (`linux` x64/arm64, `darwin` arm64/x64, `win32` x64/arm64) into versioned extension storage on VS Code startup (`onStartupFinished`), even before opening the RayuCode sidebar or editor panel.
-- **Automatic Engine Release Updates:** Checks GitHub Releases on startup, immediately on VS Code Marketplace extension updates, and every 4 hours (`rayucode.autoUpdateEngine`), safely staging new versions alongside the running binary and restarting cleanly when idle.
+- **Automatic Engine Release Updates:** Checks GitHub Releases on startup, immediately on VS Code Marketplace extension updates, and every 4 hours (subsequently tightened to every hour in VS Code via `BACKGROUND_UPDATE_CHECK_INTERVAL_MS`; `rayucode.autoUpdateEngine`), safely staging new versions alongside the running binary and restarting cleanly when idle.
 - **Live Download & Install Progress UI:** Displays `"please wait"` status messages, MB progress, and percentage progress bars across VS Code Notifications, the Status Bar, `AuthWelcomeScreen`, `DaemonBanner`, and `RuntimeDoctorSection`, alongside a one-click **Install / Update Rayu Engine** command (`rayucode.updateEngine`).
 
 ### Fixed

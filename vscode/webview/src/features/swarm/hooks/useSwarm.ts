@@ -213,9 +213,21 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
     },
   });
 
-  // Sync host-pushed swarm snapshots into query cache so live background workers appear immediately
+  // Sync host-pushed swarm snapshots into query cache so live background workers
+  // appear immediately, and clear the default swarm query cache when a live swarm ends.
+  const hadPushedSwarmRef = React.useRef(false);
   React.useEffect(() => {
-    if (!pushedActiveSwarm) return;
+    if (!pushedActiveSwarm) {
+      if (hadPushedSwarmRef.current && !activeSwarmId) {
+        hadPushedSwarmRef.current = false;
+        queryClient.setQueryData<SwarmStatusView | null>(
+          swarmQueryKeys.status(undefined),
+          null,
+        );
+      }
+      return;
+    }
+    hadPushedSwarmRef.current = true;
     if (activeSwarmId && pushedActiveSwarm.swarmId !== activeSwarmId) return;
     queryClient.setQueryData<SwarmStatusView | null>(
       swarmQueryKeys.status(activeSwarmId),
@@ -267,7 +279,9 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
               a.label === selectedAgentId,
           )
         : undefined) ??
-      agents.find((a) => a.role === "worker") ??
+      agents.find(
+        (a) => a.role.toLowerCase() !== "coordinator" && a.kind !== "coordinator",
+      ) ??
       agents[0]
     );
   }, [swarm, selectedAgentId]);
@@ -447,9 +461,12 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
 
   const salvageMutation = useMutation({
     mutationFn: async (agentId: string) => {
+      const targetAgent = swarm?.agents.find(
+        (a) => a.agentId === agentId || a.sessionId === agentId,
+      );
       await requireOperation(rpcClient.callRpc("swarm.salvage", {
         swarmId: swarm?.swarmId ?? activeSwarmId,
-        agentId,
+        agentId: targetAgent?.sessionId || agentId,
       }));
       return agentId;
     },
@@ -494,7 +511,18 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
         updateSwarmCache((current) => ({
           ...current,
           agents: current.agents.map((agent) => {
-            if (agent.role === "coordinator") return agent;
+            const isCoord =
+              agent.role.toLowerCase() === "coordinator" ||
+              agent.kind === "coordinator";
+            const isSub =
+              agent.kind === "subagent" ||
+              agent.kind === "review" ||
+              agent.kind === "judge";
+            const isActive =
+              agent.status === "running" ||
+              agent.status === "spawned" ||
+              agent.status === "blocked";
+            if (isCoord || isSub || !isActive) return agent;
             return {
               ...agent,
               status: "stopped",
@@ -545,6 +573,9 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
           ],
         };
       });
+      if (rpcClient.isVsCodeWebview()) {
+        void queryClient.invalidateQueries({ queryKey: swarmQueryKeys.all });
+      }
     },
   });
 
@@ -633,6 +664,9 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
           ),
         };
       });
+      if (rpcClient.isVsCodeWebview()) {
+        void queryClient.invalidateQueries({ queryKey: swarmQueryKeys.all });
+      }
     },
   });
 

@@ -113,16 +113,23 @@ function parseTraceCommands(
       });
       continue;
     }
+    const nestedTool =
+      rec.tool && typeof rec.tool === "object"
+        ? (rec.tool as Record<string, unknown>)
+        : null;
     const toolName =
       typeof rec.toolName === "string"
         ? rec.toolName
         : typeof rec.tool_name === "string"
           ? rec.tool_name
-          : typeof rec.name === "string" && rec.role === "tool"
-            ? rec.name
-            : null;
+          : typeof nestedTool?.name === "string"
+            ? nestedTool.name
+            : typeof rec.name === "string" && rec.role === "tool"
+              ? rec.name
+              : null;
     if (toolName) {
-      const input = rec.toolInput ?? rec.tool_input ?? rec.input;
+      const input =
+        rec.toolInput ?? rec.tool_input ?? nestedTool?.input ?? rec.input;
       const inputSummary =
         input &&
         typeof input === "object" &&
@@ -152,6 +159,24 @@ function parseTraceCommands(
   return parsed;
 }
 
+function extractPeekOutputTail(
+  traceEntries: readonly unknown[],
+): string | undefined {
+  for (let i = traceEntries.length - 1; i >= 0; i -= 1) {
+    const entry = traceEntries[i];
+    if (!entry || typeof entry !== "object") continue;
+    const rec = entry as Record<string, unknown>;
+    if (
+      rec.role === "assistant" &&
+      typeof rec.content === "string" &&
+      rec.content.trim()
+    ) {
+      return rec.content.trim().slice(-1200);
+    }
+  }
+  return undefined;
+}
+
 function toSharedAgent(
   agent: SwarmAgentView,
   isSelected: boolean,
@@ -159,6 +184,7 @@ function toSharedAgent(
   selectedEntries: readonly unknown[],
   agentLookup: ReadonlyMap<string, { id: string; label: string }>,
   coordinatorId?: string,
+  swarmIsLive = true,
 ): SharedSwarmAgent {
   const isCoordinator =
     agent.role.toLowerCase() === "coordinator" || agent.kind === "coordinator";
@@ -172,6 +198,18 @@ function toSharedAgent(
       ? basenameOf(agent.worktreePath)
       : agent.branch || (isCoordinator ? "root" : "local checkout");
 
+  const mappedState = mapVsCodeAgentStatus(
+    agent.status,
+    agent.role,
+    agent.latestCompletionReport,
+  );
+  const isActiveAgent =
+    mappedState === "running" || mappedState === "blocked";
+  const isTerminalAgent =
+    mappedState === "completed" ||
+    mappedState === "stopped" ||
+    mappedState === "failed";
+
   const laneProgressLabel =
     typeof agent.todoTotal === "number" && agent.todoTotal > 0
       ? `${agent.todoCompleted ?? 0}/${agent.todoTotal} todos`
@@ -179,7 +217,7 @@ function toSharedAgent(
         ? `depth ${agent.depth}`
         : isSubagent
           ? agent.kind ?? "subagent"
-          : agent.status;
+          : mappedState;
 
   const duration =
     typeof agent.elapsedSecs === "number"
@@ -191,13 +229,15 @@ function toSharedAgent(
   const resolvedTask =
     agent.currentIntent ||
     agent.taskLabel ||
-    agent.liveStatus ||
+    (isActiveAgent ? agent.liveStatus : undefined) ||
     (isCoordinator
       ? "Coordinating swarm workers"
       : "Executing assigned task");
 
   const rawNote =
-    agent.latestCompletionReport || agent.waitReason || agent.liveStatus;
+    agent.latestCompletionReport ||
+    (!isTerminalAgent ? agent.waitReason : undefined) ||
+    (isActiveAgent ? agent.liveStatus : undefined);
   const note = rawNote && rawNote !== resolvedTask ? rawNote : undefined;
 
   const parentRef =
@@ -227,11 +267,7 @@ function toSharedAgent(
     worktree: worktreeLabel,
     worktreePath: agent.worktreePath,
     branch: agent.branch,
-    state: mapVsCodeAgentStatus(
-      agent.status,
-      agent.role,
-      agent.latestCompletionReport,
-    ),
+    state: mappedState,
     task: resolvedTask,
     model: agent.model || (isSubagent ? "subagent" : "Inherit"),
     effort: agent.effort,
@@ -244,19 +280,24 @@ function toSharedAgent(
     commands: isSelected ? parseTraceCommands(selectedEntries) : [],
     readFiles: agent.filesTouched,
     note,
-    livePhase: agent.liveStatus,
-    outputTail: agent.outputTail,
+    livePhase: isActiveAgent ? agent.liveStatus : undefined,
+    outputTail:
+      agent.outputTail ||
+      (isSelected ? extractPeekOutputTail(selectedEntries) : undefined),
     outputTokens: agent.outputTokens,
-    outputTps: agent.outputTps,
+    outputTps: isActiveAgent ? agent.outputTps : undefined,
     contextTokens: agent.contextTokens,
     contextLimit: agent.contextLimit,
-    stalledSecs: agent.stalledSecs,
-    pendingAttention: agent.pendingAttention ?? agent.waitReason,
-    waitReason: agent.waitReason,
+    stalledSecs: !isTerminalAgent ? agent.stalledSecs : undefined,
+    pendingAttention: !isTerminalAgent
+      ? (agent.pendingAttention ?? agent.waitReason)
+      : undefined,
+    waitReason: !isTerminalAgent ? agent.waitReason : undefined,
     completionReport: agent.latestCompletionReport,
     isCoordinator,
     sessionId: agent.sessionId,
     canResume:
+      swarmIsLive &&
       !isCoordinator &&
       !isSubagent &&
       (agent.status === "failed" ||
@@ -324,7 +365,7 @@ function toSharedWorktrees(
     file:
       wt.dirtyFiles > 0
         ? `${wt.dirtyFiles} dirty file${wt.dirtyFiles === 1 ? "" : "s"}`
-        : "",
+        : wt.path || wt.branch,
     additions: 0,
     deletions: 0,
     path: wt.path,
@@ -370,11 +411,17 @@ export function toSharedSwarmState(
     agents: swarm.agents.map((agent) =>
       toSharedAgent(
         agent,
-        agent.agentId === options.selectedAgentId,
+        Boolean(
+          options.selectedAgentId &&
+            (agent.agentId === options.selectedAgentId ||
+              agent.sessionId === options.selectedAgentId ||
+              agent.label === options.selectedAgentId),
+        ),
         options.selectedAgentTodos,
         options.selectedAgentEntries,
         agentLookup,
         coordinatorId,
+        swarm.isLive !== false,
       ),
     ),
     messages: toSharedBoardMessages(swarm.board),

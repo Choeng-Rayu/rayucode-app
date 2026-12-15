@@ -57,7 +57,11 @@ function summarizeSwarmCounts(swarm?: SwarmStatusView | null): {
   if (!swarm || swarm.agents.length === 0) {
     return { runningAgents: 0, blockedAgents: 0, totalWorkers: 0 };
   }
-  const workers = swarm.agents.filter((a) => a.role === "worker");
+  // Exclude coordinator(s) rather than checking `role === "worker"` so Rust's
+  // default `"agent"` role and custom roles (`verifier`, `reviewer`, etc.) are counted.
+  const workers = swarm.agents.filter(
+    (a) => a.role.toLowerCase() !== "coordinator" && a.kind !== "coordinator",
+  );
   const pool = workers.length > 0 ? workers : swarm.agents;
   const runningAgents = pool.filter(
     (a) => a.status === "running" || a.status === "spawned",

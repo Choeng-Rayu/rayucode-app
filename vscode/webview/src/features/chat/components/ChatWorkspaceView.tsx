@@ -69,6 +69,9 @@ export function ChatWorkspaceView({
 
   const effectiveSessionId = stream.sessionId;
   const activeSwarmRaw = useAppStore((s) => s.activeSwarmRaw);
+  const activeSwarmRawUpdatedAtMs = useAppStore(
+    (s) => s.activeSwarmRawUpdatedAtMs,
+  );
   const sessionSwarmSnapshot = useAppStore((s) =>
     effectiveSessionId
       ? (s.sessionSwarmSnapshotBySession[effectiveSessionId] ?? null)
@@ -82,13 +85,17 @@ export function ChatWorkspaceView({
   );
   const [isSwarmMutating, setIsSwarmMutating] = React.useState(false);
 
-  const normalizedGlobalSwarm = React.useMemo(
-    () =>
-      activeSwarmRaw
-        ? normalizeRawSwarmSnapshot(activeSwarmRaw, effectiveSessionId)
-        : null,
-    [activeSwarmRaw, effectiveSessionId],
-  );
+  const normalizedGlobalSwarm = React.useMemo(() => {
+    if (!activeSwarmRaw) return null;
+    const normalized = normalizeRawSwarmSnapshot(
+      activeSwarmRaw,
+      effectiveSessionId,
+    );
+    if (!normalized) return null;
+    return activeSwarmRawUpdatedAtMs > 0
+      ? { ...normalized, updatedAtMs: activeSwarmRawUpdatedAtMs }
+      : normalized;
+  }, [activeSwarmRaw, activeSwarmRawUpdatedAtMs, effectiveSessionId]);
 
   const { mergedLatestSwarmActivity, liveDockSwarmModel, hasActiveSwarmWork } =
     React.useMemo(
@@ -172,11 +179,17 @@ export function ChatWorkspaceView({
     [effectiveSessionId],
   );
 
+  const syncedActivityDigestRef = React.useRef<string>("");
+  const syncedActivitySessionRef = React.useRef<string | null>(null);
+
   const handleOpenSwarmTab = React.useCallback(
     (options?: SwarmTabOpenOptions) => {
       const activeModel =
         options?.activity ?? liveDockSwarmModel ?? mergedLatestSwarmActivity;
       const runKey = computeSwarmRunKey(activeModel, effectiveSessionId);
+      if (effectiveSessionId && activeModel) {
+        syncedActivitySessionRef.current = effectiveSessionId;
+      }
       postToHost({
         type: "rayucode.ui.openSwarmTab",
         ...(options?.swarmId ?? activeModel?.swarmId
@@ -237,6 +250,9 @@ export function ChatWorkspaceView({
 
     lastAutoOpenedRunRef.current = activeRunKey;
     const activeModel = liveDockSwarmModel ?? mergedLatestSwarmActivity;
+    if (effectiveSessionId && activeModel) {
+      syncedActivitySessionRef.current = effectiveSessionId;
+    }
     postToHost({
       type: "rayucode.ui.openSwarmTab",
       ...(activeModel?.swarmId ? { swarmId: activeModel.swarmId } : {}),
@@ -264,8 +280,6 @@ export function ChatWorkspaceView({
   // open Swarm Tab, gated by semantic digest (excluding volatile updatedAtMs)
   // + 500ms trailing debounce so 60Hz chat token streaming never floods IPC.
   // Also syncs the terminal completed state after active work finishes.
-  const syncedActivityDigestRef = React.useRef<string>("");
-  const syncedActivitySessionRef = React.useRef<string | null>(null);
   const liveSwarmActivity = liveDockSwarmModel ?? mergedLatestSwarmActivity;
   const latestLiveSwarmActivityRef = React.useRef(liveSwarmActivity);
   React.useEffect(() => {
@@ -288,7 +302,7 @@ export function ChatWorkspaceView({
       return;
     }
     if (liveSwarmDigest === syncedActivityDigestRef.current) return;
-    const timer = window.setTimeout(() => {
+    const flushSync = () => {
       const latest = latestLiveSwarmActivityRef.current;
       if (!latest) return;
       syncedActivityDigestRef.current = liveSwarmDigest;
@@ -300,7 +314,14 @@ export function ChatWorkspaceView({
           latest,
         ) as unknown as Record<string, unknown>,
       });
-    }, 500);
+    };
+    // Flush terminal completion immediately so switching tabs/sessions within
+    // 500ms of turn_done never cancels the final completed-state sync.
+    if (!hasActiveSwarmWork) {
+      flushSync();
+      return;
+    }
+    const timer = window.setTimeout(flushSync, 500);
     return () => window.clearTimeout(timer);
   }, [effectiveSessionId, hasActiveSwarmWork, liveSwarmDigest]);
 

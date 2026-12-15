@@ -6,9 +6,12 @@ import {
   readToolDurationMs,
   splitBatchOutputSections,
 } from "@rayu-dev/rayucode-message-ui/helpers";
+import {
+  extractSwarmActivityForTurn,
+  finalizeSwarmActivityOnTurnEnd,
+} from "@rayu-dev/rayucode-message-ui/swarm";
 import { formatRayuCredits } from "@rayu-dev/rayucode-sdk/browser";
 import {
-  extractSwarmActivityFromToolCalls,
   filterVisibleHistory,
   isSwarmOrSubagentToolName,
   isVisibleHistoryMessage,
@@ -1018,7 +1021,7 @@ export function mapHistoryMessagesToTurns(
 
     const swarmActivity =
       turnSwarmToolCalls.length > 0 || turnSwarmNotices.length > 0
-        ? (extractSwarmActivityFromToolCalls({
+        ? (extractSwarmActivityForTurn({
             toolCalls: turnSwarmToolCalls,
             syntheticNotices: turnSwarmNotices,
             rootSessionId: sessionId,
@@ -1422,7 +1425,7 @@ function upsertTrackerSwarmCall(
   } else {
     tracker.swarmToolCalls.push(record);
   }
-  return extractSwarmActivityFromToolCalls({
+  return extractSwarmActivityForTurn({
     toolCalls: tracker.swarmToolCalls,
     rootSessionId,
     isTurnLive: true,
@@ -1867,12 +1870,16 @@ export function mapHarnessFrameToLiveEvents(
         type: "tool-status",
         label: describeActiveTool(name, args, intent),
       });
-      if (isSwarmOrSubagentToolName(name) && callId) {
+      const normalizedToolName = name
+        .trim()
+        .toLowerCase()
+        .replace(/^functions\./, "");
+      if (isSwarmOrSubagentToolName(normalizedToolName) && callId) {
         const activity = upsertTrackerSwarmCall(
           tracker,
           {
             id: callId,
-            name,
+            name: normalizedToolName,
             input: args,
             status: "running",
             timestampMs: Date.now(),
@@ -2065,7 +2072,7 @@ export function mapHarnessFrameToLiveEvents(
           tracker,
           {
             id: callId,
-            name,
+            name: lower,
             input: args,
             output,
             error,
@@ -2322,6 +2329,7 @@ export function mapHarnessFrameToLiveEvents(
       return [{ type: "answer-delta", delta: `\n\n${message}` }];
     }
     case "error": {
+      const pendingSwarmCalls = tracker.swarmToolCalls.slice();
       const settled = settleHarnessErrorFrame(frame, tracker, () => {
         tracker.stoppedInTurn = true;
         tracker.hasBufferedText = false;
@@ -2335,12 +2343,33 @@ export function mapHarnessFrameToLiveEvents(
       if (!settled) {
         return [];
       }
+      const erroredSwarmActivity =
+        pendingSwarmCalls.length > 0
+          ? finalizeSwarmActivityOnTurnEnd(
+              extractSwarmActivityForTurn({
+                toolCalls: pendingSwarmCalls.map((call) =>
+                  call.status === "running"
+                    ? { ...call, status: "error", error: settled.message }
+                    : call,
+                ),
+                rootSessionId:
+                  typeof frame.session_id === "string"
+                    ? frame.session_id
+                    : undefined,
+                isTurnLive: true,
+              }),
+              "failed",
+            )
+          : null;
       const fallbackNotice = tracker.lastModelFallbackNotice;
       tracker.lastModelFallbackKey = undefined;
       tracker.lastModelFallbackNotice = undefined;
       const events: MappedLiveTraceEvent[] = [
         { type: "tool-status", label: null },
         { type: "connection-phase", phase: null },
+        ...(erroredSwarmActivity
+          ? [{ type: "swarm-activity" as const, activity: erroredSwarmActivity }]
+          : []),
         {
           type: "answer-delta",
           delta: `\n\n**Error:** ${settled.message}`,
@@ -2389,6 +2418,36 @@ export function mapHarnessFrameToLiveEvents(
         typeof frame.reason === "string" ? frame.reason : undefined;
       const message =
         typeof frame.message === "string" ? frame.message : undefined;
+      const reasonLower = (reason ?? "").trim().toLowerCase();
+      const turnOutcome: "completed" | "stopped" | "failed" =
+        reasonLower === "failure" || reasonLower === "crash"
+          ? "failed"
+          : reasonLower === "completed"
+            ? "completed"
+            : "stopped";
+      const rawTurnSwarmActivity =
+        tracker.swarmToolCalls.length > 0
+          ? extractSwarmActivityForTurn({
+              toolCalls: tracker.swarmToolCalls.map((call) =>
+                call.status === "running"
+                  ? {
+                      ...call,
+                      status: turnOutcome === "failed" ? "error" : "done",
+                    }
+                  : call,
+              ),
+              rootSessionId:
+                typeof frame.session_id === "string"
+                  ? frame.session_id
+                  : undefined,
+              isTurnLive: turnOutcome !== "completed",
+            })
+          : null;
+      const finalizedSwarmActivity = rawTurnSwarmActivity
+        ? turnOutcome === "completed"
+          ? rawTurnSwarmActivity
+          : finalizeSwarmActivityOnTurnEnd(rawTurnSwarmActivity, turnOutcome)
+        : null;
       tracker.batchEpoch = 1;
       tracker.turnActive = false;
       tracker.hasBufferedText = false;
@@ -2400,6 +2459,9 @@ export function mapHarnessFrameToLiveEvents(
       const events: MappedLiveTraceEvent[] = [
         { type: "tool-status", label: null },
         { type: "connection-phase", phase: null },
+        ...(finalizedSwarmActivity
+          ? [{ type: "swarm-activity" as const, activity: finalizedSwarmActivity }]
+          : []),
         { type: "turn-stopped", reason, message },
       ];
       if (typeof frame.message === "string" && frame.message.trim()) {
@@ -2466,6 +2528,19 @@ export function mapHarnessFrameToLiveEvents(
       (
         tracker as HarnessStreamTracker & { lastStopReason?: string }
       ).lastStopReason = undefined;
+      const finalizedSwarmActivity =
+        tracker.swarmToolCalls.length > 0
+          ? extractSwarmActivityForTurn({
+              toolCalls: tracker.swarmToolCalls.map((call) =>
+                call.status === "running" ? { ...call, status: "done" } : call,
+              ),
+              rootSessionId:
+                typeof frame.session_id === "string"
+                  ? frame.session_id
+                  : undefined,
+              isTurnLive: false,
+            })
+          : null;
       tracker.batchEpoch = 1;
       tracker.turnActive = false;
       tracker.hasBufferedText = false;
@@ -2477,6 +2552,9 @@ export function mapHarnessFrameToLiveEvents(
       return [
         { type: "tool-status", label: null },
         { type: "connection-phase", phase: null },
+        ...(finalizedSwarmActivity
+          ? [{ type: "swarm-activity" as const, activity: finalizedSwarmActivity }]
+          : []),
         {
           type: "complete",
           workedDuration: formatDurationSeconds(elapsedSec),

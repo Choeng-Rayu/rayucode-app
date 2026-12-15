@@ -675,6 +675,7 @@ export type SwarmSummaryView = z.infer<typeof SwarmSummaryViewSchema>;
 export const SwarmStatusViewSchema = z.object({
   swarmId: z.string(),
   label: z.string(),
+  isLive: z.boolean().optional(),
   planVersion: z.number().int().nonnegative(),
   planLabel: z.string().optional(),
   creditsUsed: z.number().optional(),
@@ -2055,7 +2056,9 @@ export const RpcContractSchemas = {
     params: z
       .object({
         swarmId: z.string().optional(),
-        filter: z.enum(["all", "dm", "broadcast", "channel", "lifecycle"]).optional(),
+        filter: z
+          .enum(["all", "dm", "broadcast", "channel", "lifecycle", "completion"])
+          .optional(),
       })
       .optional(),
     result: z.object({ messages: z.array(SwarmBoardMessageViewSchema) }),

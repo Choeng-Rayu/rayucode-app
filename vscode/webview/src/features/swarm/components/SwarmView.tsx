@@ -133,10 +133,16 @@ export function SwarmView({
       focusedTurnActivity && sessionSwarmSnapshot
         ? mergeSwarmActivityModels(focusedTurnActivity, sessionSwarmSnapshot)
         : (sessionSwarmSnapshot ?? focusedTurnActivity);
+    const allowSessionOverlay =
+      !base ||
+      base.swarmId === "idle" ||
+      ((!combinedActivity?.swarmId ||
+        combinedActivity.swarmId === base.swarmId) &&
+        (!swarmFocus?.swarmId || swarmFocus.swarmId === base.swarmId));
     return mergeSwarmActivityIntoSharedState(
       base,
-      combinedActivity,
-      sessionPushMessages,
+      allowSessionOverlay ? combinedActivity : null,
+      allowSessionOverlay ? sessionPushMessages : undefined,
     );
   }, [
     selectedAgentEntries,
@@ -145,6 +151,7 @@ export function SwarmView({
     sessionPushMessages,
     sessionSwarmSnapshot,
     swarm,
+    swarmFocus?.swarmId,
     swarmFocus?.turnActivity,
   ]);
 

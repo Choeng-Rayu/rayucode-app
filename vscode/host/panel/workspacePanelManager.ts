@@ -1256,9 +1256,13 @@ export class WorkspacePanelManager
       }
       case "rayucode.ui.syncSwarmActivity": {
         const prev = this.lastSwarmFocus;
+        const sameSession =
+          !prev?.sessionId || prev.sessionId === message.sessionId;
         this.lastSwarmFocus = {
-          ...(prev?.swarmId ? { swarmId: prev.swarmId } : {}),
-          ...(prev?.focusSeq !== undefined ? { focusSeq: prev.focusSeq } : {}),
+          ...(sameSession && prev?.swarmId ? { swarmId: prev.swarmId } : {}),
+          ...(sameSession && prev?.focusSeq !== undefined
+            ? { focusSeq: prev.focusSeq }
+            : {}),
           sessionId: message.sessionId,
           turnActivity: message.turnActivity,
         };

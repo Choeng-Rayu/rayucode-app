@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   __dispatchHostMessageForTest,
+  createHarnessStreamTracker,
   createQueryClient,
+  mapHarnessFrameToLiveEvents,
   mapHistoryMessagesToTurns,
   useAppStore,
 } from "@/lib";
@@ -46,6 +48,7 @@ describe("VS Code Main Chat Subagent & Swarm Trigger + Native Swarm Editor Tab",
       activeSessionId: SESSION_ID,
       activeSwarm: null,
       activeSwarmRaw: null,
+      activeSwarmRawUpdatedAtMs: 0,
       swarmFocus: null,
       autoOpenSwarmTab: true,
       dismissedSwarmRunKey: null,
@@ -476,6 +479,407 @@ describe("VS Code Main Chat Subagent & Swarm Trigger + Native Swarm Editor Tab",
         turnActivity?: { hasActiveWork?: boolean };
       };
       expect(payload.turnActivity?.hasActiveWork).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("finalizes VS Code turn swarmActivity on turn_done, syncs sub-500ms completions after auto-open, and clears stale sessionSwarmSnapshot on host rayucode.swarm.snapshot", () => {
+    // 1. Harness adapter finalizes swarmActivity on turn_done + resolves Rust spawn session ID
+    const tracker = createHarnessStreamTracker();
+    mapHarnessFrameToLiveEvents(
+      { ev: "turn_start", session_id: "session_owl_2000_0001" },
+      tracker,
+    );
+    mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_done",
+        session_id: "session_owl_2000_0001",
+        call_id: "call_vs_spawn",
+        name: "swarm",
+        input: { action: "spawn", label: "Verify build", prompt: "Run tests" },
+        output: "Spawned new agent: session_otter_2000_cafe\nLane lane_1: ready",
+      },
+      tracker,
+    );
+    const doneEvents = mapHarnessFrameToLiveEvents(
+      { ev: "turn_done", session_id: "session_owl_2000_0001" },
+      tracker,
+    );
+    const finalEv = doneEvents.find((e) => e.type === "swarm-activity");
+    expect(finalEv?.type).toBe("swarm-activity");
+    if (finalEv?.type === "swarm-activity") {
+      expect(finalEv.activity.hasActiveWork).toBe(false);
+      expect(
+        finalEv.activity.agents.find((a) => a.kind === "worker")?.sessionId,
+      ).toBe("session_otter_2000_cafe");
+      expect(
+        finalEv.activity.agents.every((a) => a.status === "completed"),
+      ).toBe(true);
+    }
+
+    // 2. Host rayucode.swarm.snapshot updates existing stale sessionSwarmSnapshotBySession
+    useAppStore.setState({
+      surface: "sidebar",
+      activeSessionId: "session_owl_2000_0001",
+      sessionSwarmSnapshotBySession: {
+        session_owl_2000_0001: {
+          swarmId: "swm_fast",
+          agents: [
+            {
+              id: "session_otter_2000_cafe",
+              sessionId: "session_otter_2000_cafe",
+              name: "otter",
+              kind: "worker",
+              role: "worker",
+              status: "running",
+              todoItems: [],
+              todoCompleted: 0,
+              todoTotal: 0,
+              filesTouched: [],
+            },
+          ],
+          messages: [],
+          planItems: [],
+          hasActiveWork: true,
+          updatedAtMs: 1000,
+        },
+      },
+    });
+    useAppStore.getState().applyHostMessage({
+      type: "rayucode.swarm.snapshot",
+      swarm: {
+        swarmId: "swm_fast",
+        label: "Fast",
+        planVersion: 1,
+        agents: [
+          {
+            agentId: "otter",
+            sessionId: "session_otter_2000_cafe",
+            label: "otter",
+            role: "agent",
+            depth: 1,
+            status: "completed",
+          },
+        ],
+        board: [],
+        planItems: [],
+        pendingProposals: [],
+        worktrees: [],
+        conflicts: [],
+      },
+      rawSnapshot: {
+        swarm_id: "swm_fast",
+        members: [
+          {
+            session_id: "session_owl_2000_0001",
+            friendly_name: "owl",
+            role: "coordinator",
+            status: "ready",
+          },
+          {
+            session_id: "session_otter_2000_cafe",
+            friendly_name: "otter",
+            role: "agent",
+            status: "completed",
+          },
+        ],
+      },
+    });
+    const refreshedSnap =
+      useAppStore.getState().sessionSwarmSnapshotBySession.session_owl_2000_0001;
+    expect(refreshedSnap?.hasActiveWork).toBe(false);
+
+    // 3. Fast sub-500ms completion after autoOpenSwarmTab MUST still sync terminal completed state
+    const postToHostSpy = vi.spyOn(rpcClient, "postToHost");
+    vi.useFakeTimers();
+    try {
+      useAppStore.setState({
+        autoOpenSwarmTab: true,
+        dismissedSwarmRunKey: null,
+        sessionSwarmSnapshotBySession: {},
+        activeSwarmRaw: null,
+      });
+      const baseTurn = mapHistoryMessagesToTurns("ses_fast_sub", [
+        { role: "user", content: "Quick check" },
+        { role: "assistant", content: "Done." },
+      ])[0]!;
+      const makeFastTurn = (status: "running" | "completed"): ChatTurnView => ({
+        ...baseTurn,
+        answerBullets: [],
+        groups: baseTurn.groups,
+        isLive: status === "running",
+        swarmActivity: {
+          rootSessionId: "ses_fast_sub",
+          agents: [
+            {
+              id: "ses_fast_sub",
+              sessionId: "ses_fast_sub",
+              name: "Main Agent",
+              kind: "coordinator",
+              role: "coordinator",
+              status,
+              todoItems: [],
+              todoCompleted: 0,
+              todoTotal: 0,
+              filesTouched: [],
+            },
+            {
+              id: "sub_fast_1",
+              sessionId: "sub_fast_1",
+              name: "quick-audit",
+              kind: "subagent",
+              role: "explore",
+              parentSessionId: "ses_fast_sub",
+              status,
+              todoItems: [],
+              todoCompleted: status === "completed" ? 1 : 0,
+              todoTotal: 1,
+              filesTouched: [],
+            },
+          ],
+          messages: [],
+          planItems: [],
+          hasActiveWork: status === "running",
+          updatedAtMs: status === "running" ? 1000 : 1200,
+        },
+      });
+      const qc = createQueryClient();
+      const { rerender } = render(
+        <QueryClientProvider client={qc}>
+          <ChatWorkspaceView
+            sessionId="ses_fast_sub"
+            initialTurns={[makeFastTurn("running")]}
+          />
+        </QueryClientProvider>,
+      );
+
+      // Only 200ms elapses (< 500ms debounce) before subagent completes!
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      rerender(
+        <QueryClientProvider client={qc}>
+          <ChatWorkspaceView
+            sessionId="ses_fast_sub"
+            initialTurns={[makeFastTurn("completed")]}
+          />
+        </QueryClientProvider>,
+      );
+      act(() => {
+        vi.advanceTimersByTime(550);
+      });
+
+      const syncCalls = postToHostSpy.mock.calls.filter(
+        ([msg]) => msg.type === "rayucode.ui.syncSwarmActivity",
+      );
+      expect(syncCalls.length).toBeGreaterThanOrEqual(1);
+      const lastSync = syncCalls[syncCalls.length - 1]?.[0] as {
+        turnActivity?: { hasActiveWork?: boolean };
+      };
+      expect(lastSync.turnActivity?.hasActiveWork).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("handles VS Code error/user_cancel outcomes, preserves foreign sessions on partial swarm push while clearing all on swarm null, and flushes terminal completion immediately", () => {
+    // 1. error -> failed, user_cancel turn_stopped -> stopped, functions.swarm prefix detected
+    const errTracker = createHarnessStreamTracker();
+    mapHarnessFrameToLiveEvents(
+      { ev: "turn_start", session_id: "ses_vs_err" },
+      errTracker,
+    );
+    const startEvs = mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_start",
+        session_id: "ses_vs_err",
+        call_id: "c_vs_fn",
+        name: "functions.swarm",
+        input: { action: "spawn", label: "Builder", prompt: "Build" },
+      },
+      errTracker,
+    );
+    expect(startEvs.some((e) => e.type === "swarm-activity")).toBe(true);
+    const errEvs = mapHarnessFrameToLiveEvents(
+      { ev: "error", session_id: "ses_vs_err", message: "Connection dropped" },
+      errTracker,
+    );
+    const errActivity = errEvs.find((e) => e.type === "swarm-activity");
+    expect(errActivity?.type).toBe("swarm-activity");
+    if (errActivity?.type === "swarm-activity") {
+      expect(errActivity.activity.hasActiveWork).toBe(false);
+      expect(
+        errActivity.activity.agents.some((a) => a.status === "failed"),
+      ).toBe(true);
+    }
+    expect(errTracker.swarmToolCalls).toHaveLength(0);
+
+    const cancelTracker = createHarnessStreamTracker();
+    mapHarnessFrameToLiveEvents(
+      { ev: "turn_start", session_id: "ses_vs_cancel" },
+      cancelTracker,
+    );
+    mapHarnessFrameToLiveEvents(
+      {
+        ev: "tool_done",
+        session_id: "ses_vs_cancel",
+        call_id: "c_vs_cancel",
+        name: "swarm",
+        input: { action: "spawn", label: "Audit", prompt: "Audit" },
+        output: "Spawned new agent: session_fox_555_cafe",
+      },
+      cancelTracker,
+    );
+    const cancelEvs = mapHarnessFrameToLiveEvents(
+      {
+        ev: "turn_stopped",
+        session_id: "ses_vs_cancel",
+        reason: "user_cancel",
+      },
+      cancelTracker,
+    );
+    const cancelActivity = cancelEvs.find((e) => e.type === "swarm-activity");
+    expect(cancelActivity?.type).toBe("swarm-activity");
+    if (cancelActivity?.type === "swarm-activity") {
+      expect(cancelActivity.activity.hasActiveWork).toBe(false);
+      expect(
+        cancelActivity.activity.agents.find((a) => a.kind === "worker")?.status,
+      ).toBe("stopped");
+    }
+
+    // 2. app-store partial single-swarm push does NOT wipe foreign session snapshots,
+    // while swarm: null clears ALL cached sessions and advances activeSwarmRawUpdatedAtMs
+    const sessionASnap = {
+      swarmId: "swm_a",
+      rootSessionId: "ses_a",
+      agents: [
+        {
+          id: "sub_a",
+          sessionId: "sub_a",
+          name: "A-Worker",
+          kind: "subagent" as const,
+          role: "explore",
+          status: "running" as const,
+          todoItems: [],
+          todoCompleted: 0,
+          todoTotal: 0,
+          filesTouched: [],
+        },
+      ],
+      messages: [],
+      planItems: [],
+      hasActiveWork: true,
+      updatedAtMs: 1000,
+    };
+    useAppStore.setState({
+      surface: "sidebar",
+      activeSessionId: "ses_a",
+      activeSwarmRawUpdatedAtMs: 0,
+      sessionSwarmSnapshotBySession: { ses_a: sessionASnap },
+    });
+    // Partial push for foreign Session B must leave ses_a untouched
+    useAppStore.getState().applyHostMessage({
+      type: "rayucode.swarm.snapshot",
+      swarm: {
+        swarmId: "swm_b",
+        label: "Swarm B",
+        planVersion: 1,
+        agents: [],
+        board: [],
+        planItems: [],
+        pendingProposals: [],
+        worktrees: [],
+        conflicts: [],
+      },
+      rawSnapshot: {
+        swarm_id: "swm_b",
+        members: [
+          {
+            session_id: "ses_b",
+            friendly_name: "owl",
+            role: "coordinator",
+            status: "running",
+          },
+        ],
+      },
+    });
+    expect(useAppStore.getState().sessionSwarmSnapshotBySession.ses_a).toEqual(
+      sessionASnap,
+    );
+    expect(useAppStore.getState().activeSwarmRawUpdatedAtMs).toBeGreaterThan(0);
+
+    // Swarm ended (swarm: null) clears ALL cached per-session snapshots
+    useAppStore.getState().applyHostMessage({
+      type: "rayucode.swarm.snapshot",
+      swarm: null,
+      rawSnapshot: null,
+    });
+    expect(useAppStore.getState().sessionSwarmSnapshotBySession).toEqual({});
+
+    // 3. Terminal transition flushes rayucode.ui.syncSwarmActivity IMMEDIATELY (0ms, no 500ms delay)
+    const postToHostSpy = vi.spyOn(rpcClient, "postToHost");
+    vi.useFakeTimers();
+    try {
+      const baseTurn = mapHistoryMessagesToTurns("ses_immediate_sync", [
+        { role: "user", content: "Run fast" },
+        { role: "assistant", content: "Done." },
+      ])[0]!;
+      const makeTurn = (status: "running" | "completed"): ChatTurnView => ({
+        ...baseTurn,
+        answerBullets: [],
+        groups: baseTurn.groups,
+        isLive: status === "running",
+        swarmActivity: {
+          rootSessionId: "ses_immediate_sync",
+          agents: [
+            {
+              id: "sub_imm_1",
+              sessionId: "sub_imm_1",
+              name: "FastCheck",
+              kind: "subagent",
+              role: "explore",
+              status,
+              todoItems: [],
+              todoCompleted: status === "completed" ? 1 : 0,
+              todoTotal: 1,
+              filesTouched: [],
+            },
+          ],
+          messages: [],
+          planItems: [],
+          hasActiveWork: status === "running",
+          updatedAtMs: status === "running" ? 1000 : 1200,
+        },
+      });
+      const qc = createQueryClient();
+      const { rerender, unmount } = render(
+        <QueryClientProvider client={qc}>
+          <ChatWorkspaceView
+            sessionId="ses_immediate_sync"
+            initialTurns={[makeTurn("running")]}
+          />
+        </QueryClientProvider>,
+      );
+      postToHostSpy.mockClear();
+      rerender(
+        <QueryClientProvider client={qc}>
+          <ChatWorkspaceView
+            sessionId="ses_immediate_sync"
+            initialTurns={[makeTurn("completed")]}
+          />
+        </QueryClientProvider>,
+      );
+      // Unmount IMMEDIATELY (0ms elapsed!) — terminal sync must already have fired!
+      unmount();
+      const syncCalls = postToHostSpy.mock.calls.filter(
+        ([msg]) => msg.type === "rayucode.ui.syncSwarmActivity",
+      );
+      expect(syncCalls).toHaveLength(1);
+      expect(
+        (syncCalls[0]?.[0] as { turnActivity?: { hasActiveWork?: boolean } })
+          .turnActivity?.hasActiveWork,
+      ).toBe(false);
     } finally {
       vi.useRealTimers();
     }

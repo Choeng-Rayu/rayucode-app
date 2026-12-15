@@ -397,6 +397,8 @@ export class SessionHubCore extends EventEmitter {
   private activeSwarmDigest = "";
   private swarmPollTimer: ReturnType<typeof setInterval> | null = null;
   private swarmRefreshInFlight: Promise<SwarmStatusView | null> | null = null;
+  private swarmRefreshPendingAfterInFlight = false;
+  private readonly swarmToolSessions = new Set<string>();
   private lastEventSwarmRefreshMs = 0;
   private swarmEventRefreshTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly frameCoalescer: HostDeltaCoalescer<Record<string, unknown>>;
@@ -1717,6 +1719,9 @@ export class SessionHubCore extends EventEmitter {
               toolName,
             ))
         ) {
+          if (resolvedSessionId) {
+            this.swarmToolSessions.add(resolvedSessionId);
+          }
           this.triggerSwarmRefreshFromEvent();
         }
         break;
@@ -1762,17 +1767,17 @@ export class SessionHubCore extends EventEmitter {
             ...(hasBoard ? {} : this.activeSwarmRaw?.board ? { board: this.activeSwarmRaw.board } : {}),
             ...(hasPlans ? {} : this.activeSwarmRaw?.plans ? { plans: this.activeSwarmRaw.plans } : {}),
           };
-          this.setActiveSwarm(merged, mergedRaw);
+          this.setActiveSwarm(merged, mergedRaw, { fromLivePush: true });
           if (!hasBoard || !hasPlans) {
             this.triggerSwarmRefreshFromEvent();
           }
         } else {
-          this.setActiveSwarm(mapped, raw);
+          this.setActiveSwarm(mapped, raw, { fromLivePush: true });
           if (mapped && (!Array.isArray(raw.board) || !Array.isArray(raw.plans))) {
             this.triggerSwarmRefreshFromEvent();
           }
         }
-        break;
+        return;
       }
       case "swarm_message": {
         const msgSessionId =
@@ -1826,15 +1831,21 @@ export class SessionHubCore extends EventEmitter {
         } else {
           this.triggerSwarmRefreshFromEvent();
         }
-        break;
+        return;
       }
       case "turn_done":
       case "turn_stopped":
       case "turn_aborted": {
+        const hadSwarmTool = Boolean(
+          resolvedSessionId && this.swarmToolSessions.delete(resolvedSessionId),
+        );
         if (resolvedSessionId) {
           this.clearPendingPermissionsForSession(resolvedSessionId);
         }
         this.setSessionTurnStreaming(resolvedSessionId, isFocusedSession, false);
+        if (this.activeSwarm || hadSwarmTool) {
+          void this.refreshSwarmStatus().catch(() => {});
+        }
         break;
       }
       case "session_status": {
@@ -1853,17 +1864,28 @@ export class SessionHubCore extends EventEmitter {
               true,
             );
           } else if (status === "idle") {
+            const hadSwarmTool = Boolean(
+              resolvedSessionId &&
+                this.swarmToolSessions.delete(resolvedSessionId),
+            );
             this.setSessionTurnStreaming(
               resolvedSessionId,
               isFocusedSession,
               false,
             );
+            if (this.activeSwarm || hadSwarmTool) {
+              void this.refreshSwarmStatus().catch(() => {});
+            }
           }
         }
         break;
       }
       case "error": {
         if (frame.reply_to === undefined) {
+          const hadSwarmTool = Boolean(
+            resolvedSessionId &&
+              this.swarmToolSessions.delete(resolvedSessionId),
+          );
           if (resolvedSessionId) {
             this.clearPendingPermissionsForSession(resolvedSessionId);
           }
@@ -1872,6 +1894,9 @@ export class SessionHubCore extends EventEmitter {
             isFocusedSession,
             false,
           );
+          if (this.activeSwarm || hadSwarmTool) {
+            void this.refreshSwarmStatus().catch(() => {});
+          }
         }
         break;
       }
@@ -3617,12 +3642,12 @@ export class SessionHubCore extends EventEmitter {
     if (swarm) {
       const lastBoard = swarm.board.at(-1);
       parts.push(
-        `s:${swarm.swarmId}:${swarm.label}:${swarm.planVersion}:${swarm.planLabel ?? ""}:${swarm.creditsUsed ?? ""}:${swarm.kvWarmPercent ?? ""}:${swarm.board.length}:${lastBoard?.seq ?? ""}:${lastBoard?.text.slice(-32) ?? ""}:${swarm.planItems.length}:${swarm.pendingProposals.length}:${swarm.worktrees.length}:${swarm.conflicts.length}`,
+        `s:${swarm.swarmId}:${swarm.label}:${swarm.isLive !== false ? 1 : 0}:${swarm.planVersion}:${swarm.planLabel ?? ""}:${swarm.creditsUsed ?? ""}:${swarm.kvWarmPercent ?? ""}:${swarm.board.length}:${lastBoard?.seq ?? ""}:${lastBoard?.text.slice(-32) ?? ""}:${swarm.planItems.length}:${swarm.pendingProposals.length}:${swarm.worktrees.length}:${swarm.conflicts.length}`,
       );
       for (const a of swarm.agents) {
         const tailSlice = a.outputTail ? a.outputTail.slice(-64) : "";
         parts.push(
-          `${a.agentId}|${a.status}|${a.model ?? ""}|${a.taskLabel ?? ""}|${a.liveStatus ?? ""}|${a.currentIntent ?? ""}|${a.stalledSecs ?? ""}|${a.pendingAttention ?? ""}|${a.outputTps ?? ""}|${a.outputTokens ?? ""}|${a.outputTail?.length ?? 0}:${tailSlice}|${a.filesTouched?.length ?? 0}|+${a.diffAdditions ?? 0}/-${a.diffDeletions ?? 0}|${a.todoItems?.length ?? 0}|${a.todoCompleted ?? 0}/${a.todoTotal ?? 0}|${a.updatedAtMs ?? 0}`,
+          `${a.agentId}|${a.status}|${a.model ?? ""}|${a.taskLabel ?? ""}|${a.liveStatus ?? ""}|${a.currentIntent ?? ""}|${a.worktreePath ?? ""}|${a.waitReason ?? ""}|${a.latestCompletionReport?.length ?? 0}|${a.stalledSecs ?? ""}|${a.pendingAttention ?? ""}|${a.outputTps ?? ""}|${a.outputTokens ?? ""}|${a.outputTail?.length ?? 0}:${tailSlice}|${a.filesTouched?.length ?? 0}|+${a.diffAdditions ?? 0}/-${a.diffDeletions ?? 0}|${a.todoItems?.length ?? 0}|${a.todoCompleted ?? 0}/${a.todoTotal ?? 0}|${a.updatedAtMs ?? 0}`,
         );
       }
     }
@@ -3672,8 +3697,159 @@ export class SessionHubCore extends EventEmitter {
   setActiveSwarm(
     swarm: SwarmStatusView | null,
     rawSnapshot?: Record<string, unknown> | null,
+    options?: { fromLivePush?: boolean },
   ): void {
-    const next = swarm && swarm.agents.length > 0 ? swarm : null;
+    const fromLivePush = Boolean(options?.fromLivePush);
+    let next = swarm && swarm.agents.length > 0 ? swarm : null;
+    if (
+      next &&
+      this.activeSwarm &&
+      next.swarmId === this.activeSwarm.swarmId
+    ) {
+      // Field-level agent merge: Rust live `SwarmStatus` pushes carry rich live
+      // telemetry (`live_status`, `files_touched`, tokens, TPS, `stalled_secs`,
+      // `pending_attention`) while omitting `working_dir`, `latest_completion_report`,
+      // and `subagents[]`, whereas `/swarm status` polls carry metadata & subagents
+      // while omitting dynamic `runtime` telemetry. Merge both cleanly so neither wipes the other.
+      const prevByKey = new Map<string, SwarmStatusView["agents"][number]>();
+      for (const prevAgent of this.activeSwarm.agents) {
+        if (prevAgent.sessionId) prevByKey.set(prevAgent.sessionId, prevAgent);
+        if (prevAgent.agentId) prevByKey.set(prevAgent.agentId, prevAgent);
+      }
+      const mergedAgents = next.agents.map((incoming) => {
+        const prev =
+          (incoming.sessionId ? prevByKey.get(incoming.sessionId) : undefined) ??
+          prevByKey.get(incoming.agentId);
+        if (!prev) return incoming;
+        if (fromLivePush) {
+          return {
+            ...incoming,
+            worktreePath: incoming.worktreePath ?? prev.worktreePath,
+            branch: incoming.branch ?? prev.branch,
+            latestCompletionReport:
+              incoming.latestCompletionReport ?? prev.latestCompletionReport,
+            todoItems:
+              incoming.todoItems && incoming.todoItems.length > 0
+                ? incoming.todoItems
+                : prev.todoItems,
+            prompt: incoming.prompt ?? prev.prompt,
+            model: incoming.model ?? prev.model,
+            provider: incoming.provider ?? prev.provider,
+            effort: incoming.effort ?? prev.effort,
+            taskLabel: incoming.taskLabel ?? prev.taskLabel,
+            reportBackToSessionId:
+              incoming.reportBackToSessionId ?? prev.reportBackToSessionId,
+          };
+        }
+        const isActive =
+          incoming.status === "running" ||
+          incoming.status === "spawned" ||
+          incoming.status === "blocked";
+        const mergedFiles =
+          incoming.filesTouched && incoming.filesTouched.length > 0
+            ? incoming.filesTouched
+            : prev.filesTouched;
+        return {
+          ...incoming,
+          liveStatus:
+            incoming.liveStatus ?? (isActive ? prev.liveStatus : undefined),
+          filesTouched: mergedFiles,
+          contextTokens: incoming.contextTokens ?? prev.contextTokens,
+          contextLimit: incoming.contextLimit ?? prev.contextLimit,
+          outputTokens: incoming.outputTokens ?? prev.outputTokens,
+          outputTps:
+            incoming.outputTps ?? (isActive ? prev.outputTps : undefined),
+          stalledSecs:
+            incoming.stalledSecs ?? (isActive ? prev.stalledSecs : undefined),
+          pendingAttention:
+            incoming.pendingAttention ??
+            (isActive ? prev.pendingAttention : undefined),
+          waitReason:
+            incoming.waitReason ?? (isActive ? prev.waitReason : undefined),
+          activityAgeSecs:
+            incoming.activityAgeSecs ??
+            (isActive ? prev.activityAgeSecs : undefined),
+        };
+      });
+      if (fromLivePush) {
+        const seenIds = new Set(
+          mergedAgents.flatMap((a) => [a.agentId, a.sessionId].filter(Boolean)),
+        );
+        const statusBySession = new Map<string, SwarmStatusView["agents"][number]["status"]>();
+        for (const agent of mergedAgents) {
+          if (agent.sessionId) statusBySession.set(agent.sessionId, agent.status);
+          if (agent.agentId) statusBySession.set(agent.agentId, agent.status);
+        }
+        for (const prevAgent of this.activeSwarm.agents) {
+          const isSub =
+            prevAgent.kind === "subagent" ||
+            prevAgent.kind === "review" ||
+            prevAgent.kind === "judge";
+          if (
+            isSub &&
+            !seenIds.has(prevAgent.agentId) &&
+            !seenIds.has(prevAgent.sessionId)
+          ) {
+            const parentRef = prevAgent.parentId ?? prevAgent.reportBackToSessionId;
+            const parentStatus = parentRef ? statusBySession.get(parentRef) : undefined;
+            const parentSettled =
+              parentStatus !== undefined &&
+              parentStatus !== "running" &&
+              parentStatus !== "spawned" &&
+              parentStatus !== "blocked";
+            if (parentSettled && prevAgent.status === "running") {
+              mergedAgents.push({
+                ...prevAgent,
+                status:
+                  parentStatus === "failed" || parentStatus === "crashed"
+                    ? "failed"
+                    : parentStatus === "stopped"
+                      ? "stopped"
+                      : "completed",
+                liveStatus: undefined,
+                outputTps: undefined,
+              });
+            } else {
+              mergedAgents.push(prevAgent);
+            }
+          }
+        }
+      }
+      let conflicts = next.conflicts;
+      if (conflicts.length === 0) {
+        const ownersByFile = new Map<string, string[]>();
+        for (const agent of mergedAgents) {
+          if (
+            agent.role.toLowerCase() === "coordinator" ||
+            agent.kind === "coordinator"
+          ) {
+            continue;
+          }
+          const seen = new Set<string>();
+          const ownerKey = agent.sessionId || agent.agentId;
+          for (const rawFile of agent.filesTouched ?? []) {
+            const clean = rawFile.split(":")[0]?.trim();
+            if (!clean || seen.has(clean)) continue;
+            seen.add(clean);
+            const list = ownersByFile.get(clean) ?? [];
+            if (!list.includes(ownerKey)) list.push(ownerKey);
+            ownersByFile.set(clean, list);
+          }
+        }
+        const computed: SwarmStatusView["conflicts"] = [];
+        for (const [filePath, owners] of ownersByFile.entries()) {
+          if (owners.length >= 2) {
+            computed.push({ path: filePath, agents: owners });
+          }
+        }
+        conflicts = computed;
+      }
+      next = {
+        ...next,
+        agents: mergedAgents,
+        conflicts,
+      };
+    }
     const nextRaw =
       rawSnapshot !== undefined
         ? compactRawSwarmSnapshot(rawSnapshot)
@@ -3714,6 +3890,9 @@ export class SessionHubCore extends EventEmitter {
       return this.activeSwarm;
     }
     if (!swarmId && this.swarmRefreshInFlight) {
+      // Queue one fresh post-flight poll so a turn_done/status transition arriving
+      // mid-poll never gets stuck on the stale pre-transition response.
+      this.swarmRefreshPendingAfterInFlight = true;
       return this.swarmRefreshInFlight;
     }
     const task = (async (): Promise<SwarmStatusView | null> => {
@@ -3736,12 +3915,17 @@ export class SessionHubCore extends EventEmitter {
       }
     })();
     if (!swarmId) {
-      this.swarmRefreshInFlight = task.finally(() => {
-        if (this.swarmRefreshInFlight === task) {
+      const inFlight = task.finally(() => {
+        if (this.swarmRefreshInFlight === inFlight) {
           this.swarmRefreshInFlight = null;
+          if (this.swarmRefreshPendingAfterInFlight) {
+            this.swarmRefreshPendingAfterInFlight = false;
+            void this.refreshSwarmStatus().catch(() => {});
+          }
         }
       });
-      return this.swarmRefreshInFlight;
+      this.swarmRefreshInFlight = inFlight;
+      return inFlight;
     }
     return task;
   }

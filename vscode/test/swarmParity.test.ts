@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { WorkspaceRegistry } from "@rayu-dev/rayucode-session-core/host";
 
+import { buildConnectedStatusBarTooltipLines } from "../host/bridges/statusBarBridge.js";
 import { mapRawSwarmStatus } from "../host/runtime/featureRouters.js";
 import {
   compactRawSwarmSnapshot,
@@ -467,4 +468,523 @@ test("compactRawSwarmSnapshot strips duplicated primary swarm members while pres
   assert.equal(secMembers.length, 2);
   assert.equal(secMembers[0]?.session_id, "ses_s1");
   assert.ok(String(secMembers[0]?.output_tail ?? "").length <= 1201);
+});
+
+test("VS Code daemon parity: exact Rust SwarmLiveStatus, closed/disconnected statuses, notification_type=completion, statusBar agent role, and push/poll field merge", async (t) => {
+  // 1. mapRawSwarmStatus handles exact Rust fields (`phase`, `tool_intent`, `status_detail`, `closed`/`disconnected`, `completion`, `plan_rejected`, `subsystem`, unknown requestedSwarmId)
+  const mapped = mapRawSwarmStatus({
+    swarm_id: "swm_rust_exact",
+    label: "Rust Exact",
+    live: false,
+    members: [
+      {
+        session_id: "session_owl_1",
+        friendly_name: "owl",
+        role: "coordinator",
+        status: "ready",
+      },
+      {
+        session_id: "session_fox_2",
+        friendly_name: "fox",
+        role: "agent",
+        status: "running_stale",
+        live_status: { phase: "streaming", status_detail: "Drafting patch" },
+      },
+      {
+        session_id: "session_bear_3",
+        friendly_name: "bear",
+        role: "agent",
+        status: "closed",
+      },
+      {
+        session_id: "session_wolf_4",
+        friendly_name: "wolf",
+        role: "agent",
+        status: "disconnected",
+      },
+    ],
+    subagents: [
+      {
+        subagent_id: "sub_done_1",
+        parent_session_id: "session_fox_2",
+        kind: "review",
+        label: "Reviewer",
+        status: "done",
+      },
+      {
+        subagent_id: "sub_crash_2",
+        parent_session_id: "session_fox_2",
+        kind: "subagent",
+        label: "Runner",
+        status: "crashed",
+      },
+    ],
+    board: [
+      {
+        id: 1,
+        swarm_id: "swm_rust_exact",
+        session_id: "session_fox_2",
+        event: {
+          type: "notification",
+          notification_type: "completion",
+          to_session: "session_owl_1",
+          message: "Patch done",
+        },
+      },
+      {
+        id: 2,
+        swarm_id: "swm_rust_exact",
+        session_id: "session_owl_1",
+        event: {
+          type: "notification",
+          notification_type: "plan_rejected",
+          to_session: "session_fox_2",
+          message: "Needs tests",
+        },
+      },
+    ],
+    plans: [
+      {
+        swarm_id: "swm_rust_exact",
+        version: 1,
+        items: [{ id: "p1", subsystem: "swarm-ui", content: "Fix parity", status: "in_progress" }],
+      },
+    ],
+  });
+
+  assert.ok(mapped);
+  assert.equal(mapped.isLive, false);
+  const fox = mapped.agents.find((a) => a.sessionId === "session_fox_2")!;
+  const bear = mapped.agents.find((a) => a.sessionId === "session_bear_3")!;
+  const wolf = mapped.agents.find((a) => a.sessionId === "session_wolf_4")!;
+  const subDone = mapped.agents.find((a) => a.agentId === "sub_done_1")!;
+  const subCrash = mapped.agents.find((a) => a.agentId === "sub_crash_2")!;
+  assert.equal(fox.status, "running");
+  assert.equal(fox.liveStatus, "Drafting patch");
+  assert.equal(bear.status, "stopped");
+  assert.equal(wolf.status, "stopped");
+  assert.equal(subDone.status, "completed");
+  assert.equal(subCrash.status, "crashed");
+  assert.equal(mapped.board[0]?.kind, "completion");
+  assert.equal(mapped.board[1]?.kind, "lifecycle");
+  assert.equal(mapped.planItems[0]?.phase, "swarm-ui");
+
+  // Unknown requestedSwarmId must NOT leak another swarm's members
+  assert.equal(
+    mapRawSwarmStatus(
+      {
+        swarm_id: "swm_a",
+        swarms: [{ swarm_id: "swm_a", members: [{ session_id: "s1", friendly_name: "fox" }] }],
+      },
+      "swm_unknown",
+    ),
+    null,
+  );
+
+  // 2. statusBarBridge counts Rust default role `"agent"` workers without counting coordinator
+  const tooltipLines = buildConnectedStatusBarTooltipLines({
+    daemonStatus: { state: "connected", version: "1.25.0", capabilities: ["swarm"] },
+    permissionMode: "default",
+    backgroundTasks: [],
+    activeSwarm: {
+      swarmId: "swm_sb",
+      label: "SB",
+      planVersion: 1,
+      agents: [
+        { agentId: "coord", sessionId: "s0", label: "owl", role: "coordinator", depth: 0, status: "running" },
+        { agentId: "fox", sessionId: "s1", label: "fox", role: "agent", depth: 1, status: "running" },
+        { agentId: "otter", sessionId: "s2", label: "otter", role: "agent", depth: 1, status: "completed" },
+      ],
+      board: [],
+      planItems: [],
+      pendingProposals: [],
+      worktrees: [],
+      conflicts: [],
+    },
+  });
+  assert.ok(
+    tooltipLines.some((line) => line.includes("1/2 active")),
+    `expected 1/2 active (excluding coordinator), got: ${tooltipLines.join(" | ")}`,
+  );
+
+  // 3. SessionHubCore merges live push telemetry + polled metadata without wiping either
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-swarm-merge-"));
+  const registry = new WorkspaceRegistry({
+    filePath: path.join(tmpDir, "workspaces.json"),
+    enableWatch: false,
+  });
+  const stateMap = new Map<string, unknown>();
+  const fakeBridge = Object.assign(new EventEmitter(), {
+    getStatus: () => ({ state: "connected" as const, capabilities: ["swarm"] }),
+    getActiveClient: () => null,
+    ensureConnected: async () => {
+      throw new Error("not used");
+    },
+    dialClient: async () => {
+      throw new Error("not used");
+    },
+  });
+  const hub = new SessionHubCore(
+    {
+      workspaceState: {
+        get: <T>(key: string, defaultValue?: T) =>
+          (stateMap.has(key) ? stateMap.get(key) : defaultValue) as T,
+        update: async (key: string, value: unknown) => {
+          stateMap.set(key, value);
+        },
+      },
+      getWorkspaceFolders: () => [],
+      getDefaultPermissionModeRaw: () => "ask",
+    },
+    fakeBridge as unknown as ConstructorParameters<typeof SessionHubCore>[1],
+    { workspaceRegistry: registry },
+  );
+  t.after(() => {
+    hub.dispose();
+    registry.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+  await hub.waitUntilWorkspacesReady();
+
+  // Initial `/swarm status` poll sets worktreePath & subagent, but omits live telemetry
+  hub.setActiveSwarm({
+    swarmId: "swm_merge",
+    label: "Merge Test",
+    planVersion: 1,
+    agents: [
+      {
+        agentId: "fox",
+        sessionId: "ses_fox",
+        label: "fox",
+        role: "agent",
+        depth: 1,
+        status: "running",
+        worktreePath: "/repo/.worktrees/fox",
+        latestCompletionReport: "Initial step done",
+      },
+      {
+        agentId: "sub_1",
+        sessionId: "sub_1",
+        label: "Audit",
+        role: "review",
+        kind: "review",
+        depth: 2,
+        status: "running",
+      },
+    ],
+    board: [],
+    planItems: [],
+    pendingProposals: [],
+    worktrees: [],
+    conflicts: [],
+  });
+
+  // Live `swarm_status` push carries rich telemetry but omits worktreePath, completionReport, subagents
+  hub.setActiveSwarm(
+    {
+      swarmId: "swm_merge",
+      label: "Merge Test",
+      planVersion: 1,
+      agents: [
+        {
+          agentId: "fox",
+          sessionId: "ses_fox",
+          label: "fox",
+          role: "agent",
+          depth: 1,
+          status: "running",
+          liveStatus: "Running vitest",
+          filesTouched: ["src/a.ts"],
+          outputTps: 74,
+          stalledSecs: 0,
+        },
+      ],
+      board: [],
+      planItems: [],
+      pendingProposals: [],
+      worktrees: [],
+      conflicts: [],
+    },
+    undefined,
+    { fromLivePush: true },
+  );
+
+  const afterPush = hub.getActiveSwarm()!;
+  assert.equal(afterPush.agents.length, 2); // sub_1 preserved!
+  const foxAfterPush = afterPush.agents.find((a) => a.sessionId === "ses_fox")!;
+  assert.equal(foxAfterPush.worktreePath, "/repo/.worktrees/fox");
+  assert.equal(foxAfterPush.latestCompletionReport, "Initial step done");
+  assert.equal(foxAfterPush.liveStatus, "Running vitest");
+  assert.equal(foxAfterPush.outputTps, 74);
+
+  // Next `/swarm status` poll omits live telemetry again -> preserved for running agent!
+  hub.setActiveSwarm({
+    swarmId: "swm_merge",
+    label: "Merge Test",
+    planVersion: 1,
+    agents: [
+      {
+        agentId: "fox",
+        sessionId: "ses_fox",
+        label: "fox",
+        role: "agent",
+        depth: 1,
+        status: "running",
+        worktreePath: "/repo/.worktrees/fox",
+      },
+    ],
+    board: [],
+    planItems: [],
+    pendingProposals: [],
+    worktrees: [],
+    conflicts: [],
+  });
+
+  const afterPoll = hub.getActiveSwarm()!;
+  const foxAfterPoll = afterPoll.agents.find((a) => a.sessionId === "ses_fox")!;
+  assert.equal(foxAfterPoll.liveStatus, "Running vitest");
+  assert.deepEqual(foxAfterPoll.filesTouched, ["src/a.ts"]);
+  assert.equal(foxAfterPoll.outputTps, 74);
+
+  // 4. turn_done triggers an immediate refreshSwarmStatus() when activeSwarm exists
+  let refreshCount = 0;
+  const origRefresh = hub.refreshSwarmStatus.bind(hub);
+  hub.refreshSwarmStatus = async (...args) => {
+    refreshCount += 1;
+    return origRefresh(...args);
+  };
+  fakeBridge.emit("frame", { ev: "turn_done", session_id: "ses_coord" });
+  assert.equal(refreshCount, 1);
+});
+
+test("mapRawSwarmStatus handles Rust tuple batch_progress, Vec<String> file_scope, terminal metric stripping, and cancelled/empty statuses", () => {
+  const mapped = mapRawSwarmStatus({
+    swarm_id: "swm_wire_audit",
+    label: "Wire Audit",
+    members: [
+      {
+        session_id: "ses_coord",
+        friendly_name: "owl",
+        role: "coordinator",
+        status: "",
+      },
+      {
+        session_id: "ses_fox",
+        friendly_name: "fox",
+        role: "worker",
+        status: "running",
+        runtime: {
+          live_status: { phase: "tool_running", batch_progress: [2, 5] },
+        },
+      },
+      {
+        session_id: "ses_wolf",
+        friendly_name: "wolf",
+        role: "worker",
+        status: "cancelled",
+        runtime: {
+          stalled_secs: 60,
+          pending_attention: { kind: "permission", summary: "Stale prompt" },
+          wait_reason: "Stale wait",
+          live_status: { phase: "thinking", output_tps_milli: 40000 },
+        },
+      },
+    ],
+    plan: {
+      version: 1,
+      items: [
+        {
+          id: "item-1",
+          title: "Refactor auth",
+          status: "completed",
+          file_scope: ["src/auth.rs", "src/token.rs"],
+        },
+      ],
+    },
+  })!;
+
+  const owl = mapped.agents.find((a) => a.sessionId === "ses_coord")!;
+  assert.equal(owl.status, "ready"); // empty status must NOT default to "running"
+
+  const fox = mapped.agents.find((a) => a.sessionId === "ses_fox")!;
+  assert.ok(fox.liveStatus?.includes("2/5"));
+
+  const wolf = mapped.agents.find((a) => a.sessionId === "ses_wolf")!;
+  assert.equal(wolf.status, "stopped");
+  assert.equal(wolf.liveStatus, undefined);
+  assert.equal(wolf.outputTps, undefined);
+  assert.equal(wolf.stalledSecs, undefined);
+  assert.equal(wolf.pendingAttention, undefined);
+  assert.equal(wolf.waitReason, undefined);
+
+  assert.equal(mapped.planItems[0]?.phase, "auth.rs, token.rs");
+});
+
+test("SessionHubCore broadcasts completion report digest transitions, avoids duplicate swarm_status coalescing, refreshes after swarm tools when activeSwarm was null, and queues post-flight refresh", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-swarm-audit-"));
+  const stateMap = new Map<string, unknown>();
+  const fakeBridge = Object.assign(new EventEmitter(), {
+    getStatus: () => ({
+      state: "connected" as const,
+      capabilities: ["swarm"],
+    }),
+    getActiveClient: () => null,
+    ensureConnected: async () => {
+      throw new Error("not used in unit test");
+    },
+    dialClient: async () => {
+      throw new Error("not used in unit test");
+    },
+  });
+
+  const registry = new WorkspaceRegistry({
+    filePath: path.join(tmpDir, "workspaces.json"),
+    enableWatch: false,
+  });
+  const hub = new SessionHubCore(
+    {
+      workspaceState: {
+        get: <T>(key: string, defaultValue?: T) =>
+          (stateMap.has(key) ? stateMap.get(key) : defaultValue) as T,
+        update: async (key: string, value: unknown) => {
+          stateMap.set(key, value);
+        },
+      },
+      getWorkspaceFolders: () => [],
+      getDefaultPermissionModeRaw: () => "ask",
+    },
+    fakeBridge as unknown as ConstructorParameters<typeof SessionHubCore>[1],
+    { workspaceRegistry: registry },
+  );
+  t.after(() => {
+    hub.dispose();
+    registry.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+  await hub.waitUntilWorkspacesReady();
+
+  type RuntimeCmdResult = Awaited<ReturnType<typeof hub.runtimeCommand>>;
+  let statusRpcCalls = 0;
+  let resolveFirstPoll: ((value: RuntimeCmdResult) => void) | undefined;
+  hub.runtimeCommand = (async (command, args = []) => {
+    if (command === "swarm" && args[0] === "status") {
+      statusRpcCalls += 1;
+      if (statusRpcCalls === 1) {
+        return await new Promise<RuntimeCmdResult>((resolve) => {
+          resolveFirstPoll = resolve;
+        });
+      }
+      return {
+        session_id: "ses_fresh",
+        command,
+        data: { active: false },
+        message: "",
+      };
+    }
+    return { session_id: "ses_fresh", command, data: {}, message: "" };
+  }) as typeof hub.runtimeCommand;
+
+  const msgs: HostToWebviewMessage[] = [];
+  hub.registerSurface("sidebar-audit", "sidebar", (m) => msgs.push(m));
+
+  // 1. Digest detects ready -> ready + latestCompletionReport transition!
+  hub.setActiveSwarm({
+    swarmId: "swm_digest",
+    label: "Digest",
+    planVersion: 1,
+    isLive: true,
+    agents: [
+      {
+        agentId: "fox",
+        sessionId: "ses_fox",
+        label: "fox",
+        role: "worker",
+        depth: 1,
+        status: "ready",
+      },
+    ],
+    board: [],
+    planItems: [],
+    pendingProposals: [],
+    worktrees: [],
+    conflicts: [],
+  });
+  const countBeforeReport = msgs.filter((m) => m.type === "rayucode.swarm.snapshot").length;
+  hub.setActiveSwarm({
+    swarmId: "swm_digest",
+    label: "Digest",
+    planVersion: 1,
+    isLive: true,
+    agents: [
+      {
+        agentId: "fox",
+        sessionId: "ses_fox",
+        label: "fox",
+        role: "worker",
+        depth: 1,
+        status: "ready",
+        latestCompletionReport: "Task finished cleanly",
+      },
+    ],
+    board: [],
+    planItems: [],
+    pendingProposals: [],
+    worktrees: [],
+    conflicts: [],
+  });
+  const countAfterReport = msgs.filter((m) => m.type === "rayucode.swarm.snapshot").length;
+  assert.equal(countAfterReport, countBeforeReport + 1);
+
+  // 2. Live swarm_status frame does NOT also queue into frameCoalescer
+  msgs.length = 0;
+  fakeBridge.emit("frame", {
+    ev: "swarm_status",
+    swarm_id: "swm_digest",
+    members: [
+      {
+        session_id: "ses_fox",
+        friendly_name: "fox",
+        role: "worker",
+        status: "running",
+      },
+    ],
+  });
+  const coalescer = (
+    hub as unknown as { frameCoalescer: { flushAll(): void } }
+  ).frameCoalescer;
+  coalescer.flushAll();
+  assert.equal(
+    msgs.filter(
+      (m) =>
+        m.type === "rayucode.harness.frame" &&
+        (m.frame as Record<string, unknown>)?.ev === "swarm_status",
+    ).length,
+    0,
+  );
+
+  // 3. Even when activeSwarm is null, running a swarm tool marks the session so turn_done triggers refresh + post-flight queue
+  hub.setActiveSwarm(null);
+  fakeBridge.emit("frame", {
+    ev: "tool_start",
+    session_id: "ses_fresh",
+    name: "swarm",
+    call_id: "c_1",
+  });
+  // Start an in-flight refresh, then emit turn_done while in-flight -> must queue a 2nd refresh!
+  const firstPollPromise = hub.refreshSwarmStatus();
+  fakeBridge.emit("frame", { ev: "turn_done", session_id: "ses_fresh" });
+  const finishFirst = resolveFirstPoll as
+    | ((value: RuntimeCmdResult) => void)
+    | undefined;
+  assert.ok(finishFirst);
+  finishFirst({
+    session_id: "ses_fresh",
+    command: "swarm",
+    data: { active: false },
+    message: "",
+  });
+  await firstPollPromise;
+  // Let microtask for queued follow-up refresh run
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(statusRpcCalls, 2);
 });
