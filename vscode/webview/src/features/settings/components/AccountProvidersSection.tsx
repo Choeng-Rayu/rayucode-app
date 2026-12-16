@@ -207,7 +207,7 @@ export function AccountProvidersSection({
 
   const authMethodLabel =
     account.authMethod === "oauth"
-      ? "Google OAuth"
+      ? "Rayu Account"
       : account.authMethod === "apiKey"
         ? "API Key"
         : null;

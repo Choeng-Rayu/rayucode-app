@@ -64,9 +64,9 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSectionMeta> = [
     group: "Account",
     label: "Account & Providers",
     description:
-      "Rayu Cloud plan, usage analytics, 10 native runtimes, 45 OpenAI-compatible profiles, Azure & Google Workspace",
+      "Rayu Cloud plan, usage analytics, Rayu Account OAuth, and single Rayu API key",
     keywords:
-      "account cloud credits plan ladder analytics usage providers native openai anthropic gemini openrouter copilot bedrock cursor grok deepseek groq mistral ollama azure vertex api key oauth",
+      "account cloud credits plan ladder analytics usage provider rayu api key oauth sign in",
   },
   {
     id: "appearance",
@@ -168,7 +168,7 @@ export function isSettingsSectionId(value: string): value is SettingsSectionId {
   return SETTINGS_SECTION_ID_SET.has(value);
 }
 
-export const NATIVE_10_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
+export const RAYU_DEFAULT_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
   {
     id: "rayu",
     name: "Rayu Cloud Gateway",
@@ -178,173 +178,6 @@ export const NATIVE_10_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
     supportsOAuth: true,
     supportsLogout: true,
   },
-  {
-    id: "anthropic",
-    name: "Anthropic (Claude)",
-    category: "native",
-    status: "needs_key",
-    authMethod: "none",
-    supportsOAuth: true,
-    supportsLogout: true,
-  },
-  {
-    id: "openai",
-    name: "OpenAI",
-    category: "native",
-    status: "needs_key",
-    authMethod: "none",
-    supportsOAuth: true,
-    supportsLogout: true,
-  },
-  {
-    id: "gemini",
-    name: "Google Gemini",
-    category: "native",
-    status: "needs_key",
-    authMethod: "none",
-    supportsOAuth: true,
-    supportsLogout: false,
-  },
-  {
-    id: "openrouter",
-    name: "OpenRouter",
-    category: "native",
-    status: "needs_key",
-    authMethod: "none",
-    supportsOAuth: false,
-    supportsLogout: true,
-  },
-  {
-    id: "copilot",
-    name: "GitHub Copilot",
-    category: "native",
-    status: "needs_key",
-    authMethod: "none",
-    supportsOAuth: true,
-    supportsLogout: false,
-  },
-  {
-    id: "bedrock",
-    name: "AWS Bedrock",
-    category: "native",
-    status: "needs_key",
-    authMethod: "none",
-    supportsOAuth: false,
-    supportsLogout: true,
-  },
-  {
-    id: "antigravity",
-    name: "Google Antigravity",
-    category: "native",
-    status: "needs_key",
-    authMethod: "none",
-    supportsOAuth: true,
-    supportsLogout: false,
-  },
-  {
-    id: "cursor",
-    name: "Cursor",
-    category: "native",
-    status: "needs_key",
-    authMethod: "none",
-    supportsOAuth: true,
-    supportsLogout: true,
-  },
-  {
-    id: "grok",
-    name: "xAI Grok",
-    category: "native",
-    status: "needs_key",
-    authMethod: "none",
-    supportsOAuth: false,
-    supportsLogout: true,
-  },
-];
-
-const OPENAI_COMPAT_45_NAMES: ReadonlyArray<{
-  id: string;
-  name: string;
-  baseUrl: string;
-  localNoKey?: boolean;
-}> = [
-  { id: "deepseek", name: "DeepSeek", baseUrl: "https://api.deepseek.com/v1" },
-  { id: "groq", name: "Groq", baseUrl: "https://api.groq.com/openai/v1" },
-  { id: "mistral", name: "Mistral AI", baseUrl: "https://api.mistral.ai/v1" },
-  { id: "perplexity", name: "Perplexity", baseUrl: "https://api.perplexity.ai" },
-  { id: "together", name: "Together AI", baseUrl: "https://api.together.xyz/v1" },
-  { id: "fireworks", name: "Fireworks AI", baseUrl: "https://api.fireworks.ai/inference/v1" },
-  { id: "xai", name: "xAI (OpenAI-Compat)", baseUrl: "https://api.x.ai/v1" },
-  { id: "cerebras", name: "Cerebras", baseUrl: "https://api.cerebras.ai/v1" },
-  { id: "moonshot", name: "Moonshot (Kimi)", baseUrl: "https://api.moonshot.cn/v1" },
-  { id: "minimax", name: "MiniMax", baseUrl: "https://api.minimax.chat/v1" },
-  { id: "zai", name: "Z.AI (GLM)", baseUrl: "https://open.bigmodel.cn/api/paas/v4" },
-  { id: "huggingface", name: "Hugging Face TGI", baseUrl: "https://api-inference.huggingface.co/v1" },
-  { id: "nvidia-nim", name: "NVIDIA NIM", baseUrl: "https://integrate.api.nvidia.com/v1" },
-  { id: "ollama", name: "Ollama (Local)", baseUrl: "http://127.0.0.1:11434/v1", localNoKey: true },
-  { id: "lmstudio", name: "LM Studio (Local)", baseUrl: "http://127.0.0.1:1234/v1", localNoKey: true },
-  { id: "meta-llama", name: "Meta Llama API", baseUrl: "https://api.llama.com/compat/v1" },
-  { id: "cohere", name: "Cohere Compat", baseUrl: "https://api.cohere.ai/compatibility/v1" },
-  { id: "ai21", name: "AI21 Labs", baseUrl: "https://api.ai21.com/studio/v1" },
-  { id: "sambanova", name: "SambaNova Cloud", baseUrl: "https://api.sambanova.ai/v1" },
-  { id: "hyperbolic", name: "Hyperbolic", baseUrl: "https://api.hyperbolic.xyz/v1" },
-  { id: "novita", name: "Novita AI", baseUrl: "https://api.novita.ai/v3/openai" },
-  { id: "baseten", name: "Baseten", baseUrl: "https://bridge.baseten.co/v1" },
-  { id: "replicate", name: "Replicate OpenAI Proxy", baseUrl: "https://openai-proxy.replicate.com/v1" },
-  { id: "anyscale", name: "Anyscale Endpoints", baseUrl: "https://api.endpoints.anyscale.com/v1" },
-  { id: "lepton", name: "Lepton AI", baseUrl: "https://api.lepton.ai/v1" },
-  { id: "nebius", name: "Nebius AI Studio", baseUrl: "https://api.studio.nebius.ai/v1" },
-  { id: "crusoe", name: "Crusoe Cloud", baseUrl: "https://api.crusoe.ai/v1" },
-  { id: "lambda", name: "Lambda Inference", baseUrl: "https://api.lambdalabs.com/v1" },
-  { id: "scaleway", name: "Scaleway Generative", baseUrl: "https://api.scaleway.ai/v1" },
-  { id: "ovhcloud", name: "OVHcloud AI Endpoints", baseUrl: "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1" },
-  { id: "featherless", name: "Featherless AI", baseUrl: "https://api.featherless.ai/v1" },
-  { id: "chutes", name: "Chutes AI", baseUrl: "https://llm.chutes.ai/v1" },
-  { id: "inferencenet", name: "Inference.net", baseUrl: "https://api.inference.net/v1" },
-  { id: "friendli", name: "FriendliAI", baseUrl: "https://api.friendli.ai/serverless/v1" },
-  { id: "octoai", name: "OctoAI", baseUrl: "https://text.octoai.run/v1" },
-  { id: "deepinfra", name: "DeepInfra", baseUrl: "https://api.deepinfra.com/v1/openai" },
-  { id: "siliconflow", name: "SiliconFlow", baseUrl: "https://api.siliconflow.cn/v1" },
-  { id: "stepfun", name: "StepFun", baseUrl: "https://api.stepfun.com/v1" },
-  { id: "baichuan", name: "Baichuan AI", baseUrl: "https://api.baichuan-ai.com/v1" },
-  { id: "dashscope", name: "Alibaba Qwen (DashScope)", baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
-  { id: "yi-01ai", name: "01.AI (Yi)", baseUrl: "https://api.01.ai/v1" },
-  { id: "spark", name: "iFlyTek Spark", baseUrl: "https://spark-api-open.xf-yun.com/v1" },
-  { id: "hunyuan", name: "Tencent Hunyuan", baseUrl: "https://api.hunyuan.cloud.tencent.com/v1" },
-  { id: "volcengine", name: "Volcengine Ark (Doubao)", baseUrl: "https://ark.cn-beijing.volces.com/api/v3" },
-  { id: "vllm-local", name: "vLLM Local Server", baseUrl: "http://127.0.0.1:8000/v1" },
-];
-
-export const OPENAI_COMPAT_45_PROVIDERS: ReadonlyArray<ProviderEntryView> =
-  OPENAI_COMPAT_45_NAMES.map((p) => ({
-    id: p.id,
-    name: p.name,
-    category: "openai_compatible",
-    status: "needs_key",
-    authMethod: "none",
-    baseUrl: p.baseUrl,
-    supportsOAuth: false,
-    supportsLogout: true,
-  }));
-
-export const ENTERPRISE_2_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
-  {
-    id: "azure",
-    name: "Azure OpenAI Service",
-    category: "enterprise",
-    status: "needs_key",
-    authMethod: "none",
-    supportsOAuth: true,
-    supportsLogout: true,
-  },
-  {
-    id: "google_workspace",
-    name: "Google Workspace & Vertex AI",
-    category: "enterprise",
-    status: "needs_key",
-    authMethod: "none",
-    supportsOAuth: true,
-    supportsLogout: false,
-  },
 ];
 
 function normalizeProviderIdForUi(rawId: string): string {
@@ -353,47 +186,17 @@ function normalizeProviderIdForUi(rawId: string): string {
     case "rayu cloud":
     case "rayu cloud gateway":
     case "rayucode":
+    case "rayu-code":
+    case "rayu-api":
+    case "rayu-key":
+    case "rayu-apikey":
     case "subscription":
     case "rayu":
       return "rayu";
-    case "claude":
-    case "claude-api":
-    case "anthropic":
-      return "anthropic";
-    case "openai-api":
-    case "openai":
-      return "openai";
-    case "github-copilot":
-    case "copilot":
-      return "copilot";
-    case "aws-bedrock":
-    case "bedrock":
-      return "bedrock";
-    case "azure-openai":
-    case "azure":
-      return "azure";
-    case "google":
-    case "google-gemini":
-    case "gemini-api":
-    case "gemini":
-      return "gemini";
-    case "grok-build":
-    case "grok":
-      return "grok";
-    case "google-workspace-vertex":
-    case "google-workspace":
-    case "google_workspace":
-      return "google_workspace";
     default:
-      return rawId;
+      return rawId.trim().toLowerCase();
   }
 }
-
-export const ALL_57_DEFAULT_PROVIDERS: ReadonlyArray<ProviderEntryView> = [
-  ...NATIVE_10_PROVIDERS,
-  ...OPENAI_COMPAT_45_PROVIDERS,
-  ...ENTERPRISE_2_PROVIDERS,
-];
 
 export const ALL_9_DEFAULT_HOOKS: ReadonlyArray<
   HookEntryView & {
@@ -999,23 +802,11 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
       queryKey: ["settings", "providers"] as const,
       queryFn: async (): Promise<ProviderEntryView[]> => {
         const res = await callRpc("settings.providers.list");
-        const byId = new Map<string, ProviderEntryView>();
-        for (const p of res.providers) {
-          const id = normalizeProviderIdForUi(p.id);
-          byId.set(id, { ...p, id });
-        }
-        const seen = new Set<string>();
-        const merged = ALL_57_DEFAULT_PROVIDERS.map((def) => {
-          seen.add(def.id);
-          const live = byId.get(def.id);
-          return live ? { ...def, ...live, id: def.id } : def;
-        });
-        for (const [id, live] of byId.entries()) {
-          if (!seen.has(id)) {
-            merged.push(live);
-          }
-        }
-        return merged;
+        const liveRayu = res.providers
+          .map((p) => ({ ...p, id: normalizeProviderIdForUi(p.id) }))
+          .find((p) => p.id === "rayu");
+        const baseRayu = RAYU_DEFAULT_PROVIDERS[0]!;
+        return [liveRayu ? { ...baseRayu, ...liveRayu, id: "rayu" } : baseRayu];
       },
     }),
   );
@@ -2067,7 +1858,7 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
     setAnalyticsRange,
     analyticsGroupBy,
     setAnalyticsGroupBy,
-    providers: providersQuery.data ?? ALL_57_DEFAULT_PROVIDERS,
+    providers: providersQuery.data ?? RAYU_DEFAULT_PROVIDERS,
     models: modelsQuery.data ?? null,
     stale: Boolean(modelsQuery.data?.stale),
     catalogMessage: modelsQuery.data?.catalogMessage,

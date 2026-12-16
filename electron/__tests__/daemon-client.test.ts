@@ -1634,8 +1634,32 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     fs.unlinkSync(cliAuth)
     expect(hasLocalRayuCredentials()).toBe(true)
 
+    // Third-party provider auth files must NEVER count as local Rayu credentials
+    fs.unlinkSync(desktopAuth)
+    for (const foreign of [
+      "auth.json",
+      "openai-auth.json",
+      "gemini_oauth.json",
+      "antigravity_oauth.json",
+    ]) {
+      fs.writeFileSync(path.join(tmpHome, foreign), "{}", { mode: 0o600 })
+    }
+    expect(hasLocalRayuCredentials()).toBe(false)
+
+    // Daemon credential mutators must reject non-Rayu providers
+    const guardDaemon = new RayuDaemonClient(instanceSocket, {
+      resolveBinary: () => "/usr/local/bin/rayu",
+    })
+    await expect(guardDaemon.setApiKey("openai", "sk-nope")).rejects.toThrow(/Rayu/i)
+    await expect(guardDaemon.clearApiKey("anthropic")).rejects.toThrow(/Rayu/i)
+    await expect(guardDaemon.notifyAuthChanged("gemini")).rejects.toThrow(/Rayu/i)
+    await guardDaemon.shutdown()
+
     // Simulate Windows fallback copy (regular file instead of symlink) in instanceHome/auth/desktop.json,
     // then sign out by removing userHome/auth/desktop.json: isolated sync must delete the stale copy too.
+    fs.writeFileSync(desktopAuth, JSON.stringify({ accessToken: "desk_tok" }), {
+      mode: 0o600,
+    })
     const instDesktopAuth = path.join(instanceHome, "auth", "desktop.json")
     fs.unlinkSync(instDesktopAuth)
     fs.writeFileSync(instDesktopAuth, JSON.stringify({ accessToken: "desk_copy" }), {

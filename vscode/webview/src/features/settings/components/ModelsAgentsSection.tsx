@@ -24,6 +24,7 @@ import {
 import {
   formatHarnessModelSpec,
   formatProviderBadgeLabel,
+  normalizeProviderIdForLookup,
 } from "@/features/composer";
 import { useAppStore } from "@/lib/app-store";
 import { callRpc } from "@/lib/rpc-client";
@@ -77,10 +78,9 @@ export interface ModelsAgentsSectionProps {
 const DISCOVERED_MODEL_ROUTES = [
   "rayu:claude-sonnet-4-5",
   "rayu:claude-opus-4-5",
-  "gpt-5.2",
-  "gemini-2.5-pro",
-  "deepseek-r1",
-  "grok-3",
+  "rayu:gpt-5.2",
+  "rayu:gemini-3.1-pro-preview",
+  "rayu:deepseek-r1",
 ] as const;
 
 export function ModelsAgentsSection({
@@ -152,11 +152,18 @@ export function ModelsAgentsSection({
     const seen = new Set<string>();
     const rawIdToValue = new Map<string, string>();
 
-    if (routes && routes.length > 0) {
+    const rayuRoutes = (routes ?? []).filter(
+      (r) =>
+        normalizeProviderIdForLookup(r.provider) === "rayu" ||
+        normalizeProviderIdForLookup(r.apiMethod) === "rayu" ||
+        Boolean(r.modelSpec?.toLowerCase().startsWith("rayu:")),
+    );
+
+    if (rayuRoutes.length > 0) {
       // Prefer available routes first while preserving backend order within each group
       const ordered = [
-        ...routes.filter((r) => r.available !== false),
-        ...routes.filter((r) => r.available === false),
+        ...rayuRoutes.filter((r) => r.available !== false),
+        ...rayuRoutes.filter((r) => r.available === false),
       ];
       for (const r of ordered) {
         const rawModel = r.model || r.id;

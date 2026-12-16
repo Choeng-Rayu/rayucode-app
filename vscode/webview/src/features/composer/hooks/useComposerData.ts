@@ -358,11 +358,16 @@ export function useComposerModelCatalog(sessionId?: string | null) {
               explicitlyAvailable: false,
             }));
 
-    return baseEntries.map(({ option: m, explicitlyAvailable }) => {
-      const normProvider = normalizeProviderIdForLookup(m.provider) || m.provider;
-      const p = providerMap.get(normProvider);
+    const rayuProvider = providerMap.get("rayu");
 
-      if (normProvider === "rayu") {
+    const isRayuEntry = (option: ModelOption): boolean =>
+      normalizeProviderIdForLookup(option.provider) === "rayu" ||
+      normalizeProviderIdForLookup(option.apiMethod) === "rayu" ||
+      Boolean(option.modelSpec?.toLowerCase().startsWith("rayu:"));
+
+    return baseEntries
+      .filter(({ option }) => isRayuEntry(option))
+      .map(({ option: m, explicitlyAvailable }) => {
         if (accountStatus?.signedIn) {
           return {
             ...m,
@@ -387,68 +392,27 @@ export function useComposerModelCatalog(sessionId?: string | null) {
             unavailableReason: "Sign in to Rayu Cloud",
           };
         }
-        if (p) {
+        if (rayuProvider) {
           const unavailableByProvider =
-            p.status === "expired" ||
-            (p.status === "needs_key" && !explicitlyAvailable);
+            rayuProvider.status === "expired" ||
+            (rayuProvider.status === "needs_key" && !explicitlyAvailable);
           return {
             ...m,
             provider: "rayu",
-            authMethod: m.authMethod ?? p.authMethod,
-            accountLabel: m.accountLabel ?? p.accountLabel ?? p.name,
+            authMethod: m.authMethod ?? rayuProvider.authMethod,
+            accountLabel:
+              m.accountLabel ?? rayuProvider.accountLabel ?? rayuProvider.name,
             available: m.available !== false && !unavailableByProvider,
             unavailableReason:
-              p.status === "expired"
-                ? `${p.name} session expired`
-                : p.status === "needs_key" && !explicitlyAvailable
+              rayuProvider.status === "expired"
+                ? `${rayuProvider.name} session expired`
+                : rayuProvider.status === "needs_key" && !explicitlyAvailable
                   ? "Sign in to Rayu Cloud"
                   : m.unavailableReason,
           };
         }
         return { ...m, provider: "rayu" };
-      }
-
-      if (!p) {
-        return { ...m, provider: normProvider };
-      }
-
-      if (p.status === "expired") {
-        return {
-          ...m,
-          provider: normProvider,
-          authMethod: m.authMethod ?? p.authMethod,
-          accountLabel: m.accountLabel ?? p.accountLabel ?? p.name,
-          available: false,
-          unavailableReason: `${p.name} session expired`,
-        };
-      }
-
-      if (p.status === "needs_key" && !explicitlyAvailable) {
-        return {
-          ...m,
-          provider: normProvider,
-          authMethod: m.authMethod ?? p.authMethod,
-          accountLabel: m.accountLabel ?? p.accountLabel ?? p.name,
-          available: false,
-          unavailableReason: `Requires ${p.name} API key`,
-        };
-      }
-
-      return {
-        ...m,
-        provider: normProvider,
-        authMethod: m.authMethod ?? p.authMethod,
-        accountLabel: m.accountLabel ?? p.accountLabel ?? p.name,
-        available: m.available !== false,
-        unavailableReason:
-          m.available === false
-            ? (m.unavailableReason ??
-              (p.status === "needs_key"
-                ? `Requires ${p.name} API key`
-                : undefined))
-            : undefined,
-      };
-    });
+      });
   })();
 
   const configuredDefault =

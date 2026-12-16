@@ -1580,7 +1580,14 @@ export function SettingsView({
                 </div>
 
                 {(() => {
-                  const schema = engineConfig.config?.schema ?? []
+                  const HIDDEN_THIRD_PARTY_CONFIG_KEYS = new Set([
+                    "provider.default_provider",
+                    "provider.openai_service_tier",
+                    "provider.openai_transport",
+                  ])
+                  const schema = (engineConfig.config?.schema ?? []).filter(
+                    (f) => !HIDDEN_THIRD_PARTY_CONFIG_KEYS.has(f.key)
+                  )
                   const values = engineConfig.config?.values ?? {}
                   const baseGroups: Array<{
                     id: string
@@ -1638,8 +1645,6 @@ export function SettingsView({
                   const NULLABLE_ENUM_KEYS = new Set([
                     "provider.openai_reasoning_effort",
                     "provider.anthropic_reasoning_effort",
-                    "provider.openai_service_tier",
-                    "provider.openai_transport",
                     "agents.swarm_effort",
                   ])
 

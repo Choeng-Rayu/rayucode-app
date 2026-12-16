@@ -34,6 +34,7 @@ import {
 } from "../../../electron/shared/runtime-commands.js";
 import { evictPooledSession } from "../../../electron/shared/session-pool-compat.js";
 import { HostDeltaCoalescer } from "../../../electron/shared/host-delta-coalescer.js";
+import { assertRayuProviderId } from "../../../electron/shared/rayu-product-auth.js";
 import {
   EffortLevelSchema,
   fromHarnessPermissionMode,
@@ -1512,12 +1513,13 @@ export class SessionHubCore extends EventEmitter {
   }
 
   async notifyDaemonAuthChanged(provider = "rayu"): Promise<void> {
+    const canonical = assertRayuProviderId(provider);
     const attachedClient = this.activeSessionId
       ? this.socketPool.get(this.activeSessionId)
       : undefined;
     const activeClient = attachedClient ?? this.bridgeManager.getActiveClient();
     if (activeClient) {
-      await activeClient.notifyAuthChanged(provider).catch(() => {});
+      await activeClient.notifyAuthChanged(canonical).catch(() => {});
       if (this.activeSessionId && attachedClient) {
         await attachedClient
           .runtimeCommand(this.activeSessionId, "refresh_model_list", [])
@@ -1528,29 +1530,32 @@ export class SessionHubCore extends EventEmitter {
   }
 
   async setDaemonApiKey(provider: string, apiKey: string): Promise<void> {
+    const canonical = assertRayuProviderId(provider);
     const client =
       (this.activeSessionId
         ? this.socketPool.get(this.activeSessionId)
         : undefined) ?? this.bridgeManager.getActiveClient();
     if (!client) return;
-    await client.setApiKey(provider, apiKey);
+    await client.setApiKey(canonical, apiKey);
     this.notifyCatalogChanged(undefined, true);
   }
 
   async clearDaemonApiKey(provider: string): Promise<void> {
+    const canonical = assertRayuProviderId(provider);
     const client =
       (this.activeSessionId
         ? this.socketPool.get(this.activeSessionId)
         : undefined) ?? this.bridgeManager.getActiveClient();
     if (!client) return;
-    await client.clearApiKey(provider);
+    await client.clearApiKey(canonical);
     this.notifyCatalogChanged(undefined, true);
   }
 
   async logoutDaemonProvider(provider: string): Promise<void> {
+    const canonical = assertRayuProviderId(provider);
     const sid = this.activeSessionId;
     if (!sid) return;
-    await this.runtimeCommand("logout", [provider, "confirm"], sid);
+    await this.runtimeCommand("logout", [canonical, "confirm"], sid);
     this.notifyCatalogChanged(undefined, true);
   }
 

@@ -88,6 +88,7 @@ import {
 import {
   RAYU_ENV_FILE,
   RAYU_SESSION_FILE,
+  assertRayuProviderId,
   productSessionRelativePath,
   resolveLegacyXdgConfigDir,
 } from "./shared/rayu-product-auth.js"
@@ -692,10 +693,6 @@ export function hasLocalRayuCredentials(): boolean {
   const credentialFiles = [
     RAYU_SESSION_FILE,
     productSessionRelativePath(DESKTOP_PRODUCT),
-    "auth.json",
-    "openai-auth.json",
-    "gemini_oauth.json",
-    "antigravity_oauth.json",
   ]
   for (const file of credentialFiles) {
     if (fs.existsSync(path.join(userHome, file))) return true
@@ -4376,37 +4373,40 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   async notifyAuthChanged(provider = "rayu"): Promise<void> {
+    const canonical = assertRayuProviderId(provider)
     if (!this.connectedToSharedDaemon) {
       syncRayuCredentialsToInstanceHome(getDesktopInstanceHome())
     }
     if (!this.client) return
     await Promise.allSettled([
-      this.client.notifyAuthChanged(provider),
+      this.client.notifyAuthChanged(canonical),
       typeof this.client.invalidateUsage === "function"
-        ? this.client.invalidateUsage(provider)
+        ? this.client.invalidateUsage(canonical)
         : Promise.resolve(),
     ])
   }
 
   async setApiKey(provider: string, apiKey: string): Promise<void> {
+    const canonical = assertRayuProviderId(provider)
     if (!this.connectedToSharedDaemon) {
       syncRayuCredentialsToInstanceHome(getDesktopInstanceHome())
     }
     if (!this.client) return
-    await this.client.setApiKey(provider, apiKey)
+    await this.client.setApiKey(canonical, apiKey)
     if (typeof this.client.invalidateUsage === "function") {
-      await this.client.invalidateUsage(provider).catch(() => {})
+      await this.client.invalidateUsage(canonical).catch(() => {})
     }
   }
 
   async clearApiKey(provider: string): Promise<void> {
+    const canonical = assertRayuProviderId(provider)
     if (!this.connectedToSharedDaemon) {
       syncRayuCredentialsToInstanceHome(getDesktopInstanceHome())
     }
     if (!this.client) return
-    await this.client.clearApiKey(provider)
+    await this.client.clearApiKey(canonical)
     if (typeof this.client.invalidateUsage === "function") {
-      await this.client.invalidateUsage(provider).catch(() => {})
+      await this.client.invalidateUsage(canonical).catch(() => {})
     }
   }
 

@@ -1697,3 +1697,96 @@ test("setBypassPacing sends canonical { mode: 'full_credits' } payload to PUT /a
     await mock.close();
   }
 });
+
+test("multi-window VS Code URI callback routed to an unconnected window still writes auth/vscode.json and never rayu-auth.json", async () => {
+  const mock = await startMockRayuServer();
+  try {
+    await withIsolatedAuthEnv(mock.baseUrl, async ({ rayuHome }) => {
+      const windowA = new RayuHostAuthManager();
+      const windowB = new RayuHostAuthManager();
+      try {
+        windowA.setProductIsolation(true);
+        const started = await windowA.startBrowserSignIn("vscode");
+        const state = new URL(started.authUrl).searchParams.get("state")!;
+
+        // Simulate Window B running in a separate VS Code extension host whose
+        // bridge has not connected yet (productIsolation === false).
+        windowB.setProductIsolation(false);
+        assert.equal(isRayuProductIsolation(), false);
+
+        const signedIn = await windowB.handleUriCallback(
+          `vscode://rayucode.rayucode/auth?code=cross_win_unconnected&state=${state}`,
+        );
+        assert.equal(signedIn.signedIn, true);
+        assert.equal(signedIn.authMethod, "oauth");
+        assert.equal(isRayuProductIsolation(), true);
+        assert.equal(
+          fs.existsSync(path.join(rayuHome, "auth", "vscode.json")),
+          true,
+          "must write isolated auth/vscode.json",
+        );
+        assert.equal(
+          fs.existsSync(path.join(rayuHome, "rayu-auth.json")),
+          false,
+          "must never write CLI rayu-auth.json for an isolated VS Code callback",
+        );
+      } finally {
+        windowA.setProductIsolation(false);
+        windowA.dispose();
+        windowB.dispose();
+      }
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+test("signOut clears RAYU_API_KEY when active auth method is apiKey even under product isolation", async () => {
+  const mock = await startMockRayuServer();
+  try {
+    await withIsolatedAuthEnv(mock.baseUrl, async ({ rayuHome }) => {
+      const cliSession = path.join(rayuHome, "rayu-auth.json");
+      const cliContent = JSON.stringify({
+        accessToken: "cli_jwt_keep",
+        refreshToken: "cli_rt_keep",
+        expiresAt: Date.now() + 3_600_000,
+        user: { id: 1, email: "cli@example.com", displayName: "CLI", avatarUrl: null, role: "user" },
+      });
+      fs.writeFileSync(cliSession, cliContent, { mode: 0o600 });
+
+      const envPath = path.join(resolveRayuAppConfigDir(), "rayu.env");
+      fs.mkdirSync(path.dirname(envPath), { recursive: true });
+      const apiKey = `rayu_sk_live_${"z".repeat(32)}`;
+      fs.writeFileSync(envPath, `RAYU_API_KEY=${apiKey}\n`, { mode: 0o600 });
+      process.env.RAYU_API_KEY = apiKey;
+
+      const daemonCalls: string[] = [];
+      const manager = new RayuHostAuthManager({
+        daemonBridge: {
+          clearApiKey: async () => void daemonCalls.push("clearApiKey"),
+          logoutProvider: async () => void daemonCalls.push("logoutProvider"),
+          notifyAuthChanged: async () => void daemonCalls.push("notifyAuthChanged"),
+        },
+      });
+      try {
+        manager.setProductIsolation(true);
+        assert.equal(manager.getAccountStatusSnapshot().signedIn, true);
+        assert.equal(manager.getAccountStatusSnapshot().authMethod, "apiKey");
+
+        const after = await manager.signOut();
+        assert.equal(after.signedIn, false);
+        assert.equal(after.authMethod, "none");
+        assert.equal(process.env.RAYU_API_KEY, undefined);
+        assert.doesNotMatch(fs.readFileSync(envPath, "utf8"), /RAYU_API_KEY=/);
+        assert.equal(fs.readFileSync(cliSession, "utf8"), cliContent);
+        assert.ok(daemonCalls.includes("clearApiKey"));
+        assert.ok(daemonCalls.includes("notifyAuthChanged"));
+      } finally {
+        manager.setProductIsolation(false);
+        manager.dispose();
+      }
+    });
+  } finally {
+    await mock.close();
+  }
+});

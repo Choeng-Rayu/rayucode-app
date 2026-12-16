@@ -43,6 +43,7 @@ import {
   resolveLegacyXdgConfigDir,
   resolveRayuAppConfigDir,
   resolveRayuAuthDir,
+  shouldClearSharedApiKeyOnSignOut,
   resolveRayuSessionFilePath,
   saveApiKeyToEnvFile as saveApiKeyInConfigDir,
   writeRayuSessionFile,
@@ -1314,6 +1315,7 @@ export class RayuAuthManager extends EventEmitter {
   }
 
   async signOut(): Promise<RayuAuthState> {
+    const priorMethod = this.getState().method
     this.authGeneration += 1
     this.preIsolationSignIn = null
     this.refreshInFlight = null
@@ -1327,11 +1329,12 @@ export class RayuAuthManager extends EventEmitter {
     } catch {
       // ignore if absent
     }
-    // The API key is shared by every product. With isolation, signing Desktop
-    // out must leave it (and the CLI/VS Code sign-ins) alone, as the engine's
-    // own non-CLI logout does.
+    // Under product isolation, signing out of an OAuth session leaves any
+    // shared RAYU_API_KEY and other products' OAuth sessions alone; when the
+    // active sign-in method IS the API key, clear it so Sign out actually signs
+    // the user out.
     const isolated = productIsolation
-    if (!isolated) {
+    if (shouldClearSharedApiKeyOnSignOut(priorMethod, isolated)) {
       clearApiKeyFromEnvFile()
       delete process.env.RAYU_API_KEY
     }

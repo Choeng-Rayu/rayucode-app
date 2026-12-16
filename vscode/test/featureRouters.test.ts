@@ -1037,17 +1037,17 @@ test("featureRouters matches Rust v1.14 RuntimeCommand wire contracts 1:1", asyn
     undefined,
   );
 
-  // 9. settings.models.get & refresh preserve exact backend route ordering
+  // 9. settings.models.get & refresh preserve Rayu-only route ordering and drop third-party routes
   const modelsGet = await router.call("settings.models.get", undefined);
   assert.deepEqual(
     modelsGet.routes?.map((r) => `${r.provider}:${r.model}`),
-    ["rayu:claude-opus-4-6", "openai:gpt-5.4"],
+    ["rayu:claude-opus-4-6"],
   );
   const modelsRefresh = await router.call("settings.models.refresh", undefined);
-  assert.equal(modelsRefresh.routeCount, 2);
+  assert.equal(modelsRefresh.routeCount, 1);
   assert.deepEqual(
     modelsRefresh.routes?.map((r) => `${r.provider}:${r.model}`),
-    ["rayu:claude-sonnet-4-6", "gemini:gemini-3-pro"],
+    ["rayu:claude-sonnet-4-6"],
   );
 
   // 10. settings.models.setRoleOverride sends `[role, model]` / `["global", role, model]` (no `"set"`)
@@ -1382,15 +1382,13 @@ test("featureRouters wires settings.account.* to authManager and normalizes prov
   const { router, externalUrlsOpened, apiKeyCalls, runtimeCommandsCalled } =
     createTestFeatureRouter({ authManager });
 
-  // Provider normalization unit assertions
+  // Provider normalization unit assertions (Rayu-only canonicalization)
   assert.equal(normalizeCredentialProviderId("rayu-cloud"), "rayu");
-  assert.equal(normalizeCredentialProviderId("anthropic"), "claude-api");
-  assert.equal(normalizeCredentialProviderId("claude"), "claude-api");
-  assert.equal(normalizeCredentialProviderId("openai"), "openai-api");
-  assert.equal(normalizeCredentialProviderId("github-copilot"), "copilot");
-  assert.equal(normalizeLogoutProviderId("anthropic"), "claude");
+  assert.equal(normalizeCredentialProviderId("rayu-api"), "rayu");
+  assert.equal(normalizeCredentialProviderId("anthropic"), "anthropic");
+  assert.equal(normalizeCredentialProviderId("openai"), "openai");
   assert.equal(normalizeLogoutProviderId("rayu-cloud"), "rayu");
-  assert.equal(normalizeLogoutProviderId("github-copilot"), "copilot");
+  assert.equal(normalizeLogoutProviderId("anthropic"), "anthropic");
 
   // Default rayu provider status reflects signed-out host authManager (never fake "ready")
   const provsSignedOut = await router.call("settings.providers.list", undefined);
@@ -1973,20 +1971,20 @@ test("formatHarnessModelSpec, mapModelRouteOption, and reconcileAuthConsistentRo
   assert.equal(labeledRoute?.detail, "Credits x3 · 1M ctx");
   assert.equal(labeledRoute?.modelSpec, "rayu:minimax-m4");
 
-  const anthropicRoute = mapModelRouteOption({
+  const thirdPartyRoute = mapModelRouteOption({
     model: "claude-opus-4-6",
     provider: "claude",
     api_method: "messages",
     available: false,
     detail: "Missing ANTHROPIC_API_KEY",
   });
-  assert.equal(anthropicRoute?.id, "messages:claude-opus-4-6");
-  assert.equal(anthropicRoute?.model, "claude-opus-4-6");
-  assert.equal(anthropicRoute?.modelSpec, "claude-opus-4-6");
-  assert.equal(anthropicRoute?.provider, "anthropic");
-  assert.notEqual(rayuRoute?.id, anthropicRoute?.id);
+  assert.equal(thirdPartyRoute?.id, "messages:claude-opus-4-6");
+  assert.equal(thirdPartyRoute?.model, "claude-opus-4-6");
+  assert.equal(thirdPartyRoute?.modelSpec, "claude-opus-4-6");
+  assert.equal(thirdPartyRoute?.provider, "claude");
+  assert.notEqual(rayuRoute?.id, thirdPartyRoute?.id);
 
-  // 3. Reconcile deduplicates rayu vs unavailable anthropic for same model name & orders auth-first
+  // 3. Reconcile drops third-party routes, keeps only Rayu hosted routes, and picks available Rayu default
   const reconciledSignedIn = reconcileAuthConsistentRoutes({
     rawRoutes: [
       {
@@ -2031,25 +2029,21 @@ test("formatHarnessModelSpec, mapModelRouteOption, and reconcileAuthConsistentRo
     runtimeProvider: "anthropic",
   });
 
-  // No duplicate rayu:claude-opus-4-6, distinct ID from messages:claude-opus-4-6,
-  // and stable auth-first partition: [available Rayu, available other, unavailable]
+  // Third-party direct routes (openai/anthropic) are excluded completely; only Rayu routes remain
   assert.deepEqual(
     reconciledSignedIn.routes.map((r) => `${r.id}:${r.available}`),
     [
       "rayu:claude-opus-4-6:true",
       "rayu:rayu-future-2099-pro:true",
-      "responses:gpt-5.4:true",
-      "messages:claude-opus-4-6:false",
     ],
   );
   assert.equal(reconciledSignedIn.routes[0]?.authMethod, "oauth");
   assert.equal(reconciledSignedIn.routes[0]?.accountLabel, "alice@rayucode.com");
   assert.equal(reconciledSignedIn.routes[0]?.modelSpec, "rayu:claude-opus-4-6");
   assert.equal(reconciledSignedIn.routes[1]?.modelSpec, "rayu:rayu-future-2099-pro");
-  // defaultModel MUST NOT point to unavailable anthropic — must pick first available authenticated route
   assert.equal(reconciledSignedIn.defaultModel, "rayu:claude-opus-4-6");
 
-  // 4. Signed-out hostAccount marks daemon Rayu routes unavailable and selects available provider instead
+  // 4. Signed-out hostAccount marks daemon Rayu routes unavailable and never falls back to third-party routes
   const reconciledSignedOut = reconcileAuthConsistentRoutes({
     rawRoutes: [
       {
@@ -2077,10 +2071,10 @@ test("formatHarnessModelSpec, mapModelRouteOption, and reconcileAuthConsistentRo
   });
   assert.deepEqual(
     reconciledSignedOut.routes.map((r) => `${r.id}:${r.available}`),
-    ["responses:gpt-5.4:true", "rayu:claude-opus-4-6:false"],
+    ["rayu:claude-opus-4-6:false"],
   );
-  assert.equal(reconciledSignedOut.routes[1]?.detail, "Sign in to Rayu Cloud");
-  assert.equal(reconciledSignedOut.defaultModel, "gpt-5.4");
+  assert.equal(reconciledSignedOut.routes[0]?.detail, "Sign in to Rayu Cloud");
+  assert.equal(reconciledSignedOut.defaultModel, "claude-opus-4-6");
 });
 
 test("settings.models.get works with no active session (HomePage) and settings.models.refresh forces live refresh", async () => {
@@ -2301,14 +2295,13 @@ test("settings.models.get works with no active session (HomePage) and settings.m
   assert.deepEqual(notifyCalls, []);
   assert.deepEqual(refreshed.sources, { engine: "fresh", hosted: "fresh" });
   assert.ok(runtimeCalls.includes("refresh_model_list"));
-  assert.equal(refreshed.routeCount, 4);
+  assert.equal(refreshed.routeCount, 3);
   assert.deepEqual(
     refreshed.routes?.map((r) => `${r.id}:${r.available}`),
     [
       "rayu:claude-sonnet-4-6:true",
       "rayu:claude-opus-4-6:true",
       "rayu:rayu-quantum-2099:true",
-      "messages:claude-opus-4-6:false",
     ],
   );
 });
@@ -2857,8 +2850,8 @@ test("featureRouters exposes v1.16 capabilities.get, config.get, config.patch an
                 },
                 {
                   model: "gpt-4o-mini",
-                  provider: "openai",
-                  api_method: "responses",
+                  provider: "rayu",
+                  api_method: "rayu",
                   available: true,
                   detail: "Fixed reasoning",
                   supported_efforts: [],
@@ -3067,6 +3060,12 @@ test("featureRouters exposes v1.16 capabilities.get, config.get, config.patch an
   assert.equal(cfg.config?.values["features.swarm"], true);
 
   // config.patch updates value and computes requiresRestart for restart_required keys
+  const blockedProviderPatch = await router.call("config.patch", {
+    patch: { "provider.default_provider": "openai" },
+  });
+  assert.equal(blockedProviderPatch.ok, false);
+  assert.equal(blockedProviderPatch.code, "invalid_request");
+
   const patchOk = await router.call("config.patch", {
     patch: { "features.swarm": false },
   });

@@ -651,10 +651,19 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
       {
         id: "gpt-99-turbo-preview",
         model: "gpt-99-turbo-preview",
-        provider: "openai",
+        modelSpec: "rayu:gpt-99-turbo-preview",
+        provider: "rayu",
+        apiMethod: "rayu",
         label: "GPT-99 Turbo Preview",
         available: true,
         detail: "Refreshed live catalog route",
+      },
+      {
+        id: "openai-direct-blocked",
+        model: "openai-direct-blocked",
+        provider: "openai",
+        label: "OpenAI Direct Blocked",
+        available: true,
       },
     ];
 
@@ -992,13 +1001,13 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
     expect(remountedTa.value).toBe("@src/auth.ts\n\nFix TS2345 on line 42.");
   });
 
-  it("normalizes provider aliases and formats canonical rayu: model specs", () => {
+  it("normalizes Rayu provider aliases and formats canonical rayu: model specs", () => {
     expect(normalizeProviderIdForLookup("Rayu Cloud Gateway")).toBe("rayu");
     expect(normalizeProviderIdForLookup("rayu-cloud")).toBe("rayu");
     expect(normalizeProviderIdForLookup("subscription")).toBe("rayu");
-    expect(normalizeProviderIdForLookup("claude-api")).toBe("anthropic");
-    expect(normalizeProviderIdForLookup("Google")).toBe("gemini");
-    expect(normalizeProviderIdForLookup("github-copilot")).toBe("copilot");
+    expect(normalizeProviderIdForLookup("rayu-api")).toBe("rayu");
+    expect(normalizeProviderIdForLookup("openai")).toBe("openai");
+    expect(normalizeProviderIdForLookup("anthropic")).toBe("anthropic");
 
     expect(formatHarnessModelSpec("", "rayu", "rayu")).toBe("");
     expect(formatHarnessModelSpec("default", "rayu", "rayu")).toBe("");

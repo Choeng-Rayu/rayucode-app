@@ -437,6 +437,7 @@ export class HarnessSession {
     const client = await RayucodeClient.connect({
       socketPath: this.options.socketPath(),
       clientName: "rayucode-vscode/3.0.0",
+      product: "vscode",
       supportsUserResponse: true,
       supportsPermissions: true,
       supportsUserQuestions: true,

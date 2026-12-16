@@ -73,8 +73,8 @@ export interface AgentsViewProps {
 const FALLBACK_MODEL_CHOICES: readonly string[] = [
   "rayu:claude-sonnet-4-5",
   "rayu:claude-opus-4-5",
-  "openai:gpt-5",
-  "gemini:gemini-2.5-pro",
+  "rayu:gpt-5.2",
+  "rayu:gemini-3.1-pro-preview",
 ]
 
 interface PersonaDraft {

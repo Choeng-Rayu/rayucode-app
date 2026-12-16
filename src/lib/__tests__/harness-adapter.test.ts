@@ -87,7 +87,7 @@ describe("harness-adapter", () => {
     expect(running.updatedAt).toBe("Live")
   })
 
-  it("maps ModelRouteInfo list into deduplicated ModelOption entries preferring available and effort-capable routes", () => {
+  it("maps ModelRouteInfo list into deduplicated Rayu-only ModelOption entries and drops third-party direct routes", () => {
     const options = mapModelRoutesToOptions([
       {
         model: "claude-opus-5-5",
@@ -98,7 +98,22 @@ describe("harness-adapter", () => {
         default_effort: "medium",
         context_window: 200_000,
       },
-      { model: "claude-opus-5-5", provider: "Anthropic", available: true },
+      {
+        model: "rayu:claude-opus-5-5",
+        provider: "Rayu",
+        api_method: "rayu",
+        available: true,
+        detail: "Rayu Cloud",
+        supported_efforts: ["low", "medium", "high", "max"],
+        default_effort: "medium",
+        context_window: 200_000,
+      },
+      {
+        model: "rayu:claude-opus-5-5",
+        provider: "Rayu",
+        api_method: "rayu",
+        available: true,
+      },
       {
         model: "gpt-6.1-sol",
         provider: "OpenAI",
@@ -131,10 +146,11 @@ describe("harness-adapter", () => {
         default_effort: "medium",
       },
     ])
-    expect(options).toHaveLength(3)
+    expect(options).toHaveLength(2)
     expect(options[0]).toMatchObject({
-      id: "claude-opus-5-5",
-      provider: "Anthropic",
+      id: "rayu:claude-opus-5-5",
+      provider: "Rayu",
+      apiMethod: "rayu",
       recommended: true,
       supportedEfforts: ["low", "medium", "high", "max"],
       defaultEffort: "medium",
@@ -151,12 +167,6 @@ describe("harness-adapter", () => {
       defaultEffort: "low",
     })
     expect(options[1].available).toBeUndefined()
-    expect(options[2]).toMatchObject({
-      id: "claude-sonnet-4-6",
-      provider: "Anthropic",
-      supportedEfforts: ["low", "medium", "high", "max"],
-      defaultEffort: "medium",
-    })
   })
 
   it("maps history messages into ExecutionTurn objects with stats", () => {

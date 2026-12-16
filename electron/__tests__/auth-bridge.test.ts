@@ -1399,4 +1399,48 @@ describe("Desktop per-product Rayu sign-in isolation", () => {
       fs.rmSync(tmpHome, { recursive: true, force: true })
     }
   })
+
+  it("signOut clears RAYU_API_KEY when active auth method is apiKey even under product isolation", async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-apikey-signout-"))
+    const manager = new RayuAuthManager()
+    try {
+      process.env.RAYU_HOME = tmpHome
+      process.env.RAYU_AUTH_CONFIG_DIR = tmpHome
+      process.env.XDG_CONFIG_HOME = path.join(tmpHome, "xdg")
+      const apiKey = `rayu_sk_live_${"k".repeat(32)}`
+      process.env.RAYU_API_KEY = apiKey
+
+      const envPath = path.join(tmpHome, "config", "rayucode", "rayu.env")
+      fs.mkdirSync(path.dirname(envPath), { recursive: true, mode: 0o700 })
+      fs.writeFileSync(envPath, `RAYU_API_KEY=${apiKey}\n`, { mode: 0o600 })
+
+      // Seed CLI OAuth session — signing out of Desktop's API key must NOT delete CLI's OAuth file.
+      const cliSessionPath = path.join(tmpHome, "rayu-auth.json")
+      fs.writeFileSync(
+        cliSessionPath,
+        JSON.stringify({
+          accessToken: "cli_tok",
+          refreshToken: "cli_rt",
+          expiresAt: Date.now() + 3_600_000,
+          user: { id: 1, email: "cli@example.com", displayName: "CLI", avatarUrl: null, role: "user" },
+        }),
+        { mode: 0o600 }
+      )
+
+      manager.setProductIsolation(true)
+      expect(manager.getState().signedIn).toBe(true)
+      expect(manager.getState().method).toBe("apiKey")
+
+      const afterSignOut = await manager.signOut()
+      expect(afterSignOut.signedIn).toBe(false)
+      expect(afterSignOut.method).toBe("none")
+      expect(process.env.RAYU_API_KEY).toBeUndefined()
+      expect(fs.readFileSync(envPath, "utf8")).not.toContain("RAYU_API_KEY=")
+      expect(fs.existsSync(cliSessionPath)).toBe(true)
+    } finally {
+      manager.setProductIsolation(false)
+      manager.dispose()
+      fs.rmSync(tmpHome, { recursive: true, force: true })
+    }
+  })
 })

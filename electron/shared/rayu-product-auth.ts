@@ -656,10 +656,51 @@ export function migratePreIsolationSession<TUser>(
   }
 }
 
+export const RAYU_ONLY_PROVIDER_ERROR =
+  "Only Rayu authentication and RAYU_API_KEY are supported. Third-party providers and API keys are disabled."
+
+const RAYU_PROVIDER_ALIASES = new Set([
+  "rayu",
+  "rayucode",
+  "rayu-cloud",
+  "rayu-code",
+  "subscription",
+  "rayu-api",
+  "rayu-key",
+  "rayu-apikey",
+])
+
+export function isRayuProviderId(provider: string | null | undefined): boolean {
+  if (typeof provider !== "string") return false
+  return RAYU_PROVIDER_ALIASES.has(provider.trim().toLowerCase())
+}
+
+export function assertRayuProviderId(provider: string | null | undefined): "rayu" {
+  if (!isRayuProviderId(provider)) {
+    throw new Error(RAYU_ONLY_PROVIDER_ERROR)
+  }
+  return "rayu"
+}
+
+/**
+ * Whether signing out should also clear the shared `RAYU_API_KEY` env/file.
+ * Under product isolation, signing out of an OAuth session leaves any shared
+ * `RAYU_API_KEY` (and other products' OAuth sessions) intact, whereas signing
+ * out when the active method IS `"apiKey"` must clear `RAYU_API_KEY` so the
+ * user actually signs out.
+ */
+export function shouldClearSharedApiKeyOnSignOut(
+  authMethod: "oauth" | "apiKey" | "none",
+  isolated: boolean
+): boolean {
+  return !isolated || authMethod === "apiKey"
+}
+
 export interface PendingProductSignInRecord {
   state: string
   createdAt: number
   expiresAt: number
+  isolated?: boolean
 }
 
 export function pendingProductSignInFilePath(
@@ -685,12 +726,12 @@ export function writePendingProductSignIn(
   }
 }
 
-export function consumePendingProductSignIn(
+export function consumePendingProductSignInRecord(
   authDir: string,
   product: RayuIsolatedProduct,
   expectedState: string,
   now = Date.now()
-): boolean {
+): PendingProductSignInRecord | null {
   const filePath = pendingProductSignInFilePath(authDir, product)
   try {
     const raw = fs.readFileSync(filePath, "utf8")
@@ -700,20 +741,37 @@ export function consumePendingProductSignIn(
       typeof parsed.expiresAt !== "number"
     ) {
       fs.unlinkSync(filePath)
-      return false
+      return null
     }
     if (parsed.expiresAt <= now) {
       fs.unlinkSync(filePath)
-      return false
+      return null
     }
     if (parsed.state !== expectedState) {
-      return false
+      return null
     }
     fs.unlinkSync(filePath)
-    return true
+    return {
+      state: parsed.state,
+      createdAt:
+        typeof parsed.createdAt === "number" ? parsed.createdAt : now,
+      expiresAt: parsed.expiresAt,
+      ...(typeof parsed.isolated === "boolean"
+        ? { isolated: parsed.isolated }
+        : {}),
+    }
   } catch {
-    return false
+    return null
   }
+}
+
+export function consumePendingProductSignIn(
+  authDir: string,
+  product: RayuIsolatedProduct,
+  expectedState: string,
+  now = Date.now()
+): boolean {
+  return consumePendingProductSignInRecord(authDir, product, expectedState, now) !== null
 }
 
 export function clearPendingProductSignIn(

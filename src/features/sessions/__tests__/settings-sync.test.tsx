@@ -196,12 +196,13 @@ describe("usePersistedInferenceSettings engine sync", () => {
       },
     ])
     const getRuntimeInfo = vi.fn().mockResolvedValue({
-      provider: "anthropic",
+      provider: "rayu",
       model: "claude-opus-4-7",
       reasoningEffort: "high",
       routes: [
         {
-          provider: "anthropic",
+          provider: "rayu",
+          api_method: "rayu",
           model: "claude-opus-4-7",
           label: "Claude Opus 4.7",
           available: true,
@@ -209,11 +210,18 @@ describe("usePersistedInferenceSettings engine sync", () => {
           default_effort: "low",
         },
         {
-          provider: "anthropic",
+          provider: "rayu",
+          api_method: "rayu",
           model: "claude-haiku-4-5",
           label: "Claude Haiku 4.5",
           available: true,
           supported_efforts: [],
+        },
+        {
+          provider: "openai",
+          model: "gpt-5",
+          label: "GPT-5 Direct",
+          available: true,
         },
       ],
     })
@@ -252,7 +260,7 @@ describe("usePersistedInferenceSettings engine sync", () => {
     expect(
       useAppStore.getState().sessionModelInfoBySession["daemon_sess_9"]
     ).toEqual({
-      provider: "anthropic",
+      provider: "rayu",
       model: "claude-opus-4-7",
       reasoningEffort: "high",
     })

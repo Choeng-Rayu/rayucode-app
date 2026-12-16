@@ -34,7 +34,7 @@ import {
   buildCliLoginUrl,
   clearApiKeyFromEnvFiles as clearApiKeyFromEnvFilePaths,
   clearPendingProductSignIn,
-  consumePendingProductSignIn,
+  consumePendingProductSignInRecord,
   exchangeRayuAuthCode,
   getRayuApiBase,
   getRayuGatewayBase,
@@ -54,6 +54,7 @@ import {
   resolveRayuAuthDir,
   resolveRayuSessionFilePath,
   saveApiKeyToEnvFile as saveApiKeyInConfigDir,
+  shouldClearSharedApiKeyOnSignOut,
   writePendingProductSignIn,
   writeRayuSessionFile,
 } from "../../../electron/shared/rayu-product-auth.js";
@@ -178,6 +179,16 @@ let productIsolation = false;
 
 export function isRayuProductIsolation(): boolean {
   return productIsolation;
+}
+
+export function hasIsolatedVscodeSession(): boolean {
+  try {
+    return fs.existsSync(
+      resolveRayuSessionFilePath(resolveRayuAuthDir(), "vscode", true),
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -1163,6 +1174,7 @@ export class RayuHostAuthManager extends EventEmitter {
         state: expectedState,
         createdAt,
         expiresAt: createdAt + this.loginTimeoutMs,
+        isolated: productIsolation,
       });
       this.armLoginTimer();
       const snapshot = this.emitAuthChanged();
@@ -1343,6 +1355,7 @@ export class RayuHostAuthManager extends EventEmitter {
     const { code, state } = parseAuthCallbackUrl(rawUri);
 
     let signInGen: number;
+    let isolatedOverride: boolean | undefined;
     if (this.pendingSignIn) {
       if (state !== this.pendingSignIn.state) {
         // Reject stale/forged callback WITHOUT wiping the active newer sign-in
@@ -1354,23 +1367,33 @@ export class RayuHostAuthManager extends EventEmitter {
       }
       signInGen = this.pendingSignIn.signInGeneration;
       clearPendingProductSignIn(resolveRayuAuthDir(), "vscode", state);
-    } else if (
-      consumePendingProductSignIn(resolveRayuAuthDir(), "vscode", state)
-    ) {
-      // Another VS Code window initiated this sign-in and the OS routed the
-      // deep-link URI to this window.
-      signInGen = ++this.signInGeneration;
     } else {
-      const errMsg =
-        "No active Rayu sign-in session. Start a new sign-in from RayuCode.";
-      this.lastError = errMsg;
-      this.emitAuthChanged();
-      throw new Error(errMsg);
+      const pendingRecord = consumePendingProductSignInRecord(
+        resolveRayuAuthDir(),
+        "vscode",
+        state,
+      );
+      if (pendingRecord) {
+        // Another VS Code window initiated this sign-in and the OS routed the
+        // deep-link URI to this window (which may not have connected its bridge
+        // yet). Honor the initiating window's isolation target (defaulting to
+        // isolated auth/vscode.json for vscode:// callbacks) so we never write
+        // a VS Code sign-in into CLI's rayu-auth.json.
+        signInGen = ++this.signInGeneration;
+        isolatedOverride = pendingRecord.isolated ?? true;
+      } else {
+        const errMsg =
+          "No active Rayu sign-in session. Start a new sign-in from RayuCode.";
+        this.lastError = errMsg;
+        this.emitAuthChanged();
+        throw new Error(errMsg);
+      }
     }
 
     try {
       await this.exchangeCode("/vscode/token", code, state, {
         signInGeneration: signInGen,
+        isolatedOverride,
       });
       this.cleanupPendingSignIn();
       await this.notifyDaemonAuthChangedBestEffort();
@@ -1437,6 +1460,7 @@ export class RayuHostAuthManager extends EventEmitter {
     state: string,
     options?: {
       signInGeneration?: number;
+      isolatedOverride?: boolean;
     },
   ): Promise<StoredRayuSession> {
     const signInGen = options?.signInGeneration ?? this.signInGeneration;
@@ -1450,16 +1474,23 @@ export class RayuHostAuthManager extends EventEmitter {
     if (this.signInGeneration !== signInGen) {
       throw new Error("Sign-in session was superseded before completion.");
     }
-    const currentIsolated = productIsolation;
-    const currentTargetPath = getSessionFilePath();
+    const targetIsolated = options?.isolatedOverride ?? productIsolation;
+    const targetPath = resolveRayuSessionFilePath(
+      resolveRayuAuthDir(),
+      "vscode",
+      targetIsolated,
+    );
     this.markSelfWrite();
-    if (!currentIsolated) {
-      const cliHadPriorSession = fs.existsSync(currentTargetPath);
-      writeRayuSessionFile(currentTargetPath, session, false);
+    if (!targetIsolated) {
+      const cliHadPriorSession = fs.existsSync(targetPath);
+      writeRayuSessionFile(targetPath, session, false);
       this.preIsolationSignIn = { session, cliHadPriorSession };
     } else {
       this.preIsolationSignIn = null;
-      writeRayuSessionFile(currentTargetPath, session, true);
+      writeRayuSessionFile(targetPath, session, true);
+      if (!productIsolation) {
+        this.setProductIsolation(true);
+      }
     }
     this.resetHostedCatalogState();
     return session;
@@ -1594,6 +1625,7 @@ export class RayuHostAuthManager extends EventEmitter {
   }
 
   async signOut(): Promise<AccountStatusView> {
+    const priorMethod = this.resolveCurrentAuth().method;
     this.authGeneration += 1;
     this.preIsolationSignIn = null;
     this.refreshInFlight = null;
@@ -1605,11 +1637,15 @@ export class RayuHostAuthManager extends EventEmitter {
     } catch {
       // ignore if absent
     }
-    // The API key is shared by every product. With isolation, signing VS Code
-    // out must leave it (and the CLI/Desktop sign-ins) alone, as the engine's
-    // own non-CLI logout does.
+    // Under product isolation, signing out of an OAuth session leaves any
+    // shared RAYU_API_KEY (and CLI/Desktop sign-ins) alone; when the active
+    // auth method IS the API key, clear it so Sign out actually signs out.
     const isolated = productIsolation;
-    if (!isolated) {
+    const clearSharedKey = shouldClearSharedApiKeyOnSignOut(
+      priorMethod,
+      isolated,
+    );
+    if (clearSharedKey) {
       clearApiKeyFromEnvFiles();
       delete process.env.RAYU_API_KEY;
     }
@@ -1621,7 +1657,7 @@ export class RayuHostAuthManager extends EventEmitter {
 
     // Best-effort daemon sync — sign-out MUST succeed even when daemon is offline!
     await Promise.allSettled([
-      isolated ? undefined : this.daemonBridge?.clearApiKey?.("rayu"),
+      clearSharedKey ? this.daemonBridge?.clearApiKey?.("rayu") : undefined,
       this.daemonBridge?.logoutProvider?.("rayu"),
       this.daemonBridge?.notifyAuthChanged?.("rayu"),
     ]);

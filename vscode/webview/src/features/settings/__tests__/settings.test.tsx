@@ -8,11 +8,9 @@ import { AgentsPersonasView } from "@/features/agents";
 import { VoiceMicButton } from "@/features/composer";
 import {
   AccountProvidersSection,
-  ALL_57_DEFAULT_PROVIDERS,
   ALL_7_DEFAULT_HOOKS,
   ModelsAgentsSection,
-  NATIVE_10_PROVIDERS,
-  OPENAI_COMPAT_45_PROVIDERS,
+  RAYU_DEFAULT_PROVIDERS,
   RuntimeDoctorSection,
   SETTINGS_SECTIONS,
   SettingsView,
@@ -89,27 +87,14 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
     });
   });
 
-  it("includes 10 canonical native provider runtimes (zero fabricated ready/email defaults), 45 OpenAI-compatible profiles (+2 Enterprise), and 9 lifecycle hooks", () => {
-    expect(NATIVE_10_PROVIDERS.length).toBe(10);
-    expect(NATIVE_10_PROVIDERS.map((p) => p.id)).toEqual([
-      "rayu",
-      "anthropic",
-      "openai",
-      "gemini",
-      "openrouter",
-      "copilot",
-      "bedrock",
-      "antigravity",
-      "cursor",
-      "grok",
-    ]);
+  it("exposes strictly the Rayu Cloud provider (zero third-party providers or fabricated ready/email defaults) and 9 lifecycle hooks", () => {
+    expect(RAYU_DEFAULT_PROVIDERS.length).toBe(1);
+    expect(RAYU_DEFAULT_PROVIDERS.map((p) => p.id)).toEqual(["rayu"]);
     expect(
-      NATIVE_10_PROVIDERS.every(
+      RAYU_DEFAULT_PROVIDERS.every(
         (p) => p.status === "needs_key" && !p.accountLabel,
       ),
     ).toBe(true);
-    expect(OPENAI_COMPAT_45_PROVIDERS.length).toBe(45);
-    expect(ALL_57_DEFAULT_PROVIDERS.length).toBe(57);
     expect(ALL_7_DEFAULT_HOOKS.length).toBe(9);
     expect(ALL_7_DEFAULT_HOOKS.map((h) => h.event)).toContain(
       "session_start_context",
@@ -133,7 +118,7 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
       expect(screen.getByTestId("account-signout-btn")).toBeTruthy();
     });
     expect(screen.getByTestId("account-auth-method-badge").textContent).toBe(
-      "Google OAuth",
+      "Rayu Account",
     );
     expect(screen.getByTestId("account-credits-remaining").textContent).toBe(
       "94,250 cr",
@@ -455,14 +440,13 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
       const trigger = screen.getByTestId("default-model-select");
       expect(trigger.textContent).toContain("Rayu Nova 99 Ultra");
 
-      // Open Select and verify available Rayu future routes appear before unavailable routes
+      // Open Select and verify available Rayu future routes appear and third-party routes are excluded
       fireEvent.keyDown(trigger, { key: "ArrowDown" });
       await waitFor(() => {
         const options = screen.getAllByRole("option");
         expect(options.map((o) => o.textContent)).toEqual([
           "Rayu Nova 99 Ultra",
           "Claude Sonnet 99",
-          "GPT Future 8 (OpenAI)",
         ]);
       });
 
@@ -864,7 +848,7 @@ describe("Settings Feature (Wave 3F — Spec 09)", () => {
         onAnalyticsRangeChange={vi.fn()}
         analyticsGroupBy="feature"
         onAnalyticsGroupByChange={vi.fn()}
-        providers={NATIVE_10_PROVIDERS}
+        providers={RAYU_DEFAULT_PROVIDERS}
         onRefreshAccount={vi.fn(async () => {})}
         isRefreshingAccount={false}
         onSignInBrowser={vi.fn(async () => {})}

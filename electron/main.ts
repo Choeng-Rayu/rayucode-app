@@ -35,6 +35,7 @@ import {
   syncDesktopAuthFromDaemonStatus,
   type RayuAuthState,
 } from "./auth-bridge.js"
+import { shouldClearSharedApiKeyOnSignOut } from "./shared/rayu-product-auth.js"
 import { RayuNotificationsBridge } from "./notifications-bridge.js"
 import type { PopMessagesSnapshot } from "./shared/rayu-pop-messages.js"
 import { BrowserCdpController } from "./browser-cdp.js"
@@ -1435,8 +1436,9 @@ function registerIpcHandlers(): void {
   })
 
   handleTrusted("rayu:auth:sign-out", async () => {
+    const priorMethod = authManager.getState().method
     const state = await authManager.signOut()
-    if (!isRayuProductIsolation()) {
+    if (shouldClearSharedApiKeyOnSignOut(priorMethod, isRayuProductIsolation())) {
       await daemonClient.clearApiKey("rayu").catch(() => {})
     }
     await daemonClient.notifyAuthChanged("rayu").catch(() => {})

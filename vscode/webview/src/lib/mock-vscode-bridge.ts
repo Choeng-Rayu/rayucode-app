@@ -1020,24 +1020,7 @@ const mockState: MockBridgeState = {
       accountLabel: "dev@rayucode.com",
       modelCount: 18,
       supportsOAuth: true,
-    },
-    {
-      id: "anthropic",
-      name: "Anthropic (Claude)",
-      category: "native",
-      status: "env_key",
-      authMethod: "env",
-      modelCount: 8,
-      supportsOAuth: true,
-    },
-    {
-      id: "openai",
-      name: "OpenAI",
-      category: "native",
-      status: "needs_key",
-      authMethod: "none",
-      modelCount: 12,
-      supportsOAuth: true,
+      supportsLogout: true,
     },
   ],
 
@@ -1179,15 +1162,16 @@ const mockState: MockBridgeState = {
         contextWindow: 200_000,
       },
       {
-        id: "gpt-5.2",
+        id: "rayu:gpt-5.2",
         model: "gpt-5.2",
-        modelSpec: "gpt-5.2",
-        provider: "openai",
+        modelSpec: "rayu:gpt-5.2",
+        provider: "rayu",
         label: "GPT-5.2",
-        apiMethod: "responses",
-        authMethod: "none",
-        available: false,
-        detail: "Configure OpenAI API key",
+        apiMethod: "rayu",
+        authMethod: "oauth",
+        accountLabel: "dev@rayucode.com",
+        available: true,
+        detail: "High-precision coding via Rayu Cloud",
         supportsEffort: true,
         supportedEfforts: ["none", "minimal", "low", "medium", "high", "xhigh"],
         defaultEffort: "medium",
@@ -1195,12 +1179,14 @@ const mockState: MockBridgeState = {
         contextWindow: 256_000,
       },
       {
-        id: "gpt-4o-mini",
+        id: "rayu:gpt-4o-mini",
         model: "gpt-4o-mini",
-        modelSpec: "gpt-4o-mini",
-        provider: "openai",
+        modelSpec: "rayu:gpt-4o-mini",
+        provider: "rayu",
         label: "GPT-4o Mini",
-        apiMethod: "responses",
+        apiMethod: "rayu",
+        authMethod: "oauth",
+        accountLabel: "dev@rayucode.com",
         available: true,
         detail: "Fast non-reasoning model",
         supportsEffort: false,
@@ -1210,12 +1196,14 @@ const mockState: MockBridgeState = {
         contextWindow: 128_000,
       },
       {
-        id: "gemini-2.5-pro",
+        id: "rayu:gemini-2.5-pro",
         model: "gemini-2.5-pro",
-        modelSpec: "gemini-2.5-pro",
-        provider: "google",
+        modelSpec: "rayu:gemini-2.5-pro",
+        provider: "rayu",
         label: "Gemini 2.5 Pro",
-        apiMethod: "gemini",
+        apiMethod: "rayu",
+        authMethod: "oauth",
+        accountLabel: "dev@rayucode.com",
         available: true,
         detail: "1M-token long-context synthesis",
         supportsEffort: true,
@@ -1223,12 +1211,14 @@ const mockState: MockBridgeState = {
         contextWindow: 1_000_000,
       },
       {
-        id: "deepseek-r1",
+        id: "rayu:deepseek-r1",
         model: "deepseek-r1",
-        modelSpec: "deepseek-r1",
-        provider: "deepseek",
+        modelSpec: "rayu:deepseek-r1",
+        provider: "rayu",
         label: "DeepSeek R1",
-        apiMethod: "openai-compatible",
+        apiMethod: "rayu",
+        authMethod: "oauth",
+        accountLabel: "dev@rayucode.com",
         available: true,
         detail: "Open-weight reasoning model",
         supportsEffort: true,
@@ -2761,51 +2751,76 @@ export async function handleMockRpcCall<M extends RpcMethod>(
       return summary as RpcResult<M>;
     }
     case "settings.providers.list":
-      return { providers: mockState.providers.map((p) => ({ ...p })) } as RpcResult<M>;
+      return {
+        providers: mockState.providers
+          .filter((p) => p.id === "rayu")
+          .map((p) => ({ ...p })),
+      } as RpcResult<M>;
     case "settings.providers.setApiKey": {
-      const pid = String(params.providerId ?? "");
+      const pid = String(params.providerId ?? "").trim().toLowerCase();
+      if (
+        pid !== "rayu" &&
+        pid !== "rayu-cloud" &&
+        pid !== "rayucode" &&
+        pid !== "subscription"
+      ) {
+        return {
+          ok: false,
+          message:
+            "Only the Rayu provider is supported in this build. Use RayuCode Auth or a Rayu API key.",
+        } as RpcResult<M>;
+      }
       const baseUrl =
         typeof params.baseUrl === "string" && params.baseUrl.trim()
           ? params.baseUrl.trim()
           : undefined;
-      const existing = mockState.providers.find((p) => p.id === pid);
-      if (existing) {
-        mockState.providers = mockState.providers.map((p) =>
-          p.id === pid
-            ? {
-                ...p,
-                status: "ready",
-                authMethod: "api_key",
-                baseUrl: baseUrl ?? p.baseUrl,
-              }
-            : p,
-        );
-      } else if (pid) {
-        mockState.providers = [
-          ...mockState.providers,
-          {
-            id: pid,
-            name: pid,
-            category: "native",
-            status: "ready",
-            authMethod: "api_key",
-            baseUrl,
-          },
-        ];
-      }
+      mockState.providers = mockState.providers.map((p) =>
+        p.id === "rayu"
+          ? {
+              ...p,
+              status: "ready",
+              authMethod: "api_key",
+              baseUrl: baseUrl ?? p.baseUrl,
+            }
+          : p,
+      );
       return { ok: true } as RpcResult<M>;
     }
     case "settings.providers.clearApiKey": {
-      const pid = String(params.providerId ?? "");
+      const pid = String(params.providerId ?? "").trim().toLowerCase();
+      if (
+        pid !== "rayu" &&
+        pid !== "rayu-cloud" &&
+        pid !== "rayucode" &&
+        pid !== "subscription"
+      ) {
+        return {
+          ok: false,
+          message:
+            "Only the Rayu provider is supported in this build. Use RayuCode Auth or a Rayu API key.",
+        } as RpcResult<M>;
+      }
       mockState.providers = mockState.providers.map((p) =>
-        p.id === pid ? { ...p, status: "needs_key", authMethod: "none" } : p,
+        p.id === "rayu" ? { ...p, status: "needs_key", authMethod: "none" } : p,
       );
       return { ok: true } as RpcResult<M>;
     }
     case "settings.providers.logout": {
-      const pid = String(params.providerId ?? "");
+      const pid = String(params.providerId ?? "").trim().toLowerCase();
+      if (
+        pid !== "rayu" &&
+        pid !== "rayu-cloud" &&
+        pid !== "rayucode" &&
+        pid !== "subscription"
+      ) {
+        return {
+          ok: false,
+          message:
+            "Only the Rayu provider is supported in this build. Use RayuCode Auth or a Rayu API key.",
+        } as RpcResult<M>;
+      }
       mockState.providers = mockState.providers.map((p) =>
-        p.id === pid
+        p.id === "rayu"
           ? {
               ...p,
               status: "needs_key",

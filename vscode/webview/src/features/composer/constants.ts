@@ -91,7 +91,7 @@ export const CACHE_TTL_OPTIONS: ReadonlyArray<{
 ];
 
 /**
- * Normalizes any provider display name or backend alias into its canonical lookup ID.
+ * Normalizes any Rayu provider display name or alias into `"rayu"`.
  */
 export function normalizeProviderIdForLookup(raw?: string | null): string {
   const normalized = (raw ?? "").trim().toLowerCase();
@@ -99,34 +99,14 @@ export function normalizeProviderIdForLookup(raw?: string | null): string {
     case "rayu":
     case "rayucode":
     case "rayu-cloud":
+    case "rayu-code":
     case "rayu cloud":
     case "rayu cloud gateway":
+    case "rayu-api":
+    case "rayu-key":
+    case "rayu-apikey":
     case "subscription":
       return "rayu";
-    case "anthropic":
-    case "claude":
-    case "claude-api":
-      return "anthropic";
-    case "openai":
-    case "openai-api":
-      return "openai";
-    case "gemini":
-    case "google":
-    case "google-gemini":
-    case "gemini-api":
-      return "gemini";
-    case "copilot":
-    case "github-copilot":
-      return "copilot";
-    case "bedrock":
-    case "aws-bedrock":
-      return "bedrock";
-    case "grok":
-    case "grok-build":
-      return "grok";
-    case "azure":
-    case "azure-openai":
-      return "azure";
     default:
       return normalized;
   }
@@ -158,43 +138,11 @@ export function formatHarnessModelSpec(
  */
 export function formatProviderBadgeLabel(provider?: string | null): string {
   const norm = normalizeProviderIdForLookup(provider);
-  switch (norm) {
-    case "rayu":
-      return "Rayu Cloud";
-    case "anthropic":
-      return "Anthropic";
-    case "openai":
-      return "OpenAI";
-    case "gemini":
-      return "Gemini";
-    case "copilot":
-      return "GitHub Copilot";
-    case "bedrock":
-      return "AWS Bedrock";
-    case "grok":
-      return "xAI Grok";
-    case "azure":
-      return "Azure";
-    case "openrouter":
-      return "OpenRouter";
-    case "deepseek":
-      return "DeepSeek";
-    case "groq":
-      return "Groq";
-    case "mistral":
-      return "Mistral";
-    case "ollama":
-      return "Ollama";
-    case "antigravity":
-      return "Antigravity";
-    case "cursor":
-      return "Cursor";
-    default: {
-      const trimmed = (provider ?? "").trim();
-      if (!trimmed) return "Provider";
-      return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
-    }
+  if (!norm || norm === "rayu") {
+    return "Rayu Cloud";
   }
+  const trimmed = (provider ?? "").trim();
+  return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 }
 
 /**
@@ -227,38 +175,46 @@ export const FALLBACK_MODELS: readonly ModelOption[] = [
   },
   {
     id: "gpt-5.2",
-    modelSpec: "gpt-5.2",
+    modelSpec: "rayu:gpt-5.2",
     label: "GPT-5.2",
-    provider: "openai",
-    subtitle: "OpenAI · High-precision coding",
-    authMethod: "api_key",
+    provider: "rayu",
+    apiMethod: "rayu",
+    subtitle: "Rayu Cloud · High-precision coding",
+    authMethod: "oauth",
+    accountLabel: "Rayu Cloud",
     available: true,
   },
   {
     id: "claude-opus-4-5",
-    modelSpec: "claude-opus-4-5",
+    modelSpec: "rayu:claude-opus-4-5",
     label: "Claude Opus 4.5",
-    provider: "anthropic",
-    subtitle: "Anthropic · Deep architecture",
-    authMethod: "env",
+    provider: "rayu",
+    apiMethod: "rayu",
+    subtitle: "Rayu Cloud · Deep architecture",
+    authMethod: "oauth",
+    accountLabel: "Rayu Cloud",
     available: true,
   },
   {
     id: "gemini-3.1-pro-preview",
-    modelSpec: "gemini-3.1-pro-preview",
+    modelSpec: "rayu:gemini-3.1-pro-preview",
     label: "Gemini 3.1 Pro",
-    provider: "gemini",
-    subtitle: "Google · Long-context analysis",
-    authMethod: "api_key",
+    provider: "rayu",
+    apiMethod: "rayu",
+    subtitle: "Rayu Cloud · Long-context analysis",
+    authMethod: "oauth",
+    accountLabel: "Rayu Cloud",
     available: true,
   },
   {
     id: "deepseek-v4-flash",
-    modelSpec: "deepseek-v4-flash",
+    modelSpec: "rayu:deepseek-v4-flash",
     label: "DeepSeek V4 Flash",
-    provider: "deepseek",
-    subtitle: "DeepSeek · Low-latency synthesis",
-    authMethod: "api_key",
+    provider: "rayu",
+    apiMethod: "rayu",
+    subtitle: "Rayu Cloud · Low-latency synthesis",
+    authMethod: "oauth",
+    accountLabel: "Rayu Cloud",
     available: true,
   },
 ] as const;

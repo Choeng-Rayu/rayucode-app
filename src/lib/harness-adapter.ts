@@ -578,6 +578,9 @@ export function mapModelRoutesToOptions(
   const deduped: HarnessModelRouteLike[] = []
   for (const route of routes) {
     if (!route.model) continue
+    if (!isHostedModelRoute(route.provider, route.api_method, route.model)) {
+      continue
+    }
     const existingIdx = indexByModel.get(route.model)
     if (existingIdx === undefined) {
       indexByModel.set(route.model, deduped.length)
@@ -591,14 +594,13 @@ export function mapModelRoutesToOptions(
   }
   return deduped.map((route, idx) => {
     const { label, detail } = presentModelRoute({ ...route, apiMethod: route.api_method })
-    const hosted = isHostedModelRoute(route.provider, route.api_method, route.model)
-    const availability = route.available ? "Available" : "Configure key"
+    const availability = route.available ? "Available" : "Sign in to Rayu"
     return {
       id: route.model,
       label,
-      subtitle: detail || (hosted && route.available !== false ? undefined : availability),
+      subtitle: detail || (route.available !== false ? undefined : availability),
       provider: route.provider || "Rayu",
-      apiMethod: route.api_method,
+      apiMethod: route.api_method ?? "rayu",
       recommended: route.available === true && idx < 2,
       ...(route.available === false ? { available: false } : {}),
       ...(route.available === false && detail

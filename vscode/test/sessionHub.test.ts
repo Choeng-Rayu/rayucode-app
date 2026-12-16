@@ -2946,24 +2946,33 @@ test("SessionHubCore coalesces catalog invalidation bursts and emits rayucode.mo
   ]);
   assert.deepEqual(eventsSurfaceB, eventsSurfaceA);
 
-  // 3. Auth mutations (notifyDaemonAuthChanged, setDaemonApiKey, clearDaemonApiKey, logoutDaemonProvider) coalesce into credentialsChanged: true
+  // 3. Auth mutations (notifyDaemonAuthChanged, setDaemonApiKey, clearDaemonApiKey, logoutDaemonProvider)
+  // enforce Rayu-only providers and coalesce into credentialsChanged: true
   await hub.attachSession("sess_auth");
+  await assert.rejects(
+    () => hub.setDaemonApiKey("openai", "sk-test-123"),
+    /Rayu/i,
+  );
+  await assert.rejects(() => hub.clearDaemonApiKey("openai"), /Rayu/i);
+  await assert.rejects(() => hub.logoutDaemonProvider("openai"), /Rayu/i);
+  await assert.rejects(() => hub.notifyDaemonAuthChanged("anthropic"), /Rayu/i);
+
   eventsSurfaceA.length = 0;
   eventsSurfaceB.length = 0;
   await hub.notifyDaemonAuthChanged("rayu");
-  await hub.setDaemonApiKey("openai", "sk-test-123");
-  await hub.clearDaemonApiKey("openai");
-  await hub.logoutDaemonProvider("openai");
+  await hub.setDaemonApiKey("rayu", "rayu_sk_live_test_123");
+  await hub.clearDaemonApiKey("rayu");
+  await hub.logoutDaemonProvider("rayu");
   await new Promise((r) => setTimeout(r, 80));
 
   assert.equal(sharedClient.authNotifyCalls.includes("rayu"), true);
   assert.deepEqual(sharedClient.setApiKeyCalls, [
-    { provider: "openai", apiKey: "sk-test-123" },
+    { provider: "rayu", apiKey: "rayu_sk_live_test_123" },
   ]);
-  assert.deepEqual(sharedClient.clearApiKeyCalls, ["openai"]);
+  assert.deepEqual(sharedClient.clearApiKeyCalls, ["rayu"]);
   assert.ok(
     sharedClient.runtimeCommands.some(
-      (c) => c.command === "logout" && c.args[0] === "openai",
+      (c) => c.command === "logout" && c.args[0] === "rayu",
     ),
   );
   assert.deepEqual(eventsSurfaceA, [

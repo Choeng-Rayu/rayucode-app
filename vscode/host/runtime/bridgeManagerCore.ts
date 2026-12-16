@@ -1671,6 +1671,9 @@ export class BridgeManagerCore extends EventEmitter {
         return;
       }
       if (this.getConfiguredBinaryPath() || process.env.RAYU_BINARY?.trim()) {
+        if (this.isAutoStartEnabled() && this.status.state !== "connected") {
+          void this.ensureConnected().catch(() => {});
+        }
         return;
       }
 
@@ -1694,6 +1697,12 @@ export class BridgeManagerCore extends EventEmitter {
           });
         }
         return;
+      }
+
+      // Warm up the shared bridge connection on startup when auto-start is
+      // enabled so per-product isolation and daemon auth sync settle early.
+      if (this.isAutoStartEnabled() && this.status.state !== "connected") {
+        void this.ensureConnected().catch(() => {});
       }
 
       const existingManaged = readManagedBinaryInfo(this.engineStorageDir);

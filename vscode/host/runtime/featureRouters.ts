@@ -25,6 +25,10 @@ import {
   type RuntimeCommand,
 } from "@rayu-dev/rayucode-sdk";
 import { presentModelRoute } from "../../../electron/shared/model-presentation.js";
+import {
+  RAYU_ONLY_PROVIDER_ERROR,
+  isRayuProviderId,
+} from "../../../electron/shared/rayu-product-auth.js";
 import { normalizeTodoItems } from "@rayu-dev/rayucode-session-core/client";
 import {
   RPC_METHODS,
@@ -500,7 +504,7 @@ export function reconcileAuthConsistentRoutes(
   const mapped: ModelRouteOptionView[] = [];
   for (const raw of input.rawRoutes ?? []) {
     const option = mapModelRouteOption(raw);
-    if (!option || seenIds.has(option.id)) continue;
+    if (!option || option.provider !== "rayu" || seenIds.has(option.id)) continue;
     seenIds.add(option.id);
     mapped.push(option);
   }
@@ -524,7 +528,6 @@ export function reconcileAuthConsistentRoutes(
 
     const existingRayuCodes = new Set<string>();
     reconciled = mapped.map((route) => {
-      if (route.provider !== "rayu") return route;
       existingRayuCodes.add(route.model);
       const hosted = hostedByCode.get(route.model);
       const accessStatus = hosted?.accessStatus ?? route.accessStatus;
@@ -590,37 +593,27 @@ export function reconcileAuthConsistentRoutes(
       });
     }
   } else if (hostAccount?.signedIn === false) {
-    reconciled = mapped.map((route) => {
-      if (route.provider !== "rayu") return route;
-      return {
-        ...route,
-        available: false,
-        detail: "Sign in to Rayu Cloud",
-      };
-    });
+    reconciled = mapped.map((route) => ({
+      ...route,
+      available: false,
+      detail: "Sign in to Rayu Cloud",
+    }));
   } else {
     reconciled = mapped;
   }
 
   const availableRayuRoutes: ModelRouteOptionView[] = [];
-  const availableOtherRoutes: ModelRouteOptionView[] = [];
   const unavailableRoutes: ModelRouteOptionView[] = [];
 
   for (const route of reconciled) {
     if (route.available === false) {
       unavailableRoutes.push(route);
-    } else if (route.provider === "rayu") {
-      availableRayuRoutes.push(route);
     } else {
-      availableOtherRoutes.push(route);
+      availableRayuRoutes.push(route);
     }
   }
 
-  const routes = [
-    ...availableRayuRoutes,
-    ...availableOtherRoutes,
-    ...unavailableRoutes,
-  ];
+  const routes = [...availableRayuRoutes, ...unavailableRoutes];
 
   const candidateModel =
     input.runtimeModel?.trim() || input.fallbackActiveModel?.trim() || "";
@@ -2782,133 +2775,21 @@ const DEFAULT_SHORTCUTS: ShortcutEntryView[] = [
 
 export function normalizeCredentialProviderId(providerId: string): string {
   const key = providerId.trim().toLowerCase();
-  switch (key) {
-    case "rayu":
-    case "rayu-cloud":
-    case "rayucode":
-    case "subscription":
-      return "rayu";
-    case "anthropic":
-    case "claude":
-    case "claude-api":
-    case "anthropic-api":
-    case "anthropic-key":
-    case "claude-key":
-      return "claude-api";
-    case "openai":
-    case "openai-api":
-    case "openai-key":
-    case "openai-apikey":
-      return "openai-api";
-    case "github-copilot":
-    case "copilot":
-      return "copilot";
-    case "aws-bedrock":
-    case "bedrock":
-      return "bedrock";
-    case "azure-openai":
-    case "azure":
-      return "azure";
-    case "google-gemini":
-    case "gemini-api":
-    case "gemini":
-      return "gemini";
-    case "google-workspace-vertex":
-    case "google-workspace":
-    case "google_workspace":
-      return "google_workspace";
-    default:
-      return key;
-  }
+  return isRayuProviderId(key) ? "rayu" : key;
 }
 
 export function normalizeLogoutProviderId(providerId: string): string {
   const key = providerId.trim().toLowerCase();
-  switch (key) {
-    case "rayu":
-    case "rayu-cloud":
-    case "rayucode":
-    case "subscription":
-      return "rayu";
-    case "anthropic":
-    case "claude":
-      return "claude";
-    case "claude-api":
-    case "anthropic-api":
-      return "claude-api";
-    case "openai":
-      return "openai";
-    case "openai-api":
-      return "openai-api";
-    case "github-copilot":
-    case "copilot":
-      return "copilot";
-    case "aws-bedrock":
-    case "bedrock":
-      return "bedrock";
-    case "azure-openai":
-    case "azure":
-      return "azure";
-    case "google-gemini":
-    case "gemini-api":
-    case "gemini":
-      return "gemini";
-    case "google-workspace-vertex":
-    case "google-workspace":
-    case "google_workspace":
-      return "google_workspace";
-    default:
-      return key;
-  }
+  return isRayuProviderId(key) ? "rayu" : key;
 }
 
 function normalizeUiProviderId(providerId: string): string {
   const key = providerId.trim().toLowerCase();
-  switch (key) {
-    case "rayu":
-    case "rayu-cloud":
-    case "rayucode":
-    case "subscription":
-      return "rayu";
-    case "claude":
-    case "claude-api":
-    case "anthropic":
-    case "anthropic-api":
-      return "anthropic";
-    case "openai":
-    case "openai-api":
-      return "openai";
-    case "github-copilot":
-    case "copilot":
-      return "copilot";
-    case "aws-bedrock":
-    case "bedrock":
-      return "bedrock";
-    case "azure-openai":
-    case "azure":
-      return "azure";
-    case "google-gemini":
-    case "gemini-api":
-    case "gemini":
-      return "gemini";
-    case "google-workspace-vertex":
-    case "google-workspace":
-    case "google_workspace":
-      return "google_workspace";
-    default:
-      return key;
-  }
+  return isRayuProviderId(key) ? "rayu" : key;
 }
 
-const UNSUPPORTED_LOGOUT_PROVIDERS = new Set([
-  "copilot",
-  "gemini",
-  "antigravity",
-  "google_workspace",
-]);
-
 export function providerSupportsLogout(providerId: string): boolean {
-  return !UNSUPPORTED_LOGOUT_PROVIDERS.has(normalizeLogoutProviderId(providerId));
+  return normalizeLogoutProviderId(providerId) === "rayu";
 }
 
 function formatDurationRange(startedAtRaw: unknown, targetWakeAtRaw: unknown): string | undefined {
@@ -2951,29 +2832,23 @@ function parseTelemetryFromRust(
   };
 }
 
-const DEFAULT_PROVIDERS: ProviderEntryView[] = [
-  { id: "rayu", name: "Rayu Cloud Gateway", category: "native", status: "needs_key", authMethod: "oauth", supportsOAuth: true, supportsLogout: true },
-  { id: "anthropic", name: "Anthropic (Claude)", category: "native", status: "needs_key", authMethod: "api_key", supportsOAuth: true, supportsLogout: true },
-  { id: "openai", name: "OpenAI", category: "native", status: "needs_key", authMethod: "api_key", supportsOAuth: true, supportsLogout: true },
-  { id: "gemini", name: "Google Gemini", category: "native", status: "needs_key", authMethod: "api_key", supportsOAuth: true, supportsLogout: false },
-  { id: "openrouter", name: "OpenRouter", category: "native", status: "needs_key", authMethod: "api_key", supportsLogout: true },
-  { id: "copilot", name: "GitHub Copilot", category: "native", status: "needs_key", authMethod: "oauth", supportsOAuth: true, supportsLogout: false },
-  { id: "bedrock", name: "AWS Bedrock", category: "native", status: "needs_key", authMethod: "env", supportsLogout: true },
-  { id: "antigravity", name: "Google Antigravity", category: "native", status: "needs_key", authMethod: "oauth", supportsOAuth: true, supportsLogout: false },
-  { id: "cursor", name: "Cursor", category: "native", status: "needs_key", authMethod: "oauth", supportsOAuth: true, supportsLogout: true },
-  { id: "grok", name: "xAI Grok", category: "native", status: "needs_key", authMethod: "api_key", supportsLogout: true },
-  { id: "deepseek", name: "DeepSeek", category: "openai_compatible", status: "needs_key", authMethod: "api_key", supportsLogout: true },
-  { id: "groq", name: "Groq", category: "openai_compatible", status: "needs_key", authMethod: "api_key", supportsLogout: true },
-  { id: "mistral", name: "Mistral AI", category: "openai_compatible", status: "needs_key", authMethod: "api_key", supportsLogout: true },
-  { id: "together", name: "Together AI", category: "openai_compatible", status: "needs_key", authMethod: "api_key", supportsLogout: true },
-  { id: "fireworks", name: "Fireworks AI", category: "openai_compatible", status: "needs_key", authMethod: "api_key", supportsLogout: true },
-  { id: "cerebras", name: "Cerebras", category: "openai_compatible", status: "needs_key", authMethod: "api_key", supportsLogout: true },
-  { id: "perplexity", name: "Perplexity", category: "openai_compatible", status: "needs_key", authMethod: "api_key", supportsLogout: true },
-  { id: "ollama", name: "Ollama (Local)", category: "openai_compatible", status: "needs_key", authMethod: "none", supportsLogout: true },
-  { id: "lmstudio", name: "LM Studio (Local)", category: "openai_compatible", status: "needs_key", authMethod: "none", supportsLogout: true },
-  { id: "azure", name: "Azure OpenAI", category: "enterprise", status: "needs_key", authMethod: "api_key", supportsLogout: true },
-  { id: "google_workspace", name: "Google Workspace", category: "enterprise", status: "needs_key", authMethod: "oauth", supportsOAuth: true, supportsLogout: false },
+const RAYU_ONLY_PROVIDERS: ProviderEntryView[] = [
+  {
+    id: "rayu",
+    name: "Rayu Cloud Gateway",
+    category: "native",
+    status: "needs_key",
+    authMethod: "oauth",
+    supportsOAuth: true,
+    supportsLogout: true,
+  },
 ];
+
+const HIDDEN_THIRD_PARTY_CONFIG_KEYS = new Set([
+  "provider.default_provider",
+  "provider.openai_service_tier",
+  "provider.openai_transport",
+]);
 
 const HOOK_EVENTS: Array<{ event: HookEventId; label: string; mode: "sync" | "async" }> = [
   { event: "pre_tool", label: "Pre-Tool Execution Gate", mode: "sync" },
@@ -7158,74 +7033,45 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       };
 
       const hostAccount = deps.authManager?.getAccountStatusSnapshot();
-      const seen = new Set<string>();
-      const providers: ProviderEntryView[] = DEFAULT_PROVIDERS.map((p) => {
-        const uiId = normalizeUiProviderId(p.id);
-        seen.add(uiId);
-
-        if (uiId === "rayu" && hostAccount) {
-          return {
-            ...p,
-            status: hostAccount.signedIn ? "ready" : "needs_key",
-            authMethod:
-              hostAccount.authMethod === "apiKey" ? "api_key" : "oauth",
-            accountLabel: hostAccount.signedIn
-              ? hostAccount.email ??
-                hostAccount.displayName ??
-                (hostAccount.authMethod === "apiKey"
-                  ? "Rayu API Key"
-                  : "Signed in")
-              : undefined,
-          };
-        }
-
-        const remote = remoteById.get(uiId);
-        if (!remote) {
-          return {
-            ...p,
-            supportsLogout: providerSupportsLogout(uiId),
-          };
-        }
-        return {
-          ...p,
-          name:
-            typeof remote.display_name === "string" && remote.display_name
-              ? remote.display_name
-              : p.name,
-          status: mapRemoteStatus(remote, p.status),
-          authMethod: mapAuthMethod(remote, p.authMethod),
-          supportsLogout: providerSupportsLogout(uiId),
-          accountLabel:
-            typeof remote.account_label === "string"
-              ? remote.account_label
-              : typeof remote.credential_source === "string" &&
-                  remote.credential_source
-                ? remote.credential_source
-                : p.accountLabel,
+      const baseRayu = RAYU_ONLY_PROVIDERS[0]!;
+      let rayuEntry: ProviderEntryView;
+      if (hostAccount) {
+        rayuEntry = {
+          ...baseRayu,
+          status: hostAccount.signedIn ? "ready" : "needs_key",
+          authMethod: hostAccount.authMethod === "apiKey" ? "api_key" : "oauth",
+          accountLabel: hostAccount.signedIn
+            ? hostAccount.email ??
+              hostAccount.displayName ??
+              (hostAccount.authMethod === "apiKey"
+                ? "Rayu API Key"
+                : "Signed in")
+            : undefined,
         };
-      });
-
-      for (const [id, remote] of remoteById.entries()) {
-        if (seen.has(id)) continue;
-        providers.push({
-          id,
-          name:
-            typeof remote.display_name === "string" && remote.display_name
-              ? remote.display_name
-              : id,
-          category: "openai_compatible",
-          status: mapRemoteStatus(remote, "needs_key"),
-          authMethod: mapAuthMethod(remote, "api_key"),
-          supportsLogout: providerSupportsLogout(id),
-          accountLabel:
-            typeof remote.credential_source === "string"
-              ? remote.credential_source
-              : undefined,
-        });
+      } else {
+        const remote = remoteById.get("rayu");
+        rayuEntry = remote
+          ? {
+              ...baseRayu,
+              name:
+                typeof remote.display_name === "string" && remote.display_name
+                  ? remote.display_name
+                  : baseRayu.name,
+              status: mapRemoteStatus(remote, baseRayu.status),
+              authMethod: mapAuthMethod(remote, baseRayu.authMethod),
+              supportsLogout: true,
+              accountLabel:
+                typeof remote.account_label === "string"
+                  ? remote.account_label
+                  : typeof remote.credential_source === "string" &&
+                      remote.credential_source
+                    ? remote.credential_source
+                    : baseRayu.accountLabel,
+            }
+          : { ...baseRayu };
       }
 
-      // Rayu-only builds expose only the Rayu provider; third-party providers are paused.
-      return { providers: providers.filter((p) => p.id === "rayu") };
+      return { providers: [rayuEntry] };
     },
     "settings.providers.setApiKey": async (params) => {
       const normalized = normalizeCredentialProviderId(params.providerId);
@@ -8146,7 +7992,23 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         if (!config) {
           return { supported: false, config: null };
         }
-        return { supported: true, config };
+        const filteredSchema = (config.schema ?? []).filter(
+          (field) => !HIDDEN_THIRD_PARTY_CONFIG_KEYS.has(field.key),
+        );
+        const filteredValues: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(config.values ?? {})) {
+          if (!HIDDEN_THIRD_PARTY_CONFIG_KEYS.has(k)) {
+            filteredValues[k] = v;
+          }
+        }
+        return {
+          supported: true,
+          config: {
+            ...config,
+            schema: filteredSchema,
+            values: filteredValues,
+          },
+        };
       } catch (error) {
         if (
           error instanceof HarnessError &&
@@ -8158,6 +8020,22 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       }
     },
     "config.patch": async (params) => {
+      for (const [key, value] of Object.entries(params.patch)) {
+        if (HIDDEN_THIRD_PARTY_CONFIG_KEYS.has(key)) {
+          const allowsReset =
+            key === "provider.default_provider" &&
+            (value === null ||
+              (typeof value === "string" &&
+                (value.trim() === "" || isRayuProviderId(value))));
+          if (!allowsReset) {
+            return {
+              ok: false,
+              code: "invalid_request",
+              message: RAYU_ONLY_PROVIDER_ERROR,
+            };
+          }
+        }
+      }
       try {
         const client = await deps.sessionHub.getClient();
         if (typeof client.patchConfig !== "function") {

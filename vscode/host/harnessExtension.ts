@@ -11,6 +11,7 @@ import {
 import { registerHostRayuAuthProvider } from "./auth/rayuAuthProvider.js";
 import {
   RayuHostAuthManager,
+  hasIsolatedVscodeSession,
   ownsVscodeSignIn,
 } from "./auth/rayuHostAuthManager.js";
 import { RayuPopMessagesManager } from "./notifications/popMessagesManager.js";
@@ -172,6 +173,12 @@ export function activate(context: vscode.ExtensionContext): void {
         sessionHub.logoutDaemonProvider(provider),
     },
   });
+  // If VS Code already has an isolated sign-in on disk (~/.rayu/auth/vscode.json),
+  // enable isolation immediately so initial webview rendering never flashes CLI
+  // auth before the bridge connects (bridge statusChanged still reconciles).
+  if (hasIsolatedVscodeSession()) {
+    authManager.setProductIsolation(true);
+  }
 
   const authProvider = registerHostRayuAuthProvider(
     context,
