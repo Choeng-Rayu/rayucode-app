@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.22
+
+### Changed
+
+- **Rayu-Only Authentication & Providers:** Standardized RayuCode for VS Code strictly on Rayu Account OAuth or a single `RAYU_API_KEY` — removing legacy third-party provider presets, non-Rayu API-key RPC routes, and non-Rayu model fallbacks across the extension host, Settings, and Composer pickers.
+- **Usage Limit Notices & CTAs:** Separated usage-limit banners from transport/runtime errors, added **Use all credits** CTAs/links, and preserved admin `rayu_custom` model notices with **Switch model** actions.
+
+### Fixed
+
+- **Post-Login `auth_required` & Multi-Window Auth Sync:** Fixed VS Code sign-in state synchronization with the shared Rust daemon — activating per-product session isolation immediately when `~/.rayu/auth/vscode.json` exists, preserving isolation across multi-window `vscode://` deep-link callbacks via `.pending-vscode-signin.json`, warming up the shared bridge on startup, propagating external auth-file changes and pre-connection sign-in promotions to the daemon, and fanning out `notifyAuthChanged` across both control and pooled session sockets.
+- **API-Key Input Normalization & Sign-Out:** Normalized pasted `export RAYU_API_KEY="..."` and quoted key inputs (plus `rayu.env` parsing) to match the Rust engine, sent `x-rayu-client: vscode` headers on `/v1/credits` and `/billing/limit-mode`, and fixed signing out of an API-key session under product isolation to clear `RAYU_API_KEY` and stale `rayu-apikey-state.json` without affecting CLI or Desktop OAuth sessions.
+
 ## 3.0.21
 
 ### Fixed
