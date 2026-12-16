@@ -51,6 +51,8 @@ function NoticeIcon({ notice }: { notice: MessageTurnNotice }) {
     case "model_access":
     case "plan_access":
       return <Lock className={iconClass} aria-hidden="true" />;
+    case "custom_model_notice":
+      return <AlertCircle className={iconClass} aria-hidden="true" />;
     default:
       return <Clock className={iconClass} aria-hidden="true" />;
   }
@@ -473,7 +475,10 @@ export const TurnNoticeCard = React.memo(function TurnNoticeCard({
               type="button"
               onClick={() => host.onOpenModelPicker?.()}
               className={
-                notice.category === "provider_limit" ? primaryBtnClass : secondaryBtnClass
+                notice.category === "provider_limit" ||
+                notice.category === "custom_model_notice"
+                  ? primaryBtnClass
+                  : secondaryBtnClass
               }
               data-testid="switch-model-btn"
             >

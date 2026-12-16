@@ -211,6 +211,8 @@ export interface CloudStreamEvent {
   credit_limit?: number
   retry_after_secs?: number
   request_id?: string
+  rayu_custom?: boolean
+  model_code?: string
 }
 
 const TOOL_IGNORED_DIRS = new Set([
@@ -1632,7 +1634,8 @@ export class RayuAuthManager extends EventEmitter {
               ? errObj.message.trim()
               : "") ||
             (errText.trim() ? errText.trim().slice(0, 360) : `HTTP ${res.status}`)
-          const isLimitStatus = res.status === 429 || res.status === 402
+          const isCustomNotice = errObj?.rayu_custom === true
+          const isLimitStatus = res.status === 429 || res.status === 402 || isCustomNotice
           const messageWithMeta = requestId
             ? `${rawMsg}\n  request_id: ${requestId}`
             : rawMsg
@@ -1643,7 +1646,9 @@ export class RayuAuthManager extends EventEmitter {
             message: `HTTP ${res.status}: ${messageWithMeta}`,
             ...(reason ? { detail_code: reason } : {}),
             ...(scope ? { scope } : {}),
-            transient,
+            transient: isCustomNotice ? false : transient,
+            ...(isCustomNotice ? { rayu_custom: true } : {}),
+            ...(bareModel ? { model_code: bareModel } : {}),
             ...(typeof creditLimit === "number" ? { credit_limit: creditLimit } : {}),
             ...(typeof resetSeconds === "number" && resetSeconds > 0
               ? { retry_after_secs: resetSeconds }
@@ -1816,7 +1821,9 @@ export class RayuAuthManager extends EventEmitter {
                 (typeof errObj?.type === "string" && errObj.type.trim()
                   ? errObj.type.trim()
                   : undefined)
+              const isCustomNotice = errObj?.rayu_custom === true
               const isLimitError =
+                isCustomNotice ||
                 detailCode === "rate_limit_exceeded" ||
                 detailCode === "weekly_limit" ||
                 detailCode === "session_window_limit" ||
@@ -1830,6 +1837,8 @@ export class RayuAuthManager extends EventEmitter {
                 reason: isLimitError ? "limit_reached" : "failure",
                 message: errMessage,
                 ...(detailCode ? { detail_code: detailCode } : {}),
+                ...(isCustomNotice ? { rayu_custom: true, transient: false } : {}),
+                ...(bareModel ? { model_code: bareModel } : {}),
               })
               return
             }

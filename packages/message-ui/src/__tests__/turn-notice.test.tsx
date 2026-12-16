@@ -152,4 +152,41 @@ describe("turn-notice Rayu-only classification and TurnNoticeCard UX", () => {
     fireEvent.click(screen.getByRole("button", { name: "https://rayucode.com/dashboard/plan" }));
     expect(onOpenExternalUrl).toHaveBeenCalledWith("https://rayucode.com/dashboard/plan");
   });
+
+  it("preserves rayu_custom admin model notices over 503/429, sanitizes ANSI, and promotes Switch model", () => {
+    const notice = normalizeTurnNotice({
+      ev: "turn_stopped",
+      reason: "limit_reached",
+      message:
+        "HTTP 503: \u001b[31mClaude Opus maintenance\u001b[0m until 18:00 UTC — see https://status.rayucode.com.",
+      rayu_custom: true,
+      model_code: "claude-opus-4-6",
+      transient: false,
+      request_id: "rv2_custom",
+    });
+    expect(notice.severity).toBe("limit");
+    expect(notice.category).toBe("custom_model_notice");
+    expect(notice.title).toBe("Notice · claude-opus-4-6");
+    expect(notice.message).toBe(
+      "Claude Opus maintenance until 18:00 UTC — see https://status.rayucode.com.",
+    );
+    expect(notice.transient).toBe(false);
+    expect(notice.requestId).toBe("rv2_custom");
+
+    const onOpenExternalUrl = vi.fn();
+    const onOpenModelPicker = vi.fn();
+    const onRetry = vi.fn();
+    render(
+      <MessageHostProvider adapter={createHost({ onOpenExternalUrl, onOpenModelPicker })}>
+        <TurnNoticeCard notice={notice} onRetry={onRetry} />
+      </MessageHostProvider>,
+    );
+
+    expect(screen.getByTestId("turn-notice-card")).toBeTruthy();
+    expect(screen.queryByTestId("turn-notice-retry-btn")).toBeNull();
+    fireEvent.click(screen.getByTestId("switch-model-btn"));
+    expect(onOpenModelPicker).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "https://status.rayucode.com" }));
+    expect(onOpenExternalUrl).toHaveBeenCalledWith("https://status.rayucode.com");
+  });
 });

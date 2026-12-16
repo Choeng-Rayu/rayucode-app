@@ -135,6 +135,21 @@ function parseStructuredWireNotice(
   return parsed;
 }
 
+function sanitizeCustomNoticeText(raw: string): string {
+  // Strip OSC (ESC ] ... BEL/ST), CSI (ESC [ ... @-~), lone ESC, and ASCII control chars.
+  // eslint-disable-next-line no-control-regex
+  const withoutOsc = raw.replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "");
+  // eslint-disable-next-line no-control-regex
+  const withoutAnsi = withoutOsc.replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "");
+  // eslint-disable-next-line no-control-regex
+  const withoutCtrl = withoutAnsi.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g, "");
+  const withoutLeadingHttp = withoutCtrl
+    .replace(/\s+/g, " ")
+    .trim()
+    .replace(/^HTTP\s+\d{3}:\s*/i, "");
+  return stripHttpNoise(withoutLeadingHttp).slice(0, 300);
+}
+
 function extractEmbeddedJson(text: string): Record<string, unknown> | null {
   const start = text.indexOf("{");
   if (start < 0) return null;
@@ -269,6 +284,28 @@ export function normalizeTurnNotice(
       rawMessage: rawText,
     };
   };
+
+  const isRayuCustom =
+    asBoolean(frame.rayu_custom ?? frame.rayuCustom) === true ||
+    asBoolean(embeddedError?.rayu_custom) === true;
+
+  // Priority #1: Admin-authored per-model notice (`rayu_custom: true`).
+  // Always wins over generic 429/502/503 text so the admin's wording reaches the user verbatim.
+  if (isRayuCustom) {
+    const cleanCustom = sanitizeCustomNoticeText(bodyOnly);
+    const resolvedModel =
+      modelCode ?? asString(embedded?.model_code ?? embeddedError?.model_code);
+    return makeLimit({
+      category: "custom_model_notice",
+      reason: "custom_model_notice",
+      title: resolvedModel ? `Notice · ${resolvedModel}` : "Model notice",
+      message: cleanCustom || "This model is currently unavailable. Please switch to another model.",
+      scope: "personal",
+      transient: false,
+      httpStatus,
+      modelCode: resolvedModel,
+    });
+  }
 
   // Restricted model governance
   const governanceCode =
