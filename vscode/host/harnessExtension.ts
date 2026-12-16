@@ -345,9 +345,16 @@ export function activate(context: vscode.ExtensionContext): void {
   // engines, or a socket pointed at another product) reads `rayu-auth.json`.
   bridgeManager.on("statusChanged", (status) => {
     if (status.state !== "connected") return;
-    authManager.setProductIsolation(
+    const isolationChanged = authManager.setProductIsolation(
       ownsVscodeSignIn(status.capabilities),
     );
+    if (isolationChanged && authManager.getAccountStatusSnapshot().signedIn) {
+      // If a pre-connection sign-in was just promoted into auth/vscode.json (or
+      // isolation settled after startup), tell the newly connected daemon to
+      // reload VS Code credentials immediately so the first prompt never hits
+      // stale auth_required.
+      void sessionHub.notifyDaemonAuthChanged("rayu").catch(() => {});
+    }
   });
   sessionHub.on("stateChanged", () => {
     syncStatusBar();

@@ -86,3 +86,20 @@ export function evictPooledSession<TClient extends SessionClientLike>(
 
   return true
 }
+
+/**
+ * Return every unique client currently bound in `SessionSocketPool` so auth
+ * notifications refresh every open session socket alongside the control client.
+ */
+export function listPooledClients<TClient extends SessionClientLike>(
+  pool: SessionSocketPool<TClient>
+): TClient[] {
+  const internals = pool as unknown as LegacySessionSocketPoolInternals<TClient>
+  if (internals.clientToSessions) {
+    return Array.from(internals.clientToSessions.keys())
+  }
+  if (internals.sessionClients) {
+    return Array.from(new Set(internals.sessionClients.values()))
+  }
+  return []
+}

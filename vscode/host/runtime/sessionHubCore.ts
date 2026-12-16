@@ -32,7 +32,10 @@ import {
   isGlobalRuntimeCommand,
   shouldUseGlobalRuntimeCommand,
 } from "../../../electron/shared/runtime-commands.js";
-import { evictPooledSession } from "../../../electron/shared/session-pool-compat.js";
+import {
+  evictPooledSession,
+  listPooledClients,
+} from "../../../electron/shared/session-pool-compat.js";
 import { HostDeltaCoalescer } from "../../../electron/shared/host-delta-coalescer.js";
 import { assertRayuProviderId } from "../../../electron/shared/rayu-product-auth.js";
 import {
@@ -1517,9 +1520,17 @@ export class SessionHubCore extends EventEmitter {
     const attachedClient = this.activeSessionId
       ? this.socketPool.get(this.activeSessionId)
       : undefined;
-    const activeClient = attachedClient ?? this.bridgeManager.getActiveClient();
-    if (activeClient) {
-      await activeClient.notifyAuthChanged(canonical).catch(() => {});
+    const clients = new Set<RayucodeClient>();
+    const controlClient = this.bridgeManager.getActiveClient();
+    if (controlClient) clients.add(controlClient);
+    if (attachedClient) clients.add(attachedClient);
+    for (const pooled of listPooledClients(this.socketPool)) {
+      clients.add(pooled);
+    }
+    if (clients.size > 0) {
+      await Promise.allSettled(
+        Array.from(clients).map((client) => client.notifyAuthChanged(canonical)),
+      );
       if (this.activeSessionId && attachedClient) {
         await attachedClient
           .runtimeCommand(this.activeSessionId, "refresh_model_list", [])

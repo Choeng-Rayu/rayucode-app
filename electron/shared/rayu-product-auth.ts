@@ -253,18 +253,25 @@ export function writeRayuSessionFile(
   writeOwnerOnlyFileAtomic(filePath, content)
 }
 
+function extractRayuApiKeyEnvValue(line: string): string | null {
+  let trimmed = line.trimStart()
+  if (trimmed.startsWith("export ")) {
+    trimmed = trimmed.slice("export ".length).trimStart()
+  }
+  if (!trimmed.startsWith("RAYU_API_KEY=")) return null
+  return trimmed
+    .slice("RAYU_API_KEY=".length)
+    .trim()
+    .replace(/^['"]|['"]$/g, "")
+    .trim()
+}
+
 export function readApiKeyFromEnvFile(envPath: string): string | null {
   try {
     const content = fs.readFileSync(envPath, "utf8")
     for (const line of content.split(/\r?\n/)) {
-      if (line.startsWith("RAYU_API_KEY=")) {
-        const val = line
-          .slice("RAYU_API_KEY=".length)
-          .trim()
-          .replace(/^['"]|['"]$/g, "")
-          .trim()
-        if (val.startsWith(RAYU_KEY_PREFIX)) return val
-      }
+      const val = extractRayuApiKeyEnvValue(line)
+      if (val && val.startsWith(RAYU_KEY_PREFIX)) return val
     }
   } catch {
     // absent or unreadable
@@ -294,7 +301,7 @@ export function saveApiKeyToEnvFile(appConfigDir: string, key: string): string {
       .readFileSync(envPath, "utf8")
       .split(/\r?\n/)
       .filter(
-        (line) => line.trim().length > 0 && !line.startsWith("RAYU_API_KEY=")
+        (line) => line.trim().length > 0 && extractRayuApiKeyEnvValue(line) === null
       )
   } catch {
     lines = []
@@ -313,7 +320,7 @@ export function clearApiKeyFromEnvFiles(envPaths: readonly string[]): void {
         .readFileSync(envPath, "utf8")
         .split(/\r?\n/)
         .filter(
-          (line) => line.trim().length > 0 && !line.startsWith("RAYU_API_KEY=")
+          (line) => line.trim().length > 0 && extractRayuApiKeyEnvValue(line) === null
         )
       const nextContent = lines.length > 0 ? `${lines.join("\n")}\n` : ""
       fs.writeFileSync(envPath, nextContent, { mode: 0o600 })
@@ -680,6 +687,32 @@ export function assertRayuProviderId(provider: string | null | undefined): "rayu
     throw new Error(RAYU_ONLY_PROVIDER_ERROR)
   }
   return "rayu"
+}
+
+/**
+ * Normalize raw user input for a Rayu API key (matching Rust `normalize_api_key_input`):
+ * strips surrounding whitespace, optional `export RAYU_API_KEY=` / `RAYU_API_KEY=`,
+ * and surrounding single/double quotes.
+ */
+export function normalizeRayuApiKeyInput(raw: string): string {
+  const stripLine = (line: string): string => {
+    let s = line.trim()
+    if (s.startsWith("export ")) s = s.slice(7).trimStart()
+    if (s.startsWith("RAYU_API_KEY=")) s = s.slice("RAYU_API_KEY=".length).trimStart()
+    return s.replace(/^['"]+|['"]+$/g, "").trim()
+  }
+  const lines = raw.split(/\r?\n/)
+  for (const line of lines) {
+    const candidate = stripLine(line)
+    if (candidate.startsWith(RAYU_KEY_PREFIX)) {
+      return candidate
+    }
+  }
+  for (const line of lines) {
+    const candidate = stripLine(line)
+    if (candidate) return candidate
+  }
+  return ""
 }
 
 /**

@@ -34,6 +34,7 @@ import {
   isSafeRayuBaseUrl,
   loopbackTokenEndpoint,
   migratePreIsolationSession,
+  normalizeRayuApiKeyInput,
   ownsProductSignIn,
   purgeRayuAccountCaches,
   readConfiguredApiKey as readConfiguredApiKeyFromPaths,
@@ -1234,17 +1235,22 @@ export class RayuAuthManager extends EventEmitter {
 
   async signInWithApiKey(rawKey: string): Promise<RayuAuthState> {
     this.lastError = null
-    const key = rawKey.trim()
+    const key = normalizeRayuApiKeyInput(rawKey)
     if (!key.startsWith(KEY_PREFIX)) {
       throw new Error(`Rayu API keys must start with '${KEY_PREFIX}'.`)
     }
 
     const res = await fetch(`${getRayuGatewayBase()}/v1/credits`, {
-      headers: { Authorization: `Bearer ${key}` },
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "x-rayu-client": "desktop",
+      },
       redirect: "manual",
     })
     if (res.status === 401 || res.status === 403) {
-      throw new Error("Rayu API key was rejected (HTTP 401). Check your key.")
+      throw new Error(
+        `Rayu API key was rejected (HTTP ${res.status}). Check your key.`
+      )
     }
     if (!res.ok) {
       throw new Error(`Could not verify Rayu API key (HTTP ${res.status}).`)
@@ -1279,6 +1285,7 @@ export class RayuAuthManager extends EventEmitter {
       headers: {
         Authorization: `Bearer ${jwt}`,
         "Content-Type": "application/json",
+        "x-rayu-client": "desktop",
       },
       body: JSON.stringify({ mode }),
       redirect: "manual",
@@ -1334,11 +1341,15 @@ export class RayuAuthManager extends EventEmitter {
     // active sign-in method IS the API key, clear it so Sign out actually signs
     // the user out.
     const isolated = productIsolation
-    if (shouldClearSharedApiKeyOnSignOut(priorMethod, isolated)) {
+    const clearSharedKey = shouldClearSharedApiKeyOnSignOut(
+      priorMethod,
+      isolated
+    )
+    if (clearSharedKey) {
       clearApiKeyFromEnvFile()
       delete process.env.RAYU_API_KEY
     }
-    purgeRayuAccountCaches(getRayuConfigDir(), isolated)
+    purgeRayuAccountCaches(getRayuConfigDir(), !clearSharedKey)
     this.cachedCredits = null
     this.cachedModels = []
     this.lastError = null

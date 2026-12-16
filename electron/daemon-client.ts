@@ -95,7 +95,10 @@ import {
 import { inspectEngineCapabilities } from "./shared/engine-compat.js"
 import { GLOBAL_RUNTIME_COMMANDS } from "./shared/runtime-commands.js"
 import { ReconnectLoop, reconnectMessage, type ReconnectProgress } from "./shared/reconnect.js"
-import { evictPooledSession } from "./shared/session-pool-compat.js"
+import {
+  evictPooledSession,
+  listPooledClients,
+} from "./shared/session-pool-compat.js"
 import { SessionOperationQueue } from "./shared/session-lock.js"
 
 /**
@@ -4377,13 +4380,20 @@ export class RayuDaemonClient extends EventEmitter {
     if (!this.connectedToSharedDaemon) {
       syncRayuCredentialsToInstanceHome(getDesktopInstanceHome())
     }
-    if (!this.client) return
-    await Promise.allSettled([
-      this.client.notifyAuthChanged(canonical),
-      typeof this.client.invalidateUsage === "function"
-        ? this.client.invalidateUsage(canonical)
-        : Promise.resolve(),
-    ])
+    const clients = new Set<RayucodeClient>()
+    if (this.client) clients.add(this.client)
+    for (const pooled of listPooledClients(this.pool)) {
+      clients.add(pooled)
+    }
+    if (clients.size === 0) return
+    await Promise.allSettled(
+      Array.from(clients).flatMap((client) => [
+        client.notifyAuthChanged(canonical),
+        typeof client.invalidateUsage === "function"
+          ? client.invalidateUsage(canonical)
+          : Promise.resolve(),
+      ])
+    )
   }
 
   async setApiKey(provider: string, apiKey: string): Promise<void> {

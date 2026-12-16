@@ -35,7 +35,10 @@ import {
   syncDesktopAuthFromDaemonStatus,
   type RayuAuthState,
 } from "./auth-bridge.js"
-import { shouldClearSharedApiKeyOnSignOut } from "./shared/rayu-product-auth.js"
+import {
+  normalizeRayuApiKeyInput,
+  shouldClearSharedApiKeyOnSignOut,
+} from "./shared/rayu-product-auth.js"
 import { RayuNotificationsBridge } from "./notifications-bridge.js"
 import type { PopMessagesSnapshot } from "./shared/rayu-pop-messages.js"
 import { BrowserCdpController } from "./browser-cdp.js"
@@ -1413,9 +1416,10 @@ function registerIpcHandlers(): void {
     "rayu:auth:sign-in-apikey",
     async (_event, rawPayload: unknown) => {
       const parsed = AuthApiKeyPayloadSchema.parse(rawPayload)
-      const state = await authManager.signInWithApiKey(parsed.apiKey)
-      await daemonClient.setApiKey("rayu", parsed.apiKey)
-      await daemonClient.notifyAuthChanged("rayu")
+      const normalizedKey = normalizeRayuApiKeyInput(parsed.apiKey)
+      const state = await authManager.signInWithApiKey(normalizedKey)
+      await daemonClient.setApiKey("rayu", normalizedKey).catch(() => {})
+      await daemonClient.notifyAuthChanged("rayu").catch(() => {})
       return state
     }
   )

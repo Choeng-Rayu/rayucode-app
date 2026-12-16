@@ -23,6 +23,7 @@ interface MockRayuServer {
     method: string;
     path: string;
     auth?: string;
+    headers: http.IncomingHttpHeaders;
     body?: Record<string, unknown>;
   }>;
   setEntitlementsHandler(
@@ -113,6 +114,7 @@ async function startMockRayuServer(options?: {
         method: req.method ?? "GET",
         path: reqPath,
         auth,
+        headers: req.headers,
         body: parsedBody,
       });
 
@@ -1758,6 +1760,10 @@ test("signOut clears RAYU_API_KEY when active auth method is apiKey even under p
       fs.mkdirSync(path.dirname(envPath), { recursive: true });
       const apiKey = `rayu_sk_live_${"z".repeat(32)}`;
       fs.writeFileSync(envPath, `RAYU_API_KEY=${apiKey}\n`, { mode: 0o600 });
+      const apiKeyStatePath = path.join(rayuHome, "rayu-apikey-state.json");
+      fs.writeFileSync(apiKeyStatePath, JSON.stringify({ verdict: "invalid" }), {
+        mode: 0o600,
+      });
       process.env.RAYU_API_KEY = apiKey;
 
       const daemonCalls: string[] = [];
@@ -1769,7 +1775,8 @@ test("signOut clears RAYU_API_KEY when active auth method is apiKey even under p
         },
       });
       try {
-        manager.setProductIsolation(true);
+        assert.equal(manager.setProductIsolation(true), true);
+        assert.equal(manager.setProductIsolation(true), false);
         assert.equal(manager.getAccountStatusSnapshot().signedIn, true);
         assert.equal(manager.getAccountStatusSnapshot().authMethod, "apiKey");
 
@@ -1778,9 +1785,76 @@ test("signOut clears RAYU_API_KEY when active auth method is apiKey even under p
         assert.equal(after.authMethod, "none");
         assert.equal(process.env.RAYU_API_KEY, undefined);
         assert.doesNotMatch(fs.readFileSync(envPath, "utf8"), /RAYU_API_KEY=/);
+        assert.equal(
+          fs.existsSync(apiKeyStatePath),
+          false,
+          "API-key sign-out must purge stale rayu-apikey-state.json",
+        );
         assert.equal(fs.readFileSync(cliSession, "utf8"), cliContent);
         assert.ok(daemonCalls.includes("clearApiKey"));
         assert.ok(daemonCalls.includes("notifyAuthChanged"));
+      } finally {
+        manager.setProductIsolation(false);
+        manager.dispose();
+      }
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
+test("signInWithApiKey normalizes export/quoted input and sends x-rayu-client: vscode, and external sync notifies daemon", async () => {
+  const mock = await startMockRayuServer();
+  try {
+    await withIsolatedAuthEnv(mock.baseUrl, async ({ rayuHome }) => {
+      const daemonNotifies: string[] = [];
+      const manager = new RayuHostAuthManager({
+        daemonBridge: {
+          notifyAuthChanged: async (provider) => {
+            daemonNotifies.push(provider);
+          },
+          setApiKey: async () => {},
+        },
+      });
+      try {
+        manager.setProductIsolation(true);
+        const key = `rayu_sk_live_${"q".repeat(32)}`;
+        const status = await manager.signInWithApiKey(
+          `  export RAYU_API_KEY="${key}"  `,
+        );
+        assert.equal(status.signedIn, true);
+        assert.equal(status.authMethod, "apiKey");
+        const creditsReq = mock.requests.find((r) => r.path === "/v1/credits");
+        assert.equal(creditsReq?.headers["x-rayu-client"], "vscode");
+
+        // Trigger external sync (e.g. another window wrote auth/vscode.json)
+        daemonNotifies.length = 0;
+        const vscodeSession = path.join(rayuHome, "auth", "vscode.json");
+        fs.mkdirSync(path.dirname(vscodeSession), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(
+          vscodeSession,
+          JSON.stringify({
+            accessToken: "ext_win_jwt",
+            refreshToken: "ext_win_rt",
+            expiresAt: Date.now() + 3_600_000,
+            user: {
+              id: 88,
+              email: "other-window@rayu.test",
+              displayName: "Other Window",
+              avatarUrl: null,
+              role: "user",
+            },
+          }),
+          { mode: 0o600 },
+        );
+        (
+          manager as unknown as { scheduleExternalSync: () => void }
+        ).scheduleExternalSync();
+        await new Promise((r) => setTimeout(r, 450));
+        assert.ok(
+          daemonNotifies.includes("rayu"),
+          "external auth file sync must notify this window's connected daemon",
+        );
       } finally {
         manager.setProductIsolation(false);
         manager.dispose();

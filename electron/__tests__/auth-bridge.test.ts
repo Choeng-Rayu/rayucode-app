@@ -1412,7 +1412,15 @@ describe("Desktop per-product Rayu sign-in isolation", () => {
 
       const envPath = path.join(tmpHome, "config", "rayucode", "rayu.env")
       fs.mkdirSync(path.dirname(envPath), { recursive: true, mode: 0o700 })
-      fs.writeFileSync(envPath, `RAYU_API_KEY=${apiKey}\n`, { mode: 0o600 })
+      fs.writeFileSync(
+        envPath,
+        `OTHER_KEY=keep\n  export RAYU_API_KEY="${apiKey}"\n`,
+        { mode: 0o600 }
+      )
+      const apiKeyStatePath = path.join(tmpHome, "rayu-apikey-state.json")
+      fs.writeFileSync(apiKeyStatePath, JSON.stringify({ verdict: "invalid" }), {
+        mode: 0o600,
+      })
 
       // Seed CLI OAuth session — signing out of Desktop's API key must NOT delete CLI's OAuth file.
       const cliSessionPath = path.join(tmpHome, "rayu-auth.json")
@@ -1436,6 +1444,8 @@ describe("Desktop per-product Rayu sign-in isolation", () => {
       expect(afterSignOut.method).toBe("none")
       expect(process.env.RAYU_API_KEY).toBeUndefined()
       expect(fs.readFileSync(envPath, "utf8")).not.toContain("RAYU_API_KEY=")
+      expect(fs.readFileSync(envPath, "utf8")).toContain("OTHER_KEY=keep")
+      expect(fs.existsSync(apiKeyStatePath)).toBe(false)
       expect(fs.existsSync(cliSessionPath)).toBe(true)
     } finally {
       manager.setProductIsolation(false)

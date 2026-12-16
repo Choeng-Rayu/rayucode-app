@@ -43,6 +43,7 @@ import {
   isSafeRayuBaseUrl,
   loopbackTokenEndpoint as resolveLoopbackTokenEndpoint,
   migratePreIsolationSession,
+  normalizeRayuApiKeyInput,
   ownsProductSignIn,
   purgeRayuAccountCaches as purgeAccountCachesInDir,
   readConfiguredApiKey as readConfiguredApiKeyFromPaths,
@@ -693,8 +694,8 @@ export class RayuHostAuthManager extends EventEmitter {
    * Switch between VS Code's own sign-in (`auth/vscode.json`) and the shared
    * CLI file. Call with the connected engine's `product_isolation` support.
    */
-  setProductIsolation(enabled: boolean): void {
-    if (productIsolation === enabled) return;
+  setProductIsolation(enabled: boolean): boolean {
+    if (productIsolation === enabled) return false;
     productIsolation = enabled;
     this.authGeneration += 1;
     this.refreshInFlight = null;
@@ -723,6 +724,7 @@ export class RayuHostAuthManager extends EventEmitter {
       this.startWatching();
     }
     this.emitAuthChanged();
+    return true;
   }
 
   private markSelfWrite(): void {
@@ -1502,16 +1504,16 @@ export class RayuHostAuthManager extends EventEmitter {
 
   async signInWithApiKey(rawKey: string): Promise<AccountStatusView> {
     this.lastError = null;
-    const key = rawKey
-      .trim()
-      .replace(/^['"]|['"]$/g, "")
-      .trim();
+    const key = normalizeRayuApiKeyInput(rawKey);
     if (!key.startsWith(KEY_PREFIX)) {
       throw new Error(`Rayu API keys must start with '${KEY_PREFIX}'.`);
     }
 
     const res = await fetch(`${getRayuGatewayBase()}/v1/credits`, {
-      headers: { Authorization: `Bearer ${key}` },
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "x-rayu-client": "vscode",
+      },
       redirect: "manual",
     });
     if (res.status === 401 || res.status === 403) {
@@ -1574,6 +1576,7 @@ export class RayuHostAuthManager extends EventEmitter {
       headers: {
         Authorization: `Bearer ${jwt}`,
         "Content-Type": "application/json",
+        "x-rayu-client": "vscode",
       },
       body: JSON.stringify({ mode: limitMode }),
       redirect: "manual",
@@ -1649,7 +1652,7 @@ export class RayuHostAuthManager extends EventEmitter {
       clearApiKeyFromEnvFiles();
       delete process.env.RAYU_API_KEY;
     }
-    purgeRayuAccountCaches(isolated);
+    purgeRayuAccountCaches(!clearSharedKey);
 
     this.cachedCredits = null;
     this.resetHostedCatalogState();
@@ -1727,6 +1730,10 @@ export class RayuHostAuthManager extends EventEmitter {
         // Another VS Code window (or CLI/Desktop when sharing) completed sign-in.
         this.cleanupPendingSignIn({ keepSharedPendingFile: true });
       }
+      // Notify this window's connected daemon too: if another VS Code window
+      // without an active bridge handled a deep-link callback or CLI/Desktop
+      // updated rayu.env, our daemon still needs notify_auth_changed to reload.
+      void this.notifyDaemonAuthChangedBestEffort();
       void this.refreshAccountDetails().catch(() => {
         this.emitAuthChanged();
       });
