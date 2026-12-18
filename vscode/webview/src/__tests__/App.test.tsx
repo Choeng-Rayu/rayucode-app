@@ -698,6 +698,14 @@ describe("App end-to-end integration", () => {
   it("invalidates all composer & settings model/provider queries on rayucode.account.changed and rayucode.daemon.statusChanged (connected)", async () => {
     const client = createQueryClient();
     const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    // Simulate main.tsx's earlier host listener updating account query data
+    // before App.tsx's listener runs — App.tsx must still detect identity changes.
+    const unsubPre = onHostMessage((msg) => {
+      if (msg.type === "rayucode.account.changed") {
+        client.setQueryData(["settings", "account"], msg.account);
+        client.setQueryData(["shell", "account", "status"], msg.account);
+      }
+    });
 
     render(
       <QueryClientProvider client={client}>
@@ -737,6 +745,34 @@ describe("App end-to-end integration", () => {
       );
     }
 
+    // Account queries must be updated via setQueryData only — never re-invalidated
+    // (re-invalidating triggers an immediate getAccountStatus -> refreshAccountDetails loop).
+    expect(invalidateSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["settings", "account"] }),
+    );
+    expect(invalidateSpy).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["shell", "account", "status"] }),
+    );
+
+    // A second rayucode.account.changed with the exact same auth identity (e.g. credits update)
+    // must not re-invalidate model/provider or account queries.
+    invalidateSpy.mockClear();
+    act(() => {
+      __dispatchHostMessageForTest({
+        type: "rayucode.account.changed",
+        account: {
+          signedIn: true,
+          authMethod: "oauth",
+          displayName: "Rayu Developer",
+          email: "dev@rayucode.com",
+          planName: "Plus",
+          creditsRemaining: 1200,
+          windows: [],
+        },
+      });
+    });
+    expect(invalidateSpy).not.toHaveBeenCalled();
+
     invalidateSpy.mockClear();
     act(() => {
       __dispatchHostMessageForTest({
@@ -761,6 +797,7 @@ describe("App end-to-end integration", () => {
       );
     }
 
+    unsubPre();
     invalidateSpy.mockRestore();
   });
 

@@ -1453,4 +1453,106 @@ describe("Desktop per-product Rayu sign-in isolation", () => {
       fs.rmSync(tmpHome, { recursive: true, force: true })
     }
   })
+
+  it("refreshAccountDetails skips rewriting unchanged desktop session file and deduplicates concurrent calls", async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-desktop-no-rewrite-"))
+    const manager = new RayuAuthManager()
+    let meCalls = 0
+    try {
+      process.env.RAYU_HOME = tmpHome
+      process.env.RAYU_AUTH_CONFIG_DIR = tmpHome
+      process.env.XDG_CONFIG_HOME = path.join(tmpHome, "xdg")
+      process.env.RAYU_API_URL = "http://127.0.0.1:43210/api"
+      process.env.RAYU_GATEWAY_URL = "http://127.0.0.1:43210"
+      manager.setProductIsolation(true)
+
+      const desktopSessionPath = path.join(tmpHome, "auth", "desktop.json")
+      fs.mkdirSync(path.dirname(desktopSessionPath), { recursive: true, mode: 0o700 })
+      const user = {
+        id: 7,
+        email: "desktop@rayucode.com",
+        displayName: "Desktop User",
+        avatarUrl: null,
+        role: "user",
+      }
+      fs.writeFileSync(
+        desktopSessionPath,
+        JSON.stringify(
+          {
+            accessToken: "jwt_desktop_1",
+            refreshToken: "rt_desktop_1",
+            expiresAt: Date.now() + 3_600_000,
+            user,
+          },
+          null,
+          2
+        ),
+        { mode: 0o600 }
+      )
+      const beforeStat = fs.statSync(desktopSessionPath)
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockImplementation(async (input: string) => {
+          const url = String(input)
+          if (url.endsWith("/me")) {
+            meCalls += 1
+            await new Promise((r) => setTimeout(r, 25))
+            return { ok: true, status: 200, headers: new Headers(), json: async () => ({ user }) }
+          }
+          if (url.endsWith("/v1/credits")) {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              json: async () => ({ plan: "plus", planName: "Plus", usedCredits: 10 }),
+            }
+          }
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ hostedModels: [] }) }
+        })
+      )
+
+      await Promise.all([
+        manager.refreshAccountDetails(),
+        manager.refreshAccountDetails(),
+        manager.refreshAccountDetails(),
+      ])
+
+      const afterStat = fs.statSync(desktopSessionPath)
+      expect(meCalls).toBe(1)
+      expect(afterStat.ino).toBe(beforeStat.ino)
+      expect(afterStat.mtimeMs).toBe(beforeStat.mtimeMs)
+
+      // Proactive refresh inside 60s skew returning 429 must reuse still-unexpired JWT.
+      fs.writeFileSync(
+        desktopSessionPath,
+        JSON.stringify(
+          {
+            accessToken: "jwt_desktop_skew_30s",
+            refreshToken: "rt_desktop_skew_1",
+            expiresAt: Date.now() + 30_000,
+            user,
+          },
+          null,
+          2
+        ),
+        { mode: 0o600 }
+      )
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockResolvedValue({
+          ok: false,
+          status: 429,
+          headers: new Headers({ "retry-after": "15" }),
+          json: async () => ({ error: "rate limited" }),
+        })
+      )
+      expect(await manager.getValidAccessToken()).toBe("jwt_desktop_skew_30s")
+      expect(fs.existsSync(desktopSessionPath)).toBe(true)
+    } finally {
+      manager.setProductIsolation(false)
+      manager.dispose()
+      fs.rmSync(tmpHome, { recursive: true, force: true })
+    }
+  })
 })

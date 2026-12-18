@@ -280,10 +280,26 @@ export function activate(context: vscode.ExtensionContext): void {
     });
   };
 
+  const accountIdentityKey = (account: AccountStatusView): string =>
+    JSON.stringify([
+      account.signedIn,
+      account.authMethod ?? "none",
+      account.userId ?? null,
+      account.email ?? null,
+    ]);
+  let lastNotifiedAuthKey: string | null = accountIdentityKey(
+    authManager.getAccountStatusSnapshot(),
+  );
+
   authManager.on("authChanged", (account: AccountStatusView) => {
     sessionHub.broadcastAccountChanged(account);
     authProvider.refresh();
     syncStatusBar();
+    const nextAuthKey = accountIdentityKey(account);
+    if (nextAuthKey === lastNotifiedAuthKey) {
+      return;
+    }
+    lastNotifiedAuthKey = nextAuthKey;
     void (async () => {
       try {
         await sessionHub.notifyDaemonAuthChanged("rayu");

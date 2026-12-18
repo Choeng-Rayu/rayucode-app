@@ -615,6 +615,20 @@ const DEFAULT_SESSION_USER: RayuSessionUser = {
   role: "user",
 }
 
+function sessionUsersEqual(
+  a: RayuSessionUser | undefined,
+  b: RayuSessionUser | undefined
+): boolean {
+  if (!a || !b) return false
+  return (
+    a.id === b.id &&
+    (a.email ?? null) === (b.email ?? null) &&
+    (a.displayName ?? null) === (b.displayName ?? null) &&
+    (a.avatarUrl ?? null) === (b.avatarUrl ?? null) &&
+    (a.role ?? "user") === (b.role ?? "user")
+  )
+}
+
 function readStoredSession(): StoredRayuSession | null {
   return readRayuSessionFile<RayuSessionUser>(
     sessionFilePath(),
@@ -662,6 +676,7 @@ export class RayuAuthManager extends EventEmitter {
   private signingIn = false
   private pendingAuthUrl: string | null = null
   private refreshInFlight: Promise<string | null> | null = null
+  private refreshDetailsInFlight: Promise<RayuAuthState> | null = null
   private authGeneration = 0
   private signInGeneration = 0
   private preIsolationSignIn: {
@@ -683,6 +698,7 @@ export class RayuAuthManager extends EventEmitter {
     productIsolation = enabled
     this.authGeneration += 1
     this.refreshInFlight = null
+    this.refreshDetailsInFlight = null
     this.cachedCredits = null
     this.cachedModels = []
     this.lastError = null
@@ -747,7 +763,16 @@ export class RayuAuthManager extends EventEmitter {
     if (Date.now() < session.expiresAt - REFRESH_SKEW_MS) {
       return session.accessToken
     }
-    return this.refreshAccessToken(session.accessToken)
+    const refreshed = await this.refreshAccessToken(session.accessToken)
+    if (refreshed) return refreshed
+    // If proactive refresh failed transiently (429/5xx/network), the session
+    // file is preserved. Reuse the still-unexpired access token instead of
+    // reporting missing credentials.
+    const latest = readStoredSession()
+    if (latest?.accessToken && Date.now() < latest.expiresAt) {
+      return latest.accessToken
+    }
+    return null
   }
 
   async refreshAccessToken(staleToken?: string): Promise<string | null> {
@@ -781,7 +806,20 @@ export class RayuAuthManager extends EventEmitter {
   }
 
   async refreshAccountDetails(): Promise<RayuAuthState> {
+    if (this.refreshDetailsInFlight) {
+      return this.refreshDetailsInFlight
+    }
     const gen = this.authGeneration
+    const run = this.runRefreshAccountDetails(gen).finally(() => {
+      if (this.refreshDetailsInFlight === run) {
+        this.refreshDetailsInFlight = null
+      }
+    })
+    this.refreshDetailsInFlight = run
+    return run
+  }
+
+  private async runRefreshAccountDetails(gen: number): Promise<RayuAuthState> {
     const isolated = productIsolation
     const targetPath = sessionFilePath()
     this.lastError = null
@@ -827,7 +865,7 @@ export class RayuAuthManager extends EventEmitter {
           targetPath,
           DEFAULT_SESSION_USER
         )
-        if (me.user && existing) {
+        if (me.user && existing && !sessionUsersEqual(existing.user, me.user)) {
           writeRayuSessionFile(targetPath, { ...existing, user: me.user }, isolated)
         }
       } catch {
@@ -1259,6 +1297,7 @@ export class RayuAuthManager extends EventEmitter {
     this.authGeneration += 1
     this.preIsolationSignIn = null
     this.refreshInFlight = null
+    this.refreshDetailsInFlight = null
     this.cancelBrowserSignIn()
     try {
       fs.unlinkSync(sessionFilePath())
@@ -1326,6 +1365,7 @@ export class RayuAuthManager extends EventEmitter {
     this.authGeneration += 1
     this.preIsolationSignIn = null
     this.refreshInFlight = null
+    this.refreshDetailsInFlight = null
     this.cancelBrowserSignIn()
     for (const [sessionId, controller] of Array.from(this.activeStreams.entries())) {
       controller.abort()

@@ -189,4 +189,21 @@ describe("turn-notice Rayu-only classification and TurnNoticeCard UX", () => {
     fireEvent.click(screen.getByRole("button", { name: "https://status.rayucode.com" }));
     expect(onOpenExternalUrl).toHaveBeenCalledWith("https://status.rayucode.com");
   });
+
+  it("distinguishes local engine disconnects from remote gateway connection timeouts", () => {
+    const daemonDrop = normalizeTurnNotice("Connection to Rayu daemon lost");
+    expect(daemonDrop.severity).toBe("error");
+    expect(daemonDrop.category).toBe("network");
+    expect(daemonDrop.reason).toBe("daemon_disconnected");
+    expect(daemonDrop.title).toBe("Local engine disconnected");
+
+    const gatewayTimeout = normalizeTurnNotice(
+      "Failed to send Rayu gateway request\n  endpoint: https://gateway.rayucode.com/anthropic/v1/messages\n  request_id: rv2_4e104ba8a451402e8d30f81e8b00e7ab: error sending request for url (https://gateway.rayucode.com/anthropic/v1/messages): client error (Connect): operation timed out",
+    );
+    expect(gatewayTimeout.severity).toBe("error");
+    expect(gatewayTimeout.category).toBe("network");
+    expect(gatewayTimeout.reason).toBe("gateway_timeout");
+    expect(gatewayTimeout.title).toBe("Gateway connection timed out");
+    expect(gatewayTimeout.requestId).toBe("rv2_4e104ba8a451402e8d30f81e8b00e7ab");
+  });
 });

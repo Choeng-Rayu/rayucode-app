@@ -59,10 +59,8 @@ function bootstrapWebview(): void {
   onHostMessage((msg) => {
     useAppStore.getState().applyHostMessage(msg);
     if (msg.type === "rayucode.account.changed") {
-      void queryClient.invalidateQueries({ queryKey: ["settings", "account"] });
-      void queryClient.invalidateQueries({
-        queryKey: ["shell", "account", "status"],
-      });
+      queryClient.setQueryData(["settings", "account"], msg.account);
+      queryClient.setQueryData(["shell", "account", "status"], msg.account);
     }
   });
 

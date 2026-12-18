@@ -291,6 +291,20 @@ function WorkbenchApp() {
       catalogFlushTimer = setTimeout(flushCatalogInvalidation, 16);
     };
 
+    const accountIdentityKey = (account: {
+      signedIn?: boolean;
+      authMethod?: string;
+      userId?: string;
+      email?: string;
+    }): string =>
+      JSON.stringify([
+        Boolean(account.signedIn),
+        account.authMethod ?? "none",
+        account.userId ?? null,
+        account.email ?? null,
+      ]);
+    let lastAccountIdentityKey: string | null = null;
+
     const unsubscribe = onHostMessage((msg: HostToWebviewMessage) => {
       const rawMsg = msg as
         | HostToWebviewMessage
@@ -307,6 +321,7 @@ function WorkbenchApp() {
           queryKey: ["workspace", "ledger"],
         });
         if (msg.accountStatus) {
+          lastAccountIdentityKey = accountIdentityKey(msg.accountStatus);
           queryClient.setQueryData(["settings", "account"], msg.accountStatus);
           queryClient.setQueryData(
             ["shell", "account", "status"],
@@ -319,15 +334,14 @@ function WorkbenchApp() {
         return;
       }
       if (msg.type === "rayucode.account.changed") {
+        const nextIdentityKey = accountIdentityKey(msg.account);
+        const identityChanged = nextIdentityKey !== lastAccountIdentityKey;
+        lastAccountIdentityKey = nextIdentityKey;
         queryClient.setQueryData(["settings", "account"], msg.account);
         queryClient.setQueryData(["shell", "account", "status"], msg.account);
-        void queryClient.invalidateQueries({
-          queryKey: ["settings", "account"],
-        });
-        void queryClient.invalidateQueries({
-          queryKey: ["shell", "account", "status"],
-        });
-        invalidateModelAndProviderQueries();
+        if (identityChanged) {
+          invalidateModelAndProviderQueries();
+        }
         return;
       }
       if (msg.type === "rayucode.daemon.statusChanged") {

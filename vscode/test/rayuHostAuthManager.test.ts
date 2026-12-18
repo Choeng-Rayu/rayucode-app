@@ -1864,3 +1864,181 @@ test("signInWithApiKey normalizes export/quoted input and sends x-rayu-client: v
     await mock.close();
   }
 });
+
+test("refreshAccountDetails avoids rewriting unchanged session file, deduplicates concurrent calls, skips unchanged external sync, and backs off on 429", async () => {
+  let creditsStatus = 200;
+  let creditsRetryAfter: string | undefined;
+  const requests: Array<{ method: string; path: string }> = [];
+  const server = http.createServer((req, res) => {
+    const reqPath = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+    requests.push({ method: req.method ?? "GET", path: reqPath });
+    if (reqPath === "/api/cli/refresh") {
+      res.writeHead(429, { "Content-Type": "application/json", "Retry-After": "15" });
+      res.end(JSON.stringify({ error: "rate limited" }));
+      return;
+    }
+    if (reqPath === "/api/me") {
+      setTimeout(() => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            user: {
+              id: 42,
+              email: "alice@rayucode.com",
+              displayName: "Alice Rayu Live",
+              avatarUrl: "https://rayucode.com/avatars/alice-live.png",
+              role: "member",
+            },
+          }),
+        );
+      }, 30);
+      return;
+    }
+    if (reqPath === "/v1/credits") {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      if (creditsRetryAfter) headers["Retry-After"] = creditsRetryAfter;
+      res.writeHead(creditsStatus, headers);
+      res.end(
+        JSON.stringify(
+          creditsStatus === 200
+            ? { plan: "plus", planName: "Plus", creditsPerPeriod: 1000, usedCredits: 100, remainingCredits: 900 }
+            : { error: { message: "rate limited" } },
+        ),
+      );
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ hostedModels: [{ code: "deepseek-v3.2", label: "DeepSeek" }] }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address() as { port: number };
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    await withIsolatedAuthEnv(baseUrl, async ({ rayuHome }) => {
+      const daemonNotifies: string[] = [];
+      const manager = new RayuHostAuthManager({
+        daemonBridge: {
+          notifyAuthChanged: async (provider) => {
+            daemonNotifies.push(provider);
+          },
+        },
+      });
+      try {
+        manager.setProductIsolation(true);
+        const vscodeSession = path.join(rayuHome, "auth", "vscode.json");
+        fs.mkdirSync(path.dirname(vscodeSession), { recursive: true, mode: 0o700 });
+        fs.writeFileSync(
+          vscodeSession,
+          JSON.stringify(
+            {
+              accessToken: "jwt_stable_1",
+              refreshToken: "rt_stable_1",
+              expiresAt: Date.now() + 3_600_000,
+              user: {
+                id: 42,
+                email: "alice@rayucode.com",
+                displayName: "Alice Rayu Live",
+                avatarUrl: "https://rayucode.com/avatars/alice-live.png",
+                role: "member",
+              },
+            },
+            null,
+            2,
+          ),
+          { mode: 0o600 },
+        );
+        const beforeStat = fs.statSync(vscodeSession);
+
+        // 1) Concurrent refreshAccountDetails calls coalesce into 1 /me request
+        //    and MUST NOT rewrite auth/vscode.json when user fields are identical.
+        await Promise.all([
+          manager.refreshAccountDetails(),
+          manager.refreshAccountDetails(),
+          manager.refreshAccountDetails(),
+        ]);
+        const afterStat = fs.statSync(vscodeSession);
+        assert.equal(
+          requests.filter((r) => r.path === "/api/me").length,
+          1,
+          "concurrent refreshAccountDetails must share one in-flight request",
+        );
+        assert.equal(
+          afterStat.ino,
+          beforeStat.ino,
+          "unchanged /me user must not rewrite vscode.json (prevents multi-window fs.watch ping-pong)",
+        );
+        assert.equal(afterStat.mtimeMs, beforeStat.mtimeMs);
+
+        // 2) scheduleExternalSync with unchanged file contents must NOT spam daemon or refresh.
+        manager.startWatching();
+        requests.length = 0;
+        daemonNotifies.length = 0;
+        (
+          manager as unknown as { scheduleExternalSync: () => void }
+        ).scheduleExternalSync();
+        await new Promise((r) => setTimeout(r, 400));
+        assert.equal(
+          daemonNotifies.length,
+          0,
+          "unchanged auth files must not re-notify daemon on fs.watch",
+        );
+        assert.equal(
+          requests.length,
+          0,
+          "unchanged auth files must not re-fetch /me or /v1/credits on fs.watch",
+        );
+
+        // 3) 429 on /v1/credits engages cooldown so getAccountStatus(false) does not hot-loop.
+        manager.stopWatching();
+        (manager as unknown as { cachedCredits: unknown }).cachedCredits = null;
+        creditsStatus = 429;
+        creditsRetryAfter = "45";
+        requests.length = 0;
+        await manager.getAccountStatus(false);
+        await manager.getAccountStatus(false);
+        assert.equal(
+          requests.filter((r) => r.path === "/v1/credits").length,
+          1,
+          "getAccountStatus(false) must back off after 429 when cachedCredits is null",
+        );
+
+        // 4) Proactive refresh inside 60s skew that hits HTTP 429 must reuse
+        //    the still-unexpired access token instead of returning null.
+        fs.writeFileSync(
+          vscodeSession,
+          JSON.stringify(
+            {
+              accessToken: "jwt_proactive_valid_30s",
+              refreshToken: "rt_proactive_1",
+              expiresAt: Date.now() + 30_000,
+              user: {
+                id: 42,
+                email: "alice@rayucode.com",
+                displayName: "Alice Rayu Live",
+                avatarUrl: "https://rayucode.com/avatars/alice-live.png",
+                role: "member",
+              },
+            },
+            null,
+            2,
+          ),
+          { mode: 0o600 },
+        );
+        // Server returns 200 without accessToken on /api/cli/refresh (malformed) or 429;
+        // either way, session survives and unexpired JWT must be reused.
+        const token = await manager.getValidAccessToken();
+        assert.equal(
+          token,
+          "jwt_proactive_valid_30s",
+          "proactive refresh failure must reuse still-unexpired JWT",
+        );
+      } finally {
+        manager.setProductIsolation(false);
+        manager.dispose();
+      }
+    });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

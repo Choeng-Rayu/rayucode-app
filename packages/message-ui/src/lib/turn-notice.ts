@@ -38,7 +38,7 @@ export function formatCountdownSeconds(remainingSec: number): string {
 
 export function extractRequestId(text: string): string | undefined {
   for (const line of text.split(/\r?\n/)) {
-    const match = line.trim().match(/^request_id:\s*(\S+)/i);
+    const match = line.trim().match(/^request_id:\s*([a-zA-Z0-9._-]+)/i);
     if (match?.[1]) return match[1];
   }
   const inline = text.match(/\brequest_id:\s*([a-zA-Z0-9._-]+)/i);
@@ -729,19 +729,45 @@ export function normalizeTurnNotice(
 
   if (
     lower.includes("connection to rayu daemon lost") ||
-    lower.includes("timed out") ||
-    lower.includes("network") ||
-    lower.includes("econnrefused") ||
-    lower.includes("econnreset") ||
-    lower.includes("stream stalled")
+    lower.includes("daemon connection closed") ||
+    lower.includes("local engine disconnected")
   ) {
     return {
       severity: "error",
       category: "network",
-      reason: "connection_interrupted",
-      title: "Connection interrupted",
+      reason: "daemon_disconnected",
+      title: "Local engine disconnected",
       message:
-        "Lost connection before the response completed. Your prompt and conversation history are safe.",
+        "Lost connection to the local Rayu engine process. Your prompt and conversation history are safe.",
+      transient: true,
+      httpStatus,
+      code,
+      requestId,
+      rawMessage: rawText,
+    };
+  }
+
+  if (
+    lower.includes("timed out") ||
+    lower.includes("network") ||
+    lower.includes("econnrefused") ||
+    lower.includes("econnreset") ||
+    lower.includes("stream stalled") ||
+    lower.includes("failed to send rayu gateway request")
+  ) {
+    const isGatewayTimeout =
+      lower.includes("timed out") &&
+      (lower.includes("gateway") || lower.includes("connect"));
+    return {
+      severity: "error",
+      category: "network",
+      reason: isGatewayTimeout ? "gateway_timeout" : "connection_interrupted",
+      title: isGatewayTimeout
+        ? "Gateway connection timed out"
+        : "Connection interrupted",
+      message: isGatewayTimeout
+        ? "Could not reach the Rayu gateway before the request timed out. Check your internet connection — your prompt and conversation history are safe."
+        : "Lost connection before the response completed. Your prompt and conversation history are safe.",
       transient: true,
       httpStatus,
       code,
