@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.23
+
+### Fixed
+
+- **Multi-Window Auth Storm & Rate-Limit Resilience:** Stopped redundant `~/.rayu/auth/vscode.json` rewrites when account user metadata is unchanged, coalesced concurrent account-detail refreshes into a single in-flight request with HTTP 429 / `Retry-After` backoff, gated external auth-file watcher syncs by content fingerprint after self-writes, and gated daemon `notifyAuthChanged` signals strictly on real auth identity transitions.
+- **Webview Account Refetch Loop & Proactive Token Fallback:** Replaced broad React Query invalidations on pushed account snapshots with direct `setQueryData` updates tracked against the last local auth identity, and preserved still-valid access tokens when proactive pre-expiry token refreshes hit temporary rate limits or outages.
+- **Distinct Gateway Timeout vs. Local Daemon Notices:** Separated upstream Rayu gateway connection timeouts (`Gateway connection timed out`) from local engine disconnects (`Local engine disconnected`) in chat turn notices, and fixed trailing colon capture when extracting request IDs.
+
 ## 3.0.22
 
 ### Changed
