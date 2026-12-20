@@ -103,3 +103,23 @@ export function listPooledClients<TClient extends SessionClientLike>(
   }
   return []
 }
+
+/**
+ * Evict every idle pooled session socket while preserving sockets with active
+ * turns or pending permissions.
+ */
+export function evictIdlePooledSessions<TClient extends SessionClientLike>(
+  pool: SessionSocketPool<TClient>
+): number {
+  const internals = pool as unknown as LegacySessionSocketPoolInternals<TClient>
+  const sessionIds = internals.sessionClients
+    ? Array.from(internals.sessionClients.keys())
+    : []
+  let evicted = 0
+  for (const sid of sessionIds) {
+    if (evictPooledSession(pool, sid)) {
+      evicted += 1
+    }
+  }
+  return evicted
+}

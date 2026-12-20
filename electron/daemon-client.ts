@@ -845,6 +845,7 @@ export class RayuDaemonClient extends EventEmitter {
   private readonly seedBundledBinaryImpl: typeof seedBundledBinaryToSharedStore
   private readonly hasCustomSocketPath: boolean
   private connectedToSharedDaemon = false
+  private lastSharedSocketPath?: string
   private activeBinarySource?: DesktopBinarySource
   private managedEngineVersion?: string
   private engineUpdateStatus?: DaemonEngineUpdateStatus
@@ -1367,6 +1368,33 @@ export class RayuDaemonClient extends EventEmitter {
     }
 
     const activeClient = this.client
+    const wasSharedSocket =
+      this.connectedToSharedDaemon ||
+      Boolean(
+        this.lastSharedSocketPath &&
+          isSameSocketPath(this.socketPath, this.lastSharedSocketPath)
+      )
+    if (wasSharedSocket && !activeClient) {
+      this.stopPendingUpgradeRetryTimer()
+      this.pendingEngineUpgradeVersion = undefined
+      this.pendingEngineUpgradeBinaryPath = undefined
+      this.recoverySessionId = this.attachedSessionId ?? this.recoverySessionId
+      this.reconnectLoop.reset()
+      this.preferManagedBinary = true
+      try {
+        await this.waitForSharedBridgeReconnect(
+          this.socketPath,
+          expectedVersion,
+          12_000
+        )
+        return { status: this.getStatus(), deferred: false }
+      } catch {
+        const nextStatus = await this.launchAndConnect(
+          this.activeWorkingDir ?? undefined
+        )
+        return { status: nextStatus, deferred: false }
+      }
+    }
     if (this.connectedToSharedDaemon && activeClient) {
       if (!supportsIdleRuntimeUpgrade(activeClient)) {
         return {
@@ -2173,6 +2201,9 @@ export class RayuDaemonClient extends EventEmitter {
 
     const capabilities = readClientCapabilities(client)
     this.connectedToSharedDaemon = capabilities.includes(SHARED_DAEMON_CAPABILITY)
+    this.lastSharedSocketPath = this.connectedToSharedDaemon
+      ? this.socketPath
+      : undefined
     const compat = inspectEngineCapabilities(capabilities, DESKTOP_PRODUCT)
     if (compat.warning) {
       console.warn(`[RayuCode Desktop] ${compat.warning}`)

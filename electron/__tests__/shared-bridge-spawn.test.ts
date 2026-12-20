@@ -3,9 +3,10 @@ import net from "node:net"
 import os from "node:os"
 import path from "node:path"
 import { expect, it, vi } from "vitest"
-import { SHARED_DAEMON_CAPABILITY, type RayucodeClient } from "@rayu-dev/rayucode-sdk"
+import { HarnessError, SHARED_DAEMON_CAPABILITY, type RayucodeClient } from "@rayu-dev/rayucode-sdk"
 import {
   acquireBridgeSpawnLock,
+  requestIdleRuntimeUpgrade,
   resolveBridgeSpawnLockPath,
   spawnSharedApiBridge,
   waitForUpgradedBridge,
@@ -153,6 +154,81 @@ it("keeps the replacement startup lock when the old holder releases its lock", (
     expect(acquireBridgeSpawnLock(lockPath)).toBeNull()
     replacement.release()
     expect(fs.existsSync(lockPath)).toBe(false)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+it.skipIf(process.platform === "win32")(
+  "waits for a reloading daemon instead of failing fatally when spawned bridge exits 0 due to lock contention",
+  async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-bridge-reload-contention-"))
+    const socketPath = path.join(dir, "rayu-api.sock")
+    const binary = path.join(dir, "rayu")
+    let daemonReady = false
+    // Simulate a spawned bridge that immediately yields with exit 0 because
+    // another live api-bridge already owns the socket while `rayu serve` is
+    // still finishing its reload.
+    fs.writeFileSync(
+      binary,
+      '#!/bin/sh\necho "harness API bridge: another bridge already owns the socket; exiting" >&2\nexit 0\n',
+      { mode: 0o700 },
+    )
+    const listener = net.createServer((socket) => socket.end(daemonReady ? "hello_ok" : ""))
+    let readyTimer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await new Promise<void>((resolve, reject) =>
+        listener.once("error", reject).listen(socketPath, resolve),
+      )
+      readyTimer = setTimeout(() => {
+        daemonReady = true
+      }, 280)
+      const dialProbe = (target: string) =>
+        new Promise<void>((resolve, reject) => {
+          const connection = net.createConnection(target)
+          let reply = ""
+          connection.on("data", (data) => {
+            reply += data
+          })
+          connection.once("error", reject)
+          connection.once("end", () => {
+            if (reply === "hello_ok") resolve()
+            else reject(new Error("Bridge closed the handshake while daemon was reloading"))
+          })
+        })
+      await expect(
+        spawnSharedApiBridge({
+          binary,
+          socketPath,
+          dialProbe,
+          logDir: dir,
+          waitTimeoutMs: 2_000,
+        }),
+      ).resolves.toBeDefined()
+      expect(daemonReady).toBe(true)
+    } finally {
+      if (readyTimer) clearTimeout(readyTimer)
+      await new Promise<void>((resolve) => listener.close(() => resolve()))
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  },
+  8_000,
+)
+
+it("treats premature socket disconnect during requestIdleRuntimeUpgrade as an in-flight upgrade handoff", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-upgrade-disconnect-"))
+  const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+  const candidate = path.join(dir, "versions", "3.0.99", binName)
+  fs.mkdirSync(path.dirname(candidate), { recursive: true })
+  fs.writeFileSync(candidate, "fake-rayu-binary", { mode: 0o700 })
+  const client = {
+    upgradeRuntime: vi
+      .fn()
+      .mockRejectedValue(new HarnessError("disconnected", "harness API stream closed")),
+  } as unknown as RayucodeClient
+  try {
+    const res = await requestIdleRuntimeUpgrade(client, candidate, dir)
+    expect(res.status).toBe("upgrading")
   } finally {
     fs.rmSync(dir, { recursive: true, force: true })
   }

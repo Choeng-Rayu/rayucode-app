@@ -2977,4 +2977,56 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
       })
     ).toBe(true)
   })
+
+  it("shared engine upgrade recovers cleanly when older bridge closes stream before flushing upgrade_runtime_result", async () => {
+    const sharedStore = path.join(tmpDir, "shared-builds")
+    const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+    const newBin = path.join(sharedStore, "versions", "3.0.98", binName)
+    fs.mkdirSync(path.dirname(newBin), { recursive: true })
+    fs.writeFileSync(newBin, "fake-rayu-binary", { mode: 0o700 })
+
+    const oldClient = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-api-bridge/3.0.70",
+      capabilities: [SHARED_DAEMON_CAPABILITY, UPGRADE_RUNTIME_CAPABILITY, "product:desktop"],
+      close: vi.fn().mockResolvedValue(undefined),
+      upgradeRuntime: vi
+        .fn()
+        .mockRejectedValue(new HarnessError("disconnected", "harness API stream closed")),
+    })
+    const upgradedClient = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-api-bridge/3.0.98",
+      capabilities: [SHARED_DAEMON_CAPABILITY, UPGRADE_RUNTIME_CAPABILITY, "product:desktop"],
+      close: vi.fn().mockResolvedValue(undefined),
+    })
+
+    const connectSpy = vi
+      .spyOn(RayucodeClient, "connect")
+      .mockResolvedValueOnce(oldClient as unknown as RayucodeClient)
+      .mockResolvedValue(upgradedClient as unknown as RayucodeClient)
+
+    const daemon = new RayuDaemonClient({
+      engineStorageDir: sharedStore,
+      autoUpdateEngine: false,
+      checkAndUpdateManagedBinaryImpl: vi.fn().mockResolvedValue({
+        checked: true,
+        updated: true,
+        currentVersion: "3.0.98",
+        latestVersion: "3.0.98",
+        binaryPath: newBin,
+      }),
+    })
+    try {
+      await daemon.connect()
+      const res = await daemon.checkAndUpdateEngine({ force: true })
+      expect(res.updated).toBe(true)
+      expect(res.restarted).toBe(true)
+      expect(res.error).toBeUndefined()
+      expect(daemon.getStatus().connected).toBe(true)
+      expect(daemon.getStatus().version).toBe("rayu-harness-api-bridge/3.0.98")
+      expect(oldClient.upgradeRuntime).toHaveBeenCalledTimes(1)
+      expect(connectSpy).toHaveBeenCalled()
+    } finally {
+      await daemon.shutdown()
+    }
+  })
 })

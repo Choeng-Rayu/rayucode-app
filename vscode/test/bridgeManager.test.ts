@@ -521,3 +521,129 @@ test("falls back cleanly to legacy isolated vscode socket when a < v1.21 CLI dae
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("restartForEngineUpgrade on a disconnected shared socket reconnects without falling back to RAYU_PRODUCT=vscode", async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-vsc-disconnected-upgrade-"));
+  const origConnect = RayucodeClient.connect;
+  const origApiSocket = process.env.RAYU_API_SOCKET;
+  try {
+    delete process.env.RAYU_API_SOCKET;
+    const sharedStore = path.join(tmp, "shared-builds");
+    const binName = process.platform === "win32" ? "rayu.exe" : "rayu";
+    const newBin = path.join(sharedStore, "versions", "3.0.95", binName);
+    fs.mkdirSync(path.dirname(newBin), { recursive: true });
+    fs.writeFileSync(newBin, "rayu", { mode: 0o755 });
+
+    const before = makeFakeClient({ server: "rayu-harness-api-bridge/3.0.70" });
+    const upgraded = makeFakeClient({ server: "rayu-harness-api-bridge/3.0.95" });
+    let dialCount = 0;
+    const dialedSockets: string[] = [];
+    (RayucodeClient as unknown as { connect: typeof RayucodeClient.connect }).connect = (async (
+      opts: { socketPath?: string },
+    ) => {
+      dialCount += 1;
+      const sock = String(opts.socketPath ?? "");
+      dialedSockets.push(sock);
+      if (dialCount === 1) return before;
+      if (dialCount === 2) throw new Error("ECONNREFUSED: reloading");
+      return upgraded;
+    }) as unknown as typeof RayucodeClient.connect;
+
+    let spawnCalled = false;
+    const bm = new BridgeManagerCore(createFakeHost(), {
+      storageDir: path.join(tmp, "vsc-logs"),
+      engineStorageDir: sharedStore,
+      spawnSharedBridgeImpl: async (opts) => {
+        spawnCalled = true;
+        assert.equal(opts.env?.RAYU_PRODUCT, undefined, "must never spawn legacy RAYU_PRODUCT=vscode for shared socket");
+        return { pid: 52525 };
+      },
+      checkAndUpdateManagedBinaryImpl: async () => ({
+        checked: true,
+        updated: true,
+        currentVersion: "3.0.95",
+        latestVersion: "3.0.95",
+        binaryPath: newBin,
+      }),
+    });
+
+    try {
+      assert.equal(await bm.ensureConnected({ manual: true }), before);
+      // Simulate CLI/Desktop reloading the shared daemon first, clearing
+      // `this.client` and `this.connectedToSharedDaemon` via `close`.
+      before.emit("close");
+      assert.equal(bm.getActiveClient(), null);
+
+      const status = await bm.updateEngine();
+      assert.equal(status.state, "connected");
+      assert.equal(status.version, "rayu-harness-api-bridge/3.0.95");
+      assert.equal(status.socketPath, sharedApiSocketPath());
+      assert.equal(spawnCalled, false);
+      assert.ok(dialedSockets.every((s) => s === sharedApiSocketPath()));
+    } finally {
+      bm.dispose();
+    }
+  } finally {
+    (RayucodeClient as unknown as { connect: typeof RayucodeClient.connect }).connect = origConnect;
+    if (origApiSocket === undefined) delete process.env.RAYU_API_SOCKET;
+    else process.env.RAYU_API_SOCKET = origApiSocket;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("manual reconnect() and ensureConnected({ manual: true }) break out of active backoff and exhausted reconnect loop", async () => {
+  const before = makeFakeClient();
+  const recoveredDuringBackoff = makeFakeClient({ server: "rayu-harness-api-bridge/3.0.96" });
+  const recoveredAfterExhaust = makeFakeClient({ server: "rayu-harness-api-bridge/3.0.97" });
+  let nextClient: RayucodeClient | Error = before;
+  const origConnect = RayucodeClient.connect;
+  const socket = path.join(os.tmpdir(), "rayu-manual-reconnect-recovery.sock");
+  RayucodeClient.connect = async () => {
+    if (nextClient instanceof Error) throw nextClient;
+    return nextClient;
+  };
+  const manager = new BridgeManagerCore(
+    createFakeHost({
+      globalConfig: { apiSocketPath: socket, autoStartBridge: false, autoUpdateEngine: false },
+    }),
+  );
+  try {
+    assert.equal(await manager.ensureConnected({ manual: true }), before);
+
+    // 1. Trigger disconnect -> enters ReconnectLoop backoff (attempt 1, exhausted: false).
+    nextClient = new Error("ECONNREFUSED");
+    before.emit("close");
+    assert.equal(manager.getStatus().state, "reconnecting");
+    assert.equal(manager.getStatus().reconnect?.exhausted, false);
+
+    // Bridge comes back while ReconnectLoop is sleeping on backoff:
+    // manual reconnect() must connect immediately instead of being a no-op.
+    nextClient = recoveredDuringBackoff;
+    const status = await manager.reconnect();
+    assert.equal(status.state, "connected");
+    assert.equal(manager.getActiveClient(), recoveredDuringBackoff);
+
+    // 2. Simulate exhausted ReconnectLoop -> ensureConnected({ manual: true }) must recover.
+    nextClient = new Error("ECONNREFUSED");
+    recoveredDuringBackoff.emit("close");
+    const loop = (
+      manager as unknown as {
+        reconnectLoop: {
+          reset(): void;
+          current?: { attempt: number; exhausted: boolean };
+        };
+      }
+    ).reconnectLoop;
+    loop.reset();
+    loop.current = { attempt: 10, exhausted: true };
+    assert.equal(manager.getStatus().reconnect?.exhausted, true);
+
+    nextClient = recoveredAfterExhaust;
+    const client = await manager.ensureConnected({ manual: true });
+    assert.equal(client, recoveredAfterExhaust);
+    assert.equal(manager.getStatus().state, "connected");
+  } finally {
+    manager.dispose();
+    RayucodeClient.connect = origConnect;
+  }
+});

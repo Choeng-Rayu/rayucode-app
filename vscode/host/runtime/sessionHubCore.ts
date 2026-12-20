@@ -33,6 +33,7 @@ import {
   shouldUseGlobalRuntimeCommand,
 } from "../../../electron/shared/runtime-commands.js";
 import {
+  evictIdlePooledSessions,
   evictPooledSession,
   listPooledClients,
 } from "../../../electron/shared/session-pool-compat.js";
@@ -453,7 +454,17 @@ export class SessionHubCore extends EventEmitter {
 
     this.socketPool = new SessionSocketPool<RayucodeClient>({
       maxIdleClients: options.maxIdleClients ?? 6,
-      dialClient: () => this.bridgeManager.dialClient(),
+      dialClient: async () => {
+        if (this.bridgeManager.getStatus().state !== "connected") {
+          await this.bridgeManager.ensureConnected();
+        }
+        try {
+          return await this.bridgeManager.dialClient();
+        } catch {
+          await this.bridgeManager.ensureConnected();
+          return this.bridgeManager.dialClient();
+        }
+      },
       onFrame: (frame, sessionId) => {
         this.ingestFrame(frame as ServerFrame, sessionId);
       },
@@ -532,6 +543,9 @@ export class SessionHubCore extends EventEmitter {
         this.pendingPermissionsBySession.clear();
         this.isTurnStreaming = false;
       } else {
+        // Evict idle pooled sockets so they re-dial cleanly against the new
+        // bridge after a reload, while keeping active-turn sockets untouched.
+        evictIdlePooledSessions(this.socketPool);
         for (const sid of Array.from(this.streamingBySession.keys())) {
           if (!livePerSession.has(sid)) {
             this.streamingBySession.delete(sid);

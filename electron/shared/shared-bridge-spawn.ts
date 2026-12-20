@@ -34,13 +34,49 @@ export function supportsIdleRuntimeUpgrade(client: RayucodeClient): boolean {
     typeof client.upgradeRuntime === "function"
 }
 
+export function isUpgradeStreamDisconnectError(err: unknown): boolean {
+  const code =
+    err &&
+    typeof err === "object" &&
+    "code" in err &&
+    typeof (err as { code?: unknown }).code === "string"
+      ? (err as { code: string }).code
+      : undefined
+  if (
+    code === "disconnected" ||
+    code === "ECONNRESET" ||
+    code === "EPIPE" ||
+    code === "EOF"
+  ) {
+    return true
+  }
+  const message = err instanceof Error ? err.message : String(err ?? "")
+  return /stream closed|connection closed|socket closed|disconnected|ECONNRESET|EPIPE|broken pipe/i.test(
+    message
+  )
+}
+
 export async function requestIdleRuntimeUpgrade(
   client: RayucodeClient,
   binaryPath: string,
   storageDir = resolveSharedEngineStoreDir(),
 ) {
   const candidate = await prepareRuntimeUpgradeCandidate(binaryPath, { storageDir })
-  return client.upgradeRuntime(candidate)
+  try {
+    return await client.upgradeRuntime(candidate)
+  } catch (err) {
+    // Older `rayu api-bridge` releases can exec() / exit immediately after
+    // accepting `upgrade_runtime` before flushing `UpgradeRuntimeResult`.
+    // Treat a mid-request stream disconnect as an in-flight upgrade handoff
+    // so callers wait for the replacement bridge instead of failing fatally.
+    if (isUpgradeStreamDisconnectError(err)) {
+      return {
+        status: "upgrading" as const,
+        message: "Shared Rayu bridge closed stream during runtime upgrade handoff.",
+      }
+    }
+    throw err
+  }
 }
 
 function isSharedBridge(client: RayucodeClient): boolean {
@@ -538,6 +574,12 @@ export async function spawnSharedApiBridge(
         }
         log?.(`Bridge process exited (code=${code}, signal=${signal})`)
         lockContentionDetected = isSharedBridgeLockContentionStderr(code, tail)
+        if (code === 0 && lockContentionDetected) {
+          // Another live api-bridge already owns the socket (for example while
+          // `rayu serve` is mid-reload). Keep polling `dialProbe` until the
+          // live bridge accepts handshakes instead of tripping a fatal spawn error.
+          return
+        }
         const suffix = tail ? `: ${tail.split(/\r?\n/).slice(-3).join(" | ")}` : ""
         const baseMessage = `Rayu api-bridge exited before socket became ready (code=${code}, signal=${signal})${suffix}`
         childExitedError = isLegacyBridgeCliStderr(tail)

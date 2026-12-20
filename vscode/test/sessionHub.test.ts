@@ -388,9 +388,13 @@ class FakeBridgeManager extends EventEmitter implements SessionHubBridgeLike {
       options.sharedClient ?? new FakeRayucodeClient(this.clientOpts);
   }
 
-  getStatus() {
+  getStatus(): {
+    state: "connected" | "disconnected" | "connecting" | "reconnecting" | "error";
+    version: string;
+    capabilities: string[];
+  } {
     return {
-      state: "connected" as const,
+      state: "connected",
       version: "rayu-harness-api-bridge/1.14",
       capabilities: this.controlClient.capabilities,
     };
@@ -3351,4 +3355,94 @@ test("SessionHubCore maps active_products onto SessionSummaryView and streams pe
           "desktop",
     ),
   );
+});
+
+test("ensureAttachedClient calls bridgeManager.ensureConnected() before dialing a pooled session socket and disconnect evicts idle sockets while keeping active turns", async (t) => {
+  const tmpDir = createTempDir("rayu-session-hub-reconnect-");
+  const registry = new WorkspaceRegistry({
+    filePath: path.join(tmpDir, "workspaces.json"),
+  });
+  const sessionsById = new Map<string, SessionInfo>([
+    [
+      "sess_active_turn",
+      {
+        session_id: "sess_active_turn",
+        title: "Active turn",
+        working_dir: "/workspace",
+        status: "idle",
+        updated_at_ms: Date.now(),
+      },
+    ],
+    [
+      "sess_idle_stale",
+      {
+        session_id: "sess_idle_stale",
+        title: "Idle session",
+        working_dir: "/workspace",
+        status: "idle",
+        updated_at_ms: Date.now(),
+      },
+    ],
+  ]);
+
+  const bridge = new FakeBridgeManager({ sessionsById });
+  let connected = false;
+  let ensureConnectedCalls = 0;
+  bridge.getStatus = () => ({
+    state: connected ? ("connected" as const) : ("disconnected" as const),
+    version: "rayu-harness-api-bridge/1.14",
+    capabilities: bridge.controlClient.capabilities,
+  });
+  const origEnsure = bridge.ensureConnected.bind(bridge);
+  bridge.ensureConnected = async () => {
+    ensureConnectedCalls += 1;
+    connected = true;
+    return origEnsure();
+  };
+  const origDial = bridge.dialClient.bind(bridge);
+  bridge.dialClient = async () => {
+    if (!connected) {
+      throw new Error("ECONNREFUSED: bridge disconnected");
+    }
+    return origDial();
+  };
+
+  const { adapter } = createHostAdapter({
+    folders: [{ name: "workspace", fsPath: "/workspace" }],
+  });
+  const hub = new SessionHubCore(adapter, bridge, {
+    workspaceRegistry: registry,
+  });
+  t.after(() => {
+    hub.dispose();
+    registry.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  // 1. Dialing a session socket via ensureAttachedClient must route through
+  //    bridgeManager.ensureConnected() first so a dead bridge gets recovered.
+  const activeClient = (await hub.ensureAttachedClient(
+    "sess_active_turn",
+  )) as unknown as FakeRayucodeClient;
+  assert.ok(ensureConnectedCalls >= 1, "ensureAttachedClient must call ensureConnected before dialing");
+
+  const idleClient = (await hub.ensureAttachedClient(
+    "sess_idle_stale",
+  )) as unknown as FakeRayucodeClient;
+
+  // Mark sess_active_turn as actively streaming, leave sess_idle_stale idle.
+  activeClient.emitFrame({
+    v: 1,
+    ev: "turn_start",
+    session_id: "sess_active_turn",
+  });
+  await flushMicrotasks();
+
+  // 2. When primary control channel disconnects while sess_active_turn is live,
+  //    sess_active_turn stays open while stale idle sess_idle_stale is evicted.
+  bridge.emit("disconnected", "Bridge reloaded");
+  await flushMicrotasks();
+
+  assert.equal(activeClient.closed, false, "active turn socket must survive control blip");
+  assert.equal(idleClient.closed, true, "idle pooled socket must be evicted on bridge disconnect");
 });

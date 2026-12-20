@@ -832,7 +832,12 @@ export class BridgeManagerCore extends EventEmitter {
 
     const recovery = this.reconnectLoop.progress;
     if (recovery && !options?.recoveryAttempt) {
-      throw new HarnessError("disconnected", reconnectMessage(recovery));
+      if (options?.manual && recovery.exhausted) {
+        this.reconnectLoop.reset();
+        this.clearFatalCooldown();
+      } else {
+        throw new HarnessError("disconnected", reconnectMessage(recovery));
+      }
     }
 
     if (
@@ -1299,26 +1304,26 @@ export class BridgeManagerCore extends EventEmitter {
   }
 
   async reconnect(): Promise<DaemonStatusView> {
-    if (this.reconnectLoop.progress) {
-      if (this.reconnectLoop.progress.exhausted) {
-        this.reconnectLoop.reset();
-        this.clearFatalCooldown();
-        this.startReconnect();
-      }
-      return this.getStatus();
-    }
+    const hadRecoveryLoop = Boolean(this.reconnectLoop.progress);
     this.clearFatalCooldown();
     this.reconnectLoop.reset();
     const current = this.client;
     this.client = null;
-    this.emit("disconnected", "Reconnecting to Rayu bridge");
+    this.connectedToSharedDaemon = false;
     if (current) {
+      this.emit("disconnected", "Reconnecting to Rayu bridge");
       await current.close().catch(() => {});
+    } else if (!hadRecoveryLoop) {
+      this.emit("disconnected", "Reconnecting to Rayu bridge");
     }
     try {
-      await this.ensureConnected({ manual: true });
+      await this.ensureConnected({ manual: true, recoveryAttempt: true });
     } catch {
-      // status is updated inside ensureConnected
+      // If an immediate manual reconnect still fails (for example while the
+      // shared engine is mid-reload), kick off background retry recovery.
+      if (!this.client && !this.disposed) {
+        this.startReconnect();
+      }
     }
     return this.getStatus();
   }
@@ -1359,13 +1364,26 @@ export class BridgeManagerCore extends EventEmitter {
     });
   }
 
+  private isSharedSocketTarget(socketPath: string): boolean {
+    return (
+      this.connectedToSharedDaemon ||
+      Boolean(
+        this.lastSharedSocketPath &&
+          isSameSocketPath(socketPath, this.lastSharedSocketPath),
+      ) ||
+      (!this.hasExplicitSocketOverride() &&
+        isSameSocketPath(socketPath, sharedApiSocketPath()))
+    );
+  }
+
   async restart(): Promise<DaemonStatusView> {
     this.clearFatalCooldown();
     this.reconnectLoop.reset();
     this.pendingRestartVersion = undefined;
     this.pendingRestartBinaryPath = undefined;
     this.stopPendingUpgradeRetryTimer();
-    const wasShared = this.connectedToSharedDaemon;
+    const targetSocket = this.activeSocketPath || this.getConfiguredSocketPath();
+    const wasShared = this.isSharedSocketTarget(targetSocket);
     const current = this.client;
     this.client = null;
     this.connectedToSharedDaemon = false;
@@ -1380,7 +1398,7 @@ export class BridgeManagerCore extends EventEmitter {
       await this.terminateProcess(child, 3_000);
     }
     try {
-      await this.ensureConnected({ manual: true });
+      await this.ensureConnected({ manual: true, recoveryAttempt: true });
     } catch {
       // status updated in ensureConnected
     }
@@ -1444,8 +1462,75 @@ export class BridgeManagerCore extends EventEmitter {
   private async restartForEngineUpgrade(
     newBinaryPath?: string,
     expectedVersion?: string,
+    allowRetry = true,
   ): Promise<DaemonStatusView> {
     const activeClient = this.client;
+    const targetSocket = this.activeSocketPath || this.getConfiguredSocketPath();
+    const sharedTarget = this.isSharedSocketTarget(targetSocket);
+
+    if (sharedTarget && !activeClient) {
+      // Another product (CLI/Desktop) may already be reloading the shared
+      // engine right as our update ran, clearing `this.client` via `close`.
+      // Never kill the shared bridge or fall back to `RAYU_PRODUCT=vscode`.
+      this.stopPendingUpgradeRetryTimer();
+      this.pendingRestartVersion = undefined;
+      this.pendingRestartBinaryPath = undefined;
+      this.clearFatalCooldown();
+      this.reconnectLoop.reset();
+
+      const hadSharedConnection = Boolean(
+        this.lastSharedSocketPath &&
+          isSameSocketPath(targetSocket, this.lastSharedSocketPath),
+      );
+      let waitErr: unknown;
+      if (hadSharedConnection) {
+        try {
+          await this.waitForSharedBridgeReconnect(
+            targetSocket,
+            expectedVersion,
+            12_000,
+          );
+          return this.getStatus();
+        } catch (err) {
+          waitErr = err;
+        }
+      }
+
+      try {
+        const connected = await this.ensureConnected({
+          manual: true,
+          recoveryAttempt: true,
+        });
+        const runningVersion = extractServerSemver(connected.server);
+        const needsUpgrade =
+          Boolean(expectedVersion && isValidReleaseTag(expectedVersion)) &&
+          (!runningVersion ||
+            compareReleaseVersions(runningVersion, expectedVersion!) < 0);
+        if (
+          allowRetry &&
+          needsUpgrade &&
+          this.connectedToSharedDaemon &&
+          supportsIdleRuntimeUpgrade(connected)
+        ) {
+          return await this.restartForEngineUpgrade(
+            newBinaryPath,
+            expectedVersion,
+            false,
+          );
+        }
+        return this.getStatus();
+      } catch (reconnectErr) {
+        const effective = reconnectErr ?? waitErr;
+        const message =
+          effective instanceof Error ? effective.message : String(effective);
+        this.startReconnect();
+        return this.updateStatus({
+          state: "disconnected",
+          error: message,
+        });
+      }
+    }
+
     if (this.connectedToSharedDaemon && activeClient) {
       if (!supportsIdleRuntimeUpgrade(activeClient)) {
         return this.updateStatus({
