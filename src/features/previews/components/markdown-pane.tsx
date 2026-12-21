@@ -21,6 +21,11 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useAppStore } from "@/lib/app-store"
 import { ipcClient, type OfficeMarkdownPayload } from "@/lib/ipc-client"
+import {
+  applyLineEnding,
+  detectLineEnding,
+  normalizeToLf,
+} from "@/lib/platform-paths"
 import { cn } from "@/lib/utils"
 
 import { openMarkdownInVSCode, previewsQueryOptions } from "../api/previews-api"
@@ -55,7 +60,7 @@ function extractMarkdownSections(
   source: string
 ): Array<{ id: string; title: string }> {
   const sections: Array<{ id: string; title: string }> = []
-  for (const line of source.split("\n")) {
+  for (const line of normalizeToLf(source).split("\n")) {
     const match = line.match(/^#{1,3}\s+(.+)$/)
     if (!match) continue
     const title = match[1].trim()
@@ -152,11 +157,20 @@ export function MarkdownPane({ className }: MarkdownPaneProps) {
     }
   }, [activeLiveDoc, data?.markdown])
 
+  const originalEol = React.useMemo(
+    () => detectLineEnding(markdown?.rawContent ?? ""),
+    [markdown?.rawContent]
+  )
+  const savedNormalizedContent = React.useMemo(
+    () => normalizeToLf(markdown?.rawContent ?? ""),
+    [markdown?.rawContent]
+  )
+
   const loadedKey = markdown ? `${markdown.filePath}:${markdown.rawContent.length}` : ""
   const [syncedKey, setSyncedKey] = React.useState(loadedKey)
   if (loadedKey !== syncedKey) {
     setSyncedKey(loadedKey)
-    setEditDraft(markdown?.rawContent ?? "")
+    setEditDraft(savedNormalizedContent)
     setIsDirty(false)
   }
 
@@ -178,7 +192,7 @@ export function MarkdownPane({ className }: MarkdownPaneProps) {
   )
 
   const rawLines = React.useMemo(
-    () => rawContent.replace(/\n$/, "").split("\n"),
+    () => normalizeToLf(rawContent).replace(/\n$/, "").split("\n"),
     [rawContent]
   )
 
@@ -187,7 +201,7 @@ export function MarkdownPane({ className }: MarkdownPaneProps) {
       const picked = await ipcClient.office.pickMarkdownFile()
       if (!picked) return
       setPickedDoc(picked)
-      setEditDraft(picked.content)
+      setEditDraft(normalizeToLf(picked.content))
       setIsDirty(false)
       openMarkdownFile(picked.filePath, picked.fileName)
       toast.success(`Opened ${picked.fileName}`)
@@ -202,9 +216,10 @@ export function MarkdownPane({ className }: MarkdownPaneProps) {
     if (!markdown?.filePath || isSaving) return
     setIsSaving(true)
     try {
+      const contentToSave = applyLineEnding(editDraft, originalEol)
       const res = await ipcClient.inspector.saveCodeFile(
         markdown.filePath,
-        editDraft,
+        contentToSave,
         { force: true }
       )
       if (!res.ok) {
@@ -213,7 +228,7 @@ export function MarkdownPane({ className }: MarkdownPaneProps) {
       }
       setPickedDoc((prev) =>
         prev && prev.filePath === markdown.filePath
-          ? { ...prev, content: editDraft }
+          ? { ...prev, content: contentToSave }
           : prev
       )
       setIsDirty(false)
@@ -405,10 +420,10 @@ export function MarkdownPane({ className }: MarkdownPaneProps) {
             value={editDraft}
             onChange={(e) => {
               setEditDraft(e.target.value)
-              setIsDirty(e.target.value !== markdown.rawContent)
+              setIsDirty(e.target.value !== savedNormalizedContent)
             }}
             onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+              if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "s") {
                 e.preventDefault()
                 void handleSave()
               }

@@ -12,6 +12,7 @@ import {
 import { PreviewsHost } from "@/features/previews"
 import { useAnimatedPresence } from "@/hooks/use-animated-presence"
 import { useAppStore, type RightTabId } from "@/lib/app-store"
+import { formatShortcutLabel } from "@/lib/platform-paths"
 import { cn } from "@/lib/utils"
 
 export interface RightInspectorHostProps {
@@ -254,7 +255,7 @@ export function RightInspectorHost({
             />
             <span>Show chat session</span>
             <kbd className="ml-1 rounded bg-active px-1.5 py-0.5 font-mono text-[10px] text-muted-ink">
-              ⌘1
+              {formatShortcutLabel("⌘1")}
             </kbd>
           </button>
           <span className="text-[11px] text-muted-ink">

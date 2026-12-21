@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import path from "node:path"
 import zlib from "node:zlib"
+import { writeFileAtomicSync } from "./shared/path-and-git-guards.js"
 
 /**
  * Shared OOXML package helpers (zip container, XML escaping, relationships).
@@ -207,12 +208,9 @@ export function writeZipEntryMap(entries: Map<string, Buffer>): Buffer {
   return writeZipEntries(Array.from(entries, ([name, data]) => ({ name, data })))
 }
 
-/** Write `data` to `filePath` through a temp file + rename. */
+/** Write `data` to `filePath` through a temp file + Windows-resilient rename. */
 export function atomicWriteFile(filePath: string, data: Buffer): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true })
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
-  fs.writeFileSync(tmpPath, data)
-  fs.renameSync(tmpPath, filePath)
+  writeFileAtomicSync(filePath, data)
 }
 
 /** Modification time in ms, or undefined when the file is missing. */

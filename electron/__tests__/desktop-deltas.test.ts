@@ -32,6 +32,16 @@ function createFakeTarGz(outPath: string, files: Record<string, Buffer>, rootDir
   }
 }
 
+function hasCommand(cmd: string): boolean {
+  const locator = process.platform === "win32" ? "where.exe" : "which"
+  try {
+    execFileSync(locator, [cmd], { stdio: "ignore", windowsHide: true })
+    return true
+  } catch {
+    return false
+  }
+}
+
 function createFakeZip(
   outPath: string,
   entries: Record<string, Buffer | { symlink: string }>,
@@ -46,12 +56,49 @@ function createFakeZip(
       if (Buffer.isBuffer(spec)) {
         fs.writeFileSync(dest, spec)
       } else {
-        fs.symlinkSync(spec.symlink, dest)
+        try {
+          fs.symlinkSync(spec.symlink, dest)
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | null)?.code
+          if (process.platform === "win32" && code === "EPERM") {
+            fs.writeFileSync(dest, spec.symlink, "utf8")
+          } else {
+            throw err
+          }
+        }
       }
     }
-    execFileSync("zip", ["-q", "-r", "--symlinks", outPath, "."], { cwd: work })
+    if (process.platform === "win32" && !hasCommand("zip")) {
+      const psScript = `
+param([string]$SrcDir, [string]$OutZip)
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+if (Test-Path -LiteralPath $OutZip) { Remove-Item -LiteralPath $OutZip -Force }
+[System.IO.Compression.ZipFile]::CreateFromDirectory($SrcDir, $OutZip)
+`
+      execFileSync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `& { ${psScript} } -SrcDir $args[0] -OutZip $args[1]`,
+          work,
+          outPath,
+        ],
+        { windowsHide: true }
+      )
+    } else {
+      execFileSync("zip", ["-q", "-r", "--symlinks", outPath, "."], {
+        cwd: work,
+        windowsHide: true,
+      })
+    }
   } finally {
-    fs.rmSync(work, { recursive: true, force: true })
+    fs.rmSync(work, {
+      recursive: true,
+      force: true,
+      ...(process.platform === "win32" ? { maxRetries: 5, retryDelay: 80 } : {}),
+    })
   }
 }
 

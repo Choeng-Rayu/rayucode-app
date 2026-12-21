@@ -1,19 +1,25 @@
 import crypto from "node:crypto"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { Readable } from "node:stream"
+import { fileURLToPath } from "node:url"
 
 import { getRayuConfigDir } from "./auth-bridge.js"
-import { isPathWithinAnyRoot } from "./shared/path-and-git-guards.js"
+import {
+  expandHomePath,
+  isPathWithinAnyRoot,
+  normalizeFsPathForCompare,
+} from "./shared/path-and-git-guards.js"
 
 const allowedExternalMediaPaths = new Set<string>()
 
 export function allowExternalMediaPath(filePath: string): void {
   try {
-    allowedExternalMediaPaths.add(fs.realpathSync(path.resolve(filePath)))
+    allowedExternalMediaPaths.add(
+      normalizeFsPathForCompare(fs.realpathSync(path.resolve(filePath)))
+    )
   } catch {
-    allowedExternalMediaPaths.add(path.resolve(filePath))
+    allowedExternalMediaPaths.add(normalizeFsPathForCompare(filePath))
   }
 }
 
@@ -131,23 +137,16 @@ function expandMediaPath(rawPath: string, workspaceDir: string): string {
   const resolveCandidate = (candidate: string): string => {
     if (candidate.startsWith("file://")) {
       try {
-        const url = new URL(candidate)
-        let decoded = decodeURIComponent(url.pathname)
-        if (/^\/[A-Za-z]:\//.test(decoded)) {
-          decoded = decoded.slice(1)
-        }
-        return path.resolve(decoded)
+        return path.resolve(fileURLToPath(candidate))
       } catch {
         // fall through
       }
     }
-    if (candidate.startsWith("~/")) {
-      return path.join(os.homedir(), candidate.slice(2))
+    const expanded = expandHomePath(candidate)
+    if (path.isAbsolute(expanded)) {
+      return path.resolve(expanded)
     }
-    if (path.isAbsolute(candidate)) {
-      return path.resolve(candidate)
-    }
-    return path.resolve(workspaceDir, candidate)
+    return path.resolve(workspaceDir, expanded)
   }
 
   const direct = resolveCandidate(trimmed)
@@ -174,7 +173,8 @@ function registerMediaEntry(
   absPath: string,
   spec: MediaTypeSpec
 ): string {
-  const existing = pathToToken.get(absPath)
+  const pathKey = normalizeFsPathForCompare(absPath)
+  const existing = pathToToken.get(pathKey)
   if (existing && mediaRegistry.has(existing)) {
     // Refresh insertion order for LRU retention
     const entry = mediaRegistry.get(existing)!
@@ -195,15 +195,18 @@ function registerMediaEntry(
     category: spec.category,
     createdAt: Date.now(),
   })
-  pathToToken.set(absPath, token)
+  pathToToken.set(pathKey, token)
 
   while (mediaRegistry.size > MAX_REGISTERED_ASSETS) {
     const oldestKey = mediaRegistry.keys().next().value
     if (!oldestKey) break
     const evicted = mediaRegistry.get(oldestKey)
     mediaRegistry.delete(oldestKey)
-    if (evicted && pathToToken.get(evicted.absPath) === oldestKey) {
-      pathToToken.delete(evicted.absPath)
+    if (
+      evicted &&
+      pathToToken.get(normalizeFsPathForCompare(evicted.absPath)) === oldestKey
+    ) {
+      pathToToken.delete(normalizeFsPathForCompare(evicted.absPath))
     }
   }
 
@@ -238,7 +241,7 @@ export function inspectMediaFile(
   const realPath = fs.realpathSync(resolved)
   const allowedRoots = [workspaceDir, getRayuConfigDir()]
   if (
-    !allowedExternalMediaPaths.has(realPath) &&
+    !allowedExternalMediaPaths.has(normalizeFsPathForCompare(realPath)) &&
     !isPathWithinAnyRoot(allowedRoots, realPath)
   ) {
     throw new Error(

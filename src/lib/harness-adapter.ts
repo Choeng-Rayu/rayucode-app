@@ -275,7 +275,7 @@ export function formatDurationSeconds(secs?: number): string {
 
 function basenameOf(rawPath?: string): string {
   if (!rawPath) return "workspace"
-  const parts = rawPath.replace(/\/+$/, "").split(/[\\/]/)
+  const parts = rawPath.replace(/[\\/]+$/, "").split(/[\\/]/)
   return parts[parts.length - 1] || "workspace"
 }
 

@@ -1,4 +1,5 @@
 import type { AppRoute, RightTabId } from "@/lib/app-store"
+import { formatShortcutLabel } from "@/lib/platform-paths"
 
 export interface PrimaryNavItem {
   id: AppRoute
@@ -39,7 +40,7 @@ export const RIGHT_INSPECTOR_TABS: RightInspectorTabItem[] = [
   {
     id: "terminal",
     label: "Terminal",
-    shortcut: "⌘J",
+    shortcut: formatShortcutLabel("⌘J"),
     pillLabel: "Terminal",
     icon: "terminal",
   },

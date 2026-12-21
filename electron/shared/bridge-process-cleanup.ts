@@ -167,7 +167,7 @@ export function parseWindowsBridgeCimOutput(
 function queryWindowsRayuProcesses(): Map<number, string> | null {
   try {
     const psScript =
-      "$procs = @(Get-CimInstance Win32_Process -Filter \"Name = 'rayu.exe' OR Name = 'rayucode.exe'\" -ErrorAction SilentlyContinue | Select-Object ProcessId,CommandLine); if ($procs.Count -gt 0) { $procs | ConvertTo-Json -Compress }";
+      "$procs = @(Get-CimInstance Win32_Process -Filter \"Name = 'rayu.exe' OR Name = 'rayucode.exe' OR Name LIKE 'rayu-windows-%.exe'\" -ErrorAction SilentlyContinue | Select-Object ProcessId,CommandLine); if ($procs.Count -gt 0) { $procs | ConvertTo-Json -Compress }";
     const out = execFileSync(
       "powershell.exe",
       ["-NoProfile", "-NonInteractive", "-Command", psScript],

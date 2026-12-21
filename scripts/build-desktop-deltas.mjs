@@ -23,7 +23,7 @@ import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { pathToFileURL } from "node:url"
+import { isDirectScriptRun } from "./lib/engine-release.mjs"
 
 const ASAR_WINDOW_LOG = 28
 const APPIMAGE_WINDOW_LOG = 29
@@ -56,8 +56,9 @@ function sha256String(value) {
 }
 
 function commandExists(cmd) {
+  const locator = process.platform === "win32" ? "where.exe" : "which"
   try {
-    execFileSync("which", [cmd], { stdio: "ignore" })
+    execFileSync(locator, [cmd], { stdio: "ignore", windowsHide: true })
     return true
   } catch {
     return false
@@ -108,9 +109,33 @@ async function verifyZstdPatchRoundtrip(basePath, deltaPath, expectedSha256, win
 }
 
 function listZipEntries(zipPath) {
+  if (process.platform === "win32" && !commandExists("unzip")) {
+    const psScript = `
+param([string]$ZipPath)
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+try {
+  foreach ($e in $zip.Entries) {
+    Write-Output ($e.FullName -replace '\\\\', '/')
+  }
+} finally {
+  $zip.Dispose()
+}
+`
+    const out = execFileSync(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", `& { ${psScript} } -ZipPath $args[0]`, zipPath],
+      { encoding: "utf8", maxBuffer: 32 * 1024 * 1024, windowsHide: true }
+    )
+    return out
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+  }
   const out = execFileSync("unzip", ["-Z1", zipPath], {
     encoding: "utf8",
     maxBuffer: 32 * 1024 * 1024,
+    windowsHide: true,
   })
   return out
     .split(/\r?\n/)
@@ -120,11 +145,40 @@ function listZipEntries(zipPath) {
 
 function extractZipEntryToFile(zipPath, entryName, destPath) {
   fs.mkdirSync(path.dirname(destPath), { recursive: true })
+  if (process.platform === "win32" && !commandExists("unzip")) {
+    const psScript = `
+param([string]$ZipPath, [string]$EntryName, [string]$DestPath)
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$zip = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+try {
+  $entry = $zip.Entries | Where-Object { ($_.FullName -replace '\\\\', '/') -eq $EntryName } | Select-Object -First 1
+  if (-not $entry) { throw "Zip entry not found: $EntryName" }
+  [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $DestPath, $true)
+} finally {
+  $zip.Dispose()
+}
+`
+    execFileSync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `& { ${psScript} } -ZipPath $args[0] -EntryName $args[1] -DestPath $args[2]`,
+        zipPath,
+        entryName,
+        destPath,
+      ],
+      { stdio: ["ignore", "ignore", "pipe"], windowsHide: true }
+    )
+    return
+  }
   const fd = fs.openSync(destPath, "w")
   try {
     execFileSync("unzip", ["-p", zipPath, entryName], {
       stdio: ["ignore", fd, "pipe"],
       maxBuffer: 512 * 1024 * 1024,
+      windowsHide: true,
     })
   } finally {
     fs.closeSync(fd)
@@ -742,11 +796,7 @@ async function main() {
   })
 }
 
-const isEntrypoint =
-  Boolean(process.argv[1]) &&
-  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
-
-if (isEntrypoint) {
+if (isDirectScriptRun(import.meta.url)) {
   main().catch((err) => {
     console.error(err instanceof Error ? err.message : String(err))
     process.exit(1)

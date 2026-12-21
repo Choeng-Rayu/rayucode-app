@@ -272,8 +272,16 @@ export function acquireBridgeSpawnLock(
       return fd
     } catch (err) {
       const code = (err as NodeJS.ErrnoException | undefined)?.code
-      if (code !== "EEXIST") throw err
-      return undefined
+      // On Windows, unlinking a lockfile while another process still holds its
+      // handle puts the path into STATUS_DELETE_PENDING and openSync("wx")
+      // throws EPERM/EACCES instead of EEXIST; treat as contended, not fatal.
+      if (
+        code === "EEXIST" ||
+        (process.platform === "win32" && (code === "EPERM" || code === "EACCES"))
+      ) {
+        return undefined
+      }
+      throw err
     }
   }
 
@@ -346,16 +354,28 @@ export function acquireBridgeSpawnLock(
 export function sharedEngineSpawnEnv(
   extra: NodeJS.ProcessEnv = {}
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = {
-    ...process.env,
-    RAYU_NO_AUTO_UPDATE: "1",
-    RAYU_DEFERRED_AUTH_BOOTSTRAP: "1",
+  const deleteEnvKey = (target: NodeJS.ProcessEnv, name: string) => {
+    if (process.platform === "win32") {
+      const lower = name.toLowerCase()
+      for (const existing of Object.keys(target)) {
+        if (existing.toLowerCase() === lower) {
+          delete target[existing]
+        }
+      }
+      return
+    }
+    delete target[name]
   }
-  delete env.RAYU_PRODUCT
+
+  const env: NodeJS.ProcessEnv = { ...process.env }
+  deleteEnvKey(env, "RAYU_PRODUCT")
+  deleteEnvKey(env, "RAYU_NO_AUTO_UPDATE")
+  deleteEnvKey(env, "RAYU_DEFERRED_AUTH_BOOTSTRAP")
+  env.RAYU_NO_AUTO_UPDATE = "1"
+  env.RAYU_DEFERRED_AUTH_BOOTSTRAP = "1"
   for (const [key, value] of Object.entries(extra)) {
-    if (value === undefined) {
-      delete env[key]
-    } else {
+    deleteEnvKey(env, key)
+    if (value !== undefined) {
       env[key] = value
     }
   }

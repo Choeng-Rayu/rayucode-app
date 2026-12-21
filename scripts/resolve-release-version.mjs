@@ -19,8 +19,8 @@
 import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
 import {
+  isDirectScriptRun,
   isLatestEngineSelector,
   resolveLatestEngineVersion,
 } from "./lib/engine-release.mjs"
@@ -427,11 +427,7 @@ function getArg(argv, flag) {
   return idx !== -1 && argv[idx + 1] ? argv[idx + 1] : undefined
 }
 
-const isDirectRun =
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
-
-if (isDirectRun) {
+if (isDirectScriptRun(import.meta.url)) {
   const repo = path.resolve(getArg(process.argv, "--repo") || ".")
   const githubOutput = getArg(process.argv, "--github-output")
 

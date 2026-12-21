@@ -4,6 +4,7 @@ import { ArrowUp, MessageSquareDashed, X } from "lucide-react"
 import { useAnimatedPresence } from "@/hooks/use-animated-presence"
 import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
+import { formatShortcutLabel } from "@/lib/platform-paths"
 import { cn } from "@/lib/utils"
 
 interface SideMessage {
@@ -132,7 +133,7 @@ export function SideChatDrawer() {
         />
         <span className="text-xs font-medium text-ink">Quick prompt</span>
         <span className="rounded bg-active px-1.5 py-0.5 font-mono text-[10px] text-muted-ink">
-          ⌘;
+          {formatShortcutLabel("⌘;")}
         </span>
         <button
           type="button"

@@ -20,6 +20,7 @@ import {
   extractModelFallbackFromRayuPayload,
   type GatewayModelFallback,
 } from "./shared/model-fallback.js"
+import { isInsideDir } from "./shared/path-and-git-guards.js"
 import {
   RAYU_ENV_FILE,
   RAYU_KEY_PREFIX,
@@ -251,15 +252,12 @@ function resolveRealpathWithFallback(targetPath: string): string {
 function resolveSafeWorkspacePath(rootDir: string, rawPath = "."): string {
   const root = path.resolve(rootDir)
   const candidate = path.resolve(root, rawPath || ".")
-  if (candidate !== root && !candidate.startsWith(`${root}${path.sep}`)) {
+  if (!isInsideDir(root, candidate)) {
     throw new Error(`Path "${rawPath}" escapes workspace directory.`)
   }
   const realRoot = resolveRealpathWithFallback(root)
   const realCandidate = resolveRealpathWithFallback(candidate)
-  if (
-    realCandidate !== realRoot &&
-    !realCandidate.startsWith(`${realRoot}${path.sep}`)
-  ) {
+  if (!isInsideDir(realRoot, realCandidate)) {
     throw new Error(`Path "${rawPath}" escapes workspace directory via symlink.`)
   }
   return fs.existsSync(candidate) ? realCandidate : candidate

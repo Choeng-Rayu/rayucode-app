@@ -1,5 +1,263 @@
 import fs from "node:fs"
+import os from "node:os"
 import path from "node:path"
+
+const WINDOWS_TRANSIENT_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES"])
+
+/**
+ * Normalize a filesystem path for equality comparison.
+ * Resolves relative segments and case-folds on Windows where NTFS/Win32 paths
+ * and drive letters are case-insensitive.
+ */
+export function normalizeFsPathForCompare(
+  targetPath: string,
+  platform: NodeJS.Platform = process.platform
+): string {
+  const resolved = path.resolve(targetPath)
+  return platform === "win32" ? resolved.toLowerCase() : resolved
+}
+
+/**
+ * Platform-aware filesystem path equality check.
+ */
+export function isSameFsPath(
+  left: string,
+  right: string,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  return (
+    normalizeFsPathForCompare(left, platform) ===
+    normalizeFsPathForCompare(right, platform)
+  )
+}
+
+/**
+ * Expand a leading home tilde (`~`, `~/...`, or Windows `~\...`) to `os.homedir()`.
+ */
+export function expandHomePath(rawPath: string): string {
+  const trimmed = rawPath.trim()
+  if (trimmed === "~") {
+    return os.homedir()
+  }
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return path.join(os.homedir(), trimmed.slice(2))
+  }
+  return trimmed
+}
+
+/**
+ * Check whether `dirPath` is genuinely writable by the current user.
+ *
+ * On Windows, `fs.accessSync(dir, W_OK)` ignores NTFS ACLs and falsely returns
+ * true for protected directories such as `C:\Program Files\RayuCode`. Probing
+ * with an atomic temp file creation accurately reflects real write access.
+ */
+export function isDirectoryWritableSync(
+  dirPath: string,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  if (!dirPath) return false
+  if (platform !== "win32") {
+    try {
+      fs.accessSync(dirPath, fs.constants.W_OK)
+      return true
+    } catch {
+      return false
+    }
+  }
+  const probePath = path.join(
+    dirPath,
+    `.rayu-write-probe-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+  )
+  try {
+    const fd = fs.openSync(probePath, "wx")
+    fs.closeSync(fd)
+    fs.unlinkSync(probePath)
+    return true
+  } catch {
+    try {
+      if (fs.existsSync(probePath)) fs.unlinkSync(probePath)
+    } catch {
+      // ignore cleanup failure
+    }
+    return false
+  }
+}
+
+function sleepSyncMs(ms: number): void {
+  if (ms <= 0) return
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+  } catch {
+    const end = Date.now() + ms
+    while (Date.now() < end) {
+      // fallback spin if SharedArrayBuffer is unavailable
+    }
+  }
+}
+
+/**
+ * Rename `srcPath` onto `destPath`, retrying transient Windows AV/indexer
+ * sharing locks (`EPERM`/`EBUSY`/`EACCES`) and optionally falling back to a
+ * direct write of `fallbackContent` so callers never leave orphaned `.tmp` files.
+ */
+export function renameWithWindowsRetrySync(
+  srcPath: string,
+  destPath: string,
+  options?: {
+    fallbackContent?: string | Buffer
+    mode?: number
+    maxAttempts?: number
+  }
+): void {
+  const maxAttempts =
+    process.platform === "win32" ? Math.max(1, options?.maxAttempts ?? 5) : 1
+  let lastErr: unknown
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      fs.renameSync(srcPath, destPath)
+      return
+    } catch (err) {
+      lastErr = err
+      const code = (err as NodeJS.ErrnoException | null)?.code
+      if (
+        process.platform !== "win32" ||
+        !code ||
+        !WINDOWS_TRANSIENT_FS_CODES.has(code)
+      ) {
+        throw err
+      }
+      if (attempt < maxAttempts) {
+        sleepSyncMs(25 * attempt)
+      }
+    }
+  }
+  if (process.platform === "win32" && options?.fallbackContent !== undefined) {
+    fs.writeFileSync(
+      destPath,
+      options.fallbackContent,
+      options.mode !== undefined ? { mode: options.mode } : undefined
+    )
+    return
+  }
+  throw lastErr
+}
+
+/**
+ * Async variant of `renameWithWindowsRetrySync` for `node:fs/promises` callers.
+ */
+export async function renameWithWindowsRetry(
+  srcPath: string,
+  destPath: string,
+  options?: {
+    fallbackContent?: string | Buffer
+    mode?: number
+    maxAttempts?: number
+  }
+): Promise<void> {
+  const maxAttempts =
+    process.platform === "win32" ? Math.max(1, options?.maxAttempts ?? 5) : 1
+  let lastErr: unknown
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      await fs.promises.rename(srcPath, destPath)
+      return
+    } catch (err) {
+      lastErr = err
+      const code = (err as NodeJS.ErrnoException | null)?.code
+      if (
+        process.platform !== "win32" ||
+        !code ||
+        !WINDOWS_TRANSIENT_FS_CODES.has(code)
+      ) {
+        throw err
+      }
+      if (attempt < maxAttempts) {
+        await new Promise((resolve) => setTimeout(resolve, 25 * attempt))
+      }
+    }
+  }
+  if (process.platform === "win32" && options?.fallbackContent !== undefined) {
+    await fs.promises.writeFile(
+      destPath,
+      options.fallbackContent,
+      options.mode !== undefined ? { mode: options.mode } : undefined
+    )
+    return
+  }
+  throw lastErr
+}
+
+/**
+ * Atomically write `content` to `destPath` via a sibling `.tmp` file + Windows-
+ * resilient rename, always cleaning up any leftover temp file in `finally`.
+ */
+export function writeFileAtomicSync(
+  destPath: string,
+  content: string | Buffer,
+  options?: {
+    mode?: number
+    hardenOwnerOnly?: boolean
+  }
+): void {
+  const dir = path.dirname(destPath)
+  fs.mkdirSync(dir, {
+    recursive: true,
+    ...(options?.hardenOwnerOnly ? { mode: 0o700 } : {}),
+  })
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(destPath)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
+  )
+  try {
+    fs.writeFileSync(
+      tmpPath,
+      content,
+      options?.mode !== undefined ? { mode: options.mode } : undefined
+    )
+    if (options?.hardenOwnerOnly && process.platform !== "win32") {
+      try {
+        fs.chmodSync(tmpPath, 0o600)
+      } catch {
+        // ignore chmod errors
+      }
+    }
+    renameWithWindowsRetrySync(tmpPath, destPath, {
+      fallbackContent: content,
+      mode: options?.mode,
+    })
+    if (options?.hardenOwnerOnly && process.platform !== "win32") {
+      try {
+        fs.chmodSync(destPath, 0o600)
+      } catch {
+        // ignore chmod errors
+      }
+    }
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) {
+        fs.unlinkSync(tmpPath)
+      }
+    } catch {
+      // ignore temp cleanup failure
+    }
+  }
+}
+
+/**
+ * Remove a file or directory with Windows retry backoff for transient Defender
+ * / Explorer / indexer locks.
+ */
+export function rmSyncWithWindowsRetry(
+  targetPath: string,
+  options?: { recursive?: boolean; force?: boolean }
+): void {
+  fs.rmSync(targetPath, {
+    recursive: options?.recursive ?? false,
+    force: options?.force ?? true,
+    ...(process.platform === "win32" ? { maxRetries: 5, retryDelay: 80 } : {}),
+  })
+}
 
 /**
  * Separator-safe containment check (`parentDir` contains `candidatePath` or

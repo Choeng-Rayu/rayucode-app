@@ -3,6 +3,7 @@ import { queryOptions, type QueryClient } from "@tanstack/react-query"
 import { err, ok, type ActionResult } from "@/lib/action-result"
 import { useAppStore } from "@/lib/app-store"
 import { ipcClient, type FileChangeActionKind } from "@/lib/ipc-client"
+import { fileChangePathsMatch } from "@/lib/platform-paths"
 
 import {
   changesStateSchema,
@@ -90,17 +91,9 @@ export async function reviewChangedFile(
       : undefined
     const targetPath =
       currentState?.files.find((f) => f.id === fileId)?.path ?? fileId
-    const normalizedTarget = targetPath.replace(/\\/g, "/")
-    const matchedSessionEntry = sessionSnapshot?.files.find((entry) => {
-      const entryPath = entry.path.replace(/\\/g, "/")
-      const entryDisplay = entry.display_path.replace(/\\/g, "/")
-      return (
-        entryPath === normalizedTarget ||
-        entryDisplay === normalizedTarget ||
-        entryPath.endsWith(`/${normalizedTarget}`) ||
-        normalizedTarget.endsWith(`/${entryDisplay}`)
-      )
-    })
+    const matchedSessionEntry = sessionSnapshot?.files.find((entry) =>
+      fileChangePathsMatch(entry.path, entry.display_path, targetPath)
+    )
 
     if (
       activeSessionId &&

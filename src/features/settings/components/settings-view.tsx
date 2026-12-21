@@ -59,6 +59,7 @@ import {
   type DesktopUpdateState,
 } from "@/lib/ipc-client"
 import { getSpeechRecognition } from "@/lib/speech-recognition"
+import { formatShortcutKey } from "@/lib/platform-paths"
 import { cn } from "@/lib/utils"
 
 import {
@@ -2640,7 +2641,7 @@ export function SettingsView({
                                   key={keycap}
                                   className="inline-flex h-6 min-w-6 items-center justify-center rounded-[6px] border border-hairline-strong bg-raised px-1.5 text-[11.5px] font-medium text-ink shadow-bevel-surface"
                                 >
-                                  {keycap}
+                                  {formatShortcutKey(keycap)}
                                 </kbd>
                               ))}
                             </span>

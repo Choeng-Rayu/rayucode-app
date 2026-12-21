@@ -63,6 +63,17 @@ function toLocalFileUri(workspaceRoot: string, relativePath: string): string {
   const cleanRoot = workspaceRoot.replace(/\\/g, "/").replace(/\/+$/, "")
   const cleanRel = relativePath.replace(/\\/g, "/").replace(/^\/+/, "")
   const joined = cleanRel ? `${cleanRoot}/${cleanRel}` : cleanRoot
+  // Windows UNC path (`\\server\share\...` -> `//server/share/...`) maps to
+  // `file://server/share/...`, not 4-slash `file:////server/share/...`.
+  if (joined.startsWith("//")) {
+    const uncParts = joined.slice(2).split("/")
+    const host = uncParts[0] ?? ""
+    const rest = uncParts
+      .slice(1)
+      .map((segment) => encodeURIComponent(segment))
+      .join("/")
+    return `file://${host}/${rest}`
+  }
   const encoded = joined
     .split("/")
     .map((segment, index) => (index === 0 && /^[a-zA-Z]:$/.test(segment) ? segment : encodeURIComponent(segment)))

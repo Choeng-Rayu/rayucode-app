@@ -248,7 +248,7 @@ export function SharedSwarmLaunchpad({
               if (partialLaunch) setPartialLaunch(null);
             }}
             onKeyDown={(e) => {
-              if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === "Enter") {
                 e.preventDefault();
                 void handleLaunch();
               }

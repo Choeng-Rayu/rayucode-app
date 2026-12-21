@@ -1,10 +1,10 @@
 import fs from "node:fs"
 import path from "node:path"
+import { writeFileAtomicSync } from "./path-and-git-guards.js"
 import {
   getRayuApiBase,
   getRayuWebBase,
   hardenOwnerOnlyDir,
-  hardenOwnerOnlyFile,
   isSafeRayuBaseUrl,
 } from "./rayu-product-auth.js"
 
@@ -161,16 +161,15 @@ export function markPopMessageIdsSeen(
     const dir = path.dirname(filePath)
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
     hardenOwnerOnlyDir(dir)
-    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
     const payload = JSON.stringify(
       { seenIds: merged, updatedAt: new Date().toISOString() },
       null,
       2
     )
-    fs.writeFileSync(tmpPath, `${payload}\n`, { mode: 0o600 })
-    hardenOwnerOnlyFile(tmpPath)
-    fs.renameSync(tmpPath, filePath)
-    hardenOwnerOnlyFile(filePath)
+    writeFileAtomicSync(filePath, `${payload}\n`, {
+      mode: 0o600,
+      hardenOwnerOnly: true,
+    })
   } catch {
     // Best-effort persistence: never disrupt the host app on read-only FS.
   }

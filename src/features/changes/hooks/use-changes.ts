@@ -5,6 +5,10 @@ import { toast } from "sonner"
 import type { ActionResult } from "@/lib/action-result"
 import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
+import {
+  fileChangePathsMatch,
+  normalizeRelativeOrAbsPathKey,
+} from "@/lib/platform-paths"
 
 import {
   changesQueryKeys,
@@ -111,23 +115,20 @@ export function useChanges(): UseChangesResult {
   const mergedChanges = React.useMemo<ChangesState | undefined>(() => {
     const base = query.data
     if (!base || !sessionFileChanges?.files?.length) return base
-    const norm = (p: string) => p.replace(/\\/g, "/").replace(/^\.\//, "")
     const byNormPath = new Map(
       sessionFileChanges.files.flatMap((entry) => [
-        [norm(entry.path), entry] as const,
-        [norm(entry.display_path), entry] as const,
+        [normalizeRelativeOrAbsPathKey(entry.path), entry] as const,
+        [normalizeRelativeOrAbsPathKey(entry.display_path), entry] as const,
       ])
     )
     return {
       ...base,
       files: base.files.map((file) => {
-        const key = norm(file.path)
+        const key = normalizeRelativeOrAbsPathKey(file.path)
         const matched =
           byNormPath.get(key) ??
-          sessionFileChanges.files.find(
-            (e) =>
-              norm(e.path).endsWith(`/${key}`) ||
-              key.endsWith(`/${norm(e.display_path)}`)
+          sessionFileChanges.files.find((e) =>
+            fileChangePathsMatch(e.path, e.display_path, file.path)
           )
         if (!matched) return file
         if (matched.status === "kept") {

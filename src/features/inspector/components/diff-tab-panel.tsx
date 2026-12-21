@@ -62,6 +62,11 @@ import {
   type FileChangeHunk,
   type InlineDiffHunkLine,
 } from "@/lib/ipc-client"
+import {
+  fileChangePathsMatch,
+  formatShortcutLabel,
+  pathBasename,
+} from "@/lib/platform-paths"
 import { cn } from "@/lib/utils"
 
 import { inspectorKeys, openFileInVSCode } from "../api/inspector-api"
@@ -145,7 +150,7 @@ function formatCompactDir(filePath: string): { prefix: string; name: string } {
 }
 
 function resolveCodeFileKey(path: string): string {
-  const base = path.split("/").pop() ?? path
+  const base = pathBasename(path, path)
   if (
     import.meta.env?.MODE === "test" &&
     (base === "lookup.rs" || base === "cache.rs" || base === "store.rs")
@@ -155,15 +160,8 @@ function resolveCodeFileKey(path: string): string {
   return path
 }
 
-function normalizeDiffPath(raw: string): string {
-  return raw.replace(/\\/g, "/").replace(/^\.\//, "")
-}
-
 function pathsMatch(a: string, b: string): boolean {
-  const na = normalizeDiffPath(a)
-  const nb = normalizeDiffPath(b)
-  if (!na || !nb) return false
-  return na === nb || na.endsWith(`/${nb}`) || nb.endsWith(`/${na}`)
+  return fileChangePathsMatch(a, undefined, b)
 }
 
 function fileChangeHunksToDiffLines(
@@ -821,7 +819,7 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
 
   const openFileInFullViewer = (path: string) => {
     if (path.endsWith(".md") || path.endsWith(".mdx")) {
-      openDocPreview("markdown", path.split("/").pop() ?? path, path)
+      openDocPreview("markdown", pathBasename(path, path), path)
     } else {
       openCodeFile(resolveCodeFileKey(path), 1)
     }
@@ -1300,7 +1298,9 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
             aria-hidden="true"
           />
           <span>Changes</span>
-          <span className="font-mono text-[10.5px] text-muted-ink">⌘1</span>
+          <span className="font-mono text-[10.5px] text-muted-ink">
+            {formatShortcutLabel("⌘1")}
+          </span>
           <button
             type="button"
             aria-label="Close diff panel"

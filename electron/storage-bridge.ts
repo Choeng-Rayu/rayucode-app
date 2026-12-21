@@ -11,6 +11,11 @@ import {
 
 import { getRayuAppConfigDir, getRayuConfigDir } from "./auth-bridge.js"
 import {
+  expandHomePath,
+  isSameFsPath,
+  writeFileAtomicSync,
+} from "./shared/path-and-git-guards.js"
+import {
   IGNORED_VCS_DIRS,
   IGNORED_WORKSPACE_DIRS,
 } from "./shared/workspace-folders.js"
@@ -259,31 +264,8 @@ function readJsonFile<T>(filePath: string, fallback: T): T {
 }
 
 function writeJsonFile(filePath: string, payload: unknown): void {
-  const dir = path.dirname(filePath)
-  fs.mkdirSync(dir, { recursive: true })
-  const tmpPath = path.join(
-    dir,
-    `.${path.basename(filePath)}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`
-  )
   const content = `${JSON.stringify(payload, null, 2)}\n`
-  try {
-    fs.writeFileSync(tmpPath, content, { mode: 0o600 })
-    if (process.platform !== "win32") {
-      try {
-        fs.chmodSync(tmpPath, 0o600)
-      } catch {
-        // ignore chmod errors
-      }
-    }
-    fs.renameSync(tmpPath, filePath)
-  } catch (err) {
-    try {
-      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath)
-    } catch {
-      // ignore cleanup failure
-    }
-    throw err
-  }
+  writeFileAtomicSync(filePath, content, { mode: 0o600, hardenOwnerOnly: true })
 }
 
 function preferencesPath(): string {
@@ -504,7 +486,9 @@ export function readRecentWorkspaces(): RecentWorkspaceEntry[] {
 
 export function recordRecentWorkspace(targetPath: string): RecentWorkspaceEntry[] {
   const normalized = path.resolve(targetPath)
-  const existing = readRecentWorkspaces().filter((w) => w.path !== normalized)
+  const existing = readRecentWorkspaces().filter(
+    (w) => !isSameFsPath(w.path, normalized)
+  )
   const next: RecentWorkspaceEntry[] = [
     {
       name: path.basename(normalized) || normalized,
@@ -1139,16 +1123,18 @@ function resolveAllowlistedInstructionTarget(
     },
   ]
 
+  const slashTrimmed = trimmed.replace(/\\/g, "/")
   const expanded =
-    trimmed === "~/AGENTS.md"
+    slashTrimmed === "~/AGENTS.md"
       ? path.resolve(os.homedir(), "AGENTS.md")
-      : trimmed === "~/.rayu/RAYU.md"
+      : slashTrimmed === "~/.rayu/RAYU.md"
         ? path.resolve(getRayuConfigDir(), "RAYU.md")
-        : trimmed.startsWith("~/")
-          ? path.resolve(os.homedir(), trimmed.slice(2))
-          : path.isAbsolute(trimmed)
-            ? path.resolve(trimmed)
-            : path.resolve(workspaceDir, trimmed)
+        : (() => {
+            const homeExpanded = expandHomePath(trimmed)
+            return path.isAbsolute(homeExpanded)
+              ? path.resolve(homeExpanded)
+              : path.resolve(workspaceDir, homeExpanded)
+          })()
 
   const realExpanded = (() => {
     try {
@@ -1211,10 +1197,7 @@ export function writeInstructionFile(
   content: string
 ): InstructionFilePayload & { saved: boolean } {
   const target = resolveAllowlistedInstructionTarget(workspaceDir, targetPath)
-  fs.mkdirSync(path.dirname(target.resolved), { recursive: true })
-  const tmpPath = `${target.resolved}.${process.pid}.${Date.now()}.tmp`
-  fs.writeFileSync(tmpPath, content, "utf8")
-  fs.renameSync(tmpPath, target.resolved)
+  writeFileAtomicSync(target.resolved, content)
   const stat = fs.statSync(target.resolved)
   return {
     path: target.resolved,

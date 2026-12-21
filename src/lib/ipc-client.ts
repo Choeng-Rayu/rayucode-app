@@ -27,6 +27,11 @@ import type { MessageTurnNotice } from "@rayu-dev/rayucode-message-ui"
 
 import { useAppStore } from "./app-store"
 import { findMcpBlueprint, REAL_MCP_BLUEPRINTS } from "./mcp-registry"
+import {
+  detectRendererPlatform,
+  normalizeWorkspacePathKey,
+  stripTrailingSlashes,
+} from "./platform-paths"
 
 import {
   formatHarnessModelSpec,
@@ -5219,12 +5224,7 @@ export function isPhantomLiveDaemonTurn(turn: ExecutionTurn): boolean {
 }
 
 function normalizeWorkspacePath(raw?: string | null): string {
-  if (!raw) return ""
-  return raw
-    .trim()
-    .replace(/^~(?=\/|$)/, "/Users/~")
-    .replace(/\/+$/, "")
-    .replace(/^\/Users\/[^/]+/, "/Users/~")
+  return normalizeWorkspacePathKey(raw)
 }
 
 async function ensureRuntimeSessionsHydrated(): Promise<void> {
@@ -5567,7 +5567,7 @@ export const ipcClient = {
       }
       const groupsByNormPath = new Map<string, ProjectGroup>()
       const addOrGetGroup = (rawPath: string, name?: string) => {
-        const cleanPath = rawPath.trim().replace(/\/+$/, "")
+        const cleanPath = stripTrailingSlashes(rawPath)
         const norm = normalizeWorkspacePath(cleanPath)
         if (!norm || isTempDirectoryPath(cleanPath)) return null
         const existing = groupsByNormPath.get(norm)
@@ -10981,7 +10981,7 @@ export const ipcClient = {
         engineChannel: "latest",
         electronVersion: "",
         nodeVersion: "",
-        platform: typeof navigator !== "undefined" ? navigator.platform : "unknown",
+        platform: detectRendererPlatform(),
         arch: "unknown",
         isPackaged: false,
       }

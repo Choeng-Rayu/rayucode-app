@@ -1,11 +1,15 @@
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import ExcelJS from "exceljs"
 import PptxGenJS from "pptxgenjs"
 
 import { getRayuConfigDir } from "./auth-bridge.js"
-import { isPathWithinAnyRoot } from "./shared/path-and-git-guards.js"
+import {
+  expandHomePath,
+  isPathWithinAnyRoot,
+  normalizeFsPathForCompare,
+  writeFileAtomicSync,
+} from "./shared/path-and-git-guards.js"
 
 const allowedExternalOfficePaths = new Set<string>()
 
@@ -17,9 +21,11 @@ const allowedExternalOfficePaths = new Set<string>()
 export function allowExternalOfficePath(filePath: string): void {
   const resolved = path.resolve(filePath)
   try {
-    allowedExternalOfficePaths.add(fs.realpathSync(resolved))
+    allowedExternalOfficePaths.add(
+      normalizeFsPathForCompare(fs.realpathSync(resolved))
+    )
   } catch {
-    allowedExternalOfficePaths.add(resolved)
+    allowedExternalOfficePaths.add(normalizeFsPathForCompare(resolved))
   }
 }
 import {
@@ -218,12 +224,10 @@ export interface OfficeWordBlockInput {
 }
 
 function expandPath(rawPath: string, workspaceDir: string): string {
-  const trimmed = rawPath.trim()
-  const resolved = trimmed.startsWith("~/")
-    ? path.join(os.homedir(), trimmed.slice(2))
-    : path.isAbsolute(trimmed)
-      ? path.resolve(trimmed)
-      : path.resolve(workspaceDir, trimmed)
+  const expanded = expandHomePath(rawPath)
+  const resolved = path.isAbsolute(expanded)
+    ? path.resolve(expanded)
+    : path.resolve(workspaceDir, expanded)
   const allowedRoots = [workspaceDir, getRayuConfigDir()]
   let canonicalResolved = resolved
   try {
@@ -232,8 +236,8 @@ function expandPath(rawPath: string, workspaceDir: string): string {
     // Non-existent file on write; keep lexical resolved path
   }
   if (
-    !allowedExternalOfficePaths.has(canonicalResolved) &&
-    !allowedExternalOfficePaths.has(resolved) &&
+    !allowedExternalOfficePaths.has(normalizeFsPathForCompare(canonicalResolved)) &&
+    !allowedExternalOfficePaths.has(normalizeFsPathForCompare(resolved)) &&
     !isPathWithinAnyRoot(allowedRoots, resolved, { allowNonExistent: true })
   ) {
     throw new Error(
@@ -748,9 +752,7 @@ export async function writeRealExcelWorkbook(
           .join(delimiter)
       )
     }
-    const tmpPath = `${resolved}.${process.pid}.${Date.now()}.tmp`
-    fs.writeFileSync(tmpPath, `${lines.join("\n")}\n`, "utf8")
-    fs.renameSync(tmpPath, resolved)
+    writeFileAtomicSync(resolved, `${lines.join("\n")}\n`)
     const hydrated = await readRealExcelWorkbook(workspaceDir, resolved)
     return {
       ok: true,
@@ -2434,9 +2436,7 @@ async function writeFreshWordPackage(
     ...mediaEntries,
   ])
 
-  const tmpPath = `${finalPath}.${process.pid}.${Date.now()}.tmp`
-  fs.writeFileSync(tmpPath, zipBuf)
-  fs.renameSync(tmpPath, finalPath)
+  atomicWriteFile(finalPath, zipBuf)
 
   const hydrated = await readRealWordDocument(workspaceDir, finalPath)
   return {

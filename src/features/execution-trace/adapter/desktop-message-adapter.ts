@@ -24,6 +24,7 @@ import {
 } from "@/lib/app-store"
 import { openFileInPreview } from "@/lib/file-preview-router"
 import { ipcClient } from "@/lib/ipc-client"
+import { fileChangePathsMatch } from "@/lib/platform-paths"
 
 import {
   forkTurnFromHere,
@@ -453,19 +454,9 @@ export function createDesktopMessageHostAdapter(
         const snapshot =
           useAppStore.getState().sessionFileChangesBySession[sessionId]
         if (!snapshot?.files?.length) return undefined
-        const normalizedTarget = filePath.replace(/\\/g, "/").replace(/^\.\//, "")
-        const match = snapshot.files.find((entry) => {
-          const entryPath = entry.path.replace(/\\/g, "/").replace(/^\.\//, "")
-          const displayPath = entry.display_path
-            .replace(/\\/g, "/")
-            .replace(/^\.\//, "")
-          return (
-            entryPath === normalizedTarget ||
-            displayPath === normalizedTarget ||
-            entryPath.endsWith(`/${normalizedTarget}`) ||
-            normalizedTarget.endsWith(`/${displayPath}`)
-          )
-        })
+        const match = snapshot.files.find((entry) =>
+          fileChangePathsMatch(entry.path, entry.display_path, filePath)
+        )
         if (!match) return undefined
         return {
           path: match.path,

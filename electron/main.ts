@@ -52,6 +52,7 @@ import {
   isAllowedWebviewUrl,
   isTrustedRendererUrl,
 } from "./ipc-security.js"
+import { isSameFsPath } from "./shared/path-and-git-guards.js"
 import {
   checkoutGitBranch,
   commitGitStaged,
@@ -2094,7 +2095,9 @@ async function createMainWindow(): Promise<void> {
     title: "RayuCode",
     icon: windowIcon.isEmpty() ? undefined : windowIcon,
     backgroundColor: "#11110E",
-    titleBarStyle: "hiddenInset",
+    ...(process.platform === "darwin"
+      ? { titleBarStyle: "hiddenInset" as const }
+      : { autoHideMenuBar: true }),
     webPreferences: {
       preload: preloadPath,
       contextIsolation: true,
@@ -2157,7 +2160,7 @@ async function createMainWindow(): Promise<void> {
       if (parsed.protocol !== "file:") return false
       const expectedIndex = path.resolve(__dirname, "..", "dist", "index.html")
       const requestedFile = path.resolve(fileURLToPath(parsed))
-      return requestedFile === expectedIndex
+      return isSameFsPath(requestedFile, expectedIndex)
     } catch {
       return false
     }
@@ -2243,6 +2246,30 @@ app.whenReady().then(async () => {
           { role: "unhide" },
           { type: "separator" },
           { role: "quit", label: "Quit RayuCode" },
+        ],
+      },
+      { role: "editMenu" },
+      { role: "viewMenu" },
+      { role: "windowMenu" },
+    ]
+    Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+  } else {
+    const template: Electron.MenuItemConstructorOptions[] = [
+      {
+        label: "File",
+        submenu: [
+          {
+            label: "Check for Updates...",
+            click: () => {
+              if (mainWindow && !mainWindow.isDestroyed()) {
+                mainWindow.show()
+                mainWindow.focus()
+              }
+              void desktopUpdater.checkForUpdates({ force: true })
+            },
+          },
+          { type: "separator" },
+          { role: "quit", label: "Exit" },
         ],
       },
       { role: "editMenu" },

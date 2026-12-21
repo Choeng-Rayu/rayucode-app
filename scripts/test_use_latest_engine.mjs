@@ -266,9 +266,14 @@ test("--latest flags are parsed and --pin / --check-only are mutually exclusive"
 test("the plan hands the SAME resolved tag to sync and stage and forces a remote sync", () => {
   const plan = buildPlan("v3.0.43", { targetOs: "win", targetArch: "arm64" });
   assert.equal(plan.length, 2);
-  assert.deepEqual(plan[0].args, ["scripts/sync-engine.mjs", "--remote", "--version", "v3.0.43"]);
+  assert.deepEqual(plan[0].args, [
+    join("scripts", "sync-engine.mjs"),
+    "--remote",
+    "--version",
+    "v3.0.43",
+  ]);
   assert.deepEqual(plan[1].args, [
-    "scripts/stage-rayu-binary.mjs",
+    join("scripts", "stage-rayu-binary.mjs"),
     "--engine-version",
     "v3.0.43",
     "--target-os",

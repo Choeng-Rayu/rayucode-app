@@ -23,6 +23,11 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
+import {
+  applyLineEnding,
+  detectLineEnding,
+  normalizeToLf,
+} from "@/lib/platform-paths"
 import { cn } from "@/lib/utils"
 
 import { openFileInVSCode } from "../api/inspector-api"
@@ -147,7 +152,15 @@ function SourceCodeEditorInner({
   const openNotebookFile = useAppStore((s) => s.openNotebookFile)
   const isNotebookFile = file.path.toLowerCase().endsWith(".ipynb")
   const sizeLabel = formatFileSizeLabel(file.sizeBytes)
-  const savedText = React.useMemo(() => file.lines.join("\n"), [file.lines])
+  const rawSavedText = React.useMemo(() => file.lines.join("\n"), [file.lines])
+  const originalEol = React.useMemo(
+    () => detectLineEnding(rawSavedText),
+    [rawSavedText]
+  )
+  const savedText = React.useMemo(
+    () => normalizeToLf(rawSavedText),
+    [rawSavedText]
+  )
   const canEdit = Boolean(file.path) && !file.isBinary && !file.truncated
   const readOnlyReason = file.isBinary
     ? "Binary files are read-only"
@@ -233,7 +246,7 @@ function SourceCodeEditorInner({
         const res = await saveMutation.mutateAsync({
           fileKey,
           filePath: file.path,
-          content: draft,
+          content: applyLineEnding(draft, originalEol),
           expectedRevision: force ? undefined : file.revision,
           force,
         })
@@ -262,6 +275,7 @@ function SourceCodeEditorInner({
       file.pill,
       file.revision,
       fileKey,
+      originalEol,
       saveMutation,
       savedText,
     ]
@@ -300,7 +314,7 @@ function SourceCodeEditorInner({
   const handleTextareaKeyDown = (
     event: React.KeyboardEvent<HTMLTextAreaElement>
   ) => {
-    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === "s") {
       event.preventDefault()
       void handleSave(false)
       return

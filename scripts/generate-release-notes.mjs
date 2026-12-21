@@ -11,7 +11,7 @@
 
 import fs from "node:fs"
 import path from "node:path"
-import { pathToFileURL } from "node:url"
+import { isDirectScriptRun } from "./lib/engine-release.mjs"
 
 const SIGNED_WIN_MODES = new Set(["signed", "signed-azure", "signed-signpath"])
 
@@ -235,10 +235,6 @@ function main() {
   console.log(`Wrote release notes to ${outPath}`)
 }
 
-const isEntrypoint =
-  Boolean(process.argv[1]) &&
-  import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href
-
-if (isEntrypoint) {
+if (isDirectScriptRun(import.meta.url)) {
   main()
 }

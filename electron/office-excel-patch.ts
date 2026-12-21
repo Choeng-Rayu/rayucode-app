@@ -1,6 +1,7 @@
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
+
+import { expandHomePath } from "./shared/path-and-git-guards.js"
 
 import {
   appendRelationships,
@@ -58,10 +59,9 @@ const SHEET_CONTENT_TYPE =
   "application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"
 
 function expandPath(rawPath: string, workspaceDir: string): string {
-  const trimmed = rawPath.trim()
-  if (trimmed.startsWith("~/")) return path.join(os.homedir(), trimmed.slice(2))
-  if (path.isAbsolute(trimmed)) return path.resolve(trimmed)
-  return path.resolve(workspaceDir, trimmed)
+  const expanded = expandHomePath(rawPath)
+  if (path.isAbsolute(expanded)) return path.resolve(expanded)
+  return path.resolve(workspaceDir, expanded)
 }
 
 export function columnLettersToNumber(letters: string): number {

@@ -39,6 +39,10 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { PRIMARY_NAV_ITEMS, type PrimaryNavItem } from "@/config/navigation"
+import {
+  formatShortcutKey,
+  formatShortcutLabel,
+} from "@/lib/platform-paths"
 import { agentsQueryOptions } from "@/features/agents"
 import { automationsQueryOptions } from "@/features/automations"
 import { changesStateQueryOptions } from "@/features/changes"
@@ -488,7 +492,7 @@ export function IconRail() {
           <TooltipContent side="right">
             <span>Toggle sidebar</span>
             <kbd className="rounded-full bg-active px-1.5 py-0.5 font-sans text-[11px] text-body">
-              ⇧⌘S
+              {formatShortcutLabel("⇧⌘S")}
             </kbd>
           </TooltipContent>
         </Tooltip>
@@ -787,7 +791,7 @@ export function IconRail() {
             <span>Settings</span>
             <span className="ml-auto inline-flex items-center gap-1">
               <kbd className="grid h-[22px] min-w-[22px] place-items-center rounded-md border border-hairline bg-active px-1 text-[11.5px] text-body">
-                ⌘
+                {formatShortcutKey("⌘")}
               </kbd>
               <kbd className="grid h-[22px] min-w-[22px] place-items-center rounded-md border border-hairline bg-active px-1 text-[11.5px] text-body">
                 ,

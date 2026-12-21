@@ -475,7 +475,6 @@ jobs:
         shell: bash
         env:
           RAYU_SKIP_WIN_SIGN: "1"
-          BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
           MS_STORE_APPLICATION_ID: ${{ vars.MS_STORE_APPLICATION_ID || 'RayuCode' }}
           MS_STORE_IDENTITY_NAME: ${{ vars.MS_STORE_IDENTITY_NAME || 'Rayu.RayuCode' }}
           MS_STORE_PUBLISHER: ${{ vars.MS_STORE_PUBLISHER || 'CN=Rayu' }}

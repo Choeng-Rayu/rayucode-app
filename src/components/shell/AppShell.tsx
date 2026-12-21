@@ -129,7 +129,7 @@ export function AppShell({
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       const mod = event.metaKey || event.ctrlKey
-      if (mod && event.shiftKey && event.key.toLowerCase() === "s") {
+      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === "s") {
         event.preventDefault()
         toggleLeftSidebar()
         return

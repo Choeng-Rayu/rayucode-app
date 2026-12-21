@@ -21,12 +21,15 @@ import {
   supportsZstdDeltaDecompress,
 } from "./shared/engine-binary-installer.js"
 import {
+  isDirectoryWritableSync,
   isInsideDir,
   isSafeAssetFilename,
   isTrustedDownloadUrl,
   isValidGitHubRepoSlug,
   isValidReleaseTag,
   quotePosixArg,
+  renameWithWindowsRetrySync,
+  rmSyncWithWindowsRetry,
 } from "./shared/path-and-git-guards.js"
 import {
   readDesktopPreferences,
@@ -192,12 +195,7 @@ function defaultPathExists(targetPath: string): boolean {
 }
 
 function defaultIsWritable(targetPath: string): boolean {
-  try {
-    fs.accessSync(targetPath, fs.constants.W_OK)
-    return true
-  } catch {
-    return false
-  }
+  return isDirectoryWritableSync(targetPath)
 }
 
 export function resolveDefaultChannel(
@@ -1453,8 +1451,8 @@ export class RayuDesktopUpdater extends EventEmitter {
             if (!(await verifyFileSha256(tmpAsarPath, asarTarget.sha256))) {
               throw new Error("Reconstructed app.asar SHA-256 mismatch")
             }
-            fs.renameSync(tmpAsarPath, stagedAsarPath)
-            fs.rmSync(deltaPartPath, { force: true })
+            renameWithWindowsRetrySync(tmpAsarPath, stagedAsarPath)
+            rmSyncWithWindowsRetry(deltaPartPath, { force: true })
             return this.finalizeStagedUpdate({
               release,
               assetName: delta.asset,
@@ -1506,8 +1504,8 @@ export class RayuDesktopUpdater extends EventEmitter {
       if (!(await verifyFileSha256(tmpAsarPath, asarTarget.sha256))) {
         throw new Error("Decompressed app.asar SHA-256 mismatch")
       }
-      fs.renameSync(tmpAsarPath, stagedAsarPath)
-      fs.rmSync(zstPartPath, { force: true })
+      renameWithWindowsRetrySync(tmpAsarPath, stagedAsarPath)
+      rmSyncWithWindowsRetry(zstPartPath, { force: true })
       return this.finalizeStagedUpdate({
         release,
         assetName: asarTarget.zstAsset,
@@ -1831,7 +1829,7 @@ export class RayuDesktopUpdater extends EventEmitter {
         throw new Error(`SHA-256 verification failed for ${asset.name}.`)
       }
 
-      fs.renameSync(partPath, finalPath)
+      renameWithWindowsRetrySync(partPath, finalPath)
       if (this.target.installMode === "linux-appimage") {
         fs.chmodSync(finalPath, 0o755)
       }
@@ -2172,6 +2170,17 @@ function Stop-RayuTargetProcesses([string]$Dir) {
   }
   if ($remaining.Count -gt 0) { Start-Sleep -Milliseconds 400 }
 }
+function Move-ItemWithRetry([string]$Source, [string]$Destination, [int]$MaxAttempts = 6) {
+  for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+    try {
+      Move-Item -LiteralPath $Source -Destination $Destination -Force
+      return
+    } catch {
+      if ($attempt -ge $MaxAttempts) { throw }
+      Start-Sleep -Milliseconds (200 * $attempt)
+    }
+  }
+}
 $backupAsar = "$TargetAsar.bak"
 try {
   Write-UpdateLog "Starting in-place Windows app.asar update: target=$TargetAsar"
@@ -2184,9 +2193,9 @@ try {
   Unblock-File -LiteralPath $stagedCopy -ErrorAction SilentlyContinue
   if (Test-Path -LiteralPath $backupAsar) { Remove-Item -LiteralPath $backupAsar -Force -ErrorAction SilentlyContinue }
   if (Test-Path -LiteralPath $TargetAsar) {
-    Move-Item -LiteralPath $TargetAsar -Destination $backupAsar -Force
+    Move-ItemWithRetry $TargetAsar $backupAsar
   }
-  Move-Item -LiteralPath $stagedCopy -Destination $TargetAsar -Force
+  Move-ItemWithRetry $stagedCopy $TargetAsar
   if (Test-Path -LiteralPath $backupAsar) { Remove-Item -LiteralPath $backupAsar -Force -ErrorAction SilentlyContinue }
   Write-UpdateLog "Replaced app.asar in-place successfully"
   if ($NextVersion -and $TargetDir) {
@@ -2712,26 +2721,41 @@ Stop-RayuTargetProcesses $TargetDir
 Start-Sleep -Milliseconds 400
 $ExtractDir = Join-Path ([System.IO.Path]::GetTempPath()) ("rayucode-upd-" + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $ExtractDir -Force | Out-Null
+$CleanTarget = $TargetDir.TrimEnd('\\', '/')
+$StagedDir = "$CleanTarget.new.$PID"
+$BackupDir = "$CleanTarget.bak.$PID"
+$MovedOld = $false
 try {
-  Write-UpdateLog "Starting Windows portable update: target=$TargetDir"
-  Expand-Archive -Path $ZipPath -DestinationPath $ExtractDir -Force
-  $FoundExe = Get-ChildItem -Path $ExtractDir -Filter 'RayuCode.exe' -File -Recurse | Select-Object -First 1
+  Write-UpdateLog "Starting Windows portable update: target=$CleanTarget"
+  Expand-Archive -LiteralPath $ZipPath -DestinationPath $ExtractDir -Force
+  $FoundExe = Get-ChildItem -LiteralPath $ExtractDir -Filter 'RayuCode.exe' -File -Recurse | Select-Object -First 1
   if (-not $FoundExe) { throw 'RayuCode.exe missing in update archive.' }
   $SourceDir = $FoundExe.Directory.FullName
-  New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
-  Copy-Item -Path (Join-Path $SourceDir '*') -Destination $TargetDir -Recurse -Force
-  Get-ChildItem -Path $TargetDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
-  $InstalledExe = Join-Path $TargetDir 'RayuCode.exe'
+  if (Test-Path -LiteralPath $StagedDir) { Remove-Item -LiteralPath $StagedDir -Recurse -Force }
+  if (Test-Path -LiteralPath $BackupDir) { Remove-Item -LiteralPath $BackupDir -Recurse -Force }
+  Copy-Item -LiteralPath $SourceDir -Destination $StagedDir -Recurse -Force
+  Get-ChildItem -LiteralPath $StagedDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+  if (Test-Path -LiteralPath $CleanTarget) {
+    Move-Item -LiteralPath $CleanTarget -Destination $BackupDir -Force
+    $MovedOld = $true
+  }
+  Move-Item -LiteralPath $StagedDir -Destination $CleanTarget -Force
+  if (Test-Path -LiteralPath $BackupDir) { Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction SilentlyContinue }
+  $InstalledExe = Join-Path $CleanTarget 'RayuCode.exe'
   if ($Relaunch -eq '1' -and (Test-Path -LiteralPath $InstalledExe)) {
     Remove-Item Env:ELECTRON_RUN_AS_NODE -ErrorAction SilentlyContinue
     Write-UpdateLog "Relaunching RayuCode Desktop: $InstalledExe"
-    Start-Process -FilePath $InstalledExe -WorkingDirectory $TargetDir
+    Start-Process -FilePath $InstalledExe -WorkingDirectory $CleanTarget
   }
 } catch {
   Write-UpdateLog "Windows portable update failed: $($_.Exception.Message)"
+  if ($MovedOld -and (Test-Path -LiteralPath $BackupDir) -and -not (Test-Path -LiteralPath $CleanTarget)) {
+    try { Move-Item -LiteralPath $BackupDir -Destination $CleanTarget -Force } catch {}
+  }
+  if (Test-Path -LiteralPath $StagedDir) { Remove-Item -LiteralPath $StagedDir -Recurse -Force -ErrorAction SilentlyContinue }
   exit 1
 } finally {
-  if (Test-Path $ExtractDir) { Remove-Item -Path $ExtractDir -Recurse -Force -ErrorAction SilentlyContinue }
+  if (Test-Path -LiteralPath $ExtractDir) { Remove-Item -LiteralPath $ExtractDir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 `,
         "utf8"

@@ -8,6 +8,14 @@ import {
   createRealPowerPointDeck,
   type OfficePowerPointSlideSpec,
 } from "./office-bridge.js"
+import { expandHomePath } from "./shared/path-and-git-guards.js"
+
+function resolveBridgeUserPath(rawPath: string, workspaceDir: string): string {
+  const expanded = expandHomePath(rawPath)
+  return path.isAbsolute(expanded)
+    ? path.resolve(expanded)
+    : path.resolve(workspaceDir, expanded)
+}
 
 const EXCEL_EXTENSIONS = new Set([
   ".xlsx",
@@ -93,12 +101,7 @@ export async function openInExcel(
   workspaceDir = process.cwd()
 ): Promise<{ ok: boolean; filePath?: string; error?: string }> {
   try {
-    const trimmed = filePath.trim()
-    const target = trimmed.startsWith("~/")
-      ? path.join(os.homedir(), trimmed.slice(2))
-      : path.isAbsolute(trimmed)
-        ? trimmed
-        : path.resolve(workspaceDir, trimmed)
+    const target = resolveBridgeUserPath(filePath, workspaceDir)
 
     if (!fs.existsSync(target)) {
       return { ok: false, error: `Excel file not found: ${target}` }
@@ -126,12 +129,7 @@ export async function openInWord(
   workspaceDir = process.cwd()
 ): Promise<{ ok: boolean; filePath?: string; error?: string }> {
   try {
-    const trimmed = filePath.trim()
-    const target = trimmed.startsWith("~/")
-      ? path.join(os.homedir(), trimmed.slice(2))
-      : path.isAbsolute(trimmed)
-        ? trimmed
-        : path.resolve(workspaceDir, trimmed)
+    const target = resolveBridgeUserPath(filePath, workspaceDir)
 
     if (!fs.existsSync(target)) {
       return { ok: false, error: `Word document not found: ${target}` }
@@ -204,12 +202,7 @@ export async function openInPowerPoint(
 }
 
 function resolveUserPath(rawPath: string, workspaceDir: string): string {
-  const trimmed = rawPath.trim()
-  const expanded = trimmed.startsWith("~/")
-    ? path.join(os.homedir(), trimmed.slice(2))
-    : path.isAbsolute(trimmed)
-      ? trimmed
-      : path.resolve(workspaceDir, trimmed)
+  const expanded = resolveBridgeUserPath(rawPath, workspaceDir)
   return expanded.toLowerCase().endsWith(".pptx") ? expanded : `${expanded}.pptx`
 }
 
@@ -252,11 +245,7 @@ export async function openInVSCode(
   if (!trimmed || /[\0\r\n]/.test(trimmed) || trimmed.startsWith("-")) {
     return { ok: false, error: "Invalid path for VS Code." }
   }
-  const expanded = trimmed.startsWith("~/")
-    ? path.join(os.homedir(), trimmed.slice(2))
-    : path.isAbsolute(trimmed)
-      ? trimmed
-      : path.resolve(workspaceDir, trimmed)
+  const expanded = resolveBridgeUserPath(trimmed, workspaceDir)
   if (expanded.startsWith("-")) {
     return { ok: false, error: "Invalid path for VS Code." }
   }
@@ -281,14 +270,16 @@ export async function openInVSCode(
     }
     if (process.platform === "win32") {
       // Node 22+ rejects direct `execFile("code.cmd", ...)` with EINVAL.
-      // Reject cmd.exe metacharacters before invoking cmd.exe /c.
+      // Reject cmd.exe metacharacters and quote `target` verbatim under `/s /c`
+      // so legal Windows filename delimiters (`,`, `;`, `=`) are not split.
       if (/[&|<>^%!"\r\n\0]/.test(target)) {
         resolve({ ok: false, error: "Invalid characters in path for VS Code." })
         return
       }
       execFile(
         process.env.COMSPEC ?? "cmd.exe",
-        ["/d", "/s", "/c", "code.cmd", "--goto", target],
+        ["/d", "/s", "/c", `"code.cmd --goto "${target}""`],
+        { windowsHide: true, windowsVerbatimArguments: true },
         finish
       )
       return
@@ -314,10 +305,7 @@ export async function revealInFinder(
   targetPath: string
 ): Promise<{ ok: boolean }> {
   try {
-    const expanded = targetPath.startsWith("~/")
-      ? path.join(os.homedir(), targetPath.slice(2))
-      : targetPath
-    const resolved = path.resolve(expanded)
+    const resolved = path.resolve(expandHomePath(targetPath))
     shell.showItemInFolder(resolved)
     return { ok: true }
   } catch {
@@ -330,12 +318,7 @@ export async function openPathInDefaultApp(
   workspaceDir = process.cwd()
 ): Promise<{ ok: boolean; filePath?: string; error?: string }> {
   try {
-    const trimmed = filePath.trim()
-    const target = trimmed.startsWith("~/")
-      ? path.join(os.homedir(), trimmed.slice(2))
-      : path.isAbsolute(trimmed)
-        ? path.resolve(trimmed)
-        : path.resolve(workspaceDir, trimmed)
+    const target = resolveBridgeUserPath(filePath, workspaceDir)
 
     if (!fs.existsSync(target)) {
       return { ok: false, error: `File not found: ${target}` }

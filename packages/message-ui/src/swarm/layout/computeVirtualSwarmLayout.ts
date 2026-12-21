@@ -753,7 +753,7 @@ export function computeVirtualSwarmLayout(
       path: arc.path,
       midX: arc.midX,
       midY: arc.midY,
-      label: `conflict: ${conflict.file.split("/").pop() ?? conflict.file}`,
+      label: `conflict: ${conflict.file.replace(/[\\/]+$/, "").split(/[\\/]/).pop() ?? conflict.file}`,
       isAnimated: false,
     });
   }

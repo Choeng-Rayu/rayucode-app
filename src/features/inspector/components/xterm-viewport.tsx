@@ -5,6 +5,7 @@ import "@xterm/xterm/css/xterm.css"
 
 import type { AccentColor, ThemeMode } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
+import { isMacRenderer, isWindowsRenderer } from "@/lib/platform-paths"
 import { createStreamBatcher } from "@/lib/stream-batcher"
 
 import type { InspectorTerminalLine } from "../types"
@@ -17,7 +18,7 @@ export interface XtermViewportProps {
   interactive?: boolean
   sessionId?: string
   cwd?: string
-  onCwdResolved?: (cwd: string) => void
+  onCwdResolved?: (cwd: string, shell?: string) => void
 }
 
 function readCssToken(name: string): string | undefined {
@@ -104,8 +105,10 @@ export default function XtermViewport({
     const container = containerRef.current
     if (!container) return
 
+    const isWindows = isWindowsRenderer()
+    const isMac = isMacRenderer()
     const terminal = new Terminal({
-      convertEol: !interactive,
+      convertEol: !interactive || isWindows,
       cursorBlink: true,
       disableStdin: !interactive,
       fontFamily:
@@ -116,6 +119,39 @@ export default function XtermViewport({
       scrollback: 5000,
       theme: buildXtermTheme(),
     })
+
+    if (!isMac && typeof terminal.attachCustomKeyEventHandler === "function") {
+      terminal.attachCustomKeyEventHandler((event) => {
+        if (event.type !== "keydown") return true
+        const key = event.key.toLowerCase()
+        if (event.ctrlKey && !event.altKey && !event.metaKey) {
+          if (key === "c" && (event.shiftKey || terminal.hasSelection())) {
+            const selected = terminal.getSelection()
+            if (selected && typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+              void navigator.clipboard.writeText(selected).catch(() => {})
+            }
+            if (terminal.hasSelection()) {
+              terminal.clearSelection()
+            }
+            return false
+          }
+          if (key === "v" && event.shiftKey) {
+            if (typeof navigator !== "undefined" && navigator.clipboard?.readText) {
+              void navigator.clipboard
+                .readText()
+                .then((text) => {
+                  if (text && interactive && sessionId) {
+                    void ipcClient.terminal.ptyWrite(sessionId, text)
+                  }
+                })
+                .catch(() => {})
+            }
+            return false
+          }
+        }
+        return true
+      })
+    }
 
     const fitAddon = new FitAddon()
     terminal.loadAddon(fitAddon)
@@ -176,7 +212,7 @@ export default function XtermViewport({
         })
         .then((res) => {
           if (res.ok && res.cwd) {
-            onCwdResolvedRef.current?.(res.cwd)
+            onCwdResolvedRef.current?.(res.cwd, res.shell)
           }
           fitAndNotify()
           terminal.focus()
@@ -217,7 +253,9 @@ export default function XtermViewport({
     if (!termRef.current || clearGeneration === 0) return
     if (interactive && sessionId) {
       termRef.current.clear()
-      void ipcClient.terminal.ptyWrite(sessionId, "\x0c")
+      if (!isWindowsRenderer()) {
+        void ipcClient.terminal.ptyWrite(sessionId, "\x0c")
+      }
       return
     }
     termRef.current.clear()

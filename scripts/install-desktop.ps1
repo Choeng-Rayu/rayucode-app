@@ -53,6 +53,8 @@ param(
 
 $script:PrevErrorActionPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Stop'
+$TempDir = $null
+try {
 
 if ($Help) {
     $helpPrinted = $false
@@ -552,7 +554,7 @@ function Get-FileSha256WithProgress {
     $fs = $null
     $sha = $null
     try {
-        $info = Get-Item -Path $FilePath
+        $info = Get-Item -LiteralPath $FilePath
         $totalBytes = [long]$info.Length
         $sha = [System.Security.Cryptography.SHA256]::Create()
         $fs = [System.IO.File]::OpenRead($FilePath)
@@ -583,7 +585,7 @@ function Get-FileSha256WithProgress {
         if ($script:IsInteractive) {
             Clear-InlineStatus
         }
-        return ((Get-FileHash -Path $FilePath -Algorithm SHA256).Hash.ToLowerInvariant())
+        return ((Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant())
     } finally {
         if ($fs) { $fs.Dispose() }
         if ($sha) { $sha.Dispose() }
@@ -667,7 +669,7 @@ function Find-InstalledRayuDesktopExe {
     foreach ($regRoot in @('HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*')) {
         try {
             $entry = Get-ItemProperty -Path $regRoot -ErrorAction SilentlyContinue |
-                Where-Object { $_.DisplayName -eq 'RayuCode' -and $_.InstallLocation } |
+                Where-Object { ($_.DisplayName -eq 'RayuCode' -or $_.DisplayName -like 'RayuCode *') -and $_.InstallLocation } |
                 Select-Object -First 1
             if ($entry -and $entry.InstallLocation) {
                 $candidates += (Join-Path $entry.InstallLocation 'RayuCode.exe')
@@ -697,27 +699,52 @@ function Install-RayuDesktopCliShim {
         New-Item -ItemType Directory -Path $binDir -Force | Out-Null
         $shimPath = Join-Path $binDir 'rayucode-desktop.cmd'
         $escapedExe = $DesktopExePath.Replace('%', '%%')
-        $shimContent = "@echo off`r`nstart `"`" `"$escapedExe`" %*`r`n"
-        Set-Content -Path $shimPath -Value $shimContent -Encoding ASCII
+        $shimContent = "@echo off`r`nchcp 65001 >nul`r`nstart `"`" `"$escapedExe`" %*`r`n"
+        [System.IO.File]::WriteAllText($shimPath, $shimContent, (New-Object System.Text.UTF8Encoding($false)))
 
-        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-        $entries = @()
-        if ($userPath) {
-            $entries = @($userPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        # Read/write HKCU\Environment\Path directly to preserve REG_EXPAND_SZ
+        # (e.g. %USERPROFILE% / %LOCALAPPDATA% entries) instead of flattening to REG_SZ.
+        $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+        try {
+            $rawUserPath = if ($envKey) { $envKey.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames) } else { [Environment]::GetEnvironmentVariable('Path', 'User') }
+            $valueKind = if ($envKey) {
+                try { $envKey.GetValueKind('Path') } catch { [Microsoft.Win32.RegistryValueKind]::ExpandString }
+            } else {
+                [Microsoft.Win32.RegistryValueKind]::ExpandString
+            }
+            $entries = @()
+            if ($rawUserPath) {
+                $entries = @($rawUserPath -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+            }
+            $normalizedBin = $binDir.TrimEnd('\').ToLowerInvariant()
+            $alreadyInUserPath = $false
+            foreach ($item in $entries) {
+                $expandedItem = [Environment]::ExpandEnvironmentVariables($item.Trim()).TrimEnd('\').ToLowerInvariant()
+                if ($expandedItem -eq $normalizedBin) {
+                    $alreadyInUserPath = $true
+                    break
+                }
+            }
+            if (-not $alreadyInUserPath) {
+                $newUserPath = if ($entries.Count -gt 0) { ($entries + $binDir) -join ';' } else { $binDir }
+                if ($envKey) {
+                    $envKey.SetValue('Path', $newUserPath, $valueKind)
+                } else {
+                    [Environment]::SetEnvironmentVariable('Path', $newUserPath, 'User')
+                }
+            }
+        } finally {
+            if ($envKey) { $envKey.Dispose() }
         }
-        $normalizedBin = $binDir.TrimEnd('\').ToLowerInvariant()
-        $alreadyInUserPath = $false
-        foreach ($item in $entries) {
-            if ($item.Trim().TrimEnd('\').ToLowerInvariant() -eq $normalizedBin) {
-                $alreadyInUserPath = $true
+        $sessionEntries = @($env:PATH -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+        $inSessionPath = $false
+        foreach ($sItem in $sessionEntries) {
+            if ($sItem.Trim().TrimEnd('\').ToLowerInvariant() -eq $normalizedBin) {
+                $inSessionPath = $true
                 break
             }
         }
-        if (-not $alreadyInUserPath) {
-            $newUserPath = if ($entries.Count -gt 0) { ($entries + $binDir) -join ';' } else { $binDir }
-            [Environment]::SetEnvironmentVariable('Path', $newUserPath, 'User')
-        }
-        if ($env:PATH -notmatch [regex]::Escape($binDir)) {
+        if (-not $inSessionPath) {
             $env:PATH = "$binDir;$env:PATH"
         }
         return $shimPath
@@ -841,15 +868,19 @@ try {
         (Join-Path $localAppDataCheck 'Programs\RayuCode\RayuCode.exe'),
         (Join-Path $localAppDataCheck 'RayuCode\RayuCode.exe')
     )
+    if ($env:ProgramFiles) {
+        $existingCandidates += (Join-Path $env:ProgramFiles 'RayuCode\RayuCode.exe')
+    }
     if ($InstallDir) {
         $existingCandidates = @((Join-Path $InstallDir 'RayuCode.exe')) + $existingCandidates
     }
+    $normalizedTargetVer = ($Version -replace '^(desktop-)?v', '').Trim()
     foreach ($cand in $existingCandidates) {
-        if ($cand -and (Test-Path $cand)) {
-            $verInfo = (Get-Item $cand).VersionInfo.ProductVersion
+        if ($cand -and (Test-Path -LiteralPath $cand)) {
+            $verInfo = (Get-Item -LiteralPath $cand).VersionInfo.ProductVersion
             if ($verInfo) {
                 $cleanVer = ($verInfo -split '\+')[0].Trim()
-                if ($cleanVer -eq $Version.TrimStart('v')) {
+                if ($cleanVer -eq $normalizedTargetVer) {
                     Write-StepInfo "RayuCode Desktop $Version is already installed - reinstalling verified build."
                 } else {
                     Write-StepInfo ("Upgrading existing installation: v{0} {1} {2}" -f $cleanVer, $script:ArrowMark, $Version)
@@ -870,7 +901,6 @@ $AssetPattern = if ($Portable) {
 $TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("rayucode-desktop-" + [System.Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
 
-try {
     $DestDir = $TempDir
     if ($DownloadOnly) {
         if (-not $DownloadDir) {
@@ -972,12 +1002,12 @@ try {
     Write-Step -Index 4 -Total $TotalSteps -Message "Verifying SHA-256 checksum..."
     $ActualSha = Get-FileSha256WithProgress -FilePath $InstallerPath
     if ($ActualSha -ne $ExpectedSha) {
-        Remove-Item -Path $InstallerPath -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $InstallerPath -Force -ErrorAction SilentlyContinue
         throw "SHA-256 verification failed for $InstallerName (expected $ExpectedSha, got $ActualSha)."
     }
 
     Write-StepOk "SHA-256 verified ($ActualSha)"
-    Unblock-File -Path $InstallerPath -ErrorAction SilentlyContinue
+    Unblock-File -LiteralPath $InstallerPath -ErrorAction SilentlyContinue
 
     if ($DownloadOnly) {
         Write-Host ""
@@ -1003,19 +1033,54 @@ try {
         New-Item -ItemType Directory -Path $ExtractDir -Force | Out-Null
         Expand-ZipWithProgress -ZipPath $InstallerPath -DestinationPath $ExtractDir
 
-        $FoundExe = Get-ChildItem -Path $ExtractDir -Filter 'RayuCode.exe' -File -Recurse | Select-Object -First 1
+        $FoundExe = Get-ChildItem -LiteralPath $ExtractDir -Filter 'RayuCode.exe' -File -Recurse | Select-Object -First 1
         if (-not $FoundExe) {
             throw "Extracted archive $InstallerName did not contain RayuCode.exe."
         }
         $SourceDir = $FoundExe.Directory.FullName
 
         Write-StepInfo "Installing extracted files into $InstallDir..."
-        if (Test-Path $InstallDir) {
-            Remove-Item -Path $InstallDir -Recurse -Force
+        $CleanInstallDir = $InstallDir.TrimEnd('\', '/')
+        $StagedInstallDir = "$CleanInstallDir.new.$PID"
+        $BackupInstallDir = "$CleanInstallDir.bak.$PID"
+        $MovedExisting = $false
+        $InstallParent = Split-Path -Parent $CleanInstallDir
+        if ($InstallParent -and -not (Test-Path -LiteralPath $InstallParent)) {
+            New-Item -ItemType Directory -Path $InstallParent -Force | Out-Null
         }
-        New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
-        Copy-Item -Path (Join-Path $SourceDir '*') -Destination $InstallDir -Recurse -Force
-        Get-ChildItem -Path $InstallDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $StagedInstallDir) {
+            Remove-Item -LiteralPath $StagedInstallDir -Recurse -Force
+        }
+        if (Test-Path -LiteralPath $BackupInstallDir) {
+            Remove-Item -LiteralPath $BackupInstallDir -Recurse -Force
+        }
+        try {
+            Copy-Item -LiteralPath $SourceDir -Destination $StagedInstallDir -Recurse -Force
+            Get-ChildItem -LiteralPath $StagedInstallDir -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $CleanInstallDir) {
+                $prefix = $CleanInstallDir + '\'
+                $running = @(Get-CimInstance Win32_Process -Filter "Name = 'RayuCode.exe' OR Name = 'rayu.exe' OR Name = 'rayucode.exe'" -ErrorAction SilentlyContinue |
+                    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) })
+                foreach ($p in $running) {
+                    try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {}
+                }
+                if ($running.Count -gt 0) { Start-Sleep -Milliseconds 400 }
+                Move-Item -LiteralPath $CleanInstallDir -Destination $BackupInstallDir -Force
+                $MovedExisting = $true
+            }
+            Move-Item -LiteralPath $StagedInstallDir -Destination $CleanInstallDir -Force
+            if (Test-Path -LiteralPath $BackupInstallDir) {
+                Remove-Item -LiteralPath $BackupInstallDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        } catch {
+            if ($MovedExisting -and (Test-Path -LiteralPath $BackupInstallDir) -and -not (Test-Path -LiteralPath $CleanInstallDir)) {
+                try { Move-Item -LiteralPath $BackupInstallDir -Destination $CleanInstallDir -Force } catch {}
+            }
+            if (Test-Path -LiteralPath $StagedInstallDir) {
+                Remove-Item -LiteralPath $StagedInstallDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            throw
+        }
 
         $InstalledExe = Join-Path $InstallDir 'RayuCode.exe'
         try {
@@ -1105,7 +1170,7 @@ try {
     Write-RayuDesktopReadySummary -InstalledVersion $Version -DesktopExePath $installedExe -ShimPath $shimPath
 } finally {
     $ErrorActionPreference = $script:PrevErrorActionPreference
-    if (Test-Path $TempDir) {
-        Remove-Item -Path $TempDir -Recurse -Force -ErrorAction SilentlyContinue
+    if ($TempDir -and (Test-Path -LiteralPath $TempDir)) {
+        Remove-Item -LiteralPath $TempDir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }

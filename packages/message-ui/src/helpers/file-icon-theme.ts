@@ -18,7 +18,7 @@ export type InlineCodeCategory =
 
 export function getFileColorClass(filenameOrPath: string): string {
   const lower = filenameOrPath.trim().toLowerCase();
-  if (lower.endsWith("/")) return "text-folder";
+  if (lower.endsWith("/") || lower.endsWith("\\")) return "text-folder";
   if (/\.(tsx?|jsx?|mjs|cjs|mts|cts)$/.test(lower)) return "text-code-fn";
   if (/\.(rs|toml|c|cpp|h|hpp|go|py|java|kt|swift|rb|php)$/.test(lower)) {
     return "text-code-num";
@@ -44,7 +44,7 @@ function classifyPathLikeFile(rawToken: string): InlineCodeCategory | null {
   if (/^(?:https?|mailto):/i.test(rawToken)) return null;
 
   const cleaned = parseFileLineTarget(rawToken).path;
-  if (!cleaned || cleaned.endsWith("/")) return null;
+  if (!cleaned || cleaned.endsWith("/") || cleaned.endsWith("\\")) return null;
 
   const baseName = cleaned.split(/[\\/]/).pop()?.toLowerCase() ?? "";
   if (!baseName) return null;
@@ -107,7 +107,12 @@ export function classifyInlineCode(raw: string): InlineCodeCategory {
 
   const hasWhitespace = /\s/.test(val);
 
-  if (val.endsWith("/") && !val.startsWith("http") && !hasWhitespace) {
+  if (
+    (val.endsWith("/") || val.endsWith("\\")) &&
+    val.length > 1 &&
+    !val.startsWith("http") &&
+    !hasWhitespace
+  ) {
     return "folder";
   }
 

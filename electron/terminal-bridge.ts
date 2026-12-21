@@ -1,8 +1,55 @@
-import { spawn, type ChildProcess } from "node:child_process"
+import { execFile, spawn, type ChildProcess } from "node:child_process"
 import fs from "node:fs"
-import os from "node:os"
 import path from "node:path"
 import { StringDecoder } from "node:string_decoder"
+
+import { expandHomePath } from "./shared/path-and-git-guards.js"
+
+function killProcessTreeBestEffort(child: ChildProcess): void {
+  if (process.platform === "win32" && child.pid) {
+    try {
+      execFile(
+        "taskkill.exe",
+        ["/PID", String(child.pid), "/T", "/F"],
+        { windowsHide: true, timeout: 3_000 },
+        () => {
+          try {
+            child.kill()
+          } catch {
+            // already exited
+          }
+        }
+      )
+      return
+    } catch {
+      // fall through
+    }
+  }
+  try {
+    child.kill("SIGTERM")
+  } catch {
+    // ignore
+  }
+}
+
+function interruptWindowsShellChildren(shellPid: number | undefined): void {
+  if (process.platform !== "win32" || !shellPid) return
+  try {
+    const psScript = `Get-CimInstance Win32_Process -Filter "ParentProcessId = ${shellPid}" -ErrorAction SilentlyContinue | ForEach-Object { taskkill.exe /PID $_.ProcessId /T /F | Out-Null }`
+    execFile(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-Command", psScript],
+      { windowsHide: true, timeout: 3_000 },
+      () => {}
+    )
+  } catch {
+    // best-effort interrupt
+  }
+}
+
+function normalizeWindowsTerminalOutput(text: string): string {
+  return text.replace(/\r?\n/g, "\r\n")
+}
 
 export interface TerminalCommandResult {
   id: string
@@ -42,15 +89,22 @@ export async function runTerminalCommand(
 ): Promise<TerminalCommandResult> {
   const startedAt = Date.now()
   const shell = resolveDefaultShell()
-  const shellArgs =
-    process.platform === "win32" ? ["/d", "/s", "/c", command] : ["-lc", command]
 
   return new Promise((resolve) => {
-    const child = spawn(shell, shellArgs, {
-      cwd,
-      env: process.env,
-      stdio: ["ignore", "pipe", "pipe"],
-    })
+    const child =
+      process.platform === "win32"
+        ? spawn(command, {
+            cwd,
+            env: process.env,
+            shell,
+            windowsHide: true,
+            stdio: ["ignore", "pipe", "pipe"],
+          })
+        : spawn(shell, ["-lc", command], {
+            cwd,
+            env: process.env,
+            stdio: ["ignore", "pipe", "pipe"],
+          })
 
     let output = ""
     let truncated = false
@@ -73,7 +127,7 @@ export async function runTerminalCommand(
 
     const timer = setTimeout(() => {
       timedOut = true
-      child.kill("SIGTERM")
+      killProcessTreeBestEffort(child)
     }, timeoutMs)
 
     child.once("error", (err) => {
@@ -224,9 +278,7 @@ except OSError:
 
 function resolveExistingCwd(candidate: string | undefined, fallback: string): string {
   const raw = (candidate?.trim() || fallback).trim()
-  const expanded = raw.startsWith("~/")
-    ? path.join(os.homedir(), raw.slice(2))
-    : raw
+  const expanded = expandHomePath(raw)
   const resolved = path.resolve(expanded)
   try {
     if (fs.statSync(resolved).isDirectory()) {
@@ -238,15 +290,18 @@ function resolveExistingCwd(candidate: string | undefined, fallback: string): st
   return fallback
 }
 
-interface PtySessionEntry {
-  child: ChildProcess
-  cwd: string
+interface WindowsLineSessionState {
+  lineBuffer: string
+  history: string[]
+  historyIndex: number
+  onData: (data: string) => void
 }
 
 interface PtySessionEntry {
   child: ChildProcess
   cwd: string
   generation: number
+  winState?: WindowsLineSessionState
 }
 
 export class TerminalPtyManager {
@@ -269,45 +324,60 @@ export class TerminalPtyManager {
     const cols = Math.max(20, Math.min(400, options.cols ?? 96))
     const rows = Math.max(5, Math.min(200, options.rows ?? 28))
     const shell = resolveDefaultShell()
+    const isWindows = process.platform === "win32"
 
-    const child =
-      process.platform === "win32"
-        ? spawn(shell, [], {
-            cwd,
-            env: { ...process.env, TERM: "xterm-256color" },
-            stdio: ["pipe", "pipe", "pipe"],
-          })
-        : spawn("python3", ["-u", "-c", PTY_DRIVER_PY, shell, String(cols), String(rows)], {
-            cwd,
-            env: {
-              ...process.env,
-              TERM: "xterm-256color",
-              COLORTERM: "truecolor",
-            },
-            stdio: ["pipe", "pipe", "pipe"],
-          })
+    const child = isWindows
+      ? spawn(shell, ["/q"], {
+          cwd,
+          env: { ...process.env, TERM: "xterm-256color" },
+          windowsHide: true,
+          stdio: ["pipe", "pipe", "pipe"],
+        })
+      : spawn("python3", ["-u", "-c", PTY_DRIVER_PY, shell, String(cols), String(rows)], {
+          cwd,
+          env: {
+            ...process.env,
+            TERM: "xterm-256color",
+            COLORTERM: "truecolor",
+          },
+          stdio: ["pipe", "pipe", "pipe"],
+        })
 
-    this.sessions.set(options.sessionId, { child, cwd, generation })
-    if (process.platform === "win32") {
+    const winState: WindowsLineSessionState | undefined = isWindows
+      ? {
+          lineBuffer: "",
+          history: [],
+          historyIndex: -1,
+          onData: options.onData,
+        }
+      : undefined
+
+    this.sessions.set(options.sessionId, { child, cwd, generation, winState })
+    if (isWindows) {
       options.onData(
-        "[Windows terminal mode: interactive piped shell without POSIX PTY resize]\r\n"
+        "[Windows terminal mode: interactive piped shell (local line editing, no ConPTY resize)]\r\n"
       )
+      // Print an initial prompt immediately so the user sees the active working directory.
+      child.stdin?.write("cd\r\n")
     }
 
     const stdoutDecoder = new StringDecoder("utf8")
     const stderrDecoder = new StringDecoder("utf8")
 
+    const emitOutput = (rawText: string) => {
+      if (!rawText) return
+      options.onData(isWindows ? normalizeWindowsTerminalOutput(rawText) : rawText)
+    }
+
     child.stdout?.on("data", (buf: Buffer) => {
       const current = this.sessions.get(options.sessionId)
       if (!current || current.generation !== generation) return
-      const text = stdoutDecoder.write(buf)
-      if (text) options.onData(text)
+      emitOutput(stdoutDecoder.write(buf))
     })
     child.stderr?.on("data", (buf: Buffer) => {
       const current = this.sessions.get(options.sessionId)
       if (!current || current.generation !== generation) return
-      const text = stderrDecoder.write(buf)
-      if (text) options.onData(text)
+      emitOutput(stderrDecoder.write(buf))
     })
     child.once("error", (err) => {
       const current = this.sessions.get(options.sessionId)
@@ -319,14 +389,139 @@ export class TerminalPtyManager {
       const restErr = stderrDecoder.end()
       const current = this.sessions.get(options.sessionId)
       if (current && current.generation === generation) {
-        if (restOut) options.onData(restOut)
-        if (restErr) options.onData(restErr)
+        emitOutput(restOut)
+        emitOutput(restErr)
         this.sessions.delete(options.sessionId)
         options.onExit(code ?? 0)
       }
     })
 
     return { ok: true, cwd, shell }
+  }
+
+  private replaceWindowsLine(
+    winState: WindowsLineSessionState,
+    nextLine: string
+  ): void {
+    if (winState.lineBuffer.length > 0) {
+      winState.onData("\b \b".repeat(winState.lineBuffer.length))
+    }
+    winState.lineBuffer = nextLine
+    if (nextLine.length > 0) {
+      winState.onData(nextLine)
+    }
+  }
+
+  private handleWindowsInput(entry: PtySessionEntry, data: string): void {
+    const winState = entry.winState
+    const stdin = entry.child.stdin
+    if (!winState || !stdin || stdin.destroyed) return
+
+    let i = 0
+    while (i < data.length) {
+      const ch = data[i]!
+
+      // Escape sequences (arrow keys / function keys from xterm.js)
+      if (ch === "\x1b") {
+        if (data.startsWith("\x1b[A", i)) {
+          // Up arrow -> previous command history
+          if (winState.history.length > 0) {
+            const nextIdx =
+              winState.historyIndex <= 0
+                ? 0
+                : winState.historyIndex - 1
+            winState.historyIndex = nextIdx
+            this.replaceWindowsLine(winState, winState.history[nextIdx] ?? "")
+          }
+          i += 3
+          continue
+        }
+        if (data.startsWith("\x1b[B", i)) {
+          // Down arrow -> next command history
+          if (winState.history.length > 0 && winState.historyIndex >= 0) {
+            const nextIdx = winState.historyIndex + 1
+            if (nextIdx >= winState.history.length) {
+              winState.historyIndex = winState.history.length
+              this.replaceWindowsLine(winState, "")
+            } else {
+              winState.historyIndex = nextIdx
+              this.replaceWindowsLine(winState, winState.history[nextIdx] ?? "")
+            }
+          }
+          i += 3
+          continue
+        }
+        // Consume CSI sequence `\x1b[...<letter>` so raw escapes never corrupt cmd.exe stdin.
+        if (data[i + 1] === "[") {
+          let j = i + 2
+          while (j < data.length && !/[A-Za-z~]/.test(data[j]!)) {
+            j += 1
+          }
+          i = Math.min(data.length, j + 1)
+          continue
+        }
+        i += 1
+        continue
+      }
+
+      // Ctrl+C -> cancel line buffer and interrupt active child processes
+      if (ch === "\x03") {
+        winState.lineBuffer = ""
+        winState.historyIndex = winState.history.length
+        winState.onData("^C\r\n")
+        interruptWindowsShellChildren(entry.child.pid)
+        i += 1
+        continue
+      }
+
+      // Ctrl+L (Clear button in UI) -> do not inject Form Feed into cmd.exe stdin
+      if (ch === "\x0c") {
+        i += 1
+        continue
+      }
+
+      // Backspace (xterm sends 0x7f DEL or 0x08 BS)
+      if (ch === "\x7f" || ch === "\x08") {
+        if (winState.lineBuffer.length > 0) {
+          winState.lineBuffer = winState.lineBuffer.slice(0, -1)
+          winState.onData("\b \b")
+        }
+        i += 1
+        continue
+      }
+
+      // Enter (\r, \r\n, or \n) -> flush full line with CRLF to piped cmd.exe
+      if (ch === "\r" || ch === "\n") {
+        if (ch === "\r" && data[i + 1] === "\n") {
+          i += 1
+        }
+        const cmd = winState.lineBuffer
+        winState.lineBuffer = ""
+        winState.onData("\r\n")
+        const trimmed = cmd.trim()
+        if (trimmed && winState.history[winState.history.length - 1] !== trimmed) {
+          winState.history.push(trimmed)
+          if (winState.history.length > 100) {
+            winState.history.shift()
+          }
+        }
+        winState.historyIndex = winState.history.length
+        stdin.write(`${cmd}\r\n`)
+        i += 1
+        continue
+      }
+
+      // Ignore other non-tab control characters
+      const code = ch.charCodeAt(0)
+      if (code < 0x20 && ch !== "\t") {
+        i += 1
+        continue
+      }
+
+      winState.lineBuffer += ch
+      winState.onData(ch)
+      i += 1
+    }
   }
 
   write(sessionId: string, data: string): { ok: boolean } {
@@ -336,7 +531,7 @@ export class TerminalPtyManager {
     }
     try {
       if (process.platform === "win32") {
-        entry.child.stdin.write(data)
+        this.handleWindowsInput(entry, data)
       } else {
         entry.child.stdin.write(`${JSON.stringify({ t: "d", d: data })}\n`)
       }
@@ -374,7 +569,7 @@ export class TerminalPtyManager {
     this.sessions.delete(sessionId)
     try {
       entry.child.stdin?.end()
-      entry.child.kill("SIGTERM")
+      killProcessTreeBestEffort(entry.child)
     } catch {
       // ignore
     }

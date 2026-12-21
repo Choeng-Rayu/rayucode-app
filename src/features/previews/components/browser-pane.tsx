@@ -26,6 +26,7 @@ import {
 import { toast } from "sonner"
 
 import { MoreOptionsMenu } from "@/components/shell/TopBar"
+import { formatShortcutLabel } from "@/lib/platform-paths"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -589,7 +590,7 @@ export function BrowserPane({ className }: BrowserPaneProps) {
                 </button>
 
                 <span className="shrink-0 font-mono text-[10px] text-muted-ink">
-                  ⌘{idx + 1}
+                  {formatShortcutLabel(`⌘${idx + 1}`)}
                 </span>
 
                 <button
@@ -888,7 +889,7 @@ export function BrowserPane({ className }: BrowserPaneProps) {
             <DropdownMenuItem onClick={() => setFindOpen(true)}>
               <span>Find in page</span>
               <span className="ml-auto font-mono text-[10px] text-muted-ink">
-                ⌘F
+                {formatShortcutLabel("⌘F")}
               </span>
             </DropdownMenuItem>
             <DropdownMenuItem onClick={handlePrint}>

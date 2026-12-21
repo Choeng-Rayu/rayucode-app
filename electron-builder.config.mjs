@@ -212,7 +212,10 @@ export function buildElectronBuilderConfig(env = process.env) {
       publisher: env.MS_STORE_PUBLISHER || "CN=Rayu",
       publisherDisplayName: env.MS_STORE_PUBLISHER_DISPLAY_NAME || "Rayu",
       languages: ["en-US"],
-      setBuildNumber: Boolean(env.BUILD_NUMBER),
+      // Microsoft Store Partner Center requires the 4th revision segment of
+      // AppxManifest Version ("X.Y.Z.0") to be 0; setting buildNumber causes
+      // Store ingestion rejection.
+      setBuildNumber: false,
     },
 
     linux: {

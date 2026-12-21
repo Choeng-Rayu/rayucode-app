@@ -11,18 +11,18 @@ import { useAgentsState } from "@/features/agents"
 import { useModelCatalog } from "@/features/sessions"
 import type { ActionResult } from "@/lib/action-result"
 import { useAppStore } from "@/lib/app-store"
+import {
+  isWindowsAbsolutePath,
+  normalizeWorkspacePathKey,
+} from "@/lib/platform-paths"
 
 import type { SwarmAgent, SwarmState } from "../types"
-
-function normalizeDir(pathLike?: string | null): string {
-  return (pathLike ?? "").trim().replace(/[\\/]+$/, "")
-}
 
 function isAbsolutePathLike(pathLike: string): boolean {
   return (
     pathLike.startsWith("/") ||
     pathLike.startsWith("~") ||
-    /^[a-zA-Z]:[\\/]/.test(pathLike)
+    isWindowsAbsolutePath(pathLike)
   )
 }
 
@@ -30,11 +30,11 @@ export function toSharedSwarmAgent(
   agent: SwarmAgent,
   coordinatorWorkingDir?: string
 ): SharedSwarmAgent {
-  const normalizedWorktree = normalizeDir(agent.worktree)
-  const normalizedCoord = normalizeDir(coordinatorWorkingDir)
+  const normalizedWorktree = normalizeWorkspacePathKey(agent.worktree)
+  const normalizedCoord = normalizeWorkspacePathKey(coordinatorWorkingDir)
   const hasIsolatedWorktree =
     Boolean(agent.worktreePath) ||
-    (isAbsolutePathLike(normalizedWorktree) &&
+    (isAbsolutePathLike((agent.worktree ?? "").trim()) &&
       (!normalizedCoord || normalizedWorktree !== normalizedCoord))
   return {
     ...agent,

@@ -20,6 +20,40 @@
  */
 
 import fs from "node:fs"
+import path from "node:path"
+import { fileURLToPath } from "node:url"
+
+/**
+ * Windows-safe ESM direct-execution check.
+ * Handles lowercase drive letters, mismatched case, 8.3 short paths, and
+ * directory junctions where `import.meta.url === pathToFileURL(process.argv[1]).href`
+ * falsely evaluates to `false` on Windows.
+ */
+export function isDirectScriptRun(importMetaUrl) {
+  if (!process.argv[1]) return false
+  const canonicalize = (target) => {
+    const resolved = path.resolve(target)
+    try {
+      const real = fs.realpathSync(resolved)
+      return process.platform === "win32" ? real.toLowerCase() : real
+    } catch {
+      return process.platform === "win32" ? resolved.toLowerCase() : resolved
+    }
+  }
+  return canonicalize(fileURLToPath(importMetaUrl)) === canonicalize(process.argv[1])
+}
+
+/**
+ * Remove a file or directory with Windows retry backoff for transient
+ * Defender / Explorer / Git read-only handle locks.
+ */
+export function rmSyncWithRetry(targetPath, options = {}) {
+  fs.rmSync(targetPath, {
+    recursive: options.recursive ?? false,
+    force: options.force ?? true,
+    ...(process.platform === "win32" ? { maxRetries: 5, retryDelay: 80 } : {}),
+  })
+}
 
 const RELEASE_TAG_RE = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
 const GITHUB_REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/

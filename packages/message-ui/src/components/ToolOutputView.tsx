@@ -285,7 +285,7 @@ export const ToolOutputView = React.memo(function ToolOutputView({
       >
         <div className="w-max min-w-full">
         {rawLines.map((line, idx) => {
-          const match = /^([^\s:]+\.[a-z0-9]{1,8}):(\d+)(?::(\d+))?:(.*)$/.exec(
+          const match = /^((?:[A-Za-z]:[\\/])?[^\s:]+\.[a-z0-9]{1,8}):(\d+)(?::(\d+))?:(.*)$/.exec(
             line.trim(),
           );
           if (!match) {

@@ -146,6 +146,11 @@ export function matchWorkspaceMentions<T extends WorkspaceMention>(
 }
 
 export function formatWorkspaceMention(path: string, isDirectory = false): string {
-  const reference = isDirectory ? `${path.replace(/[\\/]+$/, "")}/` : path
-  return `@${/[\s"@]/.test(reference) ? JSON.stringify(reference) : reference}`
+  const trailingSep = path.includes("\\") && !path.includes("/") ? "\\" : "/"
+  const reference = isDirectory
+    ? `${path.replace(/[\\/]+$/, "")}${trailingSep}`
+    : path
+  // Wrap in literal quotes rather than JSON.stringify so Windows backslashes
+  // (e.g. `C:\Users\First Last\spec.md`) are not double-escaped into `\\`.
+  return `@${/[\s"@]/.test(reference) ? `"${reference.replace(/"/g, "")}"` : reference}`
 }

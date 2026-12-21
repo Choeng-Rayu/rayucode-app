@@ -22,12 +22,14 @@ import crypto from "node:crypto"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { fileURLToPath } from "node:url"
 import {
   ASSET_MAP,
+  isDirectScriptRun,
   isLatestEngineSelector,
   readEngineConfig,
   resolveLatestEngineVersion,
+  rmSyncWithRetry,
 } from "./lib/engine-release.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -208,7 +210,7 @@ async function main() {
   console.log(`Verified SHA-256 for ${targetSpec.assetName}: ${actualSha}`)
 
   const destDir = path.join(appRoot, "resources", "bin", targetKey)
-  fs.rmSync(destDir, { recursive: true, force: true })
+  rmSyncWithRetry(destDir, { recursive: true, force: true })
   fs.mkdirSync(destDir, { recursive: true })
   const destPath = path.join(destDir, targetSpec.binName)
 
@@ -250,7 +252,7 @@ async function main() {
       }
     }
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true })
+    rmSyncWithRetry(tmpDir, { recursive: true, force: true })
   }
 
   if (targetOs !== "win") {
@@ -285,8 +287,7 @@ async function main() {
   console.log(`Staged ${targetSpec.binName} (${sizeMb} MB) -> ${path.relative(appRoot, destPath)}`)
 }
 
-const entry = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
-if (entry) {
+if (isDirectScriptRun(import.meta.url)) {
   main().catch((err) => {
     console.error(err)
     process.exit(1)

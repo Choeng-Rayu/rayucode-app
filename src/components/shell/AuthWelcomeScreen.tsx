@@ -24,6 +24,7 @@ import { toast } from "sonner"
 import { Button } from "@/components/ui/button"
 import { useAppStore, type AccentColor, type ThemeMode } from "@/lib/app-store"
 import { ipcClient, type PermissionModeId } from "@/lib/ipc-client"
+import { isMacRenderer } from "@/lib/platform-paths"
 import { cn } from "@/lib/utils"
 
 type AuthScreenStep =
@@ -364,8 +365,13 @@ export function AuthWelcomeScreen() {
         className="rayu-auth-ambient-glow pointer-events-none absolute inset-0"
       />
 
-      {/* macOS hiddenInset top drag bar safe area */}
-      <div className="relative z-10 flex h-[44px] shrink-0 items-center justify-between px-5">
+      {/* Top bar safe area (44px on macOS hiddenInset, compact on Windows/Linux) */}
+      <div
+        className={cn(
+          "relative z-10 flex shrink-0 items-center justify-between px-5",
+          isMacRenderer() ? "h-[44px]" : "h-8"
+        )}
+      >
         <div>
           {step !== "welcome" && (
             <button

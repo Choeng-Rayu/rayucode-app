@@ -19,11 +19,13 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { fileURLToPath } from "node:url"
 import {
+  isDirectScriptRun,
   isLatestEngineSelector,
   readEngineConfig,
   resolveLatestEngineVersion,
+  rmSyncWithRetry,
 } from "./lib/engine-release.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -103,7 +105,7 @@ function normalizeEngineManifest(pkgJsonPath) {
 }
 
 function copyEnginePackages(sourceRoot, packages) {
-  fs.rmSync(destRoot, { recursive: true, force: true })
+  rmSyncWithRetry(destRoot, { recursive: true, force: true })
   fs.mkdirSync(destRoot, { recursive: true })
 
   for (const relPkg of packages) {
@@ -199,7 +201,7 @@ function main() {
       JSON.stringify({ mode: "remote", repo, version }, null, 2)
     )
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true })
+    rmSyncWithRetry(tmpDir, { recursive: true, force: true })
   }
 }
 
@@ -230,11 +232,11 @@ async function runLatestSync(repo, packages) {
       JSON.stringify({ mode: "remote", repo, version, resolved: "latest" }, null, 2)
     )
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true })
+    rmSyncWithRetry(tmpDir, { recursive: true, force: true })
   }
   console.log(`Synced engine packages from the latest published release ${version}.`)
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (isDirectScriptRun(import.meta.url)) {
   main()
 }

@@ -9,6 +9,12 @@ import {
 } from "@rayu-dev/rayucode-session-core/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  getFileManagerName,
+  normalizeWorkspacePathKey,
+  pathMatchesWorkspaceFolder,
+  shortenHomeDisplayPath,
+} from "@/lib/platform-paths"
+import {
   Archive,
   ArrowDown,
   ArrowUp,
@@ -162,24 +168,15 @@ const EMPTY_SIDEBAR_STATE: SidebarState = {
 }
 
 function shortenDisplayPath(rawPath: string): string {
-  return rawPath.replace(/^\/Users\/[^/]+/, "~")
+  return shortenHomeDisplayPath(rawPath)
 }
 
 function normalizePathForMatch(raw?: string | null): string {
-  if (!raw) return ""
-  return raw
-    .trim()
-    .replace(/^~(?=\/|$)/, "/Users/~")
-    .replace(/^\/Users\/[^/]+/, "/Users/~")
-    .replace(/\/+$/, "")
-    .toLowerCase()
+  return normalizeWorkspacePathKey(raw).toLowerCase()
 }
 
 function pathMatchesFolder(sessionDir: string, folder: string): boolean {
-  const s = normalizePathForMatch(sessionDir)
-  const f = normalizePathForMatch(folder)
-  if (!s || !f) return false
-  return s === f || s.startsWith(`${f}/`)
+  return pathMatchesWorkspaceFolder(sessionDir, folder)
 }
 
 export interface SidebarProjectsPaneProps {
@@ -916,7 +913,7 @@ export function SidebarProjectsPane({
       return
     }
     void ipcClient.native.revealInFinder(target)
-    toast(`Revealed ${shortenDisplayPath(target)} in Finder`)
+    toast(`Revealed ${shortenDisplayPath(target)} in ${getFileManagerName()}`)
   }
 
   const handleArchiveProjectChats = (proj: MergedProject) => {
@@ -1644,7 +1641,7 @@ export function SidebarProjectsPane({
                   onClick={() => handleRevealInFinder(proj)}
                 >
                   <Folder className="size-3.5" aria-hidden="true" />
-                  <span>Reveal in Finder</span>
+                  <span>Reveal in {getFileManagerName()}</span>
                 </DropdownMenuItem>
 
                 <DropdownMenuSeparator />

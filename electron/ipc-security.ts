@@ -2,7 +2,10 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import type { IpcMainInvokeEvent, WebContents } from "electron"
 
-import { getBlockedBrowserTargetReason } from "./shared/path-and-git-guards.js"
+import {
+  getBlockedBrowserTargetReason,
+  isSameFsPath,
+} from "./shared/path-and-git-guards.js"
 
 export interface TrustedRendererOptions {
   devServerUrl?: string
@@ -38,7 +41,7 @@ export function isTrustedRendererUrl(
   if (parsed.protocol === "file:") {
     try {
       const filePath = path.resolve(fileURLToPath(parsed))
-      return filePath === path.resolve(options.distDir, "index.html")
+      return isSameFsPath(filePath, path.resolve(options.distDir, "index.html"))
     } catch {
       return false
     }

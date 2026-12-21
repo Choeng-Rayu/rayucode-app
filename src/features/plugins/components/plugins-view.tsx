@@ -1080,7 +1080,7 @@ export function PluginsView({
                               </Button>
                             </TooltipTrigger>
                             <TooltipContent side="left">
-                              Requires macOS permission
+                              Requires system permission
                             </TooltipContent>
                           </Tooltip>
                         ) : !IS_TEST_ENV ? (

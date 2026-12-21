@@ -1,6 +1,7 @@
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { writeFileAtomicSync } from "./path-and-git-guards.js"
 
 export const RAYU_DEFAULT_API_BASE = "https://api.rayucode.com/api"
 export const RAYU_DEFAULT_WEB_BASE = "https://rayucode.com"
@@ -215,29 +216,10 @@ export function readRayuSessionFile<TUser>(
 }
 
 function writeOwnerOnlyFileAtomic(filePath: string, content: string): void {
-  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random()
-    .toString(16)
-    .slice(2, 8)}`
-  try {
-    fs.writeFileSync(tmpPath, content, { mode: 0o600 })
-    hardenOwnerOnlyFile(tmpPath)
-    try {
-      fs.renameSync(tmpPath, filePath)
-    } catch {
-      // On Windows, AV scanners or concurrent readers can transiently block
-      // renameSync with EPERM/EBUSY; fall back to direct overwrite.
-      fs.writeFileSync(filePath, content, { mode: 0o600 })
-    }
-    hardenOwnerOnlyFile(filePath)
-  } finally {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.unlinkSync(tmpPath)
-      }
-    } catch {
-      // ignore temp cleanup failure
-    }
-  }
+  writeFileAtomicSync(filePath, content, {
+    mode: 0o600,
+    hardenOwnerOnly: true,
+  })
 }
 
 export function writeRayuSessionFile(

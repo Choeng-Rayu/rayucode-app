@@ -235,7 +235,16 @@ export function parseFileLineTarget(raw: string): ParsedFileLineTarget {
   let wasFileUrl = false;
   if (/^file:\/\//i.test(trimmed)) {
     wasFileUrl = true;
-    trimmed = trimmed.replace(/^file:\/\//i, "");
+    const withoutScheme = trimmed.replace(/^file:\/\//i, "");
+    // Distinguish local file URLs (`file:///C:/...` or `file:///Users/...`)
+    // from Windows UNC URLs (`file://server/share/...`).
+    if (withoutScheme.startsWith("/")) {
+      trimmed = withoutScheme;
+    } else if (/^localhost[\\/]/i.test(withoutScheme)) {
+      trimmed = withoutScheme.slice("localhost".length);
+    } else {
+      trimmed = `\\\\${withoutScheme.replace(/\//g, "\\")}`;
+    }
     try {
       trimmed = decodeURIComponent(trimmed);
     } catch {
@@ -286,7 +295,7 @@ export function parseFileReference(raw: string): ParsedFileReference {
   const working = parsedTarget.path;
 
   const isFolder =
-    working.endsWith("/") &&
+    (working.endsWith("/") || working.endsWith("\\")) &&
     working.length > 1 &&
     !/^[a-z]+:\/\//i.test(working);
 
@@ -378,9 +387,13 @@ export function isLocalFileLinkUrl(href: string): boolean {
   if (/^file:\/\//i.test(trimmed)) return true;
   if (
     trimmed.startsWith("./") ||
+    trimmed.startsWith(".\\") ||
     trimmed.startsWith("../") ||
+    trimmed.startsWith("..\\") ||
     trimmed.startsWith("~/") ||
+    trimmed.startsWith("~\\") ||
     trimmed.startsWith("/") ||
+    trimmed.startsWith("\\\\") ||
     /^[A-Za-z]:[\\/]/.test(trimmed)
   ) {
     return true;
@@ -393,7 +406,7 @@ export type PlainTextSegment =
   | { type: "file"; value: string; category: FilePreviewCategory };
 
 const PLAIN_FILE_CANDIDATE_RE =
-  /(?:^|[\s([{"'`])((?:(?:~\/|\.\.?\/|\/|[A-Za-z]:\\)[A-Za-z0-9._@+\-\\/]*[A-Za-z0-9_-]|[A-Za-z0-9][A-Za-z0-9._@+\-/]*)\.[A-Za-z0-9]{1,8}(?::\d+(?:-\d+|:\d+)?|#L\d+(?:-L?\d+)?)?)(?=$|[\s)\]}"'`,;!?]|(?:\.(?:\s|$)))/g;
+  /(?:^|[\s([{"'`])((?:(?:~[\\/]|(?:\.\.?)[\\/]|\/|\\\\|[A-Za-z]:[\\/])[A-Za-z0-9._@+\-\\/]*[A-Za-z0-9_-]|[A-Za-z0-9][A-Za-z0-9._@+\-\\/]*)\.[A-Za-z0-9]{1,8}(?::\d+(?:-\d+|:\d+)?|#L\d+(?:-L?\d+)?)?)(?=$|[\s)\]}"'`,;!?]|(?:\.(?:\s|$)))/g;
 
 export function extractPlainTextFileSegments(text: string): PlainTextSegment[] {
   if (!text || !text.includes(".")) {

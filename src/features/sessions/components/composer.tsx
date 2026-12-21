@@ -1,5 +1,9 @@
 import { formatSlashResult, inferencePickerStage, isSkillDispatchCommand, mergeBuiltinSlashCommands, parseSessionSlashRequest, prioritizeExactSlashMatch } from "../../../../electron/shared/session-slash-requests.js"
 import { isGlobalRuntimeCommand } from "../../../../electron/shared/runtime-commands.js"
+import {
+  normalizeRelativeOrAbsPathKey,
+  pathBasename,
+} from "@/lib/platform-paths"
 import { traceKeys } from "@/features/execution-trace"
 import * as React from "react"
 import {
@@ -997,12 +1001,10 @@ export function SessionComposer({
       return
     }
 
-    const normalizePathKey = (targetPath: string) => {
-      const stripped = targetPath.replace(/[\\/]+$/, "")
-      return stripped || targetPath
-    }
+    const normalizePathKey = (targetPath: string) =>
+      normalizeRelativeOrAbsPathKey(targetPath) || targetPath
     const pathBaseName = (targetPath: string) =>
-      normalizePathKey(targetPath).split(/[\\/]/).pop() || targetPath
+      pathBasename(targetPath, targetPath)
 
     const { files, directoryFiles } = partitionDroppedFiles(data)
     const nativeUris = droppedFileUris(data)

@@ -1152,9 +1152,9 @@ export function classifyStructuredOutput(
     }
   }
 
-  // grep / ripgrep / compiler location lines (`path/file.rs:42: code`)
+  // grep / ripgrep / compiler location lines (`path/file.rs:42: code` or `C:\path\file.rs:42: code`)
   const grepLineCount = lines.filter((l) =>
-    /^[^\s:]+\.[a-z0-9]{1,8}:\d+(?::\d+)?:/.test(l.trim()),
+    /^(?:[A-Za-z]:[\\/])?[^\s:]+\.[a-z0-9]{1,8}:\d+(?::\d+)?:/.test(l.trim()),
   ).length;
   if (grepLineCount >= 1 && grepLineCount >= Math.ceil(lines.length * 0.4)) {
     return "grep";

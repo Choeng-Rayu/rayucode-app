@@ -2,6 +2,32 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import zlib from "node:zlib"
+import {
+  isInsideDir,
+  renameWithWindowsRetrySync,
+  rmSyncWithWindowsRetry,
+} from "./path-and-git-guards.js"
+
+const WINDOWS_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i
+const WINDOWS_INVALID_SEGMENT_CHARS_RE = /[<>:"|?*]/
+
+function hasControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) < 0x20) return true
+  }
+  return false
+}
+
+function hasWindowsIncompatibleSegment(relPath: string): boolean {
+  return relPath.split("/").some(
+    (segment) =>
+      WINDOWS_INVALID_SEGMENT_CHARS_RE.test(segment) ||
+      hasControlChar(segment) ||
+      segment.endsWith(".") ||
+      segment.endsWith(" ") ||
+      WINDOWS_RESERVED_DEVICE_RE.test(segment)
+  )
+}
 
 export const OBSIDIAN_CONNECTORS_CATEGORY = "Obsidian Connectors"
 export const OBSIDIAN_CONNECTORS_URL = "https://obsidian.md/help/connectors"
@@ -445,14 +471,16 @@ function extractTarGzBufferSafely(archiveBuffer: Buffer, destRoot: string): void
 
     const safeRel = sanitizeArchiveRelativePath(rawPath)
     if (!safeRel) continue
+    // On Windows, skip unrelated repo entries whose names use POSIX-only
+    // characters (`< > : " | ? *`), trailing dots/spaces, or reserved device names.
+    if (process.platform === "win32" && hasWindowsIncompatibleSegment(safeRel)) {
+      continue
+    }
 
     const targetPath = path.join(destRoot, safeRel)
     const resolvedDest = path.resolve(destRoot)
     const resolvedTarget = path.resolve(targetPath)
-    if (
-      resolvedTarget !== resolvedDest &&
-      !resolvedTarget.startsWith(`${resolvedDest}${path.sep}`)
-    ) {
+    if (!isInsideDir(resolvedDest, resolvedTarget)) {
       throw new Error(
         `Unsafe path '${rawPath}' escapes extraction directory.`
       )
@@ -516,7 +544,10 @@ function sanitizeSkillFolderName(raw: string): string | null {
     .toLowerCase()
     .replace(/[^a-z0-9-_]+/g, "-")
     .replace(/^-+|-+$/g, "")
-  return slug && /[a-z0-9]/.test(slug) ? slug : null
+  if (!slug || !/[a-z0-9]/.test(slug) || WINDOWS_RESERVED_DEVICE_RE.test(slug)) {
+    return null
+  }
+  return slug
 }
 
 interface DiscoveredSkill {
@@ -645,11 +676,11 @@ export function installSkillsFromTarGzBuffer(
         const stagedDir = path.join(stagingRoot, "skill")
         copyDirRegularFiles(skill.sourceDir, stagedDir)
         if (updated) {
-          fs.rmSync(destDir, { recursive: true, force: true })
+          rmSyncWithWindowsRetry(destDir, { recursive: true, force: true })
         }
-        fs.renameSync(stagedDir, destDir)
+        renameWithWindowsRetrySync(stagedDir, destDir)
       } finally {
-        fs.rmSync(stagingRoot, { recursive: true, force: true })
+        rmSyncWithWindowsRetry(stagingRoot, { recursive: true, force: true })
       }
       installed.push({
         name: skill.name,

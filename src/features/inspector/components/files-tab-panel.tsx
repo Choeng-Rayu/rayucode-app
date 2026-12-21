@@ -36,6 +36,11 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
+import {
+  normalizePathSlashes,
+  normalizeRelativeOrAbsPathKey,
+  pathBasename,
+} from "@/lib/platform-paths"
 import { setWorkspaceMentionDragData } from "@/lib/composer-drop"
 import {
   classifyFilePreviewCategory,
@@ -366,17 +371,24 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
   }, [changes?.files])
 
   const allFilePaths = React.useMemo(() => {
-    const set = new Set<string>()
+    const seen = new Map<string, string>()
+    const addPath = (rawPath: string) => {
+      const normalized = normalizePathSlashes(rawPath)
+      const key = normalizeRelativeOrAbsPathKey(normalized)
+      if (key && !seen.has(key)) {
+        seen.set(key, normalized)
+      }
+    }
     for (const f of workspaceFilesQuery.data ?? []) {
-      set.add(f.path)
+      addPath(f.path)
     }
     for (const f of Object.values(inspector?.codeFiles ?? {})) {
-      set.add(f.path)
+      addPath(f.path)
     }
     for (const f of changes?.files ?? []) {
-      set.add(f.path)
+      addPath(f.path)
     }
-    return Array.from(set)
+    return Array.from(seen.values())
   }, [changes?.files, inspector?.codeFiles, workspaceFilesQuery.data])
 
   const filteredPaths = React.useMemo(() => {
@@ -551,7 +563,7 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
           <div className="inline-flex h-6 max-w-[240px] items-center gap-1.5 rounded-md bg-active pr-1 pl-2 font-mono text-[11.5px] text-ink">
             <TechFileBadge path={openFilesActiveFile} className="size-3.5" />
             <span className="truncate">
-              {openFilesActiveFile.split("/").pop()}
+              {pathBasename(openFilesActiveFile, openFilesActiveFile)}
             </span>
             {activeFileDirty && (
               <span

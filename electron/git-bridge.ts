@@ -108,6 +108,7 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await execFileAsync("git", args, {
     cwd,
     maxBuffer: 8 * 1024 * 1024,
+    windowsHide: true,
   })
   return stdout
 }
@@ -927,7 +928,7 @@ export async function createGitPullRequest(
         "--body",
         input.summary,
       ],
-      { cwd, maxBuffer: 2 * 1024 * 1024 }
+      { cwd, maxBuffer: 2 * 1024 * 1024, windowsHide: true }
     )
     stdout = res.stdout
   } catch (err) {

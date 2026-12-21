@@ -28,6 +28,11 @@ import {
 } from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
+import {
+  isWindowsRenderer,
+  pathBasename,
+  shortenHomeDisplayPath,
+} from "@/lib/platform-paths"
 import { createStreamBatcher } from "@/lib/stream-batcher"
 import { cn } from "@/lib/utils"
 
@@ -543,10 +548,11 @@ export function TerminalPanel({ className }: TerminalPanelProps) {
                   theme={theme}
                   accent={accent}
                   clearGeneration={tab.clearGeneration}
-                  onCwdResolved={(resolved) =>
+                  onCwdResolved={(resolved, shell) =>
                     setResolvedCwdByTab((prev) => ({
                       ...prev,
                       [tab.id]: resolved,
+                      ...(shell ? { [`__shell:${tab.id}`]: shell } : {}),
                     }))
                   }
                 />
@@ -556,9 +562,15 @@ export function TerminalPanel({ className }: TerminalPanelProps) {
           {resolvedCwdByTab[activeTab.id] ? (
             <div className="flex h-6 shrink-0 items-center justify-between border-t border-hairline-soft bg-canvas px-3 font-mono text-[10.5px] text-muted-ink select-none">
               <span className="truncate">
-                {resolvedCwdByTab[activeTab.id].replace(/^\/Users\/[^/]+/, "~")}
+                {shortenHomeDisplayPath(resolvedCwdByTab[activeTab.id])}
               </span>
-              <span className="shrink-0 text-faint">zsh · PTY</span>
+              <span className="shrink-0 text-faint">
+                {resolvedCwdByTab[`__shell:${activeTab.id}`]
+                  ? `${pathBasename(resolvedCwdByTab[`__shell:${activeTab.id}`], isWindowsRenderer() ? "cmd" : "zsh").replace(/\.exe$/i, "")} · ${isWindowsRenderer() ? "Shell" : "PTY"}`
+                  : isWindowsRenderer()
+                    ? "cmd · Shell"
+                    : "zsh · PTY"}
+              </span>
             </div>
           ) : null}
         </div>

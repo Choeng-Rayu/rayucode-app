@@ -5,6 +5,7 @@ import os from "node:os"
 import path from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import type { BrowserWindow, OpenDialogOptions } from "electron"
+import { renameWithWindowsRetry } from "./shared/path-and-git-guards.js"
 
 import { getGitBranch } from "./git-bridge.js"
 
@@ -309,10 +310,15 @@ export async function writeWorkspaceFile(
       nextBytes,
       existingMode !== undefined ? { mode: existingMode } : undefined
     )
-    await fs.rename(tmpPath, resolved)
+    await renameWithWindowsRetry(tmpPath, resolved, {
+      fallbackContent: nextBytes,
+      mode: existingMode,
+    })
   } catch (err) {
     await fs.rm(tmpPath, { force: true }).catch(() => {})
     throw err
+  } finally {
+    await fs.rm(tmpPath, { force: true }).catch(() => {})
   }
 
   const relPath =
@@ -360,10 +366,15 @@ export async function pickWorkspaceFiles(
   defaultPath?: string
 ): Promise<PickedWorkspaceEntry[]> {
   const { dialog } = await import("electron")
+  // On Windows, combining `openFile` and `openDirectory` forces IFileOpenDialog's
+  // FOS_PICKFOLDERS mode (folder-only picker where files cannot be selected).
+  const isWindows = process.platform === "win32"
   const options: OpenDialogOptions = {
-    title: "Add Files or Folders",
+    title: isWindows ? "Add Files" : "Add Files or Folders",
     defaultPath,
-    properties: ["openFile", "openDirectory", "multiSelections"],
+    properties: isWindows
+      ? ["openFile", "multiSelections"]
+      : ["openFile", "openDirectory", "multiSelections"],
   }
   const result = parentWindow
     ? await dialog.showOpenDialog(parentWindow, options)

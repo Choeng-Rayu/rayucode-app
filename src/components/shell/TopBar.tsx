@@ -42,6 +42,7 @@ import {
 import { ROUTES } from "@/config/routes"
 import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
+import { formatShortcutLabel } from "@/lib/platform-paths"
 import { cn } from "@/lib/utils"
 
 function InspectorTabIcon({ icon }: { icon: RightInspectorTabItem["icon"] }) {
@@ -371,7 +372,7 @@ export function MoreOptionsMenu({
           />
           <span>Terminal</span>
           <span className="ml-auto font-mono text-[11px] text-muted-ink">
-            ⌘J
+            {formatShortcutLabel("⌘J")}
           </span>
         </DropdownMenuItem>
         <DropdownMenuItem
@@ -399,7 +400,7 @@ export function MoreOptionsMenu({
           />
           <span>Quick prompt</span>
           <span className="ml-auto font-mono text-[11px] text-muted-ink">
-            ⌘;
+            {formatShortcutLabel("⌘;")}
           </span>
         </DropdownMenuItem>
 
@@ -648,7 +649,7 @@ export function TopBar() {
             <TooltipContent side="bottom">
               <span>Back</span>
               <kbd className="ml-1.5 font-mono text-[10.5px] text-muted-ink">
-                ⌘[
+                {formatShortcutLabel("⌘[")}
               </kbd>
             </TooltipContent>
           </Tooltip>
@@ -684,7 +685,7 @@ export function TopBar() {
             <TooltipContent side="bottom">
               <span>Forward</span>
               <kbd className="ml-1.5 font-mono text-[10.5px] text-muted-ink">
-                ⌘]
+                {formatShortcutLabel("⌘]")}
               </kbd>
             </TooltipContent>
           </Tooltip>
@@ -781,7 +782,7 @@ export function TopBar() {
                 >
                   <span>New chat</span>
                   <span className="ml-auto font-mono text-[11px] text-muted-ink">
-                    ⌘N
+                    {formatShortcutLabel("⌘N")}
                   </span>
                 </DropdownMenuItem>
                 <DropdownMenuItem
@@ -790,7 +791,7 @@ export function TopBar() {
                 >
                   <span>Quick prompt</span>
                   <span className="ml-auto font-mono text-[11px] text-muted-ink">
-                    ⌘;
+                    {formatShortcutLabel("⌘;")}
                   </span>
                 </DropdownMenuItem>
               </DropdownMenuContent>
@@ -943,7 +944,9 @@ export function RightSidebarTopBar() {
               onClick={() => setFullView(false)}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-hairline bg-raised px-2 py-1 text-xs text-body hover:bg-hover hover:text-ink"
             >
-              <span className="font-mono text-[10px] text-muted-ink">⌘1</span>
+              <span className="font-mono text-[10px] text-muted-ink">
+                {formatShortcutLabel("⌘1")}
+              </span>
               <span>Active session</span>
             </button>
           )}
@@ -957,7 +960,7 @@ export function RightSidebarTopBar() {
             >
               <span className="truncate">{bgTab.pill}</span>
               <span className="font-mono text-[10px] opacity-70">
-                ⌘{idx + 1}
+                {formatShortcutLabel(`⌘${idx + 1}`)}
               </span>
             </button>
           ))}
@@ -968,7 +971,7 @@ export function RightSidebarTopBar() {
             </span>
             {backgroundTabs.length > 0 ? (
               <span className="font-mono text-[10px] text-muted-ink">
-                ⌘{backgroundTabs.length + 1}
+                {formatShortcutLabel(`⌘${backgroundTabs.length + 1}`)}
               </span>
             ) : null}
             <button
