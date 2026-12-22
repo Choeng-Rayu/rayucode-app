@@ -1013,4 +1013,29 @@ describe("App end-to-end integration", () => {
       HTMLElement.prototype.hasPointerCapture = prevHasPointerCapture;
     }
   });
+
+  it("names the editor tab after the open chat, and only from the editor tab", async () => {
+    const post = vi.spyOn(rpcClient, "postToHost");
+    const titles = () =>
+      post.mock.calls
+        .map(([msg]) => msg)
+        .filter((msg) => msg.type === "rayucode.ui.titleChanged");
+    useAppStore.setState({ surface: "editorPanel", activeRoute: "home" });
+    renderApp();
+    act(() => useAppStore.getState().setActiveSession("ses_1", "Fix login"));
+    await waitFor(() =>
+      expect(titles().at(-1)).toEqual({
+        type: "rayucode.ui.titleChanged",
+        title: "Fix login",
+      }),
+    );
+    act(() => useAppStore.getState().setActiveRoute("settings"));
+    await waitFor(() => expect(titles().at(-1)).toMatchObject({ title: null }));
+
+    post.mockClear();
+    act(() => useAppStore.setState({ surface: "sidebar" }));
+    act(() => useAppStore.getState().setActiveSession("ses_2", "Other"));
+    expect(titles()).toEqual([]);
+    post.mockRestore();
+  });
 });

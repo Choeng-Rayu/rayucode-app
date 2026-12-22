@@ -12,7 +12,6 @@ import {
   Globe,
   MoreHorizontal,
   Palette,
-  PanelRight,
   Pencil,
   Plus,
   Sparkles,
@@ -149,20 +148,6 @@ export function MoreOptionsMenu({
           >
             <ExternalLink className="size-3.5" />
             <span>Open Beside Editor</span>
-          </DropdownMenuItem>
-        )}
-
-        {surface === "editorPanel" && (
-          <DropdownMenuItem
-            data-testid="more-menu-focus-sidebar"
-            onClick={() =>
-              postToHost({
-                type: "rayucode.ui.focusSidebar",
-              })
-            }
-          >
-            <PanelRight className="size-3.5" />
-            <span>Focus Secondary Sidebar</span>
           </DropdownMenuItem>
         )}
 
@@ -456,29 +441,6 @@ export function TopBar() {
               </button>
             </TooltipTrigger>
             <TooltipContent side="bottom">Open Beside Editor</TooltipContent>
-          </Tooltip>
-        )}
-
-        {surface === "editorPanel" && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label="Focus Secondary Sidebar"
-                data-testid="topbar-focus-sidebar"
-                onClick={() =>
-                  postToHost({
-                    type: "rayucode.ui.focusSidebar",
-                  })
-                }
-                className="grid size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-              >
-                <PanelRight className="size-3.5" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              Focus Secondary Sidebar
-            </TooltipContent>
           </Tooltip>
         )}
 

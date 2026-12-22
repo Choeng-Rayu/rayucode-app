@@ -134,12 +134,6 @@ export function useShellNavigation() {
     [activeRoute, activeSessionId],
   );
 
-  const focusSidebar = React.useCallback(() => {
-    postToHost({
-      type: "rayucode.ui.focusSidebar",
-    });
-  }, []);
-
   return {
     surface,
     activeRoute,
@@ -155,6 +149,5 @@ export function useShellNavigation() {
     goForward,
     toggleSidebar,
     openInEditorPanel,
-    focusSidebar,
   };
 }
