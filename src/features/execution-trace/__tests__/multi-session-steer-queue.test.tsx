@@ -240,9 +240,10 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
     })
 
     await waitFor(() => {
+      // In Recents and under its project
       expect(
-        screen.getByTestId("sidebar-chat-running-real_sess_a")
-      ).toBeInTheDocument()
+        screen.getAllByTestId("sidebar-chat-running-real_sess_a")
+      ).toHaveLength(2)
     })
     expect(
       useLiveTraceStore.getState().liveTurnsBySession["real_sess_a"]?.isLive
@@ -588,12 +589,13 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
     )
 
     await waitFor(() => {
+      // In Recents and under its project
       expect(
-        screen.getByTestId("sidebar-chat-running-real_sess_a")
-      ).toBeInTheDocument()
+        screen.getAllByTestId("sidebar-chat-running-real_sess_a")
+      ).toHaveLength(2)
     })
     expect(
-      screen.getByTestId("sidebar-chat-queued-real_sess_a")
+      screen.getAllByTestId("sidebar-chat-queued-real_sess_a")[0]
     ).toHaveTextContent("1")
   })
 

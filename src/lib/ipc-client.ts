@@ -10613,7 +10613,7 @@ export const ipcClient = {
         archivedChatIds: [],
         organizeBy: "project",
         sortBy: "updated",
-        showProjectChatsInRecents: false,
+        showProjectChatsInRecents: true,
         manualProjectOrder: [],
       }
       const bridge = getBridge()

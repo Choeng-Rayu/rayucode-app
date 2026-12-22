@@ -246,7 +246,7 @@ describe("storage-bridge persistence & local workspace scanning", () => {
     })
 
     const state = await readSidebarState()
-    expect(state.showProjectChatsInRecents).toBe(false)
+    expect(state.showProjectChatsInRecents).toBe(true)
     expect(state.projects).toHaveLength(1)
     expect(state.projects[0]?.id).toMatch(/^ws_/)
 
@@ -256,6 +256,14 @@ describe("storage-bridge persistence & local workspace scanning", () => {
     })
     expect(ensured.created).toBe(false)
     expect(ensured.id).toBe(state.projects[0]?.id)
+
+    // Turning project chats off in Recents is kept
+    const withoutProjectChats = await writeSidebarState({
+      ...state,
+      showProjectChatsInRecents: false,
+    })
+    expect(withoutProjectChats.showProjectChatsInRecents).toBe(false)
+    expect((await readSidebarState()).showProjectChatsInRecents).toBe(false)
 
     // Writing pinned/archived state syncs atomically to ~/.rayu/workspaces.json
     const saved = await writeSidebarState({
