@@ -21,6 +21,7 @@ import {
   useSubmitComposer,
   type ComposerSubmitPayload,
 } from "@/features/composer";
+import { AgentMapDialog } from "@/features/agent-map";
 import {
   BackgroundDockBar,
   BackgroundProcessDrawer,
@@ -687,6 +688,7 @@ function WorkbenchApp() {
     <>
       <LiveTraceController />
       <VscodeTelegramLinkObserver />
+      <AgentMapDialog />
       {showAuthGate ? (
         <div
           data-testid={isDaemonOffline ? "rayu-offline-gate" : "rayu-auth-gate"}

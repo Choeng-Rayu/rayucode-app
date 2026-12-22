@@ -166,6 +166,7 @@ export interface AppStoreState {
   sidebarCollapsed: boolean;
   mobileSidebarOpen: boolean;
   backgroundDrawerOpen: boolean;
+  agentMapOpen: boolean;
   backgroundTasks: BackgroundProcessView[];
   activeSwarm: SwarmStatusView | null;
   activeSwarmRaw: Record<string, unknown> | null;
@@ -290,6 +291,7 @@ export interface AppStoreState {
   setMobileSidebarOpen: (open: boolean) => void;
   setBackgroundDrawerOpen: (open: boolean) => void;
   toggleBackgroundDrawer: () => void;
+  setAgentMapOpen: (open: boolean) => void;
   setBackgroundTasks: (tasks: BackgroundProcessView[]) => void;
   setActiveSwarm: (swarm: SwarmStatusView | null) => void;
   setSwarmFocus: (
@@ -619,6 +621,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   sidebarCollapsed: false,
   mobileSidebarOpen: false,
   backgroundDrawerOpen: false,
+  agentMapOpen: false,
   backgroundTasks: [],
   activeSwarm: null,
   activeSwarmRaw: null,
@@ -1241,6 +1244,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   toggleBackgroundDrawer: () =>
     set((state) => ({ backgroundDrawerOpen: !state.backgroundDrawerOpen })),
+
+  setAgentMapOpen: (agentMapOpen) => set({ agentMapOpen }),
 
   setBackgroundTasks: (backgroundTasks) => set({ backgroundTasks }),
 

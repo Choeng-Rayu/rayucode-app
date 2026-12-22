@@ -10,7 +10,7 @@
 - **Zero Noise When Idle:** When 0 background processes exist for the workspace/session, `BackgroundDockBar` renders `null` (0px height) and the VS Code Status Bar omits the background pill.
 - **Instant Visibility When Active:** As soon as a command auto-backgrounds (`auto_background_timeout_ms`), is moved to background via **`Alt+B`** / inline `[Background]` button, or a background build/test/swarm/overnight job starts, the user sees it immediately in 3 coordinated places without cluttering chat messages:
   1. **`BackgroundDockBar` (30px hairline bar directly above Floating Composer)**
-  2. **Compact Top Bar `[Bg·N]` badge / Right Inspector `Processes` summary / More Menu `Background tasks`**
+  2. **Top bar `[N]` count (opens the Agent map) / Right Inspector `Processes` summary / More Menu `Background tasks`**
   3. **VS Code Status Bar item (`Rayu · 2 bg`)** — clicking focuses RayuCode and opens `BackgroundProcessDrawer`.
 - **Zero Chat Spam on Completion:** Background completions update the dock bar + drawer status cleanly and emit at most a single quiet 1-line hairline divider in chat (`Background task cargo test finished · Exit 0 · View output ›`) — never dumping raw logs into the conversation transcript.
 
@@ -54,6 +54,14 @@
 └──────────────────────────────────┴───────────────────────────────────┘
 (In Compact < 560px: Process List stacks above Selected Output Tail with a Back toggle)
 ```
+
+---
+
+### C. `AgentMapDialog` (centered dialog, every width)
+- Opens from the `[N]` count in the top bar (shown only while an agent or task works) and from **More → Agent map**.
+- Rows: the main agent (model, tokens in context), working agents, then running background tasks with a live elapsed time. Finished work is left out.
+- `RayuProcessingMark` marks working rows; amber `AlertTriangle` marks stalled tasks and blocked agents.
+- Clicking a row opens it: the chat, the agent's session, or the task's output in `BackgroundProcessDrawer`.
 
 ---
 

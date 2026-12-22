@@ -30,6 +30,7 @@ export {
   isProcessStalled,
   matchesProcessFilter,
   matchesProcessSearch,
+  openProcessOutput,
   useProcessSecondTick,
   useProcesses,
   type ProcessFilterTab,

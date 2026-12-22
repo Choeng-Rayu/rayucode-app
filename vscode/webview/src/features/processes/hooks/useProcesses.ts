@@ -175,6 +175,21 @@ function setSharedSelectedTaskId(next: string | null): void {
   }
 }
 
+const outputFocusListeners = new Set<() => void>();
+
+/** Select a process and show its output instead of the list on small screens. */
+export function openProcessOutput(taskId: string): void {
+  setSharedSelectedTaskId(taskId);
+  for (const listener of outputFocusListeners) listener();
+}
+
+export function onProcessOutputFocus(listener: () => void): () => void {
+  outputFocusListeners.add(listener);
+  return () => {
+    outputFocusListeners.delete(listener);
+  };
+}
+
 export function __resetProcessesStateForTest(): void {
   sharedSelectedTaskId = null;
   lastAltBHandledAtMs = 0;
