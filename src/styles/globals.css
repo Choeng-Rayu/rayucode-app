@@ -99,6 +99,8 @@
   /* Shell geometry */
   --sidebar-w: 296px;
   --topbar-h: 46px;
+  /* Width taken by the macOS window buttons drawn over the page; 0 elsewhere. */
+  --window-buttons-w: 0px;
   --stream-max-w: 732px;
 
   /* ============ Warm Graphite Dark Theme (Default) ============ */
@@ -724,6 +726,49 @@
     opacity: 1;
     transform: translateX(0);
   }
+}
+
+/* Title row: one 46px line shared by the window buttons, WindowControls and
+   every header that can sit at the top-left of the window. */
+[data-window-buttons="overlay"] {
+  --window-buttons-w: 76px;
+}
+
+.rayu-window-controls {
+  left: calc(12px + var(--window-buttons-w));
+}
+
+/* 12px + three 28px buttons + gaps, minus the 52px rail, plus breathing room. */
+[data-sidebar-width="rail"] ~ * .rayu-titlebar-clear {
+  padding-left: calc(56px + var(--window-buttons-w));
+}
+
+.rayu-window-buttons-clear {
+  padding-left: calc(12px + var(--window-buttons-w));
+}
+
+[data-window-buttons="overlay"] [data-full-view="true"] .rayu-panel-header {
+  padding-left: calc(12px + var(--window-buttons-w));
+}
+
+[data-window-buttons]
+  :is(.rayu-titlebar, [data-full-view="true"] .rayu-panel-header) {
+  -webkit-app-region: drag;
+}
+
+/* Controls in or over a title row must stay clickable. */
+[data-window-buttons]
+  :is(
+    button,
+    a,
+    input,
+    [role="separator"],
+    [role="dialog"],
+    [role="menu"],
+    [role="tablist"],
+    [data-radix-popper-content-wrapper]
+  ) {
+  -webkit-app-region: no-drag;
 }
 
 .rayu-panel-slide {

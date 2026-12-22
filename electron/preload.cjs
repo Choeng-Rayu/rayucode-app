@@ -392,6 +392,15 @@ const rayuApi = {
         ipcRenderer.removeListener("rayu:desktop:artifact", listener)
       }
     },
+    onFullScreenChange: (callback) => {
+      const listener = (_event, payload) => {
+        callback(payload)
+      }
+      ipcRenderer.on("rayu:desktop:full-screen", listener)
+      return () => {
+        ipcRenderer.removeListener("rayu:desktop:full-screen", listener)
+      }
+    },
     onOpenSession: (callback) => {
       const listener = (_event, payload) => {
         callback(payload)

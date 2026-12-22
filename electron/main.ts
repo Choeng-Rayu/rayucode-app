@@ -2165,7 +2165,11 @@ async function createMainWindow(): Promise<void> {
     icon: windowIcon.isEmpty() ? undefined : windowIcon,
     backgroundColor: "#11110E",
     ...(process.platform === "darwin"
-      ? { titleBarStyle: "hiddenInset" as const }
+      ? {
+          titleBarStyle: "hiddenInset" as const,
+          // Centered in the 46px title row.
+          trafficLightPosition: { x: 16, y: 16 },
+        }
       : { autoHideMenuBar: true }),
     webPreferences: {
       preload: preloadPath,
@@ -2202,6 +2206,15 @@ async function createMainWindow(): Promise<void> {
       persistCurrentBounds()
     }, 250)
   }
+  const sendFullScreen = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    mainWindow.webContents.send("rayu:desktop:full-screen", {
+      fullScreen: mainWindow.isFullScreen(),
+    })
+  }
+  mainWindow.on("enter-full-screen", sendFullScreen)
+  mainWindow.on("leave-full-screen", sendFullScreen)
+  mainWindow.webContents.on("did-finish-load", sendFullScreen)
   mainWindow.on("resize", schedulePersistBounds)
   mainWindow.on("move", schedulePersistBounds)
   mainWindow.on("maximize", schedulePersistBounds)

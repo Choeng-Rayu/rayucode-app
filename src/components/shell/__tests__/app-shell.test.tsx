@@ -354,5 +354,24 @@ describe("AppShell & IconRail", () => {
     })
     expect(await screen.findByTestId("markdown-pane")).toBeInTheDocument()
   })
-})
 
+  it("keeps one set of sidebar, Back and Forward controls on every route and layout", async () => {
+    await act(async () => {
+      render(<App />)
+    })
+    const expectOneSet = () => {
+      for (const name of ["Toggle sidebar", "Back", "Forward"]) {
+        expect(screen.getAllByRole("button", { name })).toHaveLength(1)
+      }
+    }
+    for (const route of ["home", "swarm", "plugins", "changes"] as const) {
+      for (const collapsed of [false, true]) {
+        await act(async () => {
+          useAppStore.getState().setActiveRoute(route)
+          useAppStore.getState().setLeftCollapsed(collapsed)
+        })
+        expectOneSet()
+      }
+    }
+  })
+})

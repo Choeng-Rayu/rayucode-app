@@ -4298,6 +4298,7 @@ export interface RayuBridgeApi {
   }
   desktop?: {
     onArtifact?: (cb: (artifact: DesktopArtifactEvent) => void) => () => void
+    onFullScreenChange?: (cb: (payload: { fullScreen: boolean }) => void) => () => void
     onOpenSession?: (cb: (payload: { sessionId?: string }) => void) => () => void
   }
   media?: {
@@ -10917,6 +10918,15 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.desktop?.onArtifact) {
         return bridge.desktop.onArtifact(listener)
+      }
+      return () => {}
+    },
+    onFullScreenChange(
+      listener: (payload: { fullScreen: boolean }) => void
+    ): () => void {
+      const bridge = getBridge()
+      if (bridge?.desktop?.onFullScreenChange) {
+        return bridge.desktop.onFullScreenChange(listener)
       }
       return () => {}
     },

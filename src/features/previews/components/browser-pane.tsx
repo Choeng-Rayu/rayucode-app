@@ -553,7 +553,7 @@ export function BrowserPane({ className }: BrowserPaneProps) {
       )}
     >
       {/* Row 1: Codex-Style Browser Tab Strip (46px with crisp bottom hairline) */}
-      <div className="flex h-[46px] shrink-0 items-center gap-1.5 border-b border-hairline bg-canvas px-2.5 select-none">
+      <div className="rayu-panel-header flex h-[46px] shrink-0 items-center gap-1.5 border-b border-hairline bg-canvas px-2.5 select-none">
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           {tabs.map((tab, idx) => {
             const isActive = tab.id === activeTab.id

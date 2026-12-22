@@ -556,7 +556,7 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
       className={cn("flex min-h-0 flex-1 flex-col bg-canvas", className)}
     >
       {/* Unified Claude-style Files Header */}
-      <div className="flex h-[46px] shrink-0 items-center gap-2 border-b border-hairline bg-canvas px-4 select-none">
+      <div className="rayu-panel-header flex h-[46px] shrink-0 items-center gap-2 border-b border-hairline bg-canvas px-4 select-none">
         <span className="text-[13.5px] font-medium text-ink">Files</span>
 
         {openFilesActiveFile && (

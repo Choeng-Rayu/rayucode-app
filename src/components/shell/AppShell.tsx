@@ -10,6 +10,7 @@ import {
 } from "@/components/shell/RightInspectorHost"
 import { SideChatDrawer } from "@/components/shell/SideChatDrawer"
 import { TopBar } from "@/components/shell/TopBar"
+import { WindowControls } from "@/components/shell/WindowControls"
 import { ROUTES } from "@/config/routes"
 import { previewsKeys, type PreviewsViewModel } from "@/features/previews"
 import { useAppStore, type SlideItem } from "@/lib/app-store"
@@ -217,21 +218,22 @@ export function AppShell({
       data-slot="app-shell"
       data-route={activeRoute}
       className={cn(
-        "flex h-screen w-screen overflow-hidden",
+        "relative flex h-screen w-screen overflow-hidden",
         !isFullPageSettings && leftCollapsed ? "bg-canvas" : "bg-chrome"
       )}
     >
       {isFullPageSettings ? (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <DaemonBanner />
-          <UpdateBanner />
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
             {children}
           </div>
+          <DaemonBanner />
+          <UpdateBanner />
         </div>
       ) : (
         <>
           <LeftSidebar />
+          <WindowControls />
 
           <div
             data-slot="workspace-split-stage"
@@ -246,9 +248,9 @@ export function AppShell({
                       "rounded-tl-[14px] border-t border-l border-hairline"
                   )}
                 >
+                  <TopBar />
                   <DaemonBanner />
                   <UpdateBanner />
-                  <TopBar />
                   <div
                     className={cn(
                       "flex min-h-0 flex-1 flex-col",
