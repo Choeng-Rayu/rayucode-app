@@ -1,4 +1,4 @@
-import { formatSlashResult, inferencePickerStage, isBuiltinClaudeSetupInput, isSkillDispatchCommand, parseSessionSlashRequest } from "../../../../../../electron/shared/session-slash-requests.js";
+import { formatSlashResult, inferencePickerStage, isBuiltinClaudeSetupInput, isSkillDispatchCommand, parseSessionSlashRequest, SHOW_USAGE_REQUEST } from "../../../../../../electron/shared/session-slash-requests.js";
 import {
   normalizeTurnNotice,
   showTurnNoticeToast,
@@ -702,6 +702,14 @@ export function SessionComposer({
       }
       if (parsed.kind === "plain_prompt" || parsed.kind === "skill_prompt") {
         return false;
+      }
+
+      if (parsed.kind === "api_request" && parsed.req === SHOW_USAGE_REQUEST) {
+        setTextValue("");
+        setCursorPos(0);
+        setCommandBanner(null);
+        useAppStore.getState().openSettingsSection("account");
+        return true;
       }
 
       if (slashRequestPending.current) return true;
@@ -1834,10 +1842,13 @@ export function SessionComposer({
           </div>
         ) : null}
 
-        {/* Outer Machined Tray (.composer-shell: bg-shell border-hairline rounded-2xl shadow-composer) */}
+        {/* The composer's only border. It takes the accent color while typing. */}
         <div
           data-testid="composer-outer-tray"
-          className="rounded-2xl border border-hairline bg-shell p-1.5 shadow-composer"
+          className={cn(
+            "rounded-2xl border border-premium bg-raised p-[3px] shadow-composer transition-colors has-[textarea:focus]:border-brand",
+            draggingOver && "border-brand",
+          )}
         >
           {/* Inline Command Feedback & Error Banner */}
           {commandBanner ? (
@@ -1900,7 +1911,7 @@ export function SessionComposer({
             </details>
           )}
 
-          {/* Inner Surface (.composer-inner: bg-raised border-hairline rounded-[14px], ZERO focus glow ring) */}
+          {/* Input area */}
           <div
             data-testid="composer-inner-surface"
             title="Hold Shift while dragging files or folders from Explorer into this composer"
@@ -1908,10 +1919,7 @@ export function SessionComposer({
             onDragOver={handleDrag}
             onDragLeave={handleDrag}
             onDrop={handleDrag}
-            className={cn(
-              "relative flex flex-col rounded-[14px] border border-hairline bg-raised transition-colors focus-within:border-premium-hi",
-              draggingOver && "border-brand",
-            )}
+            className="relative flex flex-col rounded-[13px]"
           >
             {draggingOver && (
               <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-[14px] bg-raised/90">

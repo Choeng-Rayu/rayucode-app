@@ -327,7 +327,7 @@ export function ImportSessionsDialog({
                             className={cn(
                               "grid size-3.5 shrink-0 place-items-center rounded-sm border",
                               checked
-                                ? "border-brand bg-brand text-ink-inverse"
+                                ? "border-brand bg-brand text-brand-ink"
                                 : "border-hairline bg-inset",
                             )}
                           >
@@ -368,7 +368,7 @@ export function ImportSessionsDialog({
                       className={cn(
                         "grid size-3.5 shrink-0 place-items-center rounded-sm border",
                         checked
-                          ? "border-brand bg-brand text-ink-inverse"
+                          ? "border-brand bg-brand text-brand-ink"
                           : "border-hairline bg-inset",
                       )}
                     >

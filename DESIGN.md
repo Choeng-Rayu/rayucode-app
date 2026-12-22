@@ -82,6 +82,8 @@ description: Calm, high-performance mission-control desktop workspace for RayuCo
 1. **Shell Geometry (`prototype/css/layout.css`):**
    * Left sidebar total `296px`: `52px` slim `.cx-rail` + `244px` collapsible `.cx-pane` (`⇧⌘S`).
    * Top bar height: `46px` (`--topbar-h`).
+   * **Title row:** sidebar toggle, Back and Forward live only in `WindowControls`, fixed top-left on every route, on one 46px line with the macOS window buttons. A header that can start at the window's left edge uses `.rayu-titlebar-clear`, `.rayu-window-buttons-clear` or `.rayu-panel-header`. Banners go below the title row.
+   * **Sidebar order:** Recents (newest chats from every project, 8 shown) sits above Projects. Organize → Show → Project chats limits it to chats without a project.
    * **Left Icon Rail (Exact 6 Primary + 2 Bottom):**
      * Top 6: `Home`, `Swarm`, `Automations`, `Plugins`, `Changes`, `Telegram Remote` (live green dot `.rail-live-dot`).
      * Bottom 2: `Plan & Usage` popover (`#i-ring` two-arc ring + diamond) + `LK` Profile menu.
@@ -90,9 +92,9 @@ description: Calm, high-performance mission-control desktop workspace for RayuCo
 
 2. **Floating Chat Composer (`prototype/index.html`, `agent-workspace.html`, `excel-session.html`):**
    * Width: `max-width: 732px` matching `.stream` inner width (`780px − 48px`) for exact 0px left/right edge alignment.
-   * **No focus outline / green glow** on click or focus inside `.composer-shell` / `.composer-inner`.
+   * **One border.** It turns the accent color (`border-brand`) while the text box has focus. No glow or extra ring.
    * **No file attachment chips** inside the composer.
-   * **New Session (`Home`)** shows the compact project + checkout top tray (`rayucode-v2 ▾`, `Local Checkout ▾` — NO `Browser` or `Office/MD` tray buttons). **Active Chat** hides the top tray so only the single compact double-bordered composer box renders.
+   * **New Session (`Home`)** shows the compact project + checkout top tray (`rayucode-v2 ▾`, `Local Checkout ▾` — NO `Browser` or `Office/MD` tray buttons). **Active Chat** hides the top tray so only the compact composer box renders.
    * **2-Stage Model & Reasoning Effort Popover:**
      * Stage 1 (`Effort Card`, opaque `#1D1D1A` / `#FFFFFF`): left `#i-zap` fast toggle, centered accent effort level + clickable `<Model Name> ›`, right `#i-refresh` reset, bottom interactive **5-stop pill slider** (`Auto`, `Low`, `Medium`, `High`, `Max` — matching `vscode/shared/inferenceSettings.ts`) with smooth drag, accent fill, stop dots, and `34px` white circular thumb.
      * Stage 2 (`Select model` list): `Default / Recommended set of models` + real models supported by `rayucode-v2` (`crates/rayucode-provider-core/src/models.rs` + live daemon discovery), active rounded pill + right checkmark.

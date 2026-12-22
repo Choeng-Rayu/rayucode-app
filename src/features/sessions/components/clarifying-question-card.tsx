@@ -104,7 +104,7 @@ export function ClarifyingQuestionCard({
               )}
             >
               <div className="flex min-w-0 items-start gap-3">
-                <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-[5px] border border-hairline-hi bg-inset font-mono text-[11px] font-medium text-muted-ink">
+                <span className="mt-0.5 grid size-5 shrink-0 place-items-center rounded-[5px] border border-hairline-strong bg-inset font-mono text-[11px] font-medium text-muted-ink">
                   {opt.key}
                 </span>
                 <div className="min-w-0">
@@ -177,7 +177,7 @@ export function ClarifyingQuestionCard({
               onSkip()
             }
           }}
-          className="shrink-0 cursor-pointer rounded-full border border-hairline-hi bg-raised px-3.5 py-1 text-xs font-medium text-ink transition-colors hover:bg-hover"
+          className="shrink-0 cursor-pointer rounded-full border border-hairline-strong bg-raised px-3.5 py-1 text-xs font-medium text-ink transition-colors hover:bg-hover"
         >
           {customText.trim() ? "Send" : "Skip"}
         </button>

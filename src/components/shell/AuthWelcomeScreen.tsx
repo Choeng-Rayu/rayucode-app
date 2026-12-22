@@ -365,11 +365,11 @@ export function AuthWelcomeScreen() {
         className="rayu-auth-ambient-glow pointer-events-none absolute inset-0"
       />
 
-      {/* Top bar safe area (44px on macOS hiddenInset, compact on Windows/Linux) */}
+      {/* Top bar safe area (46px on macOS hiddenInset, compact on Windows/Linux) */}
       <div
         className={cn(
-          "relative z-10 flex shrink-0 items-center justify-between px-5",
-          isMacRenderer() ? "h-[44px]" : "h-8"
+          "rayu-titlebar rayu-window-buttons-clear relative z-10 flex shrink-0 items-center justify-between px-3",
+          isMacRenderer() ? "h-[46px]" : "h-8"
         )}
       >
         <div>

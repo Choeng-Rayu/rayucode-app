@@ -92,6 +92,14 @@ import {
   toProjectIconView,
   type ProjectIconSpec,
 } from "./ProjectIconPicker";
+import {
+  PROJECT_SESSIONS_SHOWN,
+  readSectionCollapsed,
+  RECENT_SESSIONS_SHOWN,
+  SESSIONS_PER_STEP,
+  windowSessions,
+  writeSectionCollapsed,
+} from "../../../../../../electron/shared/session-list-window.js";
 
 const SOURCE_FILTER_ORDER: SessionSourceFilter[] = [
   "all",
@@ -194,6 +202,11 @@ export function SidebarProjectsPane({
     Record<string, boolean>
   >({});
   const [archivedExpanded, setArchivedExpanded] = React.useState(false);
+  // How many sessions each list shows; a missing list shows its first few.
+  const [listLimits, setListLimits] = React.useState<Record<string, number>>({});
+  const [othersCollapsed, setOthersCollapsed] = React.useState(() =>
+    readSectionCollapsed("other-sessions"),
+  );
   const [renamingSession, setRenamingSession] =
     React.useState<SessionSummaryView | null>(null);
   const [renameTitle, setRenameTitle] = React.useState("");
@@ -989,6 +1002,66 @@ export function SidebarProjectsPane({
   const showScopeToggle =
     sidebarTree.hiddenOutOfScopeCount > 0 || showAllProjects;
 
+  const isSearching = searchQuery.trim().length > 0;
+  const hideOthers = othersCollapsed && !isSearching;
+
+  const renderSessionList = (
+    listId: string,
+    sessions: AdaptedSidebarSession[],
+    initial: number,
+  ) => {
+    const limit = listLimits[listId] ?? initial;
+    const { visible, hidden } = windowSessions(
+      sessions,
+      isSearching ? sessions.length : limit,
+      (session) =>
+        session.id === activeSessionId ||
+        pinnedSet.has(session.id) ||
+        Boolean(session.raw.pinned) ||
+        Boolean(liveSessionIds[session.id]),
+    );
+    const linkClass =
+      "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-muted-ink transition-colors hover:bg-hover hover:text-ink";
+    return (
+      <>
+        {visible.map(renderSessionRow)}
+        {!isSearching && (hidden > 0 || limit > initial) ? (
+          <div className="flex items-center gap-1">
+            {hidden > 0 ? (
+              <button
+                type="button"
+                data-testid={`${listId}-show-more`}
+                title={`${hidden} more`}
+                onClick={() =>
+                  setListLimits((prev) => ({
+                    ...prev,
+                    [listId]: limit + SESSIONS_PER_STEP,
+                  }))
+                }
+                className={linkClass}
+              >
+                <MoreHorizontal className="size-3.5" aria-hidden="true" />
+                Show {Math.min(hidden, SESSIONS_PER_STEP)} more
+              </button>
+            ) : null}
+            {limit > initial ? (
+              <button
+                type="button"
+                data-testid={`${listId}-show-less`}
+                onClick={() =>
+                  setListLimits((prev) => ({ ...prev, [listId]: initial }))
+                }
+                className={linkClass}
+              >
+                Show less
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </>
+    );
+  };
+
   return (
     <aside
       aria-label="Sessions and projects"
@@ -1380,7 +1453,11 @@ export function SidebarProjectsPane({
                     <div className="flex flex-col gap-0.5 pl-1.5">
                       {group.hasDraft && renderDraftRow()}
                       {folderSessions.length > 0 ? (
-                        folderSessions.map(renderSessionRow)
+                        renderSessionList(
+                          ws.id,
+                          folderSessions,
+                          PROJECT_SESSIONS_SHOWN,
+                        )
                       ) : !group.hasDraft ? (
                         <div className="px-2 py-1.5 text-[11px] text-faint">
                           No sessions in this project
@@ -1398,13 +1475,36 @@ export function SidebarProjectsPane({
                 data-testid="project-group-ungrouped"
                 className="flex flex-col gap-0.5"
               >
-                <div className="px-2 py-1 text-[10.5px] font-semibold tracking-wider text-muted-ink uppercase">
-                  Other sessions
-                </div>
-                <div className="flex flex-col gap-0.5 pl-1.5">
-                  {sidebarTree.ungroupedHasDraft && renderDraftRow()}
-                  {sortByUiMode(sidebarTree.ungrouped).map(renderSessionRow)}
-                </div>
+                <button
+                  type="button"
+                  data-testid="other-sessions-toggle"
+                  aria-expanded={!hideOthers}
+                  onClick={() => {
+                    writeSectionCollapsed("other-sessions", !othersCollapsed);
+                    setOthersCollapsed(!othersCollapsed);
+                  }}
+                  className="flex h-7 w-full cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+                >
+                  <span>Other sessions</span>
+                  <span className="font-normal text-faint tabular-nums">
+                    {sidebarTree.ungrouped.length}
+                  </span>
+                  {hideOthers ? (
+                    <ChevronRight className="size-3" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="size-3" aria-hidden="true" />
+                  )}
+                </button>
+                {hideOthers ? null : (
+                  <div className="flex flex-col gap-0.5 pl-1.5">
+                    {sidebarTree.ungroupedHasDraft && renderDraftRow()}
+                    {renderSessionList(
+                      "other-sessions",
+                      sortByUiMode(sidebarTree.ungrouped),
+                      RECENT_SESSIONS_SHOWN,
+                    )}
+                  </div>
+                )}
               </div>
             )}
           </div>

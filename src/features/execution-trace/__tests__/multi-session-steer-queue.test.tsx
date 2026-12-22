@@ -240,9 +240,10 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
     })
 
     await waitFor(() => {
+      // In Recents and under its project
       expect(
-        screen.getByTestId("sidebar-chat-running-real_sess_a")
-      ).toBeInTheDocument()
+        screen.getAllByTestId("sidebar-chat-running-real_sess_a")
+      ).toHaveLength(2)
     })
     expect(
       useLiveTraceStore.getState().liveTurnsBySession["real_sess_a"]?.isLive
@@ -466,7 +467,36 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
       ).toBeInTheDocument()
     })
     expect(screen.getByText("Queued #1")).toBeInTheDocument()
-    expect(screen.getByText("Send")).toBeInTheDocument()
+    // Enter in the empty composer (or the button) sends the held queue
+    expect(screen.getByTestId("queue-send-now")).toBeInTheDocument()
+    sendSpy.mockClear()
+    fireEvent.keyDown(textarea, { key: "Enter" })
+    await waitFor(() => {
+      expect(sendSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: "real_sess_a",
+          prompt: "Pending steer before stop",
+        })
+      )
+    })
+
+    // While that turn runs, "Send now" delivers every queued message in order
+    await waitFor(() => {
+      expect(screen.getByTestId("composer-midturn-bar")).toBeInTheDocument()
+    })
+    softInterruptSpy.mockClear()
+    fireEvent.click(screen.getByTestId("midturn-mode-queue"))
+    for (const value of ["Queue A", "Queue B"]) {
+      fireEvent.change(textarea, { target: { value } })
+      fireEvent.keyDown(textarea, { key: "Enter" })
+      await waitFor(() => expect(screen.getByText(value)).toBeInTheDocument())
+    }
+    fireEvent.click(screen.getByTestId("queue-send-now"))
+    await waitFor(() => expect(softInterruptSpy).toHaveBeenCalledTimes(2))
+    expect(softInterruptSpy.mock.calls.map(([arg]) => arg.prompt)).toEqual([
+      "Queue A",
+      "Queue B",
+    ])
   })
 
   it("never renders or persists phantom 'Live daemon turn' bubbles for background sessions or unsolicited turn_done", async () => {
@@ -561,12 +591,13 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
     )
 
     await waitFor(() => {
+      // In Recents and under its project
       expect(
-        screen.getByTestId("sidebar-chat-running-real_sess_a")
-      ).toBeInTheDocument()
+        screen.getAllByTestId("sidebar-chat-running-real_sess_a")
+      ).toHaveLength(2)
     })
     expect(
-      screen.getByTestId("sidebar-chat-queued-real_sess_a")
+      screen.getAllByTestId("sidebar-chat-queued-real_sess_a")[0]
     ).toHaveTextContent("1")
   })
 

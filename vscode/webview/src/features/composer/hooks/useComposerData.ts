@@ -1,4 +1,4 @@
-import { mergeBuiltinSlashCommands, prioritizeExactSlashMatch } from "../../../../../../electron/shared/session-slash-requests.js";
+import { inferencePickerStage, mergeBuiltinSlashCommands, rankSlashMatches } from "../../../../../../electron/shared/session-slash-requests.js";
 import { toast } from "sonner";
 import { requireOperation } from "@/lib/operation-result";
 import {
@@ -585,10 +585,22 @@ export function useSlashCommandsCatalog(
     (item.argHint ?? "").toLowerCase().includes(cleanQuery) ||
     (item.category ?? "").toLowerCase().includes(cleanQuery);
 
-  const engineCommands = prioritizeExactSlashMatch(
-    rawEngineItems.filter(matches), cleanQuery, (item) => item.command.slice(1),
+  const engineCommands = rankSlashMatches(
+    rawEngineItems.filter(matches),
+    cleanQuery,
+    (item) => item.command.slice(1),
+    (item) =>
+      Boolean(
+        item.requiresSession &&
+          !sessionId &&
+          !inferencePickerStage(item.dispatch),
+      ),
   );
-  const skillCommands = rawSkillItems.filter(matches);
+  const skillCommands = rankSlashMatches(
+    rawSkillItems.filter(matches),
+    cleanQuery,
+    (item) => item.command.slice(1),
+  );
   const commands = [...engineCommands, ...skillCommands];
 
   const commandDescriptors: SlashCommandDescriptor[] = capabilitiesSupported

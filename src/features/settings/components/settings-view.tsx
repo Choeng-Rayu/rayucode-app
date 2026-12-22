@@ -401,7 +401,7 @@ export function SettingsView({
           aria-label="Settings navigation"
           className="flex w-[248px] shrink-0 flex-col bg-chrome select-none"
         >
-          <div className="flex h-11 items-center justify-between px-3.5">
+          <div className="rayu-titlebar rayu-window-buttons-clear flex h-[46px] items-center justify-between px-2">
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
@@ -535,7 +535,12 @@ export function SettingsView({
           )}
         >
           {/* Floating Top Actions */}
-          <div className="sticky top-0 z-10 flex items-center justify-between px-4 pt-3">
+          <div
+            className={cn(
+              "sticky top-0 z-10 flex h-[46px] items-center justify-between px-2",
+              sidebarCollapsed && "rayu-window-buttons-clear"
+            )}
+          >
             <div className="flex items-center gap-2">
               {sidebarCollapsed ? (
                 <>

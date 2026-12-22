@@ -712,6 +712,27 @@ export function sendQueuedMessageNow(
   dispatchQueuedMessage(item, queryClient)
 }
 
+/**
+ * Sends everything queued in this session, in order. A running turn receives
+ * all of it; when idle, the first message starts a turn and the rest follow.
+ */
+export async function sendAllQueuedMessagesNow(
+  sessionId: string,
+  queryClient: QueryClient
+): Promise<void> {
+  const queued = (
+    useAppStore.getState().midTurnMessagesBySession[sessionId] ?? []
+  ).filter((entry) => entry.mode === "queue")
+  if (queued.length === 0) return
+  if (!useLiveTraceStore.getState().liveTurnsBySession[sessionId]?.isLive) {
+    sendQueuedMessageNow(sessionId, queued[0]!.id, queryClient)
+    return
+  }
+  for (const item of queued) {
+    await promoteQueuedMessageToSteer(sessionId, item.id)
+  }
+}
+
 export async function cancelMidTurnMessage(
   sessionId: string,
   itemId: string

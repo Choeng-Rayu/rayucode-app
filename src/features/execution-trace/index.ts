@@ -35,6 +35,7 @@ export {
   processHarnessFrame,
   promoteQueuedMessageToSteer,
   resetAllLiveTraces,
+  sendAllQueuedMessagesNow,
   sendMidTurnMessage,
   sendQueuedMessageNow,
   startSessionLiveTurn,

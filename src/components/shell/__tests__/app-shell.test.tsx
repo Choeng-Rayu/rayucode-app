@@ -354,5 +354,65 @@ describe("AppShell & IconRail", () => {
     })
     expect(await screen.findByTestId("markdown-pane")).toBeInTheDocument()
   })
-})
 
+  it("keeps one set of sidebar, Back and Forward controls on every route and layout", async () => {
+    await act(async () => {
+      render(<App />)
+    })
+    const expectOneSet = () => {
+      // macOS applies drag areas in document order: a later title row would
+      // swallow clicks on these buttons.
+      const controls = document.querySelector('[data-slot="window-controls"]')!
+      for (const row of document.querySelectorAll(".rayu-titlebar")) {
+        expect(
+          row.compareDocumentPosition(controls) &
+            Node.DOCUMENT_POSITION_FOLLOWING
+        ).toBeTruthy()
+      }
+      for (const name of ["Toggle sidebar", "Back", "Forward"]) {
+        expect(screen.getAllByRole("button", { name })).toHaveLength(1)
+      }
+    }
+    for (const route of ["home", "swarm", "plugins", "changes"] as const) {
+      for (const collapsed of [false, true]) {
+        await act(async () => {
+          useAppStore.getState().setActiveRoute(route)
+          useAppStore.getState().setLeftCollapsed(collapsed)
+        })
+        expectOneSet()
+      }
+    }
+  })
+
+  it("starts a new chat from the collapsed header and Cmd+N, and focuses the composer even when already on a new chat", async () => {
+    useAppStore.setState({ leftCollapsed: true })
+    await act(async () => {
+      render(<App />)
+    })
+    const expectNewChat = async () => {
+      await waitFor(() => {
+        expect(useAppStore.getState().activeRoute).toBe("home")
+        expect(useAppStore.getState().activeSessionId).toBeNull()
+        expect(document.activeElement?.tagName).toBe("TEXTAREA")
+      })
+    }
+
+    // Already on an empty new chat
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }))
+    await expectNewChat()
+
+    // From an open session
+    for (const start of [
+      () => fireEvent.click(screen.getByRole("button", { name: "New chat" })),
+      () => fireEvent.keyDown(window, { key: "n", metaKey: true }),
+    ]) {
+      await act(async () => {
+        useAppStore.getState().setActiveSession("ses_retire_cache", "Session")
+      })
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      start()
+      await expectNewChat()
+    }
+  })
+})

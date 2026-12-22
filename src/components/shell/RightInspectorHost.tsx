@@ -177,6 +177,7 @@ export function RightInspectorHost({
       aria-label="Environment, context and previews"
       data-chat-clipped={chatCollapsedByRight ? "true" : "false"}
       data-panel-phase={phase}
+      data-full-view={fullView ? "true" : "false"}
       style={
         !fullView &&
         !chatCollapsedByRight &&
@@ -241,7 +242,7 @@ export function RightInspectorHost({
       {!fullView && chatCollapsedByRight && (
         <div
           data-testid="restore-chat-bar"
-          className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-hairline-soft bg-chrome px-3 text-xs select-none"
+          className="rayu-titlebar rayu-titlebar-clear flex h-[46px] shrink-0 items-center justify-between gap-2 border-b border-hairline-soft bg-chrome px-3 text-xs select-none"
         >
           <button
             type="button"

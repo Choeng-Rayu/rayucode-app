@@ -834,6 +834,10 @@ export const UpdaterPreferencesPayloadSchema = z.object({
   updateChannel: z.enum(["stable", "preview"]).optional(),
 })
 
+export const TitleRowZoomPayloadSchema = z.object({
+  zoom: z.number().min(0.1).max(10),
+})
+
 export const NotificationsMarkSeenPayloadSchema = z.object({
   ids: z.array(z.number().int().positive()).max(200),
 })

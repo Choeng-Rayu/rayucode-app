@@ -7,12 +7,12 @@ import {
   Menu,
   MoreHorizontal,
   Palette,
-  PanelRight,
   Plus,
   RefreshCw,
   Settings,
   SunMoon,
   Terminal,
+  Workflow,
 } from "lucide-react";
 
 import {
@@ -28,6 +28,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { AgentMapButton } from "@/features/agent-map";
 import { useAppStore } from "@/lib/app-store";
 import { callRpc, postToHost } from "@/lib/rpc-client";
 import { cn } from "@/lib/utils";
@@ -50,13 +51,13 @@ export function CompactTopBar({
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const activeSessionTitle = useAppStore((s) => s.activeSessionTitle);
   const activeProjectPath = useAppStore((s) => s.activeProjectPath);
-  const backgroundTasks = useAppStore((s) => s.backgroundTasks);
   const theme = useAppStore((s) => s.theme);
   const accent = useAppStore((s) => s.accent);
   const setActiveRoute = useAppStore((s) => s.setActiveRoute);
   const openSettingsSection = useAppStore((s) => s.openSettingsSection);
   const openNewChatDraft = useAppStore((s) => s.openNewChatDraft);
   const requestComposerFocus = useAppStore((s) => s.requestComposerFocus);
+  const setAgentMapOpen = useAppStore((s) => s.setAgentMapOpen);
   const toggleBackgroundDrawer = useAppStore((s) => s.toggleBackgroundDrawer);
   const cycleTheme = useAppStore((s) => s.cycleTheme);
   const toggleAccent = useAppStore((s) => s.toggleAccent);
@@ -67,18 +68,6 @@ export function CompactTopBar({
     activeRoute === "workspace"
       ? activeSessionTitle || "Active session"
       : routeMeta.title;
-
-  const activeBgCount = React.useMemo(
-    () =>
-      !activeSessionId
-        ? 0
-        : backgroundTasks.filter(
-            (t) =>
-              t.sessionId === activeSessionId &&
-              (t.status === "running" || t.status === "stalled"),
-          ).length,
-    [activeSessionId, backgroundTasks],
-  );
 
   const handlePopOutEditorPanel = () => {
     postToHost({
@@ -151,26 +140,8 @@ export function CompactTopBar({
           <TooltipContent side="bottom">New session</TooltipContent>
         </Tooltip>
 
-        {/* [Bg·N] Background Processes (badge shown ONLY when >= 1 active shell/tool process) */}
-        {activeBgCount > 0 && (
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label={`Background processes (${activeBgCount} active)`}
-                data-testid="compact-bg-processes"
-                onClick={toggleBackgroundDrawer}
-                className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-[7px] border border-brand/30 bg-brand-soft px-1.5 font-mono text-[10.5px] font-semibold text-brand-text tabular-nums transition-colors hover:border-brand/50"
-              >
-                <NavGlyph icon="processes" className="size-3" />
-                <span>{activeBgCount}</span>
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {`${activeBgCount} background ${activeBgCount === 1 ? "process" : "processes"}`}
-            </TooltipContent>
-          </Tooltip>
-        )}
+        {/* [N] Agent map (shown only while an agent or background task works) */}
+        <AgentMapButton />
 
         {/* [🌐] Open Browser in VS Code (hidden <360px; always available in Overflow Menu) */}
         <Tooltip>
@@ -217,20 +188,22 @@ export function CompactTopBar({
         </Tooltip>
 
         {/* [⤢] Open Beside Editor (hidden <300px; also available in Overflow Menu) */}
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label="Open Beside Editor"
-              data-testid="compact-expand-editor-panel"
-              onClick={handlePopOutEditorPanel}
-              className="hidden size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink @min-[300px]/app:grid"
-            >
-              <ExternalLink className="size-3.5" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">Open Beside Editor</TooltipContent>
-        </Tooltip>
+        {surface === "editorPanel" ? null : (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label="Open Beside Editor"
+                data-testid="compact-expand-editor-panel"
+                onClick={handlePopOutEditorPanel}
+                className="hidden size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink @min-[300px]/app:grid"
+              >
+                <ExternalLink className="size-3.5" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Open Beside Editor</TooltipContent>
+          </Tooltip>
+        )}
 
         <NotificationsBell />
 
@@ -255,13 +228,15 @@ export function CompactTopBar({
             align="end"
             className="w-[min(13rem,calc(100vw-16px))]"
           >
-            <DropdownMenuItem
-              data-testid="compact-menu-open-beside"
-              onClick={handlePopOutEditorPanel}
-            >
-              <ExternalLink className="size-3.5" />
-              <span>Open Beside Editor</span>
-            </DropdownMenuItem>
+            {surface === "editorPanel" ? null : (
+              <DropdownMenuItem
+                data-testid="compact-menu-open-beside"
+                onClick={handlePopOutEditorPanel}
+              >
+                <ExternalLink className="size-3.5" />
+                <span>Open Beside Editor</span>
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem
               data-testid="compact-menu-open-browser"
               onClick={() =>
@@ -293,6 +268,13 @@ export function CompactTopBar({
               <NavGlyph icon="plugins" className="size-3.5" />
               <span>Plugins &amp; MCP</span>
             </DropdownMenuItem>
+            <DropdownMenuItem
+              data-testid="compact-menu-agent-map"
+              onClick={() => setAgentMapOpen(true)}
+            >
+              <Workflow className="size-3.5" />
+              <span>Agent map</span>
+            </DropdownMenuItem>
             <DropdownMenuItem onClick={toggleBackgroundDrawer}>
               <NavGlyph icon="processes" className="size-3.5" />
               <span>Background Processes</span>
@@ -304,19 +286,6 @@ export function CompactTopBar({
               <NavGlyph icon="swarm" className="size-3.5" />
               <span>Swarm Mission Control</span>
             </DropdownMenuItem>
-            {surface === "editorPanel" && (
-              <DropdownMenuItem
-                data-testid="compact-focus-sidebar"
-                onClick={() =>
-                  postToHost({
-                    type: "rayucode.ui.focusSidebar",
-                  })
-                }
-              >
-                <PanelRight className="size-3.5" />
-                <span>Focus Secondary Sidebar</span>
-              </DropdownMenuItem>
-            )}
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => openSettingsSection("account")}>
               <UsageRingSvg className="size-3.5" />

@@ -234,6 +234,7 @@ export interface AppStoreState {
   pausedQueueSessions: Record<string, boolean>
   composerDraftBySession: Record<string, string>
   composerFocusNonce: number
+  usageOpen: boolean
   leftCollapsed: boolean
   rightCollapsed: boolean
   rightMode: RightPaneMode
@@ -324,6 +325,7 @@ export interface AppStoreState {
   setQueuePausedForSession: (sessionId: string, paused: boolean) => void
   setComposerDraft: (sessionId: string, text: string) => void
   requestComposerFocus: () => void
+  setUsageOpen: (open: boolean) => void
   toggleLeftSidebar: () => void
   setLeftCollapsed: (collapsed: boolean) => void
   toggleRightSidebar: () => void
@@ -677,6 +679,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   pausedQueueSessions: {},
   composerDraftBySession: {},
   composerFocusNonce: 0,
+  usageOpen: false,
   leftCollapsed: false,
   rightCollapsed: true,
   rightMode: "context",
@@ -843,6 +846,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ activeDraft: draft })
     get().setActiveSession(null)
     get().setActiveRoute("home")
+    // On an empty new chat already, the cursor is the only visible response.
+    get().requestComposerFocus()
     return draft
   },
 
@@ -1228,6 +1233,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       }
       return { composerDraftBySession: next }
     })
+  },
+
+  setUsageOpen: (usageOpen) => {
+    set({ usageOpen })
   },
 
   requestComposerFocus: () => {

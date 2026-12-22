@@ -25,6 +25,11 @@ import {
   buildTerminalInjection,
   stripAnsiCodes,
 } from "../host/bridges/terminalBridge.js";
+import {
+  editorPanelTitle,
+  revealColumn,
+  shouldLockGroup,
+} from "../host/panel/editorPanelPlacement.js";
 import { SurfaceCommandQueue } from "../host/panel/workspacePanelManager.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -687,4 +692,18 @@ test("rayucode.openChanges and rayucode.scmOpenChanges are declared, registered,
       `${commandId} must not route to a webview Changes screen`,
     );
   }
+});
+
+test("the editor tab stays where the user put it, is named after the chat, and only locks its own group", () => {
+  assert.equal(revealColumn(3, -2), 3, "a dragged tab does not jump back");
+  assert.equal(revealColumn(3, -2, true), -2, "Open Beside moves it");
+  assert.equal(revealColumn(undefined, -2), -2);
+
+  assert.equal(editorPanelTitle("  Fix the login page "), "Fix the login page");
+  assert.equal(editorPanelTitle("  "), "RayuCode");
+  assert.equal(editorPanelTitle(null), "RayuCode");
+
+  assert.equal(shouldLockGroup(true, 1), true);
+  assert.equal(shouldLockGroup(true, 2), false, "the user's files stay unlocked");
+  assert.equal(shouldLockGroup(false, 1), false);
 });

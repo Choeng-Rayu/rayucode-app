@@ -41,7 +41,6 @@ import {
 import { PRIMARY_NAV_ITEMS, type PrimaryNavItem } from "@/config/navigation"
 import {
   formatShortcutKey,
-  formatShortcutLabel,
 } from "@/lib/platform-paths"
 import { agentsQueryOptions } from "@/features/agents"
 import { automationsQueryOptions } from "@/features/automations"
@@ -237,7 +236,6 @@ export function IconRail() {
   const authState = useAppStore((s) => s.authState)
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
   const setAuthDialogOpen = useAppStore((s) => s.setAuthDialogOpen)
-  const toggleLeftSidebar = useAppStore((s) => s.toggleLeftSidebar)
   const setGettingStartedHidden = useAppStore((s) => s.setGettingStartedHidden)
   const queryClient = useQueryClient()
 
@@ -245,7 +243,8 @@ export function IconRail() {
     null
   )
   const [usageNowMs, setUsageNowMs] = React.useState<number>(() => Date.now())
-  const [usageOpen, setUsageOpen] = React.useState(false)
+  const usageOpen = useAppStore((s) => s.usageOpen)
+  const setUsageOpen = useAppStore((s) => s.setUsageOpen)
   const [aboutOpen, setAboutOpen] = React.useState(false)
   const isSignedIn = Boolean(authState?.signedIn)
 
@@ -463,40 +462,8 @@ export function IconRail() {
         leftCollapsed ? "bg-canvas" : "bg-chrome"
       )}
     >
-      {/* Top 46px sidebar toggle button */}
-      <div className="grid h-[46px] w-full place-items-center">
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              onClick={toggleLeftSidebar}
-              aria-pressed={!leftCollapsed}
-              aria-label="Toggle sidebar"
-              className="grid size-[34px] cursor-pointer place-items-center rounded-full border border-transparent text-body transition-all hover:border-premium hover:bg-active hover:text-ink hover:shadow-bevel-surface"
-            >
-              <svg
-                className="size-[17px]"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.65"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <rect x="3" y="4" width="18" height="16" rx="2" />
-                <path d="M9 4v16" />
-              </svg>
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="right">
-            <span>Toggle sidebar</span>
-            <kbd className="rounded-full bg-active px-1.5 py-0.5 font-sans text-[11px] text-body">
-              {formatShortcutLabel("⇧⌘S")}
-            </kbd>
-          </TooltipContent>
-        </Tooltip>
-      </div>
+      {/* Title row: WindowControls sits here */}
+      <div aria-hidden="true" className="rayu-titlebar h-[46px] w-full shrink-0" />
 
       {/* Exact 6 primary navigation items */}
       {PRIMARY_NAV_ITEMS.map((item) => {
@@ -931,14 +898,10 @@ export function SessionPane() {
   const activeRoute = useAppStore((s) => s.activeRoute)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
   const leftCollapsed = useAppStore((s) => s.leftCollapsed)
-  const navHistory = useAppStore((s) => s.navHistory)
-  const navHistoryIndex = useAppStore((s) => s.navHistoryIndex)
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
   const setActiveSession = useAppStore((s) => s.setActiveSession)
   const openNewChatDraft = useAppStore((s) => s.openNewChatDraft)
   const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
-  const goBack = useAppStore((s) => s.goBack)
-  const goForward = useAppStore((s) => s.goForward)
   const openDocPreview = useAppStore((s) => s.openDocPreview)
 
   const [searchOpen, setSearchOpen] = React.useState(false)
@@ -1012,8 +975,6 @@ export function SessionPane() {
   const hasPendingUpdate =
     updaterState?.status === "ready" || updaterState?.status === "available"
 
-  const canGoBack = navHistoryIndex > 0
-  const canGoForward = navHistoryIndex < navHistory.length - 1
 
   const swarmQuery = useQuery({
     ...swarmStateQueryOptions(),
@@ -1070,58 +1031,7 @@ export function SessionPane() {
             : "pointer-events-none -translate-x-3 opacity-0"
         )}
       >
-        <div className="flex h-[46px] shrink-0 items-center justify-end gap-1 pr-0.5">
-          <button
-            type="button"
-            aria-label="Back"
-            disabled={!canGoBack}
-            onClick={goBack}
-            className={cn(
-              "grid size-7 place-items-center rounded-sm border border-transparent transition-colors",
-              canGoBack
-                ? "cursor-pointer text-muted-ink hover:border-hairline hover:bg-hover hover:text-ink"
-                : "cursor-default text-faint opacity-45"
-            )}
-          >
-            <svg
-              className="size-3.5"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.65"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="m15 18-6-6 6-6" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            aria-label="Forward"
-            disabled={!canGoForward}
-            onClick={goForward}
-            className={cn(
-              "grid size-7 place-items-center rounded-sm border border-transparent transition-colors",
-              canGoForward
-                ? "cursor-pointer text-muted-ink hover:border-hairline hover:bg-hover hover:text-ink"
-                : "cursor-default text-faint opacity-45"
-            )}
-          >
-            <svg
-              className="size-3.5"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.65"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="m9 6 6 6-6 6" />
-            </svg>
-          </button>
-        </div>
+        <div aria-hidden="true" className="rayu-titlebar h-[46px] shrink-0" />
 
         <div className="flex shrink-0 items-center gap-1.5 px-1.5 pt-0.5 pb-2">
           <span className="px-1 py-0.5 text-base font-semibold tracking-tight text-ink">
@@ -1259,59 +1169,7 @@ export function SessionPane() {
           : "pointer-events-none -translate-x-3 opacity-0"
       )}
     >
-      {/* Top 46px Back / Forward row */}
-      <div className="flex h-[46px] shrink-0 items-center justify-end gap-1 pr-0.5">
-        <button
-          type="button"
-          aria-label="Back"
-          disabled={!canGoBack}
-          onClick={goBack}
-          className={cn(
-            "grid size-7 place-items-center rounded-sm border border-transparent transition-colors",
-            canGoBack
-              ? "cursor-pointer text-muted-ink hover:border-hairline hover:bg-hover hover:text-ink"
-              : "cursor-default text-faint opacity-45"
-          )}
-        >
-          <svg
-            className="size-3.5"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.65"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="m15 18-6-6 6-6" />
-          </svg>
-        </button>
-        <button
-          type="button"
-          aria-label="Forward"
-          disabled={!canGoForward}
-          onClick={goForward}
-          className={cn(
-            "grid size-7 place-items-center rounded-sm border border-transparent transition-colors",
-            canGoForward
-              ? "cursor-pointer text-muted-ink hover:border-hairline hover:bg-hover hover:text-ink"
-              : "cursor-default text-faint opacity-45"
-          )}
-        >
-          <svg
-            className="size-3.5"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.65"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="m9 6 6 6-6 6" />
-          </svg>
-        </button>
-      </div>
+      <div aria-hidden="true" className="rayu-titlebar h-[46px] shrink-0" />
 
       {/* Brand row */}
       <div className="flex shrink-0 items-center justify-between px-2.5 pt-0.5 pb-1.5">
@@ -1467,6 +1325,7 @@ export function LeftSidebar() {
     <aside
       aria-label="Navigation and conversations"
       data-sidebar-collapsed={leftCollapsed ? "true" : "false"}
+      data-sidebar-width={showSessionPane ? "full" : "rail"}
       className={cn(
         "rayu-panel-slide flex h-full shrink-0 overflow-hidden",
         showSessionPane
@@ -1481,7 +1340,7 @@ export function LeftSidebar() {
         <span
           aria-hidden="true"
           data-testid="sidebar-rail-divider"
-          className="my-2.5 w-px shrink-0 bg-hairline-soft"
+          className="mt-[46px] mb-2.5 w-px shrink-0 bg-hairline-soft"
         />
       )}
       <SessionPane />

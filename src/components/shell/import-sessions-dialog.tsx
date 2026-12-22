@@ -235,7 +235,7 @@ export function ImportSessionsDialog({
         <div className="max-h-72 overflow-y-auto rounded-md border border-hairline bg-inset p-2">
           {projectsQuery.isPending ||
           (projectsQuery.isFetching && projects.length === 0) ? (
-            <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted">
+            <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-ink">
               <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
               <span>Scanning {toolMeta.label} chats...</span>
             </div>
@@ -266,7 +266,7 @@ export function ImportSessionsDialog({
               </Button>
             </div>
           ) : projects.length === 0 ? (
-            <div className="py-8 text-center text-xs text-muted">
+            <div className="py-8 text-center text-xs text-muted-ink">
               No local {formatSessionSourceLabel(selectedTool)} chats found on
               this machine.
             </div>
@@ -281,13 +281,13 @@ export function ImportSessionsDialog({
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex min-w-0 items-center gap-1.5">
                       <FolderGit2
-                        className="size-3.5 shrink-0 text-muted"
+                        className="size-3.5 shrink-0 text-muted-ink"
                         aria-hidden="true"
                       />
                       <span className="truncate text-xs font-medium text-ink">
                         {project.name}
                       </span>
-                      <span className="shrink-0 font-mono text-[10px] text-muted">
+                      <span className="shrink-0 font-mono text-[10px] text-muted-ink">
                         ({project.sessionCount})
                       </span>
                     </div>
@@ -333,7 +333,7 @@ export function ImportSessionsDialog({
                           <span className="min-w-0 flex-1 truncate">
                             {s.title}
                           </span>
-                          <span className="shrink-0 font-mono text-[10px] text-muted">
+                          <span className="shrink-0 font-mono text-[10px] text-muted-ink">
                             {s.updatedAt}
                           </span>
                         </button>
@@ -375,11 +375,11 @@ export function ImportSessionsDialog({
                     </span>
                     <span className="min-w-0 flex-1 truncate">{s.title}</span>
                     {(s.externalProjectName || (s.project && s.project !== "workspace")) && (
-                      <span className="max-w-[110px] shrink-0 truncate font-mono text-[10px] text-muted">
+                      <span className="max-w-[110px] shrink-0 truncate font-mono text-[10px] text-muted-ink">
                         {s.externalProjectName || s.project}
                       </span>
                     )}
-                    <span className="shrink-0 font-mono text-[10px] text-muted">
+                    <span className="shrink-0 font-mono text-[10px] text-muted-ink">
                       {s.updatedAt}
                     </span>
                   </button>

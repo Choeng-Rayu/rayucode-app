@@ -53,6 +53,7 @@ describe("Electron 45 sandboxed preload script", () => {
     expect(typeof rayu.harness?.setPermissionMode).toBe("function")
     expect(typeof rayu.desktop?.onArtifact).toBe("function")
     expect(typeof rayu.desktop?.onOpenSession).toBe("function")
+    expect(typeof rayu.desktop?.onFullScreenChange).toBe("function")
     expect(typeof rayu.browser?.onEnsureOpen).toBe("function")
     expect(typeof rayu.workspace?.pickFolder).toBe("function")
     expect(typeof rayu.workspace?.ensure).toBe("function")

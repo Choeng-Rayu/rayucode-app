@@ -495,7 +495,7 @@ export function mapSessionInfoToSummary(
     info.save_label?.trim() ||
     info.title?.trim() ||
     info.agent_label?.trim() ||
-    `Session ${info.session_id.slice(0, 8)}`
+    "Untitled chat"
   const updatedAtMs =
     typeof info.last_active_at_ms === "number" && info.last_active_at_ms > 0
       ? info.last_active_at_ms

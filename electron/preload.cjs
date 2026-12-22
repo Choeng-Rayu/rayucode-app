@@ -3,7 +3,7 @@
 // `process`, and `global`. Do NOT use ESM `import` or CommonJS `exports`/`module`.
 "use strict"
 
-const { contextBridge, ipcRenderer, webUtils } = require("electron")
+const { contextBridge, ipcRenderer, webUtils, webFrame } = require("electron")
 
 const rayuApi = {
   app: {
@@ -390,6 +390,18 @@ const rayuApi = {
       ipcRenderer.on("rayu:desktop:artifact", listener)
       return () => {
         ipcRenderer.removeListener("rayu:desktop:artifact", listener)
+      }
+    },
+    getZoomFactor: () => webFrame.getZoomFactor(),
+    setTitleRowZoom: (zoom) =>
+      ipcRenderer.invoke("rayu:desktop:title-row-zoom", { zoom }),
+    onFullScreenChange: (callback) => {
+      const listener = (_event, payload) => {
+        callback(payload)
+      }
+      ipcRenderer.on("rayu:desktop:full-screen", listener)
+      return () => {
+        ipcRenderer.removeListener("rayu:desktop:full-screen", listener)
       }
     },
     onOpenSession: (callback) => {
