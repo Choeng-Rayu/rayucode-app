@@ -181,9 +181,9 @@ export const TurnNoticeCard = React.memo(function TurnNoticeCard({
       notice.category === "internal");
 
   const primaryBtnClass =
-    "inline-flex items-center gap-1.5 rounded-lg border border-ink/15 bg-ink px-2.5 py-1 text-[12px] font-medium text-surface transition-opacity hover:opacity-90 disabled:opacity-50";
+    "inline-flex items-center gap-1.5 rounded-lg border border-brand/50 bg-brand px-2.5 py-1 text-[12px] font-medium text-brand-ink shadow-bevel-primary transition-colors hover:bg-brand-bright disabled:opacity-50";
   const secondaryBtnClass =
-    "inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface px-2.5 py-1 text-[12px] font-medium text-ink transition-colors hover:bg-surface-2 disabled:opacity-50";
+    "inline-flex items-center gap-1.5 rounded-lg border border-hairline-strong bg-raised px-2.5 py-1 text-[12px] font-medium text-ink transition-colors hover:bg-hover disabled:opacity-50";
 
   return (
     <div
@@ -214,8 +214,8 @@ export const TurnNoticeCard = React.memo(function TurnNoticeCard({
             className={cn(
               "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium tabular-nums",
               isLimit
-                ? "border-warn/30 bg-surface/80 text-ink"
-                : "border-danger/25 bg-surface/80 text-ink",
+                ? "border-warn/30 bg-raised/80 text-ink"
+                : "border-danger/25 bg-raised/80 text-ink",
             )}
           >
             <Clock className="size-3 shrink-0 text-muted-ink" aria-hidden="true" />
@@ -252,7 +252,7 @@ export const TurnNoticeCard = React.memo(function TurnNoticeCard({
       {confirmingUnlock && !unlocked && (
         <div
           data-testid="use-all-credits-confirm"
-          className="ml-6 flex flex-col gap-2 rounded-lg border border-warn/30 bg-surface p-2.5 text-[12px] text-body"
+          className="ml-6 flex flex-col gap-2 rounded-lg border border-warn/30 bg-inset p-2.5 text-[12px] text-body"
         >
           <p className="m-0">
             Turning on <strong className="font-semibold text-ink">Use all credits</strong> disables
@@ -530,7 +530,7 @@ export const TurnNoticeCard = React.memo(function TurnNoticeCard({
       {hasTechnicalDetails && detailsOpen && (
         <div
           data-testid="turn-error-details"
-          className="ml-6 flex flex-col gap-1.5 rounded-lg border border-line bg-surface px-3 py-2 font-mono text-[11.5px] text-muted-ink"
+          className="ml-6 flex flex-col gap-1.5 rounded-lg border border-hairline bg-inset px-3 py-2 font-mono text-[11.5px] text-muted-ink"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
@@ -544,7 +544,7 @@ export const TurnNoticeCard = React.memo(function TurnNoticeCard({
                 onClick={() =>
                   host.onCopyText(notice.requestId!, "Copied request ID")
                 }
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-ink hover:bg-surface-2 hover:text-ink"
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-ink hover:bg-hover hover:text-ink"
                 title="Copy request ID"
               >
                 <Copy className="size-3 shrink-0" aria-hidden="true" />

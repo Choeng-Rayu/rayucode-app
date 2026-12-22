@@ -82,7 +82,7 @@ function EditProjectDialogBody({
   return (
     <form onSubmit={handleSave} className="mt-1 flex flex-col gap-4">
       {/* Unified Icon/Emoji Picker + Name Input */}
-      <div className="flex items-center overflow-hidden rounded-xl border border-hairline-hi bg-inset focus-within:border-info focus-within:ring-2 focus-within:ring-info-soft">
+      <div className="flex items-center overflow-hidden rounded-xl border border-hairline-strong bg-inset focus-within:border-info focus-within:ring-2 focus-within:ring-info-soft">
         <ProjectIconPicker value={draftIcon} onChange={setDraftIcon} />
         <input
           type="text"

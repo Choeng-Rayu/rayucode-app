@@ -839,7 +839,7 @@ export function AutomationsView({ className }: AutomationsViewProps) {
           <div
             data-testid="automations-unavailable-card"
             role="status"
-            className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-hairline-hi bg-pane px-4 py-3 text-xs text-muted-ink"
+            className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-hairline-strong bg-pane px-4 py-3 text-xs text-muted-ink"
           >
             <span>
               {data.unavailableReason ??

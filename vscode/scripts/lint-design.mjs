@@ -59,6 +59,16 @@ const CROSS_FEATURE_ALIAS_REGEX =
 const CROSS_FEATURE_RELATIVE_REGEX =
   /\bfrom\s+["'](?:\.\.\/)+([a-z0-9-]+)\/(components|hooks|api|types|schemas|constants)(?:\/[^"']*)?["']/g;
 
+// Tailwind silently drops a class whose colour is not in the theme, so a typo such as
+// `text-surface` leaves text in its inherited colour (once: an invisible button label).
+const TOKEN_CLASS_REGEX =
+  /(?<![\w-])(?:text|bg|border(?:-[trblxyse])?|ring|fill|stroke|divide|outline|decoration|from|to|via)-((?:surface|line|ink|body|faint|canvas|chrome|pane|shell|raised|inset|hairline|brand|danger|warn|info|premium)(?:-[a-z0-9]+)*)(?![\w-])/g;
+
+function readThemeColors(cssFile) {
+  const css = fs.readFileSync(cssFile, "utf8");
+  return new Set([...css.matchAll(/--color-([a-z0-9-]+)\s*:/g)].map((m) => m[1]));
+}
+
 function walk(dir, opts = {}, out = []) {
   if (!fs.existsSync(dir)) return out;
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -127,6 +137,7 @@ function main() {
   const webviewFiles = walk(webviewSrcDir);
   const sharedFiles = walk(sharedDir);
   const files = [...webviewFiles, ...sharedFiles];
+  const themeColors = readThemeColors(path.join(webviewSrcDir, "styles", "globals.css"));
   const violations = [];
 
   for (const file of files) {
@@ -155,6 +166,17 @@ function main() {
             message: rule.message,
           });
         }
+      }
+
+      for (const match of line.matchAll(TOKEN_CLASS_REGEX)) {
+        if (themeColors.has(match[1])) continue;
+        violations.push({
+          file: rel,
+          line: idx + 1,
+          rule: "no-undefined-color-token",
+          token: match[0],
+          message: `globals.css has no --color-${match[1]}, so this class does nothing. Use a defined token.`,
+        });
       }
 
       if (inWebview || isBrowserShared) {
