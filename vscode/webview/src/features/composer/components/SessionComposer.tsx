@@ -1786,8 +1786,8 @@ export function SessionComposer({
     if (placeholder) return placeholder;
     if (isSubmitting) {
       return midTurnSendMode === "steer"
-        ? "Steer without interrupting... (Enter to steer, Alt+Enter to queue)"
-        : "Queue follow-up for after response... (Enter to queue, Alt+Enter to steer)";
+        ? "Add to what Rayu is doing..."
+        : "Write the next message...";
     }
     if (activePermissionMode === "plan") {
       return "Describe your task to generate a plan... (@ mentions, / commands)";
@@ -1934,18 +1934,18 @@ export function SessionComposer({
             {isSubmitting ? (
               <div
                 data-testid="composer-midturn-bar"
-                className="flex min-w-0 items-center justify-between gap-2 border-b border-hairline-soft px-3 py-1.5"
+                className="flex min-w-0 items-center justify-between gap-2 pt-2 pr-2 pl-3"
               >
                 <span className="min-w-0 truncate text-[11px] text-muted-ink @max-[360px]/composer:hidden">
                   {midTurnSendMode === "steer"
-                    ? "Auto-sends at next safe step"
-                    : "Waits until response finishes"}
+                    ? "Sends at the next safe step · Alt+Enter to queue"
+                    : "Sends when Rayu finishes · Alt+Enter to steer"}
                 </span>
                 <div
                   role="group"
                   aria-label="Mid-turn send mode"
                   data-testid="midturn-mode-toggle"
-                  className="ml-auto inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-hairline bg-inset p-0.5"
+                  className="ml-auto inline-flex shrink-0 items-center rounded-full bg-inset p-0.5"
                 >
                   <button
                     type="button"
@@ -1953,9 +1953,9 @@ export function SessionComposer({
                     aria-pressed={midTurnSendMode === "steer"}
                     onClick={() => setMidTurnSendMode("steer")}
                     className={cn(
-                      "cursor-pointer rounded-[6px] px-2 py-0.5 text-[11px] font-medium transition-all focus:outline-none",
+                      "cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       midTurnSendMode === "steer"
-                        ? "bg-active text-ink shadow-bevel-surface"
+                        ? "bg-active text-ink"
                         : "text-muted-ink hover:text-ink",
                     )}
                   >
@@ -1967,9 +1967,9 @@ export function SessionComposer({
                     aria-pressed={midTurnSendMode === "queue"}
                     onClick={() => setMidTurnSendMode("queue")}
                     className={cn(
-                      "cursor-pointer rounded-[6px] px-2 py-0.5 text-[11px] font-medium transition-all focus:outline-none",
+                      "cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                       midTurnSendMode === "queue"
-                        ? "bg-active text-ink shadow-bevel-surface"
+                        ? "bg-active text-ink"
                         : "text-muted-ink hover:text-ink",
                     )}
                   >
