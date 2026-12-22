@@ -243,7 +243,8 @@ export function IconRail() {
     null
   )
   const [usageNowMs, setUsageNowMs] = React.useState<number>(() => Date.now())
-  const [usageOpen, setUsageOpen] = React.useState(false)
+  const usageOpen = useAppStore((s) => s.usageOpen)
+  const setUsageOpen = useAppStore((s) => s.setUsageOpen)
   const [aboutOpen, setAboutOpen] = React.useState(false)
   const isSignedIn = Boolean(authState?.signedIn)
 

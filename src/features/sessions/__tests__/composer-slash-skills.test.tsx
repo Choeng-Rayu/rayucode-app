@@ -226,6 +226,23 @@ describe("SessionComposer v1.16 live slash commands & skills", () => {
     )
   })
 
+  it("opens plan and usage for /usage, without a chat and without sending text", async () => {
+    useAppStore.setState({ activeSessionId: null, usageOpen: false })
+    const onSubmit = vi.fn()
+    renderComposer({ onSubmit, commands: undefined })
+    const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })
+    input.focus()
+    fireEvent.change(input, { target: { value: "/usage" } })
+    expect(await screen.findByTestId("slash-group-engine")).toHaveTextContent(
+      "/usage"
+    )
+    fireEvent.keyDown(input, { key: "Enter" })
+
+    await waitFor(() => expect(useAppStore.getState().usageOpen).toBe(true))
+    expect(input).toHaveValue("")
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+
   it("dispatches /compact via real compact RPC rather than sending prompt text", async () => {
     const onSubmit = vi.fn()
     const compactSpy = vi

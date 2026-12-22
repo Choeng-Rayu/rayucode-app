@@ -82,28 +82,54 @@ export const BUILTIN_CLAUDE_SETUP_COMMANDS: readonly SlashCommandDescriptor[] = 
   },
 ]
 
+/** `/usage` is answered by the client: it opens the plan and usage view. */
+export const SHOW_USAGE_REQUEST = "show_usage"
+
+const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDescriptor[] = [
+  ...BUILTIN_CLAUDE_SETUP_COMMANDS,
+  {
+    name: "usage",
+    description: "Show your plan, limits and credits",
+    category: "account",
+    requires_session: false,
+    dispatch: { kind: "api_request", req: SHOW_USAGE_REQUEST },
+  },
+]
+
 export function mergeBuiltinSlashCommands<T extends SlashCommandDescriptor>(
   commands: readonly T[]
 ): readonly T[] {
   const existing = new Set(
     commands.map((cmd) => cmd.name.trim().replace(/^\/+/, "").toLowerCase())
   )
-  const missing = BUILTIN_CLAUDE_SETUP_COMMANDS.filter(
+  const missing = BUILTIN_SLASH_COMMANDS.filter(
     (cmd) => !existing.has(cmd.name.toLowerCase())
   )
   if (missing.length === 0) return commands
   return [...commands, ...(missing as unknown as readonly T[])]
 }
 
-export function prioritizeExactSlashMatch<T>(
-  items: T[],
+/**
+ * Orders matches: the exact name, then names that start with the query, names
+ * that contain it, and description matches. Commands that cannot run yet come
+ * after those that can. Equal matches keep their order.
+ */
+export function rankSlashMatches<T>(
+  items: readonly T[],
   query: string,
-  getName: (item: T) => string
+  getName: (item: T) => string,
+  isUnavailable: (item: T) => boolean = () => false
 ): T[] {
-  if (!query) return items
-  const exactIndex = items.findIndex((item) => getName(item).toLowerCase() === query)
-  if (exactIndex <= 0) return items
-  return [items[exactIndex], ...items.slice(0, exactIndex), ...items.slice(exactIndex + 1)]
+  const score = (item: T): number => {
+    const name = getName(item).toLowerCase()
+    if (query && name === query) return -1
+    const match = name.startsWith(query) ? 0 : name.includes(query) ? 1 : 2
+    return match + (isUnavailable(item) ? 3 : 0)
+  }
+  return items
+    .map((item) => ({ item, score: score(item) }))
+    .sort((a, b) => a.score - b.score)
+    .map(({ item }) => item)
 }
 
 const SESSION_SLASH_USAGE: Record<SessionSlashRequest["req"], string> = {
