@@ -80,6 +80,21 @@ export interface MessageStreamProps {
 
 const SCROLL_BOTTOM_THRESHOLD_PX = 48;
 
+/** True when the wheel is over something that scrolls by itself, such as a long draft. */
+function hasOwnVerticalScroll(target: EventTarget | null, root: Element): boolean {
+  let el = target instanceof Element ? target : null;
+  while (el && el !== root) {
+    if (
+      el.scrollHeight > el.clientHeight + 1 &&
+      /^(auto|scroll)$/.test(getComputedStyle(el).overflowY)
+    ) {
+      return true;
+    }
+    el = el.parentElement;
+  }
+  return false;
+}
+
 export function MessageStream({
   sessionId,
   turns,
@@ -259,9 +274,48 @@ export function MessageStream({
       }
     };
 
+    // The composer and task list sit below the scroll area, so the wheel does
+    // nothing there on its own. Pass it on to the chat.
+    // VS Code renders them outside this component and marks the shared parent.
+    const wheelRoot =
+      viewport.closest("[data-chat-wheel-root]") ??
+      viewport.closest('[data-slot="chat-stream"]');
+    const handleOutsideWheel = (event: Event) => {
+      const wheel = event as WheelEvent;
+      if (
+        !wheelRoot ||
+        wheel.defaultPrevented ||
+        wheel.ctrlKey ||
+        Math.abs(wheel.deltaX) > Math.abs(wheel.deltaY) ||
+        viewport.contains(wheel.target as Node) ||
+        hasOwnVerticalScroll(wheel.target, wheelRoot)
+      ) {
+        return;
+      }
+      const unit =
+        wheel.deltaMode === 1 ? 16 : wheel.deltaMode === 2 ? viewport.clientHeight : 1;
+      handleWheel(wheel);
+      viewport.scrollTop += wheel.deltaY * unit;
+    };
+
     const handleScroll = () => {
       const currentTop = viewport.scrollTop;
       const nearBottom = isViewportNearBottom(viewport);
+
+      // Scrolling up a little must not count as "at the bottom", or the next
+      // streamed line pulls the reader straight back down.
+      const atBottom =
+        viewport.scrollHeight - currentTop - viewport.clientHeight <= 1;
+      if (
+        nearBottom &&
+        !atBottom &&
+        !autoFollowRef.current &&
+        currentTop <= lastScrollTopRef.current
+      ) {
+        setShowScrollIfChanged(false);
+        lastScrollTopRef.current = currentTop;
+        return;
+      }
 
       if (nearBottom) {
         autoFollowRef.current = true;
@@ -287,9 +341,11 @@ export function MessageStream({
 
     viewport.addEventListener("wheel", handleWheel, { passive: true });
     viewport.addEventListener("scroll", handleScroll, { passive: true });
+    wheelRoot?.addEventListener("wheel", handleOutsideWheel, { passive: true });
     return () => {
       viewport.removeEventListener("wheel", handleWheel);
       viewport.removeEventListener("scroll", handleScroll);
+      wheelRoot?.removeEventListener("wheel", handleOutsideWheel);
     };
   }, [isViewportNearBottom, setShowScrollIfChanged]);
 
@@ -397,7 +453,8 @@ export function MessageStream({
 
       <UiScrollArea
         viewportRef={viewportRef}
-        className="min-h-0 min-w-0 flex-1"
+        // Equal gutters keep the chat centered over the composer when wide.
+        className="min-h-0 min-w-0 flex-1 @min-[840px]/chat:[scrollbar-gutter:stable_both-edges]"
       >
         <div
           ref={contentRef}

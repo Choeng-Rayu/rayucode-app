@@ -152,7 +152,8 @@ export const TurnView = React.memo(function TurnView({
     if (turn.connectionPhaseLabel) return null;
     if (hasAnswer) return "Writing response...";
     if (lastTimelineEntry?.type === "reasoning") return "Thinking...";
-    if (turn.groups.length > 0 || turn.notes.length > 0) return "Working...";
+    // The clock beside this already says "Working".
+    if (turn.groups.length > 0 || turn.notes.length > 0) return null;
     return "Thinking...";
   }, [
     hasAnswer,
