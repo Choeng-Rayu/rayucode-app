@@ -1798,6 +1798,8 @@ export function SessionComposer({
       data-mode={mode}
       className={cn(
         "@container/composer relative mx-auto w-full max-w-[732px] min-w-0 px-2 pb-2 @min-[420px]/composer:px-2.5 @min-[420px]/composer:pb-2.5 @min-[640px]/composer:px-4 @min-[640px]/composer:pb-4",
+        // The chat already pads this row; match the task list above it.
+        mode === "workspace" && "px-0",
         className,
       )}
     >
