@@ -401,7 +401,7 @@ export function TemplateCarousel({
             type="button"
             data-testid="create-template-btn"
             onClick={onCreateTemplateClick}
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-hairline-hi bg-raised px-3.5 py-1 text-xs font-medium text-ink transition-colors hover:bg-hover"
+            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border border-hairline-strong bg-raised px-3.5 py-1 text-xs font-medium text-ink transition-colors hover:bg-hover"
           >
             <span>Create template</span>
           </button>

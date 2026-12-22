@@ -2047,7 +2047,7 @@ export function SidebarProjectsPane({
           <form
             onSubmit={handleCreateSection}
             data-testid="new-section-form"
-            className="mx-2 mt-2 flex items-center gap-1 rounded-lg border border-hairline-hi bg-inset px-2 py-1"
+            className="mx-2 mt-2 flex items-center gap-1 rounded-lg border border-hairline-strong bg-inset px-2 py-1"
           >
             <input
               type="text"

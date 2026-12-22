@@ -207,3 +207,23 @@ describe("turn-notice Rayu-only classification and TurnNoticeCard UX", () => {
     expect(gatewayTimeout.requestId).toBe("rv2_4e104ba8a451402e8d30f81e8b00e7ab");
   });
 });
+
+describe("TurnNoticeCard button colours", () => {
+  it("keeps the main button label readable and the other buttons outlined", () => {
+    const notice = normalizeTurnNotice(
+      '"gpt-6.3-astra" is not available on your plan.',
+    );
+    render(
+      <MessageHostProvider adapter={createHost({ onOpenModelPicker: vi.fn() })}>
+        <TurnNoticeCard notice={notice!} />
+      </MessageHostProvider>,
+    );
+    const main = screen.getByTestId("upgrade-plan-btn");
+    expect(main.textContent).toContain("Upgrade plan");
+    expect(main.className).toContain("bg-brand");
+    expect(main.className).toContain("text-brand-ink");
+    for (const id of ["top-up-credits-btn", "switch-model-btn"]) {
+      expect(screen.getByTestId(id).className).toContain("border-hairline-strong");
+    }
+  });
+});
