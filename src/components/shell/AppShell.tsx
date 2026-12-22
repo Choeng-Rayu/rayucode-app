@@ -145,6 +145,17 @@ export function AppShell({
         toggleLeftSidebar()
         return
       }
+      if (
+        mod &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === "n"
+      ) {
+        event.preventDefault()
+        const state = useAppStore.getState()
+        state.openNewChatDraft({ workingDir: state.activeWorkspacePath })
+        return
+      }
       if (mod && !event.shiftKey && !event.altKey && event.key === "[") {
         event.preventDefault()
         goBack()

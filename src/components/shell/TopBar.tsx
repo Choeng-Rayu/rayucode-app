@@ -1,3 +1,4 @@
+import * as React from "react"
 import {
   FileDiff,
   FileSpreadsheet,
@@ -570,8 +571,7 @@ export function TopBar() {
   const leftCollapsed = useAppStore((s) => s.leftCollapsed)
   const rightCollapsed = useAppStore((s) => s.rightCollapsed)
   const rightMode = useAppStore((s) => s.rightMode)
-  const setActiveRoute = useAppStore((s) => s.setActiveRoute)
-  const setActiveSession = useAppStore((s) => s.setActiveSession)
+  const openNewChatDraft = useAppStore((s) => s.openNewChatDraft)
   const openRightTab = useAppStore((s) => s.openRightTab)
   const setActiveWorkspaceTab = useAppStore((s) => s.setActiveWorkspaceTab)
   const isFullSwarmTabActive = useAppStore(
@@ -580,6 +580,13 @@ export function TopBar() {
       s.swarmTab.mode === "tab" &&
       s.activeWorkspaceTab === "swarm"
   )
+
+  const newChatFromMenuRef = React.useRef(false)
+  const handleNewChat = () => {
+    openNewChatDraft({
+      workingDir: useAppStore.getState().activeWorkspacePath,
+    })
+  }
 
   const routeMeta = ROUTES[activeRoute] ?? ROUTES.home
   const sessionTitle =
@@ -616,10 +623,7 @@ export function TopBar() {
               <button
                 type="button"
                 aria-label="New chat"
-                onClick={() => {
-                  setActiveSession(null)
-                  setActiveRoute("home")
-                }}
+                onClick={handleNewChat}
                 className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink"
               >
                 <svg
@@ -637,7 +641,12 @@ export function TopBar() {
                 </svg>
               </button>
             </TooltipTrigger>
-            <TooltipContent side="bottom">New chat</TooltipContent>
+            <TooltipContent side="bottom">
+              <span>New chat</span>
+              <kbd className="ml-1.5 font-mono text-[10.5px] text-muted-ink">
+                {formatShortcutLabel("⌘N")}
+              </kbd>
+            </TooltipContent>
           </Tooltip>
         </div>
       )}
@@ -692,12 +701,19 @@ export function TopBar() {
               <DropdownMenuContent
                 align="start"
                 sideOffset={6}
+                onCloseAutoFocus={(event) => {
+                  // "New chat" moved the cursor to the composer; keep it there.
+                  if (!newChatFromMenuRef.current) return
+                  newChatFromMenuRef.current = false
+                  event.preventDefault()
+                  useAppStore.getState().requestComposerFocus()
+                }}
                 className="w-[210px] rounded-[14px] border border-premium bg-popover-solid p-1.5 shadow-rayu-2"
               >
                 <DropdownMenuItem
                   onSelect={() => {
-                    setActiveSession(null)
-                    setActiveRoute("home")
+                    newChatFromMenuRef.current = true
+                    handleNewChat()
                   }}
                   className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
                 >

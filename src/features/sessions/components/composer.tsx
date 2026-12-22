@@ -740,13 +740,13 @@ export function SessionComposer({
   )
 
   React.useEffect(() => {
-    if (composerFocusNonce === 0 || mode !== "workspace") return
+    if (composerFocusNonce === 0) return
     const el = localTextareaRef.current
     if (!el) return
     el.focus()
     const len = el.value.length
     el.setSelectionRange(len, len)
-  }, [composerFocusNonce, mode])
+  }, [composerFocusNonce])
 
   const textValue = controlledValue ?? internalValue
   const activeProject = controlledProject ?? internalProject

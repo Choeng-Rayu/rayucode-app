@@ -843,6 +843,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ activeDraft: draft })
     get().setActiveSession(null)
     get().setActiveRoute("home")
+    // On an empty new chat already, the cursor is the only visible response.
+    get().requestComposerFocus()
     return draft
   },
 

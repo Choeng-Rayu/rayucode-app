@@ -374,4 +374,36 @@ describe("AppShell & IconRail", () => {
       }
     }
   })
+
+  it("starts a new chat from the collapsed header and Cmd+N, and focuses the composer even when already on a new chat", async () => {
+    useAppStore.setState({ leftCollapsed: true })
+    await act(async () => {
+      render(<App />)
+    })
+    const expectNewChat = async () => {
+      await waitFor(() => {
+        expect(useAppStore.getState().activeRoute).toBe("home")
+        expect(useAppStore.getState().activeSessionId).toBeNull()
+        expect(document.activeElement?.tagName).toBe("TEXTAREA")
+      })
+    }
+
+    // Already on an empty new chat
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    fireEvent.click(screen.getByRole("button", { name: "New chat" }))
+    await expectNewChat()
+
+    // From an open session
+    for (const start of [
+      () => fireEvent.click(screen.getByRole("button", { name: "New chat" })),
+      () => fireEvent.keyDown(window, { key: "n", metaKey: true }),
+    ]) {
+      await act(async () => {
+        useAppStore.getState().setActiveSession("ses_retire_cache", "Session")
+      })
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      start()
+      await expectNewChat()
+    }
+  })
 })
