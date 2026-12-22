@@ -1,7 +1,6 @@
 import { execFileSync, spawn } from "node:child_process"
 import crypto from "node:crypto"
 import { EventEmitter } from "node:events"
-import fs from "node:fs"
 import path from "node:path"
 
 import { getRayuAppConfigDir } from "./auth-bridge.js"
@@ -16,6 +15,7 @@ import {
   type DesktopUpdateStrategy,
   type StagedArtifactKind,
 } from "./shared/desktop-patch-utils.js"
+import fs from "./shared/real-fs.js"
 import {
   supportsZstdDecompress,
   supportsZstdDeltaDecompress,
@@ -1630,7 +1630,13 @@ export class RayuDesktopUpdater extends EventEmitter {
     const patches = manifest.macBundlePatches[targetKey]
     if (!patches || patches.length === 0) return null
 
-    const baseBundleSha16 = computeMacBaseBundleSha16(this.target.targetPath)
+    // Any problem here must fall through to the full download, not end the update.
+    let baseBundleSha16: string | null = null
+    try {
+      baseBundleSha16 = computeMacBaseBundleSha16(this.target.targetPath)
+    } catch {
+      return null
+    }
     if (!baseBundleSha16) return null
     const patch = patches.find((p) => p.baseBundleSha16 === baseBundleSha16)
     if (!patch) return null

@@ -107,4 +107,25 @@ describe("UpdateBanner", () => {
     })
     expect(dismissSpy).toHaveBeenCalledWith("v0.2.0")
   })
+
+  it("explains a failed update in plain words and keeps the raw error behind Details", async () => {
+    vi.spyOn(ipcClient.updater, "getState").mockResolvedValue({
+      status: "error",
+      error: "EISDIR: illegal operation on a directory",
+      currentVersion: "0.1.38",
+      channel: "stable",
+      autoUpdateEnabled: true,
+      installMode: "mac-app",
+      canSelfInstall: true,
+    })
+    vi.spyOn(ipcClient.updater, "onStateChange").mockReturnValue(() => {})
+    await act(async () => {
+      render(<UpdateBanner />)
+    })
+    const banner = screen.getByTestId("desktop-update-banner")
+    expect(banner).toHaveTextContent("Couldn't update RayuCode")
+    expect(banner).not.toHaveTextContent("EISDIR")
+    fireEvent.click(screen.getByTestId("update-banner-details-btn"))
+    expect(banner).toHaveTextContent("EISDIR")
+  })
 })

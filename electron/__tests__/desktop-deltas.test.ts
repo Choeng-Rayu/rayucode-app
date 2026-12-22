@@ -202,6 +202,12 @@ describe("build-desktop-deltas release generator", () => {
     const manifestPath = path.join(stagingDir, "desktop-update-manifest.json")
     expect(fs.existsSync(manifestPath)).toBe(true)
 
+    // Released apps up to 0.1.39 fail on asar patches, so they must not see any
+    const published = JSON.parse(fs.readFileSync(manifestPath, "utf8"))
+    expect(published.appAsarTargets).toEqual({})
+    expect(published.macBundlePatches).toEqual({})
+    expect(published.asarPatches.macBundlePatches).toEqual(manifest.macBundlePatches)
+
     // Verify app.asar targets (win-x64 and linux-x64 share identical app.asar)
     const winAsarTarget = manifest.appAsarTargets["win-x64"]
     const linuxAsarTarget = manifest.appAsarTargets["linux-x64"]
