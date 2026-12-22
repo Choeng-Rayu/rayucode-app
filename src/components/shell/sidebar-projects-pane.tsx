@@ -157,6 +157,7 @@ type ActiveHoverCard =
     }
 
 const DEFAULT_VISIBLE_PROJECT_CHATS = 5
+const DEFAULT_VISIBLE_RECENT_CHATS = 8
 
 const EMPTY_SIDEBAR_STATE: SidebarState = {
   projects: [],
@@ -165,7 +166,7 @@ const EMPTY_SIDEBAR_STATE: SidebarState = {
   archivedChatIds: [],
   organizeBy: "project",
   sortBy: "updated",
-  showProjectChatsInRecents: false,
+  showProjectChatsInRecents: true,
   manualProjectOrder: [],
   collapsedProjectIds: [],
   hiddenProjectPaths: [],
@@ -252,6 +253,9 @@ export function SidebarProjectsPane({
     null
   )
   const [renamingTitle, setRenamingTitle] = React.useState("")
+  // A chat can be in Recents and in its project; rename only the clicked row.
+  const [renamingInRecents, setRenamingInRecents] = React.useState(false)
+  const [showAllRecents, setShowAllRecents] = React.useState(false)
   const [hoverCard, setHoverCard] = React.useState<ActiveHoverCard | null>(null)
   const [menuOpenCount, setMenuOpenCount] = React.useState(0)
 
@@ -753,9 +757,11 @@ export function SidebarProjectsPane({
       })
 
     const flatList = sortFlatWithPins(derivedFiltered.flat)
-    const recentsList = sidebarState.showProjectChatsInRecents
-      ? flatList
-      : derivedFiltered.ungrouped
+    // Search results already list project chats under their project.
+    const recentsList =
+      sidebarState.showProjectChatsInRecents && !normalizedSearch
+        ? flatList
+        : derivedFiltered.ungrouped
 
     return {
       mergedProjects: allMerged,
@@ -1308,7 +1314,8 @@ export function SidebarProjectsPane({
     const isUnimportedExternal =
       chat.imported === false || parseSyntheticExternalId(chat.id) !== null
     const queuedCount = midTurnMessagesBySession[chat.id]?.length ?? 0
-    const isRenaming = renamingChatId === chat.id
+    const isRenaming =
+      renamingChatId === chat.id && renamingInRecents === inRecents
     const parentProj = chat.projectId
       ? (projectById.get(chat.projectId) ?? null)
       : null
@@ -1463,6 +1470,7 @@ export function SidebarProjectsPane({
               e.stopPropagation()
               setHoverCard(null)
               setRenamingChatId(chat.id)
+              setRenamingInRecents(inRecents)
               setRenamingTitle(chat.title)
             }}
             className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-active hover:text-ink"
@@ -1908,6 +1916,127 @@ export function SidebarProjectsPane({
     </DropdownMenu>
   )
 
+  const visibleRecentChats =
+    showAllRecents || normalizedSearch
+      ? filteredRecentChats
+      : filteredRecentChats.slice(0, DEFAULT_VISIBLE_RECENT_CHATS)
+  // The newest chats come first. While searching, project matches do.
+  const recentsFirst = sidebarState.organizeBy === "project" && !normalizedSearch
+
+  // "Recents", "All chats" or "By connection", depending on the organize mode
+  const chatsSection = (
+    <>
+      <div className="flex items-center justify-between px-2.5 pt-3 pb-1 text-[12.5px] font-medium text-muted-ink">
+        <span>
+          {sidebarState.organizeBy === "connection"
+            ? "By connection"
+            : sidebarState.organizeBy === "flat"
+              ? "All chats"
+              : "Recents"}
+        </span>
+
+        <div className="flex items-center gap-0.5">
+          {sidebarState.organizeBy !== "project" ? organizeMenu : null}
+
+          <button
+            type="button"
+            aria-label="New recent conversation"
+            onClick={() => {
+              openNewChatDraft({ workingDir: null, workspaceId: null })
+            }}
+            className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+          >
+            <SquarePen
+              className="size-3.5"
+              strokeWidth={1.65}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      </div>
+
+      {/* Chats list according to active organizeBy mode */}
+      {sidebarState.organizeBy === "connection" ? (
+        <div
+          className="flex flex-col gap-2"
+          data-testid="connection-grouped-list"
+        >
+          <div>
+            <div className="flex items-center gap-1.5 px-2.5 py-1 text-[12.5px] font-medium text-muted-ink">
+              <Laptop className="size-3.5" aria-hidden="true" />
+              <span>Local daemon</span>
+            </div>
+            {allFlatChats
+              .filter((c) => c.connection === "local")
+              .map((c) => renderChatRow(c, false))}
+          </div>
+          <div>
+            <div className="flex items-center gap-1.5 px-2.5 py-1 text-[12.5px] font-medium text-muted-ink">
+              <Cloud className="size-3.5" aria-hidden="true" />
+              <span>Rayu Cloud</span>
+            </div>
+            {allFlatChats
+              .filter((c) => c.connection === "cloud")
+              .map((c) => renderChatRow(c, false))}
+          </div>
+        </div>
+      ) : sidebarState.organizeBy === "flat" ? (
+        <div className="flex flex-col gap-0.5" data-testid="flat-chat-list">
+          {allFlatChats.length === 0 ? (
+            <div className="px-2.5 py-1.5 text-[13px] text-faint">
+              {normalizedSearch ? "No matching chats" : "No conversations yet"}
+            </div>
+          ) : (
+            allFlatChats.map((c) => renderChatRow(c, false))
+          )}
+        </div>
+      ) : filteredRecentChats.length === 0 && !ungroupedHasDraft ? (
+        <div className="px-2.5 py-1.5 text-[13px] text-faint">
+          {!normalizedSearch
+            ? "No conversations yet"
+            : filteredProjects.length === 0
+              ? "No matching chats"
+              : "No other matches"}
+        </div>
+      ) : (
+        <div className="flex flex-col gap-px" data-testid="ungrouped-chat-list">
+          {ungroupedHasDraft ? (
+            <button
+              type="button"
+              data-testid="sidebar-draft-row"
+              onClick={() =>
+                openNewChatDraft({ workingDir: null, workspaceId: null })
+              }
+              className={cn(
+                "flex w-full cursor-pointer items-center gap-1.5 rounded-[9px] px-2.5 py-[6px] text-left text-[13.5px] leading-[1.38] italic transition-colors",
+                activeRoute === "home" && !activeSessionId
+                  ? "bg-active font-medium text-ink"
+                  : "text-muted-ink hover:bg-hover hover:text-ink"
+              )}
+            >
+              <span className="truncate">New chat</span>
+            </button>
+          ) : null}
+          {visibleRecentChats.map((c) => renderChatRow(c, false, true))}
+          {!normalizedSearch &&
+          filteredRecentChats.length > DEFAULT_VISIBLE_RECENT_CHATS ? (
+            <button
+              type="button"
+              data-testid="recents-show-more"
+              aria-expanded={showAllRecents}
+              onClick={() => setShowAllRecents((shown) => !shown)}
+              className="cursor-pointer rounded-[8px] py-1 pl-2.5 text-left text-[12.5px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+            >
+              {showAllRecents
+                ? "Show less"
+                : `Show ${filteredRecentChats.length - visibleRecentChats.length} more`}
+            </button>
+          ) : null}
+        </div>
+      )}
+    </>
+  )
+
   return (
     <>
       <div className="min-h-0 flex-1 overflow-y-auto pb-2">
@@ -1938,7 +2067,7 @@ export function SidebarProjectsPane({
                     "inline-flex cursor-pointer items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] transition-colors",
                     active
                       ? "border-premium bg-active font-medium text-ink"
-                      : "border-hairline bg-pane text-muted hover:bg-hover hover:text-ink"
+                      : "border-hairline bg-pane text-muted-ink hover:bg-hover hover:text-ink"
                   )}
                 >
                   {key !== "all" && (
@@ -1960,6 +2089,8 @@ export function SidebarProjectsPane({
             ) : null}
           </div>
         )}
+
+        {recentsFirst ? chatsSection : null}
 
         {/* Projects Section (shown in "By project" mode) */}
         {sidebarState.organizeBy === "project" ? (
@@ -2086,101 +2217,7 @@ export function SidebarProjectsPane({
           </form>
         ) : null}
 
-        {/* Recents Header + Organize/Sort/Show/+ New Section Popover + New Chat */}
-        <div className="flex items-center justify-between px-2.5 pt-3 pb-1 text-[12.5px] font-medium text-muted-ink">
-          <span>
-            {sidebarState.organizeBy === "connection"
-              ? "By connection"
-              : sidebarState.organizeBy === "flat"
-                ? "All chats"
-                : "Recents"}
-          </span>
-
-          <div className="flex items-center gap-0.5">
-            {sidebarState.organizeBy !== "project" ? organizeMenu : null}
-
-            <button
-              type="button"
-              aria-label="New recent conversation"
-              onClick={() => {
-                openNewChatDraft({ workingDir: null, workspaceId: null })
-              }}
-              className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-            >
-              <SquarePen
-                className="size-3.5"
-                strokeWidth={1.65}
-                aria-hidden="true"
-              />
-            </button>
-          </div>
-        </div>
-
-        {/* Chats list according to active organizeBy mode */}
-        {sidebarState.organizeBy === "connection" ? (
-          <div
-            className="flex flex-col gap-2"
-            data-testid="connection-grouped-list"
-          >
-            <div>
-              <div className="flex items-center gap-1.5 px-2.5 py-1 text-[12.5px] font-medium text-muted-ink">
-                <Laptop className="size-3.5" aria-hidden="true" />
-                <span>Local daemon</span>
-              </div>
-              {allFlatChats
-                .filter((c) => c.connection === "local")
-                .map((c) => renderChatRow(c, false))}
-            </div>
-            <div>
-              <div className="flex items-center gap-1.5 px-2.5 py-1 text-[12.5px] font-medium text-muted-ink">
-                <Cloud className="size-3.5" aria-hidden="true" />
-                <span>Rayu Cloud</span>
-              </div>
-              {allFlatChats
-                .filter((c) => c.connection === "cloud")
-                .map((c) => renderChatRow(c, false))}
-            </div>
-          </div>
-        ) : sidebarState.organizeBy === "flat" ? (
-          <div className="flex flex-col gap-0.5" data-testid="flat-chat-list">
-            {allFlatChats.length === 0 ? (
-              <div className="px-2.5 py-1.5 text-[13px] text-faint">
-                {normalizedSearch ? "No matching chats" : "No conversations yet"}
-              </div>
-            ) : (
-              allFlatChats.map((c) => renderChatRow(c, false))
-            )}
-          </div>
-        ) : filteredRecentChats.length === 0 && !ungroupedHasDraft ? (
-          <div className="px-2.5 py-1.5 text-[13px] text-faint">
-            {!normalizedSearch
-              ? "No conversations yet"
-              : filteredProjects.length === 0
-                ? "No matching chats"
-                : "No other matches"}
-          </div>
-        ) : (
-          <div className="flex flex-col gap-px" data-testid="ungrouped-chat-list">
-            {ungroupedHasDraft ? (
-              <button
-                type="button"
-                data-testid="sidebar-draft-row"
-                onClick={() =>
-                  openNewChatDraft({ workingDir: null, workspaceId: null })
-                }
-                className={cn(
-                  "flex w-full cursor-pointer items-center gap-1.5 rounded-[9px] px-2.5 py-[6px] text-left text-[13.5px] leading-[1.38] italic transition-colors",
-                  activeRoute === "home" && !activeSessionId
-                    ? "bg-active font-medium text-ink"
-                    : "text-muted-ink hover:bg-hover hover:text-ink"
-                )}
-              >
-                <span className="truncate">New chat</span>
-              </button>
-            ) : null}
-            {filteredRecentChats.map((c) => renderChatRow(c, false, true))}
-          </div>
-        )}
+        {recentsFirst ? null : chatsSection}
       </div>
 
       {/* Floating Mini Hover Card (Project or Chat) */}

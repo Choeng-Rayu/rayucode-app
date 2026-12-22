@@ -1285,11 +1285,19 @@ const DEFAULT_SIDEBAR_STATE: PersistedSidebarState = {
   archivedChatIds: [],
   organizeBy: "project",
   sortBy: "updated",
-  showProjectChatsInRecents: false,
+  showProjectChatsInRecents: true,
   manualProjectOrder: [],
   collapsedProjectIds: [],
   hiddenProjectPaths: [],
 }
+
+/**
+ * Layout 2 lists project chats in Recents. Files from layout 1 hold the old
+ * default `false` whether or not the user chose it, so it is ignored once.
+ */
+const SIDEBAR_LAYOUT_VERSION = 2
+
+type StoredSidebarState = PersistedSidebarState & { layoutVersion?: number }
 
 function sidebarStatePath(): string {
   return path.join(getRayuAppConfigDir(), "desktop-sidebar.json")
@@ -1329,8 +1337,8 @@ export function disposeWorkspaceRegistry(): void {
   registryInitPath = null
 }
 
-function readRawDesktopSidebarFile(): Partial<PersistedSidebarState> {
-  return readJsonFile<Partial<PersistedSidebarState>>(sidebarStatePath(), {})
+function readRawDesktopSidebarFile(): Partial<StoredSidebarState> {
+  return readJsonFile<Partial<StoredSidebarState>>(sidebarStatePath(), {})
 }
 
 export async function ensureWorkspaceRegistryReady(): Promise<WorkspaceRegistry> {
@@ -1407,7 +1415,7 @@ export async function ensureWorkspaceRegistryReady(): Promise<WorkspaceRegistry>
 
 function mergeLedgerWithDesktopSidebar(
   ledger: WorkspaceLedger,
-  desktopStored: Partial<PersistedSidebarState>
+  desktopStored: Partial<StoredSidebarState>
 ): PersistedSidebarState {
   const storedProjects = Array.isArray(desktopStored.projects)
     ? desktopStored.projects.slice(0, 60)
@@ -1482,6 +1490,7 @@ function mergeLedgerWithDesktopSidebar(
         ? "manual"
         : DEFAULT_SIDEBAR_STATE.sortBy,
     showProjectChatsInRecents:
+      desktopStored.layoutVersion === SIDEBAR_LAYOUT_VERSION &&
       typeof desktopStored.showProjectChatsInRecents === "boolean"
         ? desktopStored.showProjectChatsInRecents
         : DEFAULT_SIDEBAR_STATE.showProjectChatsInRecents,
@@ -1717,7 +1726,8 @@ export async function writeSidebarState(
   ).slice(0, 60)
   ledger = await registry.setManualOrder(remappedOrder)
 
-  const bounded: PersistedSidebarState = {
+  const bounded: StoredSidebarState = {
+    layoutVersion: SIDEBAR_LAYOUT_VERSION,
     projects: Array.from(canonicalProjectsById.values()).slice(0, 60),
     sections: next.sections.slice(0, 30),
     pinnedChatIds: ledger.pinnedSessionIds.slice(0, 100),

@@ -181,13 +181,13 @@ export function AgentSourceBadge({
       aria-hidden={!showLabel}
       className={cn(
         "inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[10px] leading-none",
-        isNative ? "text-muted" : "bg-active text-ink",
+        isNative ? "text-muted-ink" : "bg-active text-ink",
         className
       )}
     >
       <AgentSourceIcon
         source={normalized}
-        className={cn("size-3", isNative ? "text-accent" : "text-ink")}
+        className={cn("size-3", isNative ? "text-muted-ink" : "text-ink")}
       />
       {showLabel && <span className="truncate font-medium">{label}</span>}
     </span>

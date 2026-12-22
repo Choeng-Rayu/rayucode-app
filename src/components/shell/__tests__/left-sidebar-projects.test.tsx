@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest"
 import { QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -592,7 +592,7 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
     expect(screen.queryByText("Temp folder test")).not.toBeInTheDocument()
   })
 
-  it("auto-discovers non-hidden projects even when saved projects exist and keeps Projects and Ungrouped strictly disjoint by default", async () => {
+  it("auto-discovers non-hidden projects even when saved projects exist and keeps Projects and Ungrouped strictly disjoint when project chats are off in Recents", async () => {
     const now = Date.now()
     vi.spyOn(ipcClient.sidebar, "getState").mockResolvedValue({
       projects: [
@@ -808,5 +808,76 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
     expect(chips).toHaveTextContent("VS Code")
     expect(chips.className).toContain("group-hover:hidden")
     expect(chips.className).toContain("group-focus-within:hidden")
+  })
+
+  it("lists the newest chats from every project in Recents above Projects, 8 at a time, and renames only the clicked row", async () => {
+    const now = Date.now()
+    vi.spyOn(ipcClient.sidebar, "getState").mockResolvedValue({
+      projects: [],
+      sections: [],
+      pinnedChatIds: [],
+      archivedChatIds: [],
+      organizeBy: "project",
+      sortBy: "updated",
+      showProjectChatsInRecents: true,
+      manualProjectOrder: [],
+    })
+    vi.spyOn(ipcClient.sessions, "listRecents").mockResolvedValue([])
+    vi.spyOn(ipcClient.sessions, "listProjects").mockResolvedValue(
+      ["alpha", "beta"].map((name) => ({
+        id: `proj_${name}`,
+        name,
+        path: `/Users/dev/workspace/${name}`,
+        expanded: true,
+        sessions: [],
+      }))
+    )
+    vi.spyOn(ipcClient.sessions, "list").mockResolvedValue(
+      Array.from({ length: 10 }, (_, i) => ({
+        id: `session_${i}`,
+        title: `Chat number ${i}`,
+        project: i % 2 ? "alpha" : "beta",
+        workingDir: `/Users/dev/workspace/${i % 2 ? "alpha" : "beta"}`,
+        checkout: "Local Checkout",
+        branch: "main",
+        updatedAt: "Now",
+        updatedAtMs: now - i * 60_000,
+        connection: "local" as const,
+        modelId: "claude-opus-5-5",
+        modelLabel: "Claude Opus 5.5",
+        effort: "Medium",
+        permissionMode: "default" as const,
+        kvWarmPct: 0,
+        creditsUsed: 0,
+      }))
+    )
+    renderPane()
+
+    const recents = await screen.findByTestId("ungrouped-chat-list")
+    const recentIds = () =>
+      within(recents)
+        .getAllByTestId("sidebar-chat-row")
+        .map((row) => row.dataset.chatId)
+    await waitFor(() =>
+      expect(recentIds()).toEqual(
+        Array.from({ length: 8 }, (_, i) => `session_${i}`)
+      )
+    )
+    const firstProject = screen.getAllByTestId("sidebar-project-row")[0]!
+    expect(
+      recents.compareDocumentPosition(firstProject) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId("recents-show-more"))
+    expect(recentIds()).toHaveLength(10)
+    fireEvent.click(screen.getByTestId("recents-show-more"))
+    expect(recentIds()).toHaveLength(8)
+
+    // The same chat is also under its project; only the clicked row is edited
+    fireEvent.click(within(recents).getByTestId("chat-rename-btn-session_0"))
+    expect(
+      screen.getAllByRole("textbox", { name: "Rename chat Chat number 0" })
+    ).toHaveLength(1)
   })
 })
