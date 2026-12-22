@@ -2192,7 +2192,10 @@ export function SessionComposer({
 
         <div
           data-testid="composer-shell"
-          className="rayu-card-bevel @container/composer relative w-full max-w-[732px] overflow-hidden rounded-[22px] bg-shell p-[5px] focus:shadow-none focus:outline-none"
+          className={cn(
+            "@container/composer relative w-full max-w-[732px] overflow-hidden rounded-[20px] border border-premium bg-raised p-[3px] shadow-rayu-1 transition-colors has-[textarea:focus]:border-brand",
+            isDraggingOver && "border-brand"
+          )}
         >
           {/* Project & Checkout Top Tray — ONLY rendered on Home (New Session) */}
           {mode === "home" ? (
@@ -2473,7 +2476,7 @@ export function SessionComposer({
             </details>
           )}
 
-          {/* Inner Elevated Composer Surface */}
+          {/* Input area. The box around it has the only border. */}
           <div
             data-testid="composer-inner"
             data-dragging={isDraggingOver ? "true" : "false"}
@@ -2482,8 +2485,8 @@ export function SessionComposer({
             onDragLeave={handleDrag}
             onDrop={handleDrag}
             className={cn(
-              "relative flex flex-col rounded-[17px] border border-premium-hi bg-raised shadow-rayu-1 transition-colors focus-within:ring-0 focus-within:outline-none",
-              isDraggingOver && "border-brand bg-brand-softer/25"
+              "relative flex flex-col rounded-[17px] transition-colors",
+              isDraggingOver && "bg-brand-softer/25"
             )}
           >
             {isDraggingOver ? (
