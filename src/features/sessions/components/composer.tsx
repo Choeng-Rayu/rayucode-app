@@ -1,4 +1,4 @@
-import { formatSlashResult, inferencePickerStage, isSkillDispatchCommand, mergeBuiltinSlashCommands, parseSessionSlashRequest, prioritizeExactSlashMatch } from "../../../../electron/shared/session-slash-requests.js"
+import { formatSlashResult, inferencePickerStage, isSkillDispatchCommand, mergeBuiltinSlashCommands, parseSessionSlashRequest, rankSlashMatches, SHOW_USAGE_REQUEST } from "../../../../electron/shared/session-slash-requests.js"
 import { isGlobalRuntimeCommand } from "../../../../electron/shared/runtime-commands.js"
 import {
   normalizeRelativeOrAbsPathKey,
@@ -210,6 +210,11 @@ interface CompletedSlashTokenMatch {
   tokenStart: number
   tokenEnd: number
   commandName: string
+}
+
+/** Keeps the highlighted row visible while moving through a long menu. */
+function scrollHighlightedIntoView(row: HTMLElement | null): void {
+  row?.scrollIntoView?.({ block: "nearest" })
 }
 
 type SlashMenuItem =
@@ -841,13 +846,24 @@ export function SessionComposer({
           skillId: skill.id,
         }))
 
-      const rankedEngineItems = prioritizeExactSlashMatch(engineItems, activeSlashQuery, (item) => item.name)
+      const rankedEngineItems = rankSlashMatches(
+        engineItems,
+        activeSlashQuery,
+        (item) => item.name,
+        (item) =>
+          item.kind === "engine" && item.requiresSession && !activeSessionId
+      )
+      const rankedSkillItems = rankSlashMatches(
+        skillItems,
+        activeSlashQuery,
+        (item) => item.name
+      )
       return {
         engineSlashItems: rankedEngineItems,
-        skillSlashItems: skillItems,
-        slashMenuItems: [...rankedEngineItems, ...skillItems],
+        skillSlashItems: rankedSkillItems,
+        slashMenuItems: [...rankedEngineItems, ...rankedSkillItems],
       }
-    }, [activeSlashQuery, enabledLocalSkills, liveCommands])
+    }, [activeSessionId, activeSlashQuery, enabledLocalSkills, liveCommands])
 
   const clampedSlashHighlightIndex =
     slashMenuItems.length > 0
@@ -1450,6 +1466,17 @@ export function SessionComposer({
       invocation.kind === "skill_prompt"
     ) {
       return false
+    }
+
+    if (
+      invocation.kind === "api_request" &&
+      invocation.req === SHOW_USAGE_REQUEST
+    ) {
+      setSlashOpen(false)
+      setTextValue("")
+      setCommandFeedback(null)
+      useAppStore.getState().setUsageOpen(true)
+      return true
     }
 
     if (slashRequestPending.current) return true
@@ -2662,7 +2689,8 @@ export function SessionComposer({
                   setSlashOpen(open)
                 }}
               >
-                {plusMenuView === "mention" && (
+                {/* Typed menus open above the composer so the text stays visible */}
+                {plusMenuView !== "add" && (
                   <PopoverAnchor asChild>
                     <span className="pointer-events-none absolute top-0 left-0 size-px" aria-hidden="true" />
                   </PopoverAnchor>
@@ -2703,9 +2731,14 @@ export function SessionComposer({
                 <PopoverContent
                   side="top"
                   align="start"
-                  alignOffset={plusMenuView === "mention" ? 0 : -16}
-                  sideOffset={plusMenuView === "mention" ? 8 : 14}
+                  alignOffset={plusMenuView === "add" ? -16 : 0}
+                  sideOffset={plusMenuView === "add" ? 14 : 8}
                   onOpenAutoFocus={(event) => event.preventDefault()}
+                  onCloseAutoFocus={(event) => {
+                    // Typed menus never take focus. Moving it to the "+" button
+                    // would close a view the command has just opened.
+                    if (plusMenuView !== "add") event.preventDefault()
+                  }}
                   onFocusOutside={(event) => {
                     if (
                       event.detail.originalEvent.target ===
@@ -2733,7 +2766,7 @@ export function SessionComposer({
                     <>
                       <div
                         data-testid="composer-slash-menu"
-                        className="flex max-h-[300px] flex-col overflow-y-auto"
+                        className="flex max-h-[300px] flex-col overflow-x-hidden overflow-y-auto"
                       >
                         {slashMenuItems.length > 0 ? (
                           <>
@@ -2752,6 +2785,11 @@ export function SessionComposer({
                                     <button
                                       key={item.key}
                                       type="button"
+                                      ref={
+                                        isHighlighted
+                                          ? scrollHighlightedIntoView
+                                          : undefined
+                                      }
                                       data-active={
                                         isHighlighted ? "true" : "false"
                                       }
@@ -2785,7 +2823,7 @@ export function SessionComposer({
                                         /{item.name}
                                       </span>
                                       {item.argHint ? (
-                                        <span className="shrink-0 font-mono text-[11px] text-faint">
+                                        <span className="min-w-0 max-w-[45%] shrink-0 truncate font-mono text-[11px] text-faint">
                                           {item.argHint}
                                         </span>
                                       ) : null}
@@ -2831,6 +2869,11 @@ export function SessionComposer({
                                     <button
                                       key={item.key}
                                       type="button"
+                                      ref={
+                                        isHighlighted
+                                          ? scrollHighlightedIntoView
+                                          : undefined
+                                      }
                                       data-active={
                                         isHighlighted ? "true" : "false"
                                       }

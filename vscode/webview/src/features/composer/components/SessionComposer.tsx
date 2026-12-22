@@ -1,4 +1,4 @@
-import { formatSlashResult, inferencePickerStage, isBuiltinClaudeSetupInput, isSkillDispatchCommand, parseSessionSlashRequest } from "../../../../../../electron/shared/session-slash-requests.js";
+import { formatSlashResult, inferencePickerStage, isBuiltinClaudeSetupInput, isSkillDispatchCommand, parseSessionSlashRequest, SHOW_USAGE_REQUEST } from "../../../../../../electron/shared/session-slash-requests.js";
 import {
   normalizeTurnNotice,
   showTurnNoticeToast,
@@ -702,6 +702,14 @@ export function SessionComposer({
       }
       if (parsed.kind === "plain_prompt" || parsed.kind === "skill_prompt") {
         return false;
+      }
+
+      if (parsed.kind === "api_request" && parsed.req === SHOW_USAGE_REQUEST) {
+        setTextValue("");
+        setCursorPos(0);
+        setCommandBanner(null);
+        useAppStore.getState().openSettingsSection("account");
+        return true;
       }
 
       if (slashRequestPending.current) return true;
