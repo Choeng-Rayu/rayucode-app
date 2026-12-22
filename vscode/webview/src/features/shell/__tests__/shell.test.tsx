@@ -117,6 +117,7 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
 
   it("renders Compact Docked Sidebar AppShell (<560px) with CompactTopBar browser/terminal buttons and sessions drawer without inspector or changes buttons", () => {
     const postSpy = vi.spyOn(rpcClient, "postToHost");
+    useAppStore.setState({ surface: "sidebar" });
     Object.defineProperty(window, "innerWidth", {
       writable: true,
       configurable: true,
@@ -420,7 +421,7 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
     expect(screen.getByTestId("status-bar-pill").textContent).toContain("Updating 60%");
   });
 
-  it("posts beside: true from TopBar and CompactTopBar pop-out actions and focusSidebar on editorPanel surface", () => {
+  it("posts beside: true from TopBar and CompactTopBar pop-out actions, and offers no second copy from the editor tab", () => {
     const postSpy = vi.spyOn(rpcClient, "postToHost");
 
     // 1. Wide TopBar on sidebar surface -> openEditorPanel includes beside: true
@@ -453,7 +454,7 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
     });
     unmount();
 
-    // 2. Wide TopBar on editorPanel surface -> Focus Secondary Sidebar posts focusSidebar
+    // 2. The editor tab offers no way to open a second copy of itself
     postSpy.mockClear();
     useAppStore.setState({
       surface: "editorPanel",
@@ -468,14 +469,8 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
       </AppShell>,
     );
 
-    const focusSidebarBtn = screen.getByTestId("topbar-focus-sidebar");
-    expect(focusSidebarBtn.getAttribute("aria-label")).toBe(
-      "Focus Secondary Sidebar",
-    );
-    fireEvent.click(focusSidebarBtn);
-    expect(postSpy).toHaveBeenCalledWith({
-      type: "rayucode.ui.focusSidebar",
-    });
+    expect(screen.queryByTestId("topbar-focus-sidebar")).toBeNull();
+    expect(screen.queryByTestId("topbar-open-editor-panel")).toBeNull();
     unmountEditor();
 
     // 3. CompactTopBar on sidebar surface -> expand button posts beside: true

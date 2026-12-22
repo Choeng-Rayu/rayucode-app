@@ -7,7 +7,6 @@ import {
   Menu,
   MoreHorizontal,
   Palette,
-  PanelRight,
   Plus,
   RefreshCw,
   Settings,
@@ -217,20 +216,22 @@ export function CompactTopBar({
         </Tooltip>
 
         {/* [⤢] Open Beside Editor (hidden <300px; also available in Overflow Menu) */}
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label="Open Beside Editor"
-              data-testid="compact-expand-editor-panel"
-              onClick={handlePopOutEditorPanel}
-              className="hidden size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink @min-[300px]/app:grid"
-            >
-              <ExternalLink className="size-3.5" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">Open Beside Editor</TooltipContent>
-        </Tooltip>
+        {surface === "editorPanel" ? null : (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                aria-label="Open Beside Editor"
+                data-testid="compact-expand-editor-panel"
+                onClick={handlePopOutEditorPanel}
+                className="hidden size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink @min-[300px]/app:grid"
+              >
+                <ExternalLink className="size-3.5" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">Open Beside Editor</TooltipContent>
+          </Tooltip>
+        )}
 
         <NotificationsBell />
 
@@ -255,13 +256,15 @@ export function CompactTopBar({
             align="end"
             className="w-[min(13rem,calc(100vw-16px))]"
           >
-            <DropdownMenuItem
-              data-testid="compact-menu-open-beside"
-              onClick={handlePopOutEditorPanel}
-            >
-              <ExternalLink className="size-3.5" />
-              <span>Open Beside Editor</span>
-            </DropdownMenuItem>
+            {surface === "editorPanel" ? null : (
+              <DropdownMenuItem
+                data-testid="compact-menu-open-beside"
+                onClick={handlePopOutEditorPanel}
+              >
+                <ExternalLink className="size-3.5" />
+                <span>Open Beside Editor</span>
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem
               data-testid="compact-menu-open-browser"
               onClick={() =>
@@ -304,19 +307,6 @@ export function CompactTopBar({
               <NavGlyph icon="swarm" className="size-3.5" />
               <span>Swarm Mission Control</span>
             </DropdownMenuItem>
-            {surface === "editorPanel" && (
-              <DropdownMenuItem
-                data-testid="compact-focus-sidebar"
-                onClick={() =>
-                  postToHost({
-                    type: "rayucode.ui.focusSidebar",
-                  })
-                }
-              >
-                <PanelRight className="size-3.5" />
-                <span>Focus Secondary Sidebar</span>
-              </DropdownMenuItem>
-            )}
             <DropdownMenuSeparator />
             <DropdownMenuItem onClick={() => openSettingsSection("account")}>
               <UsageRingSvg className="size-3.5" />
