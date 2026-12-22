@@ -244,7 +244,6 @@ export function AppShell({
       ) : (
         <>
           <LeftSidebar />
-          <WindowControls />
 
           <div
             data-slot="workspace-split-stage"
@@ -288,6 +287,9 @@ export function AppShell({
               />
             )}
           </div>
+          {/* Last on purpose: macOS applies drag areas in document order, so a
+              title row after these buttons would swallow their clicks. */}
+          <WindowControls />
         </>
       )}
     </div>

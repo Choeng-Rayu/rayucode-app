@@ -360,6 +360,15 @@ describe("AppShell & IconRail", () => {
       render(<App />)
     })
     const expectOneSet = () => {
+      // macOS applies drag areas in document order: a later title row would
+      // swallow clicks on these buttons.
+      const controls = document.querySelector('[data-slot="window-controls"]')!
+      for (const row of document.querySelectorAll(".rayu-titlebar")) {
+        expect(
+          row.compareDocumentPosition(controls) &
+            Node.DOCUMENT_POSITION_FOLLOWING
+        ).toBeTruthy()
+      }
       for (const name of ["Toggle sidebar", "Back", "Forward"]) {
         expect(screen.getAllByRole("button", { name })).toHaveLength(1)
       }
