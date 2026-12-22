@@ -85,9 +85,12 @@ import { ImportSessionsDialog } from "./import-sessions-dialog"
 import { ProjectIconGlyph } from "./project-icon-picker"
 import {
   PROJECT_SESSIONS_SHOWN,
+  PROJECTS_SHOWN,
+  readableSessionTitle,
   readSectionCollapsed,
   RECENT_SESSIONS_SHOWN,
   SESSIONS_PER_STEP,
+  windowProjects,
   windowSessions,
   writeSectionCollapsed,
 } from "../../../electron/shared/session-list-window.js"
@@ -521,7 +524,7 @@ export function SidebarProjectsPane({
       const updatedAtMs = session.updatedAtMs ?? 0
       chatMap.set(session.id, {
         id: session.id,
-        title: session.title,
+        title: readableSessionTitle(session.title),
         projectId: owner?.id,
         projectName: owner?.name,
         workingDir: session.workingDir,
@@ -1573,6 +1576,31 @@ export function SidebarProjectsPane({
     )
   }
 
+  const countRunning = (chats: readonly ChatListItem[]) =>
+    chats.reduce((n, chat) => n + (runningSessionIds.has(chat.id) ? 1 : 0), 0)
+
+  /** Shown on a closed folder or section, where the chats' own dots are hidden. */
+  const renderRunningBadge = (count: number, testId: string, className?: string) => {
+    if (count === 0) return null
+    const label = count === 1 ? "1 chat is working" : `${count} chats are working`
+    return (
+      <span
+        data-testid={testId}
+        role="img"
+        aria-label={label}
+        title={label}
+        className={cn("inline-flex shrink-0 items-center gap-1.5", className)}
+      >
+        {count > 1 ? (
+          <span className="font-mono text-[10.5px] font-medium text-brand-text tabular-nums">
+            {count}
+          </span>
+        ) : null}
+        <span className="size-2 animate-pulse rounded-full bg-brand" />
+      </span>
+    )
+  }
+
   const renderProjectBlock = (proj: MergedProject) => {
     const { visible: visibleSessions, hidden: hiddenCount } = windowChats(
       proj.id,
@@ -1595,8 +1623,16 @@ export function SidebarProjectsPane({
             })
           }}
           onMouseLeave={scheduleHideHoverCard}
-          className="group flex w-full items-center gap-1 rounded-[8px] pr-1 text-body transition-colors hover:bg-hover hover:text-ink"
+          className="group relative flex w-full items-center gap-1 rounded-[8px] pr-1 text-body transition-colors hover:bg-hover hover:text-ink"
         >
+          {proj.expanded
+            ? null
+            : renderRunningBadge(
+                countRunning(proj.sessions),
+                `sidebar-project-running-${proj.id}`,
+                // The buttons take this place while the row is hovered.
+                "pointer-events-none absolute right-1 transition-opacity group-focus-within:opacity-0 group-hover:opacity-0"
+              )}
           <button
             type="button"
             aria-expanded={proj.expanded}
@@ -1609,7 +1645,18 @@ export function SidebarProjectsPane({
               iconColor={proj.iconColor}
               expanded={proj.expanded}
             />
-            <span className="truncate font-normal">{proj.name}</span>
+            <span
+              className={cn(
+                "truncate font-normal",
+                // Where the open chat is, when its row is folded away.
+                !proj.expanded &&
+                  activeRoute === "workspace" &&
+                  proj.sessions.some((chat) => chat.id === activeSessionId) &&
+                  "font-medium text-ink"
+              )}
+            >
+              {proj.name}
+            </span>
             {proj.pinned ? (
               <Pin
                 className="ml-0.5 size-3 shrink-0 text-muted-ink group-hover:hidden"
@@ -1792,6 +1839,18 @@ export function SidebarProjectsPane({
   const unsectionedProjects = filteredProjects.filter(
     (p) =>
       !p.sectionId || !sidebarState.sections.some((s) => s.id === p.sectionId)
+  )
+  const { visible: visibleProjects, hidden: hiddenProjectCount } = windowProjects(
+    unsectionedProjects,
+    normalizedSearch
+      ? unsectionedProjects.length
+      : (listLimits["projects"] ?? PROJECTS_SHOWN),
+    (p) =>
+      p.pinned ||
+      p.hasDraft ||
+      p.sessions.some(
+        (chat) => chat.id === activeSessionId || runningSessionIds.has(chat.id)
+      )
   )
 
   const organizeMenu = (
@@ -1977,6 +2036,11 @@ export function SidebarProjectsPane({
                   {filteredRecentChats.length}
                 </span>
                 <ChevronRight className="size-3" aria-hidden="true" />
+                {renderRunningBadge(
+                  countRunning(filteredRecentChats),
+                  "sidebar-recents-running",
+                  "ml-1"
+                )}
               </>
             ) : (
               <ChevronDown className="size-3" aria-hidden="true" />
@@ -2151,7 +2215,14 @@ export function SidebarProjectsPane({
               >
                 <span>Projects</span>
                 {projectsCollapsed ? (
-                  <ChevronRight className="size-3" aria-hidden="true" />
+                  <>
+                    <ChevronRight className="size-3" aria-hidden="true" />
+                    {renderRunningBadge(
+                      countRunning(filteredProjects.flatMap((p) => p.sessions)),
+                      "sidebar-projects-running",
+                      "ml-1"
+                    )}
+                  </>
                 ) : (
                   <ChevronDown className="size-3" aria-hidden="true" />
                 )}
@@ -2186,7 +2257,8 @@ export function SidebarProjectsPane({
 
             {!projectsCollapsed ? (
               <>
-                {unsectionedProjects.map(renderProjectBlock)}
+                {visibleProjects.map(renderProjectBlock)}
+                {renderListControls("projects", hiddenProjectCount, PROJECTS_SHOWN)}
 
                 {/* Custom user sections */}
                 {sidebarState.sections.map((section) => {
@@ -2210,6 +2282,13 @@ export function SidebarProjectsPane({
                           <ChevronDown className="size-3" aria-hidden="true" />
                         )}
                         <span className="truncate">{section.name}</span>
+                        {section.collapsed
+                          ? renderRunningBadge(
+                              countRunning(sectionProjects.flatMap((p) => p.sessions)),
+                              `sidebar-section-running-${section.id}`,
+                              "mr-1 ml-auto"
+                            )
+                          : null}
                       </button>
                       {!section.collapsed ? (
                         sectionProjects.length > 0 ? (

@@ -562,6 +562,48 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
     }
   });
 
+  it("shows a running session on its closed project", async () => {
+    const origCallRpc = rpcClient.callRpc;
+    vi.spyOn(rpcClient, "callRpc").mockImplementation((async (
+      method: string,
+      params?: Record<string, unknown>,
+    ) => {
+      const base = await origCallRpc(method as never, params as never);
+      if (method !== "sessions.list") return base;
+      return {
+        sessions: [
+          {
+            sessionId: "ses_busy",
+            title: "<cwd>/workspace/rayucode-v2",
+            workingDir: "/workspace/rayucode-v2",
+            status: "running",
+            updatedAtMs: Date.now(),
+          },
+        ],
+      };
+    }) as typeof rpcClient.callRpc);
+
+    renderWithQuery(<SidebarProjectsPane />);
+    const row = await screen.findByTestId("session-row-ses_busy");
+    expect(row.textContent).toContain("Untitled chat");
+    const group = row.closest('[data-testid^="project-group-"]')!;
+    expect(group.querySelector('[data-testid^="project-running-"]')).toBeNull();
+
+    const name = group.getAttribute("data-testid")!.replace("project-group-", "");
+    fireEvent.click(screen.getByText(name));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(`project-running-${name}`).getAttribute("aria-label"),
+      ).toBe("1 session is working");
+    });
+    expect(screen.queryByTestId("session-row-ses_busy")).toBeNull();
+
+    // Open it again: the choice is saved and later tests read it.
+    fireEvent.click(screen.getByText(name));
+    await screen.findByTestId("session-row-ses_busy");
+    vi.restoreAllMocks();
+  });
+
   it("labels archive/restore explicitly as a local sidebar preference in SidebarProjectsPane and confirms whole-session Fork is present while bounded Fork-from-turn is absent", async () => {
     const origCallRpc = rpcClient.callRpc;
     const rpcSpy = vi.spyOn(rpcClient, "callRpc");

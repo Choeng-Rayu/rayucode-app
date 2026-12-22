@@ -3,10 +3,23 @@
 export const RECENT_SESSIONS_SHOWN = 8
 export const PROJECT_SESSIONS_SHOWN = 5
 export const SESSIONS_PER_STEP = 20
+export const PROJECTS_SHOWN = 8
+
+const DAY_MS = 86_400_000
 
 /** Chats without a title of their own: never used, or started by a task notice. */
 export function hasPlaceholderTitle(title: string): boolean {
   return /^(untitled (chat|session)$|\*\*background task\*\*)/i.test(title.trim())
+}
+
+/**
+ * Chats from other tools can be titled with the setup text those tools send
+ * first, such as `<cwd>/Users/...`. That names every chat in a folder the same.
+ */
+export function readableSessionTitle(title: string): string {
+  return /^<(cwd|environment_context|user_instructions)>/i.test(title.trim())
+    ? "Untitled chat"
+    : title
 }
 
 /**
@@ -26,6 +39,32 @@ export function windowSessions<T extends { title: string }>(
   ]
   const visible = ordered.filter(
     (session, index) => index < limit || keep(session)
+  )
+  return { visible, hidden: ordered.length - visible.length }
+}
+
+/**
+ * The first `limit` projects. Projects without chats come last, unless they are
+ * new. A project that `keep` accepts (running, open, pinned) is always shown.
+ */
+export function windowProjects<
+  T extends { sessions: readonly unknown[]; lastActivityMs?: number },
+>(
+  projects: readonly T[],
+  limit: number,
+  keep: (project: T) => boolean = () => false,
+  now = Date.now()
+): { visible: T[]; hidden: number } {
+  const isLast = (project: T) =>
+    project.sessions.length === 0 &&
+    now - (project.lastActivityMs ?? 0) > DAY_MS &&
+    !keep(project)
+  const ordered = [
+    ...projects.filter((project) => !isLast(project)),
+    ...projects.filter(isLast),
+  ]
+  const visible = ordered.filter(
+    (project, index) => index < limit || keep(project)
   )
   return { visible, hidden: ordered.length - visible.length }
 }
