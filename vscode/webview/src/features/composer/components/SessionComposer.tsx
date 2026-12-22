@@ -28,7 +28,6 @@ import {
   AtSign,
   Check,
   Clock,
-  CornerDownLeft,
   Image as ImageIcon,
   Lightbulb,
   ListPlus,
@@ -100,6 +99,7 @@ import { ActiveSelectionPill } from "./ActiveSelectionPill";
 import { MentionMenu } from "./MentionMenu";
 import { ModelEffortPopover } from "./ModelEffortPopover";
 import { VoiceMicButton } from "./VoiceMicButton";
+import { MidTurnModeMenu } from "./MidTurnModeMenu";
 import { PermissionPopover } from "./PermissionPopover";
 import { SlashCommandMenu } from "./SlashCommandMenu";
 
@@ -1922,54 +1922,6 @@ export function SessionComposer({
             {isAttaching && (
               <div role="status" className="px-3 pt-2 text-xs text-muted-ink">Attaching files…</div>
             )}
-            {/* Mid-Turn Steer / Queue Mode Bar (shown while AI is actively responding) */}
-            {isSubmitting ? (
-              <div
-                data-testid="composer-midturn-bar"
-                className="flex min-w-0 items-center justify-between gap-2 pt-2 pr-2 pl-3"
-              >
-                <span className="min-w-0 truncate text-[11px] text-muted-ink @max-[360px]/composer:hidden">
-                  {midTurnSendMode === "steer"
-                    ? "Sends at the next safe step · Alt+Enter to queue"
-                    : "Sends when Rayu finishes · Alt+Enter to steer"}
-                </span>
-                <div
-                  role="group"
-                  aria-label="Mid-turn send mode"
-                  data-testid="midturn-mode-toggle"
-                  className="ml-auto inline-flex shrink-0 items-center rounded-full bg-inset p-0.5"
-                >
-                  <button
-                    type="button"
-                    data-testid="midturn-mode-steer"
-                    aria-pressed={midTurnSendMode === "steer"}
-                    onClick={() => setMidTurnSendMode("steer")}
-                    className={cn(
-                      "cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      midTurnSendMode === "steer"
-                        ? "bg-active text-ink"
-                        : "text-muted-ink hover:text-ink",
-                    )}
-                  >
-                    Steer
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="midturn-mode-queue"
-                    aria-pressed={midTurnSendMode === "queue"}
-                    onClick={() => setMidTurnSendMode("queue")}
-                    className={cn(
-                      "cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                      midTurnSendMode === "queue"
-                        ? "bg-active text-ink"
-                        : "text-muted-ink hover:text-ink",
-                    )}
-                  >
-                    Queue
-                  </button>
-                </div>
-              </div>
-            ) : null}
 
             {/* Active VS Code Editor Selection Pill (above textarea) */}
             {activeSelection ? (
@@ -2349,6 +2301,13 @@ export function SessionComposer({
 
               {isSubmitting ? (
                 <>
+                  <MidTurnModeMenu
+                    value={midTurnSendMode}
+                    onChange={setMidTurnSendMode}
+                    onChosen={() => textareaRef.current?.focus()}
+                    disabled={disabled}
+                  />
+
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <button
@@ -2367,61 +2326,44 @@ export function SessionComposer({
                     <TooltipContent side="top">Stop / Abort</TooltipContent>
                   </Tooltip>
 
-                  {midTurnSendMode === "steer" ? (
+                  {/* Nothing to send yet: Stop is the only action. */}
+                  {hasPromptContent ? (
                     <Tooltip>
                       <TooltipTrigger asChild>
                         <button
                           type="button"
-                          data-testid="composer-steer-btn"
-                          aria-label="Steer active turn without interrupting"
-                          disabled={disabled || isAttaching || !hasPromptContent}
+                          data-testid={`composer-${midTurnSendMode}-btn`}
+                          aria-label={
+                            midTurnSendMode === "steer"
+                              ? "Steer active turn without interrupting"
+                              : "Queue message for after response"
+                          }
+                          disabled={disabled || isAttaching}
                           onClick={() => triggerSubmit(false)}
-                          className={cn(
-                            "grid size-8 shrink-0 place-items-center rounded-full transition-all focus:outline-none",
-                            hasPromptContent && !disabled && !isAttaching
-                              ? "rayu-primary-bevel cursor-pointer bg-brand text-brand-ink hover:scale-[1.04] hover:bg-brand-bright active:scale-[0.98]"
-                              : "cursor-not-allowed border border-hairline bg-control text-faint opacity-60",
-                          )}
+                          className="rayu-primary-bevel grid size-8 shrink-0 cursor-pointer place-items-center rounded-full bg-brand text-brand-ink transition-all hover:scale-[1.04] hover:bg-brand-bright focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50"
                         >
-                          <CornerDownLeft
-                            className="size-[15px]"
-                            strokeWidth={2.2}
-                            aria-hidden="true"
-                          />
+                          {midTurnSendMode === "steer" ? (
+                            <ArrowUp
+                              className="size-[15px]"
+                              strokeWidth={2.2}
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <ListPlus
+                              className="size-4"
+                              strokeWidth={2}
+                              aria-hidden="true"
+                            />
+                          )}
                         </button>
                       </TooltipTrigger>
                       <TooltipContent side="top">
-                        Steer without interrupting (Enter · Alt+Enter to queue)
+                        {midTurnSendMode === "steer"
+                          ? "Send at the next safe step (Enter)"
+                          : "Send when Rayu finishes (Enter)"}
                       </TooltipContent>
                     </Tooltip>
-                  ) : (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          data-testid="composer-queue-btn"
-                          aria-label="Queue message for after response"
-                          disabled={disabled || isAttaching || !hasPromptContent}
-                          onClick={() => triggerSubmit(false)}
-                          className={cn(
-                            "grid size-8 shrink-0 place-items-center rounded-full transition-all focus:outline-none",
-                            hasPromptContent && !disabled && !isAttaching
-                              ? "cursor-pointer border border-premium bg-active text-ink shadow-bevel-surface hover:border-brand hover:bg-brand-soft hover:text-brand-text active:scale-95"
-                              : "cursor-not-allowed border border-hairline bg-control text-faint opacity-60",
-                          )}
-                        >
-                          <ListPlus
-                            className="size-4"
-                            strokeWidth={2}
-                            aria-hidden="true"
-                          />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent side="top">
-                        Queue for after response (Enter · Alt+Enter to steer)
-                      </TooltipContent>
-                    </Tooltip>
-                  )}
+                  ) : null}
                 </>
               ) : (
                 <Tooltip>

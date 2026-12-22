@@ -350,13 +350,14 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
     })
 
     await waitFor(() => {
-      expect(screen.getByTestId("composer-midturn-bar")).toBeInTheDocument()
+      expect(screen.getByTestId("midturn-mode-trigger")).toBeInTheDocument()
     })
 
     const textarea = screen.getByLabelText("Reply to RayuCode") as HTMLTextAreaElement
     expect(textarea).not.toBeDisabled()
     expect(screen.getByTestId("composer-stop-btn")).toBeInTheDocument()
-    expect(screen.getByTestId("composer-steer-btn")).toBeInTheDocument()
+    // Nothing typed yet, so Stop is the only action
+    expect(screen.queryByTestId("composer-steer-btn")).not.toBeInTheDocument()
 
     // 1. Submit Steer via Enter
     fireEvent.change(textarea, { target: { value: "Focus on unit tests first" } })
@@ -399,9 +400,9 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
     })
     expect(softInterruptSpy).toHaveBeenCalledTimes(1)
 
-    // 3. Switch mode pill to Queue and add a second queued item via Queue button
+    // 3. Switch the mode menu to Queue and add a second queued item via Queue button
+    fireEvent.click(screen.getByTestId("midturn-mode-trigger"))
     fireEvent.click(screen.getByTestId("midturn-mode-queue"))
-    expect(screen.getByTestId("composer-queue-btn")).toBeInTheDocument()
     fireEvent.change(textarea, { target: { value: "Second queued follow-up" } })
     fireEvent.click(screen.getByTestId("composer-queue-btn"))
 
@@ -446,8 +447,9 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
 
     // 5. While auto-drained turn runs, add a Steer item then press Stop -> demotes & pauses queue
     await waitFor(() => {
-      expect(screen.getByTestId("composer-midturn-bar")).toBeInTheDocument()
+      expect(screen.getByTestId("midturn-mode-trigger")).toBeInTheDocument()
     })
+    fireEvent.click(screen.getByTestId("midturn-mode-trigger"))
     fireEvent.click(screen.getByTestId("midturn-mode-steer"))
     fireEvent.change(textarea, { target: { value: "Pending steer before stop" } })
     fireEvent.keyDown(textarea, { key: "Enter" })
@@ -599,7 +601,7 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
       })
     })
     await waitFor(() => {
-      expect(screen.getByTestId("composer-midturn-bar")).toBeInTheDocument()
+      expect(screen.getByTestId("midturn-mode-trigger")).toBeInTheDocument()
     })
 
     const textarea = screen.getByLabelText("Reply to RayuCode") as HTMLTextAreaElement
@@ -660,7 +662,7 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
       })
     })
     await waitFor(() => {
-      expect(screen.getByTestId("composer-midturn-bar")).toBeInTheDocument()
+      expect(screen.getByTestId("midturn-mode-trigger")).toBeInTheDocument()
     })
 
     const textarea = screen.getByLabelText("Reply to RayuCode") as HTMLTextAreaElement
@@ -1041,7 +1043,7 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
       })
     })
     await waitFor(() => {
-      expect(screen.getByTestId("composer-midturn-bar")).toBeInTheDocument()
+      expect(screen.getByTestId("midturn-mode-trigger")).toBeInTheDocument()
     })
 
     const textarea = screen.getByLabelText("Reply to RayuCode") as HTMLTextAreaElement

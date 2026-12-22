@@ -1354,16 +1354,11 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
       />,
     );
 
-    // Mid-turn bar & Stop button visible while streaming
-    expect(screen.getByTestId("composer-midturn-bar")).toBeTruthy();
-    expect(
-      screen.getByTestId("midturn-mode-steer").getAttribute("aria-pressed"),
-    ).toBe("true");
-    expect(
-      screen.getByTestId("midturn-mode-queue").getAttribute("aria-pressed"),
-    ).toBe("false");
+    // Mode menu and Stop are visible while streaming. Nothing typed, so no send button.
+    const modeTrigger = screen.getByTestId("midturn-mode-trigger");
+    expect(modeTrigger.getAttribute("data-midturn-mode")).toBe("steer");
     expect(screen.getByTestId("composer-stop-btn")).toBeTruthy();
-    expect(screen.getByTestId("composer-steer-btn")).toBeTruthy();
+    expect(screen.queryByTestId("composer-steer-btn")).toBeNull();
 
     const textarea = screen.getByTestId(
       "composer-textarea",
@@ -1403,11 +1398,13 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
 
     // 2. Toggle to Queue mode -> queues without calling sessions.softInterrupt
     rpcSpy.mockClear();
-    fireEvent.click(screen.getByTestId("midturn-mode-queue"));
+    fireEvent.click(modeTrigger);
     expect(
-      screen.getByTestId("midturn-mode-queue").getAttribute("aria-pressed"),
+      screen.getByTestId("midturn-mode-steer").getAttribute("aria-selected"),
     ).toBe("true");
-    expect(screen.getByTestId("composer-queue-btn")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("midturn-mode-queue"));
+    expect(modeTrigger.getAttribute("data-midturn-mode")).toBe("queue");
+    await waitFor(() => expect(document.activeElement).toBe(textarea));
     expect(screen.getByTestId("composer-stop-btn")).toBeTruthy();
 
     fireEvent.change(textarea, {
@@ -1456,6 +1453,7 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
 
     // 4. Switch back to Steer mode and press Alt+Enter -> sends alternate mode (Queue)
     rpcSpy.mockClear();
+    fireEvent.click(modeTrigger);
     fireEvent.click(screen.getByTestId("midturn-mode-steer"));
     fireEvent.change(textarea, {
       target: { value: "Summarize changed files at the end" },
