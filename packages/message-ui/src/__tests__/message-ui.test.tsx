@@ -889,3 +889,92 @@ describe("@rayu-dev/rayucode-message-ui", () => {
     }
   });
 });
+
+describe("MessageStream scrolling", () => {
+  function setup() {
+    const stream = (text: string) => (
+      <MessageHostProvider adapter={createMockHost()}>
+        <MessageStream
+          sessionId="scroll"
+          turns={[
+            {
+              id: "t1",
+              sessionId: "scroll",
+              userPrompt: "go",
+              notes: [],
+              groups: [],
+              answerIntro: text,
+              answerBullets: [],
+              isLive: true,
+            } as unknown as MessageTurn,
+          ]}
+          isStreaming
+          composerSlot={
+            <div data-testid="composer">
+              <textarea data-testid="draft" style={{ overflowY: "auto" }} />
+            </div>
+          }
+        />
+      </MessageHostProvider>
+    );
+    const view = render(stream("one"));
+    const viewport = document.querySelector<HTMLElement>(
+      '[data-slot="scroll-area-viewport"]',
+    )!;
+    let top = 800;
+    Object.defineProperties(viewport, {
+      scrollHeight: { configurable: true, get: () => 1200 },
+      clientHeight: { configurable: true, get: () => 400 },
+      scrollTop: {
+        configurable: true,
+        get: () => top,
+        set: (value: number) => {
+          top = Math.max(0, Math.min(800, value));
+        },
+      },
+    });
+    view.rerender(stream("two"));
+    return {
+      viewport,
+      stream: (text: string) => view.rerender(stream(text)),
+      top: () => top,
+    };
+  }
+
+  it("scrolls the chat when the mouse is over the composer", () => {
+    const chat = setup();
+    fireEvent.wheel(screen.getByTestId("composer"), { deltaY: -300 });
+    expect(chat.top()).toBe(500);
+    // Zoom gestures and sideways scrolling are left alone.
+    fireEvent.wheel(screen.getByTestId("composer"), { deltaY: -50, ctrlKey: true });
+    fireEvent.wheel(screen.getByTestId("composer"), { deltaY: -5, deltaX: 60 });
+    expect(chat.top()).toBe(500);
+  });
+
+  it("lets a long draft scroll by itself", () => {
+    const chat = setup();
+    const draft = screen.getByTestId("draft");
+    Object.defineProperties(draft, {
+      scrollHeight: { value: 300 },
+      clientHeight: { value: 100 },
+    });
+    fireEvent.wheel(draft, { deltaY: -300 });
+    expect(chat.top()).toBe(800);
+  });
+
+  it("does not pull the reader back down after a small scroll up", () => {
+    const chat = setup();
+    fireEvent.wheel(chat.viewport, { deltaY: -20 });
+    chat.viewport.scrollTop = 780;
+    fireEvent.scroll(chat.viewport);
+    chat.stream("three");
+    expect(chat.top()).toBe(780);
+    // Going back to the end follows the live answer again.
+    chat.viewport.scrollTop = 800;
+    fireEvent.scroll(chat.viewport);
+    chat.viewport.scrollTop = 790;
+    chat.stream("four");
+    expect(chat.top()).toBe(800);
+  });
+});
+

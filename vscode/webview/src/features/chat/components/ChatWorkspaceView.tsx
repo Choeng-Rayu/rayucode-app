@@ -354,6 +354,7 @@ export function ChatWorkspaceView({
         <div
           data-slot="chat-workspace-view"
           data-testid="chat-workspace-view"
+          data-chat-wheel-root=""
           className={cn(
             "@container/workspace flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas",
             className,

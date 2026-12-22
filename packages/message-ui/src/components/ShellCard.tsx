@@ -327,7 +327,7 @@ export const ShellCard = React.memo(function ShellCard({
         aria-controls={cardId}
         onClick={handleToggle}
         className={cn(
-          "-ml-2 inline-flex max-w-full cursor-pointer items-center gap-2 self-start rounded-[9px] border border-transparent px-2.5 py-1 text-left text-[13px] leading-[1.4] text-body transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "-ml-2 inline-flex max-w-full cursor-pointer items-center gap-2 self-start rounded-[9px] border border-transparent px-[7px] py-1 text-left text-[13px] leading-[1.4] text-body transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           isFailed &&
             !isExpanded &&
             "border-danger/25 bg-danger-soft/35 text-diff-del-fg hover:bg-danger-soft/55 hover:text-diff-del-fg",

@@ -407,7 +407,7 @@ function FileReadStepRow({
       data-tool-category={isEditStep ? "edit" : isSkillStep ? "docs" : "read"}
       className="flex flex-col gap-1 text-[13px] leading-[1.4]"
     >
-      <div className="-ml-2 flex w-full flex-wrap items-center gap-1.5 rounded-[9px] px-2 py-1 text-muted-ink">
+      <div className="-ml-2 flex w-full flex-wrap items-center gap-2 rounded-[9px] px-2 py-1 text-muted-ink">
         {isEditStep ? (
           <FileDiff
             className="size-3.5 shrink-0 text-code-type"
