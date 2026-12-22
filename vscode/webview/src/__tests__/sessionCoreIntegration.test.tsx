@@ -1,5 +1,5 @@
 import * as React from "react";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   cleanup,
   fireEvent,
@@ -433,5 +433,54 @@ describe("VS Code webview integration with @rayu-dev/rayucode-session-core", () 
     const pill = screen.getByTestId("status-bar-pill");
     expect(pill.textContent).toContain("v0.1.0");
     expect(pill.textContent).not.toContain("vrayu-harness");
+  });
+
+  it("keeps Other sessions short: 8 first, 20 per step, untitled last, and collapsible", async () => {
+    window.localStorage?.clear();
+    const now = Date.now();
+    vi.spyOn(rpcClient, "callRpc").mockImplementation((async (method: string) =>
+      method === "sessions.list"
+        ? {
+            sessions: Array.from({ length: 40 }, (_, i) => ({
+              sessionId: `s_${i}`,
+              title: i < 5 ? "Untitled session" : `Chat ${i}`,
+              status: "idle",
+              updatedAtMs: now - i * 60_000,
+            })),
+          }
+        : method === "workspace.listFolders"
+          ? { folders: [] }
+          : null) as never);
+    useAppStore.setState({
+      activeSessionId: null,
+      workspaceLedger: null,
+      workspaces: [],
+      backgroundTasks: [],
+    });
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <TooltipProvider delayDuration={0}>
+          <SidebarProjectsPane />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+    const group = await screen.findByTestId("project-group-ungrouped");
+    const count = () => within(group).queryAllByText(/^(Chat|Untitled)/).length;
+    await waitFor(() => expect(count()).toBe(8));
+    expect(within(group).queryByText("Untitled session")).toBeNull();
+
+    fireEvent.click(screen.getByTestId("other-sessions-show-more"));
+    expect(count()).toBe(28);
+    fireEvent.click(screen.getByTestId("other-sessions-show-more"));
+    expect(count()).toBe(40);
+    expect(screen.queryByTestId("other-sessions-show-more")).toBeNull();
+    fireEvent.click(screen.getByTestId("other-sessions-show-less"));
+    expect(count()).toBe(8);
+
+    const toggle = screen.getByTestId("other-sessions-toggle");
+    expect(toggle.textContent).toContain("40");
+    fireEvent.click(toggle);
+    expect(count()).toBe(0);
+    window.localStorage?.clear();
   });
 });

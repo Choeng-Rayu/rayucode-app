@@ -871,11 +871,21 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
 
     fireEvent.click(screen.getByTestId("recents-show-more"))
     expect(recentIds()).toHaveLength(10)
-    fireEvent.click(screen.getByTestId("recents-show-more"))
+    fireEvent.click(screen.getByTestId("recents-show-less"))
     expect(recentIds()).toHaveLength(8)
 
+    // Closing the section hides its chats and shows how many there are
+    fireEvent.click(screen.getByTestId("recents-toggle"))
+    expect(screen.queryByTestId("ungrouped-chat-list")).not.toBeInTheDocument()
+    expect(screen.getByTestId("recents-toggle")).toHaveTextContent("Recents10")
+    fireEvent.click(screen.getByTestId("recents-toggle"))
+
     // The same chat is also under its project; only the clicked row is edited
-    fireEvent.click(within(recents).getByTestId("chat-rename-btn-session_0"))
+    fireEvent.click(
+      within(screen.getByTestId("ungrouped-chat-list")).getByTestId(
+        "chat-rename-btn-session_0"
+      )
+    )
     expect(
       screen.getAllByRole("textbox", { name: "Rename chat Chat number 0" })
     ).toHaveLength(1)
