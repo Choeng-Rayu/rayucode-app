@@ -102,7 +102,7 @@ export function CiteLink({
       onClick={handleClick}
       title={`Open ${resolvedPath}${resolvedLine ? `:${resolvedLine}` : ""}`}
       className={cn(
-        "cite-link inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-[5px] px-1.5 py-0.5 align-baseline font-mono text-[12px] font-medium text-brand-text no-underline transition-colors hover:bg-brand-soft hover:text-brand-bright hover:underline hover:underline-offset-[3px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "cite-link inline-flex max-w-full min-w-0 cursor-pointer items-center gap-1 rounded-[5px] px-1 py-0.5 align-baseline font-mono text-[12px] font-medium text-brand-text no-underline transition-colors hover:bg-brand-soft hover:text-brand-bright hover:underline hover:underline-offset-[3px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         className,
       )}
     >
@@ -149,7 +149,8 @@ export function CiteLink({
           aria-hidden="true"
         />
       )}
-      <span className="min-w-0 truncate">{displayLabel}</span>
+      {/* self-baseline: line the file name up with the sentence, not the icon. */}
+      <span className="min-w-0 self-baseline truncate">{displayLabel}</span>
     </button>
   );
 }

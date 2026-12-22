@@ -810,7 +810,7 @@ function renderMdastNode(
               className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded px-1 py-[0.5px] text-left align-baseline font-mono text-[0.88em] font-medium break-all text-brand-text transition-colors hover:bg-brand-soft/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <Network className="size-3 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 break-all">{value}</span>
+              <span className="min-w-0 self-baseline break-all">{value}</span>
             </button>
           );
         }
@@ -821,7 +821,7 @@ function renderMdastNode(
             className="inline-flex max-w-full items-center gap-1 rounded px-1 py-[0.5px] text-left align-baseline font-mono text-[0.88em] font-medium break-all text-code-type"
           >
             <Network className="size-3 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 break-all">{value}</span>
+            <span className="min-w-0 self-baseline break-all">{value}</span>
           </code>
         );
       }
@@ -874,7 +874,7 @@ function renderMdastNode(
               )}
             >
               <Folder className="size-3 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 break-all">{value}</span>
+              <span className="min-w-0 self-baseline break-all">{value}</span>
             </button>
           );
         }
@@ -888,7 +888,7 @@ function renderMdastNode(
             )}
           >
             <Folder className="size-3 shrink-0" aria-hidden="true" />
-            <span className="min-w-0 break-all">{value}</span>
+            <span className="min-w-0 self-baseline break-all">{value}</span>
           </code>
         );
       }

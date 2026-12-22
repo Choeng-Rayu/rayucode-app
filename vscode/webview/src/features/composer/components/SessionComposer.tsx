@@ -1778,8 +1778,8 @@ export function SessionComposer({
     if (placeholder) return placeholder;
     if (isSubmitting) {
       return midTurnSendMode === "steer"
-        ? "Steer without interrupting... (Enter to steer, Alt+Enter to queue)"
-        : "Queue follow-up for after response... (Enter to queue, Alt+Enter to steer)";
+        ? "Add to what Rayu is doing..."
+        : "Write the next message...";
     }
     if (activePermissionMode === "plan") {
       return "Describe your task to generate a plan... (@ mentions, / commands)";
@@ -1930,8 +1930,8 @@ export function SessionComposer({
               >
                 <span className="min-w-0 truncate text-[11px] text-muted-ink @max-[360px]/composer:hidden">
                   {midTurnSendMode === "steer"
-                    ? "Auto-sends at next safe step"
-                    : "Waits until response finishes"}
+                    ? "Sends at the next safe step · Alt+Enter to queue"
+                    : "Sends when Rayu finishes · Alt+Enter to steer"}
                 </span>
                 <div
                   role="group"
