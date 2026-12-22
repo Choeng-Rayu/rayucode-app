@@ -7,7 +7,11 @@ import {
   type SessionSourceFilter,
   type SidebarWorkspaceLike,
 } from "@rayu-dev/rayucode-session-core/client"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  filterSessionsByWords,
+  sidebarTreeQuery,
+} from "@rayu-dev/rayucode-message-ui"
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   getFileManagerName,
   normalizeWorkspacePathKey,
@@ -208,11 +212,14 @@ export function SidebarProjectsPane({
     queryKey: ["sessions", "projects", daemonMode],
     queryFn: () => ipcClient.sessions.listProjects(),
     staleTime: 15_000,
+    // The key changes when the engine drops or returns; keep the list meanwhile.
+    placeholderData: keepPreviousData,
   })
   const recentsQuery = useQuery({
     queryKey: ["sessions", "recents", daemonMode],
     queryFn: () => ipcClient.sessions.listRecents(),
     staleTime: 15_000,
+    placeholderData: keepPreviousData,
   })
 
   const [sidebarState, setSidebarState] =
@@ -664,7 +671,7 @@ export function SidebarProjectsPane({
 
     const derivedFiltered = normalizedSearch
       ? deriveSidebarTree({
-          sessions: allSessions,
+          sessions: filterSessionsByWords(allSessions, normalizedSearch),
           workspaces: workspaceInputs,
           pinnedSessionIds: sidebarState.pinnedChatIds,
           archivedSessionIds: sidebarState.archivedChatIds,
@@ -672,7 +679,7 @@ export function SidebarProjectsPane({
           manualWorkspaceOrder: sidebarState.manualProjectOrder,
           viewMode: sidebarState.organizeBy === "flat" ? "flat" : "grouped",
           sortBy: sidebarState.sortBy,
-          searchQuery: normalizedSearch,
+          searchQuery: sidebarTreeQuery(normalizedSearch),
           sourceFilter,
           activeDraft,
         })
@@ -2138,7 +2145,7 @@ export function SidebarProjectsPane({
           <div className="flex flex-col gap-0.5" data-testid="flat-chat-list">
             {allFlatChats.length === 0 ? (
               <div className="px-2.5 py-1.5 text-[13px] text-faint">
-                No conversations yet
+                {normalizedSearch ? "No matching chats" : "No conversations yet"}
               </div>
             ) : (
               allFlatChats.map((c) => renderChatRow(c, false))
@@ -2146,7 +2153,11 @@ export function SidebarProjectsPane({
           </div>
         ) : filteredRecentChats.length === 0 && !ungroupedHasDraft ? (
           <div className="px-2.5 py-1.5 text-[13px] text-faint">
-            No conversations yet
+            {!normalizedSearch
+              ? "No conversations yet"
+              : filteredProjects.length === 0
+                ? "No matching chats"
+                : "No other matches"}
           </div>
         ) : (
           <div className="flex flex-col gap-px" data-testid="ungrouped-chat-list">

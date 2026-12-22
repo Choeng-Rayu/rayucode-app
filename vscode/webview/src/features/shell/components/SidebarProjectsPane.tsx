@@ -9,6 +9,10 @@ import {
   type SidebarSessionLike,
   type SidebarWorkspaceLike,
 } from "@rayu-dev/rayucode-session-core/client";
+import {
+  filterSessionsByWords,
+  sidebarTreeQuery,
+} from "@rayu-dev/rayucode-message-ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -411,7 +415,7 @@ export function SidebarProjectsPane({
   const sidebarTree = React.useMemo(
     () =>
       deriveSidebarTree<AdaptedSidebarSession>({
-        sessions: adaptedSessions,
+        sessions: filterSessionsByWords(adaptedSessions, searchQuery),
         workspaces: sidebarWorkspaces,
         pinnedSessionIds,
         archivedSessionIds,
@@ -421,7 +425,7 @@ export function SidebarProjectsPane({
         showAllProjects,
         viewMode: organizeMode === "chronological" ? "flat" : "grouped",
         sortBy: "updated",
-        searchQuery,
+        searchQuery: sidebarTreeQuery(searchQuery),
         sourceFilter,
         activeDraft,
       }),
@@ -1322,6 +1326,13 @@ export function SidebarProjectsPane({
           </div>
         ) : (
           <div className="flex flex-col gap-3">
+            {searchQuery.trim() &&
+              sidebarTree.groups.length === 0 &&
+              sidebarTree.ungrouped.length === 0 && (
+                <div className="px-2 py-1.5 text-[11px] text-faint">
+                  No matching sessions
+                </div>
+              )}
             {sidebarTree.groups.map((group) => {
               const ws = group.workspace as EnrichedSidebarWorkspace;
               const folderSessions = sortByUiMode(group.sessions);

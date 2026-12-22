@@ -4298,6 +4298,7 @@ export interface RayuBridgeApi {
   }
   desktop?: {
     onArtifact?: (cb: (artifact: DesktopArtifactEvent) => void) => () => void
+    onOpenSession?: (cb: (payload: { sessionId?: string }) => void) => () => void
   }
   media?: {
     inspect?: (filePath: string) => Promise<MediaAssetDescriptor>
@@ -5058,6 +5059,8 @@ export function mapRustAutomationsState(input: {
 }
 
 let runtimeSessions: SessionSummary[] = []
+/** Last full list from the engine, shown while the engine is unreachable. */
+let lastLiveSessions: SessionSummary[] = []
 let runtimeTurns: ExecutionTurn[] = []
 let runtimeSessionsHydrated = false
 let runtimeHydrationPromise: Promise<void> | null = null
@@ -5475,15 +5478,24 @@ export const ipcClient = {
                 lastActiveHarnessSessionId = firstLive.id
               }
             }
+            if (!isFilteredRequest) lastLiveSessions = mappedLive
             return mappedLive
           } catch {
             // Fall through if daemon could not be reached
           }
         }
         if (!IS_TEST_ENV) {
-          return runtimeSessions
+          // Without this, every chat would vanish while the engine restarts.
+          const byId = new Map(lastLiveSessions.map((s) => [s.id, s]))
+          for (const s of runtimeSessions) {
+            const live = byId.get(s.id)
+            byId.set(
+              s.id,
+              live ? { ...live, archived: live.archived || s.archived } : s
+            )
+          }
+          return Array.from(byId.values())
             .filter((s) => !s.archived && matchesRequestedSources(s))
-            .slice()
             .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0))
         }
         return mockSessions.filter(matchesRequestedSources)
@@ -6090,7 +6102,13 @@ export const ipcClient = {
           if (err instanceof HistorySupersededError) {
             throw err
           }
-          // Fall back to cached local turns
+          // Show cached turns when there are any. Otherwise report the failure:
+          // an empty list would make a saved chat look like it was lost.
+          const cachedOnError = runtimeTurns.filter(
+            (t) => t.sessionId === sessionId && !isPhantomLiveDaemonTurn(t)
+          )
+          if (cachedOnError.length === 0) throw err
+          return cachedOnError
         }
       }
       if (sessionId) {
@@ -10899,6 +10917,13 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.desktop?.onArtifact) {
         return bridge.desktop.onArtifact(listener)
+      }
+      return () => {}
+    },
+    onOpenSession(listener: (payload: { sessionId?: string }) => void): () => void {
+      const bridge = getBridge()
+      if (bridge?.desktop?.onOpenSession) {
+        return bridge.desktop.onOpenSession(listener)
       }
       return () => {}
     },

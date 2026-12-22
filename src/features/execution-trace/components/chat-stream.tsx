@@ -1,6 +1,7 @@
 import * as React from "react"
 import {
   ChatTaskChecklist,
+  HistoryLoadError,
   MessageHostProvider,
   MessageStream,
   type MessageApprovalRequest,
@@ -38,7 +39,7 @@ import {
   useAppStore,
   type MidTurnMessageItem,
 } from "@/lib/app-store"
-import { ipcClient } from "@/lib/ipc-client"
+import { HistorySupersededError, ipcClient } from "@/lib/ipc-client"
 
 import {
   toMessageApprovalRequest,
@@ -94,10 +95,27 @@ export function ChatStream({
     (import.meta.env.MODE === "test" ? "ses_retire_cache" : "")
 
   const queryClient = useQueryClient()
-  const { data: fetchedTurns, isLoading } = useQuery({
+  const {
+    data: fetchedTurns,
+    isLoading,
+    isFetching: isFetchingHistory,
+    error: historyError,
+    refetch: refetchHistory,
+  } = useQuery({
     ...traceTurnsQueryOptions(effectiveSessionId),
     enabled: controlledTurns === undefined && effectiveSessionId.length > 0,
   })
+  // Switching away and back quickly can cancel this session's own request.
+  const isHistorySuperseded = historyError instanceof HistorySupersededError
+  React.useEffect(() => {
+    if (isHistorySuperseded && !isFetchingHistory) void refetchHistory()
+  }, [isFetchingHistory, isHistorySuperseded, refetchHistory])
+  const isHistoryMissing =
+    controlledTurns === undefined &&
+    fetchedTurns === undefined &&
+    historyError !== null
+  const showHistoryError =
+    isHistoryMissing && !isHistorySuperseded && !isFetchingHistory
 
   const liveTurn = useLiveTraceStore((s) =>
     effectiveSessionId ? (s.liveTurnsBySession[effectiveSessionId] ?? null) : null
@@ -925,8 +943,16 @@ export function ChatStream({
         sessionId={effectiveSessionId}
         turns={sharedTurns}
         isStreaming={isStreaming}
-        isLoading={controlledTurns === undefined && isLoading}
-        loadingFallback={<ChatSkeleton />}
+        isLoading={
+          (controlledTurns === undefined && isLoading) || isHistoryMissing
+        }
+        loadingFallback={
+          showHistoryError ? (
+            <HistoryLoadError onRetry={() => void refetchHistory()} />
+          ) : (
+            <ChatSkeleton />
+          )
+        }
         fileChangesSnapshot={sharedFileChanges}
         latestSwarmActivityOverride={mergedLatestSwarmActivity}
         canControlSwarmLifecycle={canControlSwarmLifecycle}

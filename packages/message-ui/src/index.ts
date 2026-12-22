@@ -34,6 +34,10 @@ export {
   type FileReviewConflictDialogProps,
 } from "./components/FileReviewConflictDialog";
 export {
+  HistoryLoadError,
+  type HistoryLoadErrorProps,
+} from "./components/HistoryLoadError";
+export {
   InlineDiffCard,
   type InlineDiffCardProps,
 } from "./components/InlineDiffCard";
@@ -110,3 +114,9 @@ export {
 
 export * from "./helpers";
 export * from "./types";
+
+export {
+  filterSessionsByWords,
+  sidebarTreeQuery,
+  type SearchableSession,
+} from "./lib/session-search";

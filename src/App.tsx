@@ -348,6 +348,13 @@ function AuthQuerySync() {
     daemonMode,
   ])
 
+  // Reload open chats once the engine is back, so nothing sent while it was
+  // away is missing and a running turn is followed again.
+  React.useEffect(() => {
+    if (daemonMode !== "live") return
+    void queryClient.invalidateQueries({ queryKey: ["execution-trace", "turns"] })
+  }, [queryClient, daemonMode])
+
   React.useEffect(() => {
     let creditsRefreshTimer: ReturnType<typeof setTimeout> | null = null
     const meteredSessions = new Set<string>()
