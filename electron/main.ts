@@ -155,6 +155,7 @@ import {
   UpdaterInstallPayloadSchema,
   UpdaterPreferencesPayloadSchema,
   NotificationsMarkSeenPayloadSchema,
+  TitleRowZoomPayloadSchema,
   TelegramConnectBotTokenSchema,
   TelegramDisconnectSchema,
   TelegramResolveApprovalSchema,
@@ -2037,6 +2038,16 @@ function registerIpcHandlers(): void {
     }
   })
 
+  handleTrusted(
+    "rayu:desktop:title-row-zoom",
+    async (_event, rawPayload: unknown) => {
+      const { zoom } = TitleRowZoomPayloadSchema.parse(rawPayload)
+      if (process.platform !== "darwin") return
+      if (!mainWindow || mainWindow.isDestroyed()) return
+      mainWindow.setWindowButtonPosition(windowButtonPosition(zoom))
+    }
+  )
+
   // Push events -> Renderer
   let syncingIsolation = false
   daemonClient.on("status", (status) => {
@@ -2111,6 +2122,11 @@ function registerIpcHandlers(): void {
   })
 }
 
+/** Centers the 14px macOS window buttons in the 46px title row at this zoom. */
+function windowButtonPosition(zoom: number): { x: number; y: number } {
+  return { x: 16, y: Math.max(4, Math.round((46 * zoom - 14) / 2)) }
+}
+
 async function createMainWindow(): Promise<void> {
   const iconPath = resolveAppIconPath()
   const windowIcon = nativeImage.createFromPath(iconPath)
@@ -2167,8 +2183,7 @@ async function createMainWindow(): Promise<void> {
     ...(process.platform === "darwin"
       ? {
           titleBarStyle: "hiddenInset" as const,
-          // Centered in the 46px title row.
-          trafficLightPosition: { x: 16, y: 16 },
+          trafficLightPosition: windowButtonPosition(1),
         }
       : { autoHideMenuBar: true }),
     webPreferences: {

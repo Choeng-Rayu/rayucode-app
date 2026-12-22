@@ -731,7 +731,7 @@
 /* Title row: one 46px line shared by the window buttons, WindowControls and
    every header that can sit at the top-left of the window. */
 [data-window-buttons="overlay"] {
-  --window-buttons-w: 76px;
+  --window-buttons-w: calc(76px / var(--page-zoom, 1));
 }
 
 .rayu-window-controls {
