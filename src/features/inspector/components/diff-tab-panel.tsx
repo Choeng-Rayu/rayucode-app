@@ -638,7 +638,7 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
         data-testid="inspector-diff-not-git-repo"
         className={cn("flex min-h-0 flex-1 flex-col bg-canvas", className)}
       >
-        <div className="flex h-[46px] shrink-0 items-center gap-2 border-b border-hairline bg-canvas px-3 select-none">
+        <div className="rayu-panel-header flex h-[46px] shrink-0 items-center gap-2 border-b border-hairline bg-canvas px-3 select-none">
           <div className="inline-flex h-7 items-center gap-2 rounded-[8px] bg-active pr-1.5 pl-2.5 text-[13px] font-medium text-ink">
             <FileDiff
               className="size-3.5 text-muted-ink"
@@ -1290,7 +1290,7 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
       className={cn("flex min-h-0 flex-1 flex-col bg-canvas", className)}
     >
       {/* Row 1: Top Tab Bar ([± Changes  ⌘1 ×]  +  ...  ⤢  ×) */}
-      <div className="flex h-[46px] shrink-0 items-center gap-1.5 border-b border-hairline bg-canvas px-3 select-none">
+      <div className="rayu-panel-header flex h-[46px] shrink-0 items-center gap-1.5 border-b border-hairline bg-canvas px-3 select-none">
         <div className="inline-flex h-7 items-center gap-2 rounded-[8px] bg-active pr-1.5 pl-2.5 text-[13px] font-medium text-ink">
           <FileDiff
             className="size-3.5 text-muted-ink"

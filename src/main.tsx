@@ -2,6 +2,7 @@ import * as React from "react"
 import { createRoot } from "react-dom/client"
 
 import { App } from "./App"
+import { installWindowChrome } from "./lib/window-chrome"
 import "./styles/globals.css"
 
 const rootElement = document.getElementById("root")
@@ -9,6 +10,8 @@ const rootElement = document.getElementById("root")
 if (!rootElement) {
   throw new Error("Failed to find #root mount element for RayuCode Desktop")
 }
+
+installWindowChrome()
 
 createRoot(rootElement).render(
   <React.StrictMode>

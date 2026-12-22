@@ -1,3 +1,4 @@
+import * as React from "react"
 import {
   FileDiff,
   FileSpreadsheet,
@@ -570,12 +571,7 @@ export function TopBar() {
   const leftCollapsed = useAppStore((s) => s.leftCollapsed)
   const rightCollapsed = useAppStore((s) => s.rightCollapsed)
   const rightMode = useAppStore((s) => s.rightMode)
-  const navHistory = useAppStore((s) => s.navHistory)
-  const navHistoryIndex = useAppStore((s) => s.navHistoryIndex)
-  const setActiveRoute = useAppStore((s) => s.setActiveRoute)
-  const setActiveSession = useAppStore((s) => s.setActiveSession)
-  const goBack = useAppStore((s) => s.goBack)
-  const goForward = useAppStore((s) => s.goForward)
+  const openNewChatDraft = useAppStore((s) => s.openNewChatDraft)
   const openRightTab = useAppStore((s) => s.openRightTab)
   const setActiveWorkspaceTab = useAppStore((s) => s.setActiveWorkspaceTab)
   const isFullSwarmTabActive = useAppStore(
@@ -585,8 +581,12 @@ export function TopBar() {
       s.activeWorkspaceTab === "swarm"
   )
 
-  const canGoBack = navHistoryIndex > 0
-  const canGoForward = navHistoryIndex < navHistory.length - 1
+  const newChatFromMenuRef = React.useRef(false)
+  const handleNewChat = () => {
+    openNewChatDraft({
+      workingDir: useAppStore.getState().activeWorkspacePath,
+    })
+  }
 
   const routeMeta = ROUTES[activeRoute] ?? ROUTES.home
   const sessionTitle =
@@ -612,7 +612,7 @@ export function TopBar() {
   return (
     <header
       className={cn(
-        "@container/topbar flex h-[46px] shrink-0 items-center gap-1.5 border-b border-hairline bg-canvas pr-2.5 select-none",
+        "rayu-titlebar rayu-titlebar-clear @container/topbar flex h-[46px] shrink-0 items-center gap-1.5 border-b border-hairline bg-canvas pr-2.5 select-none",
         leftCollapsed ? "pl-2" : "pl-3.5"
       )}
     >
@@ -622,83 +622,8 @@ export function TopBar() {
             <TooltipTrigger asChild>
               <button
                 type="button"
-                aria-label="Back"
-                disabled={!canGoBack}
-                onClick={goBack}
-                className={cn(
-                  "grid size-7 place-items-center rounded-md transition-colors",
-                  canGoBack
-                    ? "cursor-pointer text-muted-ink hover:bg-hover hover:text-ink"
-                    : "cursor-default text-faint opacity-45"
-                )}
-              >
-                <svg
-                  className="size-3.5"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.65"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="m15 18-6-6 6-6" />
-                </svg>
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              <span>Back</span>
-              <kbd className="ml-1.5 font-mono text-[10.5px] text-muted-ink">
-                {formatShortcutLabel("⌘[")}
-              </kbd>
-            </TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label="Forward"
-                disabled={!canGoForward}
-                onClick={goForward}
-                className={cn(
-                  "grid size-7 place-items-center rounded-md transition-colors",
-                  canGoForward
-                    ? "cursor-pointer text-muted-ink hover:bg-hover hover:text-ink"
-                    : "cursor-default text-faint opacity-45"
-                )}
-              >
-                <svg
-                  className="size-3.5"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.65"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="m9 6 6 6-6 6" />
-                </svg>
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              <span>Forward</span>
-              <kbd className="ml-1.5 font-mono text-[10.5px] text-muted-ink">
-                {formatShortcutLabel("⌘]")}
-              </kbd>
-            </TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
                 aria-label="New chat"
-                onClick={() => {
-                  setActiveSession(null)
-                  setActiveRoute("home")
-                }}
+                onClick={handleNewChat}
                 className="grid size-7 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink"
               >
                 <svg
@@ -716,7 +641,12 @@ export function TopBar() {
                 </svg>
               </button>
             </TooltipTrigger>
-            <TooltipContent side="bottom">New chat</TooltipContent>
+            <TooltipContent side="bottom">
+              <span>New chat</span>
+              <kbd className="ml-1.5 font-mono text-[10.5px] text-muted-ink">
+                {formatShortcutLabel("⌘N")}
+              </kbd>
+            </TooltipContent>
           </Tooltip>
         </div>
       )}
@@ -771,12 +701,19 @@ export function TopBar() {
               <DropdownMenuContent
                 align="start"
                 sideOffset={6}
+                onCloseAutoFocus={(event) => {
+                  // "New chat" moved the cursor to the composer; keep it there.
+                  if (!newChatFromMenuRef.current) return
+                  newChatFromMenuRef.current = false
+                  event.preventDefault()
+                  useAppStore.getState().requestComposerFocus()
+                }}
                 className="w-[210px] rounded-[14px] border border-premium bg-popover-solid p-1.5 shadow-rayu-2"
               >
                 <DropdownMenuItem
                   onSelect={() => {
-                    setActiveSession(null)
-                    setActiveRoute("home")
+                    newChatFromMenuRef.current = true
+                    handleNewChat()
                   }}
                   className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
                 >
@@ -931,7 +868,7 @@ export function RightSidebarTopBar() {
     .slice(-1)
 
   return (
-    <div className="flex h-[46px] shrink-0 items-center gap-1.5 border-b border-hairline bg-canvas px-3 select-none">
+    <div className="rayu-panel-header flex h-[46px] shrink-0 items-center gap-1.5 border-b border-hairline bg-canvas px-3 select-none">
       {rightMode === "context" ? (
         <div className="ml-auto flex items-center">
           <SixIconStrip />

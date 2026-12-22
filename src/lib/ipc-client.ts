@@ -4298,6 +4298,9 @@ export interface RayuBridgeApi {
   }
   desktop?: {
     onArtifact?: (cb: (artifact: DesktopArtifactEvent) => void) => () => void
+    getZoomFactor?: () => number
+    setTitleRowZoom?: (zoom: number) => Promise<void>
+    onFullScreenChange?: (cb: (payload: { fullScreen: boolean }) => void) => () => void
     onOpenSession?: (cb: (payload: { sessionId?: string }) => void) => () => void
   }
   media?: {
@@ -10917,6 +10920,21 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.desktop?.onArtifact) {
         return bridge.desktop.onArtifact(listener)
+      }
+      return () => {}
+    },
+    getZoomFactor(): number {
+      return getBridge()?.desktop?.getZoomFactor?.() || 1
+    },
+    async setTitleRowZoom(zoom: number): Promise<void> {
+      await getBridge()?.desktop?.setTitleRowZoom?.(zoom)
+    },
+    onFullScreenChange(
+      listener: (payload: { fullScreen: boolean }) => void
+    ): () => void {
+      const bridge = getBridge()
+      if (bridge?.desktop?.onFullScreenChange) {
+        return bridge.desktop.onFullScreenChange(listener)
       }
       return () => {}
     },

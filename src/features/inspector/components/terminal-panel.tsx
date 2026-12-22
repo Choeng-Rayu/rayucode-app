@@ -362,7 +362,7 @@ export function TerminalPanel({ className }: TerminalPanelProps) {
       )}
     >
       {/* Unified Claude-style Terminal Top Bar */}
-      <div className="flex h-[46px] shrink-0 items-center gap-1 border-b border-hairline bg-canvas px-3 font-sans select-none">
+      <div className="rayu-panel-header flex h-[46px] shrink-0 items-center gap-1 border-b border-hairline bg-canvas px-3 font-sans select-none">
         <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
           {tabs.map((tab) => {
             const isActive = tab.id === activeTab.id

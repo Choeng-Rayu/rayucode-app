@@ -4,7 +4,10 @@ import {
   normalizeRelativeOrAbsPathKey,
   pathBasename,
 } from "@/lib/platform-paths"
-import { traceKeys } from "@/features/execution-trace"
+import {
+  sendAllQueuedMessagesNow,
+  traceKeys,
+} from "@/features/execution-trace"
 import * as React from "react"
 import {
   formatEffortLabel,
@@ -554,6 +557,13 @@ export function SessionComposer({
   const openRightTab = useAppStore((s) => s.openRightTab)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
   const midTurnSendMode = useAppStore((s) => s.midTurnSendMode)
+  const hasQueuedMessages = useAppStore((s) =>
+    activeSessionId
+      ? (s.midTurnMessagesBySession[activeSessionId] ?? []).some(
+          (item) => item.mode === "queue"
+        )
+      : false
+  )
   const setMidTurnSendMode = useAppStore((s) => s.setMidTurnSendMode)
   const composerFocusNonce = useAppStore((s) => s.composerFocusNonce)
   const isWorkspaceMidTurn = mode === "workspace" && isSubmitting
@@ -730,13 +740,13 @@ export function SessionComposer({
   )
 
   React.useEffect(() => {
-    if (composerFocusNonce === 0 || mode !== "workspace") return
+    if (composerFocusNonce === 0) return
     const el = localTextareaRef.current
     if (!el) return
     el.focus()
     const len = el.value.length
     el.setSelectionRange(len, len)
-  }, [composerFocusNonce, mode])
+  }, [composerFocusNonce])
 
   const textValue = controlledValue ?? internalValue
   const activeProject = controlledProject ?? internalProject
@@ -757,6 +767,9 @@ export function SessionComposer({
 
   const effectivePlaceholder = React.useMemo(() => {
     if (hasPromptSkillTokens) return ""
+    if (mode === "workspace" && hasQueuedMessages) {
+      return "Press Enter to send now"
+    }
     if (isWorkspaceMidTurn) {
       return midTurnSendMode === "steer"
         ? "Steer without interrupting... (Enter to steer, Alt+Enter to queue)"
@@ -773,8 +786,10 @@ export function SessionComposer({
   }, [
     activePermissionMode,
     hasPromptSkillTokens,
+    hasQueuedMessages,
     isWorkspaceMidTurn,
     midTurnSendMode,
+    mode,
     placeholder,
   ])
 
@@ -2079,6 +2094,17 @@ export function SessionComposer({
     }
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault()
+      if (
+        mode === "workspace" &&
+        activeSessionId &&
+        hasQueuedMessages &&
+        !hasPromptContent
+      ) {
+        if (!event.repeat) {
+          void sendAllQueuedMessagesNow(activeSessionId, queryClient)
+        }
+        return
+      }
       if (isWorkspaceMidTurn) {
         const targetMode: "steer" | "queue" = event.altKey
           ? midTurnSendMode === "steer"
