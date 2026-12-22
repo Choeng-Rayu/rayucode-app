@@ -219,7 +219,9 @@ export const TurnView = React.memo(function TurnView({
         data-testid={`execution-turn-${turn.id}`}
         data-turn-id={turn.id}
         style={!turn.isLive ? COMPLETED_TURN_PERF_STYLE : undefined}
-        className="group/turn flex min-w-0 flex-col gap-4"
+        // content-visibility clips at the box edge. The extra padding leaves room
+        // for rows that stick out to the left, such as the steps pill.
+        className="group/turn -mx-2.5 flex min-w-0 flex-col gap-4 px-2.5"
       >
         {turn.compactedNotice && (
           <div

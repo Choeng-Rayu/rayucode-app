@@ -13,6 +13,7 @@ import {
   Folder,
   Image as ImageIcon,
   Music,
+  Globe,
   Network,
   PanelRightOpen,
   Presentation,
@@ -28,6 +29,7 @@ import {
   type HighlightedCodeToken,
   type MessageHostAdapter,
 } from "../adapter/MessageHostContext";
+import { isLocalhostBrowserUrl } from "../helpers/local-url";
 import { cn } from "../helpers/cn";
 import { parseDiffLinesFromText } from "../helpers/diff-highlight";
 import {
@@ -566,21 +568,6 @@ function MermaidCodeBlockCard({ value }: { value: string }) {
 const AT_FILE_MENTION_RE =
   /(^|[\s([{"'])(@[A-Za-z0-9._\\/-]+(?::\d+(?:-\d+|:\d+)?|#L\d+(?:-L?\d+)?)?)/g;
 
-function isLocalhostBrowserUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return (
-      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
-      (parsed.hostname === "localhost" ||
-        parsed.hostname === "127.0.0.1" ||
-        parsed.hostname === "0.0.0.0" ||
-        parsed.hostname === "::1")
-    );
-  } catch {
-    return false;
-  }
-}
-
 function renderPlainTextWithFilesAndMentions(
   text: string,
   keyPrefix: string,
@@ -823,6 +810,25 @@ function renderMdastNode(
             <Network className="size-3 shrink-0" aria-hidden="true" />
             <span className="min-w-0 self-baseline break-all">{value}</span>
           </code>
+        );
+      }
+
+      // Agents usually write the address of a server they started as code.
+      if (isLocalhostBrowserUrl(value)) {
+        return (
+          <button
+            key={key}
+            type="button"
+            data-code-kind="local-url"
+            title={`Open ${value} in browser`}
+            onClick={() =>
+              host.onOpenExternalUrl(value, { preferSimpleBrowser: true })
+            }
+            className="inline-flex max-w-full cursor-pointer items-center gap-1 rounded px-1 py-[0.5px] text-left align-baseline font-mono text-[0.88em] font-medium break-all text-brand-text transition-colors hover:bg-brand-soft/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Globe className="size-3 shrink-0" aria-hidden="true" />
+            <span className="min-w-0 self-baseline break-all">{value}</span>
+          </button>
         );
       }
 

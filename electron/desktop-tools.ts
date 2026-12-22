@@ -364,7 +364,7 @@ export const DESKTOP_TOOL_DEFINITIONS: SessionToolDefinition[] = [
   {
     name: "browser_navigate",
     description:
-      "Navigate the embedded right-sidebar real Chromium browser to an internet or localhost URL (auto-opens the Browser panel if closed).",
+      "Show a web page to the user in the app's own Browser panel, on the internet or localhost (opens the panel if needed). Use this instead of `open` for pages, including servers you just started.",
     parameters: {
       type: "object",
       properties: {

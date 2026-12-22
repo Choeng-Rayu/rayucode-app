@@ -52,6 +52,8 @@ import {
   type TurnActionsProps as SharedTurnActionsProps,
   type TurnFileSummaryCardProps as SharedTurnFileSummaryCardProps,
   type WorkTraceProps as SharedWorkTraceProps,
+  isLocalhostBrowserUrl,
+  toOpenableLocalUrl,
 } from "@rayu-dev/rayucode-message-ui";
 import type {
   SwarmActivityModel,
@@ -338,10 +340,10 @@ export function useVsCodeMessageHostAdapter(
         });
       },
       onOpenExternalUrl: (url, opts) => {
-        if (opts?.preferSimpleBrowser) {
+        if (opts?.preferSimpleBrowser || isLocalhostBrowserUrl(url)) {
           postToHost({
             type: "rayucode.editor.openSimpleBrowser",
-            url,
+            url: toOpenableLocalUrl(url),
           });
         } else {
           postToHost({

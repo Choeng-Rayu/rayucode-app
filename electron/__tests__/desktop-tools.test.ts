@@ -354,6 +354,36 @@ describe("desktop-tools unified SdkTool registry", () => {
     expect(mountedWebview!.loadURL).toHaveBeenCalledWith("https://rayucode.com")
   })
 
+  it("counts a page that was already loading as opened, and still reports a dead server", async () => {
+    const cdp = new BrowserCdpController({ pollIntervalMs: 5 })
+    const page = (code: string, url: string) => {
+      let polls = 0
+      return {
+        isDestroyed: () => false,
+        getType: () => "webview",
+        isLoading: () => polls++ < 2,
+        loadURL: vi
+          .fn()
+          .mockRejectedValue(Object.assign(new Error(code), { code })),
+        getURL: () => url,
+        getTitle: () => "Photo tester",
+      }
+    }
+    mockWebContents.getAllWebContents.mockReturnValue([
+      page("ERR_ABORTED", "http://127.0.0.1:7862/"),
+    ])
+    expect(await cdp.navigate("127.0.0.1:7862")).toEqual({
+      ok: true,
+      url: "http://127.0.0.1:7862/",
+      title: "Photo tester",
+    })
+    mockWebContents.getAllWebContents.mockReturnValue([
+      page("ERR_CONNECTION_REFUSED", ""),
+    ])
+    expect((await cdp.navigate("127.0.0.1:7862")).ok).toBe(false)
+    mockWebContents.getAllWebContents.mockReturnValue([])
+  })
+
   it("returns actionable error when browser webview never mounts within timeout", async () => {
     const cdp = new BrowserCdpController({
       ensureOpenTimeoutMs: 60,

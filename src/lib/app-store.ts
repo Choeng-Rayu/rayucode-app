@@ -5,6 +5,7 @@ import {
   type SwarmActivityModel,
   type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client"
+import { toOpenableLocalUrl } from "@rayu-dev/rayucode-message-ui/helpers"
 import { create } from "zustand"
 
 import type {
@@ -365,6 +366,12 @@ export interface AppStoreState {
     pillLabel: string,
     filePath?: string
   ) => void
+  /** Page the in-app browser shows. `seq` changes when someone asks to open a page. */
+  browserTarget: { url: string; seq: number } | null
+  /** Show a page in the in-app browser. */
+  openInAppBrowser: (url: string) => void
+  /** Remember where the in-app browser is, so it returns there after switching tabs. */
+  setBrowserLocation: (url: string | null) => void
   closeDocTab: (pill: string) => void
   closeDocumentToContext: () => void
   setFullView: (fullView: boolean) => void
@@ -494,7 +501,7 @@ const DEFAULT_TAB_PILLS: Record<RightTabId, string | null> = {
   overview: null,
   terminal: "Terminal",
   diff: "Changes",
-  browser: "localhost:3000",
+  browser: "Browser",
   files: "Files",
   code: "Code",
   excel: "Excel",
@@ -714,6 +721,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   activeImageDataUrl: null,
   activeDataFilePath: null,
   activeNotebookFilePath: null,
+  browserTarget: null,
   activeDiagram: DEFAULT_DIAGRAM_STATE,
   sessionFileChangesBySession: {},
   sessionTodosBySession: {},
@@ -1548,6 +1556,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             ].slice(-5),
       }
     })
+  },
+
+  openInAppBrowser: (rawUrl) => {
+    const url = toOpenableLocalUrl(rawUrl)
+    set((state) => ({
+      browserTarget: { url, seq: (state.browserTarget?.seq ?? 0) + 1 },
+    }))
+    get().openDocPreview("browser", "Browser")
+  },
+
+  setBrowserLocation: (url) => {
+    set((state) => ({
+      browserTarget: url
+        ? { url, seq: state.browserTarget?.seq ?? 0 }
+        : null,
+    }))
   },
 
   closeDocTab: (pill) => {

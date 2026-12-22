@@ -74,7 +74,7 @@ describe("useAppStore", () => {
     expect(s.activeSessionId).toBe("ses_retire_cache")
     expect(s.rightMode).toBe("document")
     expect(s.activeRightTab).toBe("browser")
-    expect(s.activeDocPill).toBe("localhost:3000")
+    expect(s.activeDocPill).toBe("Browser")
     expect(s.fullView).toBe(true)
     expect(s.theme).toBe("light")
     expect(s.accent).toBe("blue")
