@@ -1,5 +1,8 @@
 import * as React from "react"
-import { toModelAccessPromptPayload } from "@rayu-dev/rayucode-message-ui"
+import {
+  isLocalhostBrowserUrl,
+  toModelAccessPromptPayload,
+} from "@rayu-dev/rayucode-message-ui"
 import type {
   MessageApprovalRequest,
   MessageArtifactExtraAction,
@@ -324,7 +327,11 @@ export function createDesktopMessageHostAdapter(
         return
       }
       if (target.kind === "browser") {
-        store.openDocPreview("browser", pill || target.path)
+        store.openInAppBrowser(
+          /^https?:\/\//i.test(target.path)
+            ? target.path
+            : `http://${target.path}`
+        )
         return
       }
       const raw =
@@ -352,6 +359,10 @@ export function createDesktopMessageHostAdapter(
       useAppStore.getState().openDiffFile(target.path, target.sessionId)
     },
     onOpenExternalUrl: (url) => {
+      if (isLocalhostBrowserUrl(url)) {
+        useAppStore.getState().openInAppBrowser(url)
+        return
+      }
       if (typeof window !== "undefined" && typeof window.open === "function") {
         window.open(url, "_blank", "noopener,noreferrer")
       }

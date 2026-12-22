@@ -2152,8 +2152,9 @@ export function SessionComposer({
         data-testid="session-composer-dock"
         data-composer-mode={mode}
         className={cn(
-          "@container/dock flex w-full shrink-0 flex-col items-center px-3 @min-[480px]/dock:px-6",
-          mode === "home" ? "pb-[22px]" : "pb-3.5",
+          "@container/dock flex w-full shrink-0 flex-col items-center",
+          // In a chat, line up with the task list above.
+          mode === "home" ? "px-3 pb-[22px]" : "px-6 pb-3.5",
           className
         )}
       >
@@ -3282,7 +3283,7 @@ export function SessionComposer({
                             omitFromPrompt: true,
                           })
                           if (mode === "workspace") {
-                            openRightTab("browser", "localhost:3000")
+                            openRightTab("browser")
                           }
                           localTextareaRef.current?.focus()
                         }}

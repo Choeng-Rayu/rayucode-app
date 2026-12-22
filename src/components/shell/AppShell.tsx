@@ -47,15 +47,6 @@ function mapArtifactSlides(
   }))
 }
 
-function browserPillFor(url?: string): string {
-  if (!url) return "Browser"
-  try {
-    return new URL(url).host.replace(/^www\./, "") || "Browser"
-  } catch {
-    return "Browser"
-  }
-}
-
 export function AppShell({
   children,
   contextSlot,
@@ -116,9 +107,9 @@ export function AppShell({
     })
 
     const unsubBrowser = ipcClient.browser.onEnsureOpen((payload) => {
-      useAppStore
-        .getState()
-        .openDocPreview("browser", browserPillFor(payload.url))
+      const store = useAppStore.getState()
+      if (payload.url) store.openInAppBrowser(payload.url)
+      else store.openDocPreview("browser", "Browser")
     })
 
     // Clicking a system notification opens the session that raised it.

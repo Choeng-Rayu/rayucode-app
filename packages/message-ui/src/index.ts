@@ -120,3 +120,4 @@ export {
   sidebarTreeQuery,
   type SearchableSession,
 } from "./lib/session-search";
+export { isLocalhostBrowserUrl, toOpenableLocalUrl } from "./helpers/local-url";

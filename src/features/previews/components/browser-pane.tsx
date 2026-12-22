@@ -162,7 +162,16 @@ export function BrowserPane({ className }: BrowserPaneProps) {
   const isElectronRuntime =
     typeof window !== "undefined" && Boolean(window.rayu)
 
-  const initialUrl = IS_TEST_ENV ? DEFAULT_DEMO_URL : ""
+  const browserTarget = useAppStore((s) => s.browserTarget)
+  const setBrowserLocation = useAppStore((s) => s.setBrowserLocation)
+  const [initialUrl] = React.useState(
+    () => browserTarget?.url ?? (IS_TEST_ENV ? DEFAULT_DEMO_URL : "")
+  )
+  const handledTargetSeqRef = React.useRef(browserTarget?.seq ?? 0)
+  const [loadError, setLoadError] = React.useState<{
+    url: string
+    reason: string
+  } | null>(null)
   const [launchpadDraft, setLaunchpadDraft] = React.useState(
     "http://localhost:3000"
   )
@@ -170,7 +179,11 @@ export function BrowserPane({ className }: BrowserPaneProps) {
   const [tabs, setTabs] = React.useState<BrowserTabItem[]>(() => [
     createInitialTab(
       initialUrl,
-      IS_TEST_ENV ? "localhost:3000" : "Local Preview"
+      browserTarget
+        ? undefined
+        : IS_TEST_ENV
+          ? "localhost:3000"
+          : "Local Preview"
     ),
   ])
   const [activeTabId, setActiveTabId] = React.useState<string>(
@@ -209,12 +222,40 @@ export function BrowserPane({ className }: BrowserPaneProps) {
     fullView,
   })
 
+  // The <webview> only exists once the tab has an address.
+  const hasAddress = Boolean(activeTab?.url)
+
   // Wire real Electron <webview> navigation/title/favicon/zoom events
   React.useEffect(() => {
     const wv = webviewRef.current
-    if (!wv || !liveWebMode || !isElectronRuntime) return
+    if (!wv || !hasAddress || !liveWebMode || !isElectronRuntime) return
 
+    const onFailLoad = (ev: Event) => {
+      const fail = ev as unknown as {
+        errorCode: number
+        errorDescription: string
+        validatedURL: string
+        isMainFrame: boolean
+      }
+      // -3 is a page that was replaced by the next one, not a failure.
+      if (!fail.isMainFrame || fail.errorCode === -3) return
+      setLoadError({ url: fail.validatedURL, reason: fail.errorDescription })
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === activeTab.id
+            ? {
+                ...t,
+                url: fail.validatedURL,
+                title: formatUrlHost(fail.validatedURL),
+                isLoading: false,
+              }
+            : t
+        )
+      )
+      setUrlDraft(fail.validatedURL)
+    }
     const onStartLoading = () => {
+      setLoadError(null)
       setTabs((prev) =>
         prev.map((t) => (t.id === activeTab.id ? { ...t, isLoading: true } : t))
       )
@@ -268,6 +309,7 @@ export function BrowserPane({ className }: BrowserPaneProps) {
         )
       )
       setUrlDraft(nextUrl)
+      setBrowserLocation(nextUrl)
       setVisitedHistory((prev) =>
         prev[0] === nextUrl
           ? prev
@@ -275,6 +317,7 @@ export function BrowserPane({ className }: BrowserPaneProps) {
       )
     }
 
+    wv.addEventListener("did-fail-load", onFailLoad)
     wv.addEventListener("did-start-loading", onStartLoading)
     wv.addEventListener("did-stop-loading", onStopLoading)
     wv.addEventListener("dom-ready", onDomReady)
@@ -284,6 +327,7 @@ export function BrowserPane({ className }: BrowserPaneProps) {
     wv.addEventListener("did-navigate-in-page", onDidNavigate)
 
     return () => {
+      wv.removeEventListener("did-fail-load", onFailLoad)
       wv.removeEventListener("did-start-loading", onStartLoading)
       wv.removeEventListener("did-stop-loading", onStopLoading)
       wv.removeEventListener("dom-ready", onDomReady)
@@ -292,7 +336,14 @@ export function BrowserPane({ className }: BrowserPaneProps) {
       wv.removeEventListener("did-navigate", onDidNavigate)
       wv.removeEventListener("did-navigate-in-page", onDidNavigate)
     }
-  }, [activeTab.id, isElectronRuntime, liveWebMode, zoom])
+  }, [
+    activeTab.id,
+    hasAddress,
+    isElectronRuntime,
+    liveWebMode,
+    setBrowserLocation,
+    zoom,
+  ])
 
   // Sync zoom factor to Electron <webview>
   React.useEffect(() => {
@@ -329,6 +380,9 @@ export function BrowserPane({ className }: BrowserPaneProps) {
         nextHistory.push(normalized)
         return {
           ...t,
+          // Keeps <webview src> fixed. If it followed `url`, every in-page
+          // navigation would load the page a second time.
+          initialUrl: t.initialUrl || normalized,
           url: normalized,
           title: formatUrlHost(normalized),
           history: nextHistory,
@@ -343,9 +397,27 @@ export function BrowserPane({ className }: BrowserPaneProps) {
       [normalized, ...prev.filter((u) => u !== normalized)].slice(0, 20)
     )
     if (liveWebMode && isElectronRuntime && webviewRef.current?.loadURL) {
-      void webviewRef.current.loadURL(normalized)
+      // A failed load is reported by did-fail-load.
+      void Promise.resolve(webviewRef.current.loadURL(normalized)).catch(
+        () => {}
+      )
     }
+    setLoadError(null)
+    setBrowserLocation(normalized)
   }
+
+  // The agent, or a link in the chat, asked for a page while this was open.
+  const navigateRef = React.useRef(navigateActiveTab)
+  React.useEffect(() => {
+    navigateRef.current = navigateActiveTab
+  })
+  React.useEffect(() => {
+    if (!browserTarget || browserTarget.seq === handledTargetSeqRef.current) {
+      return
+    }
+    handledTargetSeqRef.current = browserTarget.seq
+    navigateRef.current(browserTarget.url)
+  }, [browserTarget])
 
   const handleAddTab = () => {
     const tab = createInitialTab(DEFAULT_INTERNET_URL, "Google")
@@ -357,6 +429,7 @@ export function BrowserPane({ className }: BrowserPaneProps) {
 
   const handleCloseTab = (tabId: string) => {
     if (tabs.length <= 1) {
+      setBrowserLocation(null)
       toggleRightSidebar()
       return
     }
@@ -1186,7 +1259,7 @@ export function BrowserPane({ className }: BrowserPaneProps) {
 
               <div
                 className={cn(
-                  "flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas",
+                  "relative flex min-h-0 flex-1 flex-col overflow-hidden bg-canvas",
                   deviceMode === "mobile"
                     ? "w-full max-w-[375px] rounded-2xl border border-hairline-strong shadow-rayu-2"
                     : tabletFrame
@@ -1194,6 +1267,32 @@ export function BrowserPane({ className }: BrowserPaneProps) {
                       : "w-full"
                 )}
               >
+                {loadError ? (
+                  <div
+                    role="alert"
+                    data-testid="browser-load-error"
+                    className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-canvas p-6 text-center"
+                  >
+                    <h2 className="m-0 text-sm font-semibold text-ink">
+                      Can&apos;t open {formatUrlHost(loadError.url)}
+                    </h2>
+                    <p className="m-0 max-w-[340px] text-xs leading-relaxed text-muted-ink">
+                      {isLocalPreviewUrl(loadError.url)
+                        ? "Nothing is answering at this address. Start the server, then try again."
+                        : "Check the address and your connection, then try again."}{" "}
+                      <span className="font-mono text-faint">
+                        {loadError.reason}
+                      </span>
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => navigateActiveTab(loadError.url)}
+                      className="cursor-pointer rounded-lg border border-hairline-strong bg-raised px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-hover"
+                    >
+                      Try again
+                    </button>
+                  </div>
+                ) : null}
                 {isElectronRuntime ? (
                   <webview
                     ref={webviewRef}

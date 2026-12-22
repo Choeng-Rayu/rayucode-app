@@ -1158,7 +1158,7 @@ export const WorkTrace = React.memo(function WorkTrace({
         return `Steps · ${detailParts.join(" · ")}`;
       }
       if (traceMetrics.toolCount > 0) {
-        return `Steps · ${traceMetrics.toolCount} ${traceMetrics.toolCount === 1 ? "step" : "steps"}`;
+        return `${traceMetrics.toolCount} ${traceMetrics.toolCount === 1 ? "step" : "steps"}`;
       }
       if (hasTimeline && timeline?.some((e) => e.type === "reasoning")) {
         return "Thinking & steps";

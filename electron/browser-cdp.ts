@@ -199,6 +199,17 @@ export class BrowserCdpController {
         title: wc.getTitle(),
       }
     } catch (err) {
+      // The panel may already be loading this page, or the page redirected.
+      // Either one aborts this load while the page itself opens fine.
+      if ((err as { code?: string })?.code === "ERR_ABORTED") {
+        const deadline = Date.now() + 10_000
+        while (wc.isLoading() && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, this.pollIntervalMs))
+        }
+        if (/^https?:/i.test(wc.getURL())) {
+          return { ok: true, url: wc.getURL(), title: wc.getTitle() }
+        }
+      }
       return {
         ok: false,
         url: wc.getURL() || target,
