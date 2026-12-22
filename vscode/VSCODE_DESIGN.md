@@ -191,7 +191,7 @@ Every commit touching `vscode/` must pass these non-negotiable gates:
 - [ ] **Zero raw hex colors** (`#...`) or arbitrary Tailwind color values (`bg-[#...]`, `text-[#...]`, `border-[#...]`) inside `vscode/webview/src/**/*.{ts,tsx}`.
 - [ ] **Zero default shadcn/Tailwind gray classes** (`bg-zinc-*`, `text-slate-*`, `border-gray-*`, `bg-neutral-*`, `text-stone-*`).
 - [ ] **Zero raw UI emoji characters** (`\p{Extended_Pictographic}`) inside `vscode/webview/src/**/*.{ts,tsx}` — use `lucide-react`, `NavGlyph`, `BrandLogo`, `TechFileBadge`, or ASCII-safe `String.fromCodePoint(...)` inside `ProjectIconPicker`.
-- [ ] **Zero composer focus glow rings**, **zero composer file-chip walls**, **zero folder trees in v1**, and **zero AI-slop chat headers/thinking boxes**.
+- [ ] **One composer border, in the accent color while focused, with no glow ring**, **zero composer file-chip walls**, **zero folder trees in v1**, and **zero AI-slop chat headers/thinking boxes**.
 - [ ] **Feature-sliced isolation:** features under `vscode/webview/src/features/<name>/` (10 modules) import other features **only** through `@/features/<name>` barrels; zero `node:*` imports inside `vscode/webview/src/`.
 - [ ] **Mandatory verification commands (`rayucode-app` root):**
   - `pnpm --filter @rayu-dev/rayucode-vscode typecheck`

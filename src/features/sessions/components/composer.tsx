@@ -737,6 +737,7 @@ export function SessionComposer({
     }
   }, [activeWorkspacePath, controlledCheckout, controlledProject, isTestEnv, mode])
 
+  const composerShellRef = React.useRef<HTMLDivElement>(null)
   const localTextareaRef = React.useRef<HTMLTextAreaElement>(null)
 
   React.useImperativeHandle(
@@ -2191,8 +2192,12 @@ export function SessionComposer({
         ) : null}
 
         <div
+          ref={composerShellRef}
           data-testid="composer-shell"
-          className="rayu-card-bevel @container/composer relative w-full max-w-[732px] overflow-hidden rounded-[22px] bg-shell p-[5px] focus:shadow-none focus:outline-none"
+          className={cn(
+            "@container/composer relative w-full max-w-[732px] overflow-hidden rounded-[20px] border border-premium bg-raised p-[3px] shadow-rayu-1 transition-colors has-[textarea:focus]:border-brand",
+            isDraggingOver && "border-brand"
+          )}
         >
           {/* Project & Checkout Top Tray — ONLY rendered on Home (New Session) */}
           {mode === "home" ? (
@@ -2473,7 +2478,7 @@ export function SessionComposer({
             </details>
           )}
 
-          {/* Inner Elevated Composer Surface */}
+          {/* Input area. The box around it has the only border. */}
           <div
             data-testid="composer-inner"
             data-dragging={isDraggingOver ? "true" : "false"}
@@ -2482,8 +2487,8 @@ export function SessionComposer({
             onDragLeave={handleDrag}
             onDrop={handleDrag}
             className={cn(
-              "relative flex flex-col rounded-[17px] border border-premium-hi bg-raised shadow-rayu-1 transition-colors focus-within:ring-0 focus-within:outline-none",
-              isDraggingOver && "border-brand bg-brand-softer/25"
+              "relative flex flex-col rounded-[17px] transition-colors",
+              isDraggingOver && "bg-brand-softer/25"
             )}
           >
             {isDraggingOver ? (
@@ -2689,11 +2694,10 @@ export function SessionComposer({
                   setSlashOpen(open)
                 }}
               >
-                {/* Typed menus open above the composer so the text stays visible */}
+                {/* Typed menus sit above the whole composer, so they cover neither
+                    its text nor its border */}
                 {plusMenuView !== "add" && (
-                  <PopoverAnchor asChild>
-                    <span className="pointer-events-none absolute top-0 left-0 size-px" aria-hidden="true" />
-                  </PopoverAnchor>
+                  <PopoverAnchor virtualRef={composerShellRef} />
                 )}
                 <Tooltip
                   open={!slashOpen && slashTipOpen}
@@ -2757,9 +2761,9 @@ export function SessionComposer({
                   }}
                   className={cn(
                     "rayu-card-bevel max-w-[calc(100vw-32px)] border border-premium-hi bg-popover-solid shadow-rayu-2",
-                    plusMenuView === "slash"
-                      ? "w-[min(560px,calc(100vw-48px))] rounded-[14px] p-1.5"
-                      : "w-[min(720px,calc(100vw-48px))] rounded-[18px] p-2"
+                    plusMenuView === "add"
+                      ? "w-[min(720px,calc(100vw-48px))] rounded-[18px] p-2"
+                      : "w-[var(--radix-popper-anchor-width)] rounded-[14px] p-1.5"
                   )}
                 >
                   {plusMenuView === "slash" ? (

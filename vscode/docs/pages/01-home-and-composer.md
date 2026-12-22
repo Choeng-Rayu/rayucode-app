@@ -62,7 +62,7 @@
 
 ### Strict Visual & Anti-Slop Rules
 - **Double-bordered shell:** Outer tray `.composer-shell` (`rounded-[18px] border border-premium bg-shell p-1.5 shadow-bevel-card`) wrapping inner `.composer-inner` (`rounded-[14px] border border-hairline bg-raised`).
-- **NO focus outline / NO green focus glow** on `.composer-shell` or `.composer-inner` when clicking or typing inside the textarea.
+- **One border** around the composer. It turns the accent color (`border-brand`) while the textarea has focus, with no glow or extra ring.
 - **NO cluttered file attachment chip wall** inside the composer (pasted/dropped screenshots attach cleanly as compact 40px thumbnail strips only when images are actually pasted; max 10 images, 10 MB each, PNG/JPEG/WebP/GIF).
 - **Home vs. Active Chat Mode:**
   - `mode="home"`: displays compact top tray (`[ProjectIconGlyph] <workspaceName> ▾` multi-root folder picker + `[GitBranch] <branch> ▾` checkout badge — **NO** Browser or Office/MD buttons in top tray!).
