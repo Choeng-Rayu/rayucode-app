@@ -68,6 +68,14 @@ export type CommandDispatch =
   | { kind: "runtime_command"; command: string }
   | { kind: "skill"; name: string }
 
+/** Sent when the user quits while turns are running. */
+export interface DesktopQuitPrompt {
+  id: number
+  sessionIds: string[]
+  /** False when the shared engine finishes the work after the app closes. */
+  stopsWork: boolean
+}
+
 export interface CommandDescriptor {
   name: string
   description: string
@@ -4300,6 +4308,8 @@ export interface RayuBridgeApi {
     onArtifact?: (cb: (artifact: DesktopArtifactEvent) => void) => () => void
     getZoomFactor?: () => number
     setTitleRowZoom?: (zoom: number) => Promise<void>
+    onConfirmQuit?: (cb: (prompt: DesktopQuitPrompt) => void) => () => void
+    replyQuit?: (id: number, action: "shown" | "stay" | "quit") => Promise<void>
     onFullScreenChange?: (cb: (payload: { fullScreen: boolean }) => void) => () => void
     onOpenSession?: (cb: (payload: { sessionId?: string }) => void) => () => void
   }
@@ -10925,6 +10935,15 @@ export const ipcClient = {
     },
     getZoomFactor(): number {
       return getBridge()?.desktop?.getZoomFactor?.() || 1
+    },
+    onConfirmQuit(listener: (prompt: DesktopQuitPrompt) => void): () => void {
+      return getBridge()?.desktop?.onConfirmQuit?.(listener) ?? (() => {})
+    },
+    async replyQuit(
+      id: number,
+      action: "shown" | "stay" | "quit"
+    ): Promise<void> {
+      await getBridge()?.desktop?.replyQuit?.(id, action)
     },
     async setTitleRowZoom(zoom: number): Promise<void> {
       await getBridge()?.desktop?.setTitleRowZoom?.(zoom)

@@ -80,6 +80,10 @@ export class AttentionTracker {
     return this.running.size
   }
 
+  get runningSessionIds(): string[] {
+    return [...this.running]
+  }
+
   handleFrame(frame: AttentionFrame): void {
     const sessionId = text(frame.session_id)
     if (!sessionId) return

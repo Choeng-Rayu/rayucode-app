@@ -44,6 +44,7 @@ import {
 import { RayuNotificationsBridge } from "./notifications-bridge.js"
 import type { PopMessagesSnapshot } from "./shared/rayu-pop-messages.js"
 import { BrowserCdpController } from "./browser-cdp.js"
+import { QuitFlow } from "./quit-flow.js"
 import {
   getDesktopManagedEngineDir,
   RayuDaemonClient,
@@ -155,6 +156,7 @@ import {
   UpdaterInstallPayloadSchema,
   UpdaterPreferencesPayloadSchema,
   NotificationsMarkSeenPayloadSchema,
+  QuitReplyPayloadSchema,
   TitleRowZoomPayloadSchema,
   TelegramConnectBotTokenSchema,
   TelegramDisconnectSchema,
@@ -438,38 +440,61 @@ function showAttentionNotification(alert: AttentionAlert): void {
 
 const attentionTracker = new AttentionTracker({ onAlert: showAttentionNotification })
 
-let quitConfirmed = false
-
-/** Asks before a quit that would stop running turns. True means go ahead. */
-function confirmQuitWithRunningWork(): boolean {
-  if (quitConfirmed) return true
-  const running = attentionTracker.runningCount
-  if (
-    running > 0 &&
-    daemonClient.stopsEngineOnQuit() &&
-    !desktopUpdater.willApplyUpdateOnQuit()
-  ) {
+const quitFlow = new QuitFlow({
+  runningSessionIds: () => attentionTracker.runningSessionIds,
+  stopsWork: () => daemonClient.stopsEngineOnQuit(),
+  skipPrompt: () => desktopUpdater.willApplyUpdateOnQuit(),
+  showInApp: (prompt) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return false
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+    mainWindow.webContents.send("rayu:desktop:confirm-quit", prompt)
+    return true
+  },
+  askNative: async ({ sessionIds, stopsWork }) => {
+    const count = sessionIds.length
     const options = {
       type: "warning" as const,
-      message:
-        running === 1
-          ? "RayuCode is still working in 1 session"
-          : `RayuCode is still working in ${running} sessions`,
-      detail: "Quitting now stops that work. Your chat history is kept.",
-      buttons: ["Keep Working", "Quit"],
+      message: `Rayu is still working in ${count === 1 ? "1 chat" : `${count} chats`}`,
+      detail: stopsWork
+        ? "Quitting stops this work. Your chats are saved."
+        : "It keeps going after you quit. Open RayuCode again to see the result.",
+      buttons: ["Stay", "Quit"],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
     }
-    const choice =
+    const { response } =
       mainWindow && !mainWindow.isDestroyed()
-        ? dialog.showMessageBoxSync(mainWindow, options)
-        : dialog.showMessageBoxSync(options)
-    if (choice !== 1) return false
-  }
-  quitConfirmed = true
-  return true
-}
+        ? await dialog.showMessageBox(mainWindow, options)
+        : await dialog.showMessageBox(options)
+    return response === 1
+  },
+  // Nothing in the window works while the engine connection closes.
+  closeWindows: () => {
+    for (const win of BrowserWindow.getAllWindows()) win.close()
+  },
+  cleanup: async () => {
+    attentionTracker.reset()
+    terminalPty.killAll()
+    notificationsBridge.stop()
+    authManager.dispose()
+    browserCdp.detachAll()
+    const updatingDesktopApp = desktopUpdater.willApplyUpdateOnQuit()
+    await Promise.race([
+      daemonClient.shutdown({ stopExternalDesktopInstance: updatingDesktopApp }),
+      new Promise<void>((resolve) =>
+        setTimeout(resolve, updatingDesktopApp ? 6500 : 4500)
+      ),
+    ]).catch(() => {})
+    desktopUpdater.applyReadyUpdateOnQuitIfEligible()
+    desktopUpdater.dispose()
+    disposeWorkspaceRegistry()
+  },
+  quit: () => app.quit(),
+  forceExit: () => app.exit(0),
+})
 
 browserCdp.setEnsureBrowserOpen(async (url?: string) => {
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -2038,6 +2063,11 @@ function registerIpcHandlers(): void {
     }
   })
 
+  handleTrusted("rayu:desktop:quit-reply", async (_event, rawPayload: unknown) => {
+    const { id, action } = QuitReplyPayloadSchema.parse(rawPayload)
+    quitFlow.reply(id, action)
+  })
+
   handleTrusted(
     "rayu:desktop:title-row-zoom",
     async (_event, rawPayload: unknown) => {
@@ -2235,9 +2265,11 @@ async function createMainWindow(): Promise<void> {
   mainWindow.on("maximize", schedulePersistBounds)
   mainWindow.on("unmaximize", schedulePersistBounds)
   mainWindow.on("close", (event) => {
-    // Closing the last window quits everywhere except macOS.
-    if (process.platform !== "darwin" && !confirmQuitWithRunningWork()) {
+    // Closing the last window quits everywhere except macOS. Ask first, while
+    // there is still a window to ask in.
+    if (process.platform !== "darwin" && !quitFlow.isClosing) {
       event.preventDefault()
+      app.quit()
       return
     }
     if (saveBoundsTimer !== null) {
@@ -2246,6 +2278,7 @@ async function createMainWindow(): Promise<void> {
     }
     persistCurrentBounds()
   })
+  mainWindow.on("closed", () => quitFlow.windowGone())
 
   mainWindow.webContents.on("preload-error", (_event, scriptPath, error) => {
     console.error("[RayuCode] Preload script failed:", scriptPath, error)
@@ -2494,38 +2527,16 @@ app.whenReady().then(async () => {
   notificationsBridge.start()
 
   app.on("activate", async () => {
+    if (quitFlow.isClosing) return
     if (BrowserWindow.getAllWindows().length === 0) {
       await createMainWindow()
     }
   })
 })
 
-let quitCleanupDone = false
-
 app.on("before-quit", (event) => {
-  if (quitCleanupDone || !hasSingleInstanceLock) {
-    return
-  }
-  event.preventDefault()
-  if (!confirmQuitWithRunningWork()) return
-  attentionTracker.reset()
-  terminalPty.killAll()
-  notificationsBridge.stop()
-  authManager.dispose()
-  browserCdp.detachAll()
-  const updatingDesktopApp = desktopUpdater.willApplyUpdateOnQuit()
-  void Promise.race([
-    daemonClient.shutdown({ stopExternalDesktopInstance: updatingDesktopApp }),
-    new Promise<void>((resolve) => setTimeout(resolve, updatingDesktopApp ? 6500 : 4500)),
-  ])
-    .catch(() => {})
-    .finally(() => {
-      desktopUpdater.applyReadyUpdateOnQuitIfEligible()
-      desktopUpdater.dispose()
-      disposeWorkspaceRegistry()
-      quitCleanupDone = true
-      app.quit()
-    })
+  if (!hasSingleInstanceLock) return
+  if (!quitFlow.request()) event.preventDefault()
 })
 
 app.on("window-all-closed", () => {
