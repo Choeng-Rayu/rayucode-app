@@ -2734,6 +2734,11 @@ export function SessionComposer({
                   alignOffset={plusMenuView === "add" ? -16 : 0}
                   sideOffset={plusMenuView === "add" ? 14 : 8}
                   onOpenAutoFocus={(event) => event.preventDefault()}
+                  onCloseAutoFocus={(event) => {
+                    // Typed menus never take focus. Moving it to the "+" button
+                    // would close a view the command has just opened.
+                    if (plusMenuView !== "add") event.preventDefault()
+                  }}
                   onFocusOutside={(event) => {
                     if (
                       event.detail.originalEvent.target ===
