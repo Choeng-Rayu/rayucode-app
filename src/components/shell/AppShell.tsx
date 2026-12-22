@@ -120,9 +120,19 @@ export function AppShell({
         .openDocPreview("browser", browserPillFor(payload.url))
     })
 
+    // Clicking a system notification opens the session that raised it.
+    const unsubOpenSession = ipcClient.desktop.onOpenSession(({ sessionId }) => {
+      if (!sessionId) return
+      const store = useAppStore.getState()
+      if (store.activeSessionId !== sessionId) store.setActiveSession(sessionId)
+      store.setActiveWorkspaceTab("chat")
+      store.setActiveRoute("workspace")
+    })
+
     return () => {
       unsubArtifact()
       unsubBrowser()
+      unsubOpenSession()
     }
   }, [queryClient])
 

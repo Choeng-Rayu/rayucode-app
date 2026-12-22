@@ -1720,6 +1720,8 @@ export class SessionHubCore extends EventEmitter {
       return;
     }
 
+    this.emit("harnessFrame", frame);
+
     const isFocusedSession =
       !this.activeSessionId ||
       !resolvedSessionId ||

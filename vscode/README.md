@@ -51,7 +51,7 @@
 - **Editor, Explorer, Diagnostics & Terminal Actions:** `rayucode.addToContext` (*Add to RayuCode Context*), `rayucode.askAboutResource` (*Ask RayuCode about this...*), `rayucode.explainSelection` (*Explain Selection with RayuCode*), `rayucode.refactorSelection` (*Refactor / Fix Selection with RayuCode*), `rayucode.generateTestsForSelection` (*Generate Tests with RayuCode*), `rayucode.fixDiagnostic` (*Fix with RayuCode* — Quick Fix Code Action), `rayucode.explainDiagnostic` (*Explain Error with RayuCode* — Quick Fix Code Action), `rayucode.askTerminal` (*Ask RayuCode about Terminal Output*), `rayucode.fixTerminalError` (*Fix Terminal Error with RayuCode*).
 - **Engine, Status & Account:** `rayucode.reloadDaemon` (*Reload Daemon / Restart API Bridge*), `rayucode.updateEngine` (*Install or Update Rayu Engine*), `rayucode.statusBarAction` (*RayuCode Quick Actions*), `rayucode.signIn` (*Sign In to RayuCode*), `rayucode.signOut` (*Sign Out of RayuCode*).
 
-## Extension Settings (11 Settings)
+## Extension Settings (12 Settings)
 
 - `rayucode.openLocation`: Default launch placement (`secondarySidebar`, `beside`, or `editorTab`; default `secondarySidebar`).
 - `rayucode.showEditorTitleIcon`: Show the RayuCode Fox icon button in the Editor Tab Bar (`true`).
@@ -60,6 +60,7 @@
 - `rayucode.binaryPath` *(machine)*: Custom path to the `rayu` binary (empty uses managed/discovered binaries).
 - `rayucode.autoStartBridge` *(machine)*: Automatically start `rayu --no-update api-bridge` if no bridge is listening (`true`).
 - `rayucode.autoUpdateEngine` *(machine)*: Automatically check GitHub Releases for newer `rayu` engine binaries on startup, extension updates, and **every hour**, installing verified updates when idle (`true`).
+- `rayucode.notifyWhenAway`: Notify when RayuCode needs approval, has a question, stops with an error, or finishes a longer turn while VS Code is unfocused or RayuCode is hidden (`true`).
 - `rayucode.theme`: Theme polarity (`auto`, `dark`, `light`, or `vscode`; default `auto`).
 - `rayucode.accent`: Brand accent color (`green` or `blue`; default `green`).
 - `rayucode.defaultPermissionMode`: Default permission mode for new sessions (`default`, `acceptEdits`, `plan`, `fullManage`, or `orchestrator`; default `default`).
