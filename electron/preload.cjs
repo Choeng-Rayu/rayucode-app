@@ -393,6 +393,15 @@ const rayuApi = {
       }
     },
     getZoomFactor: () => webFrame.getZoomFactor(),
+    onConfirmQuit: (callback) => {
+      const listener = (_event, prompt) => callback(prompt)
+      ipcRenderer.on("rayu:desktop:confirm-quit", listener)
+      return () => {
+        ipcRenderer.removeListener("rayu:desktop:confirm-quit", listener)
+      }
+    },
+    replyQuit: (id, action) =>
+      ipcRenderer.invoke("rayu:desktop:quit-reply", { id, action }),
     setTitleRowZoom: (zoom) =>
       ipcRenderer.invoke("rayu:desktop:title-row-zoom", { zoom }),
     onFullScreenChange: (callback) => {

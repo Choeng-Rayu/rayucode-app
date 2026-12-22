@@ -838,6 +838,11 @@ export const TitleRowZoomPayloadSchema = z.object({
   zoom: z.number().min(0.1).max(10),
 })
 
+export const QuitReplyPayloadSchema = z.object({
+  id: z.number().int().positive(),
+  action: z.enum(["shown", "stay", "quit"]),
+})
+
 export const NotificationsMarkSeenPayloadSchema = z.object({
   ids: z.array(z.number().int().positive()).max(200),
 })

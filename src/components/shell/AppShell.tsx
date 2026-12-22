@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query"
 
 import { DaemonBanner } from "@/components/shell/DaemonBanner"
 import { LeftSidebar } from "@/components/shell/LeftSidebar"
+import { QuitDialog } from "@/components/shell/QuitDialog"
 import { UpdateBanner } from "@/components/shell/UpdateBanner"
 import {
   RightInspectorHost,
@@ -283,6 +284,7 @@ export function AppShell({
           <WindowControls />
         </>
       )}
+      <QuitDialog />
     </div>
   )
 }
