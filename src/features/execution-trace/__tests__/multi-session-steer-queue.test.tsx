@@ -482,9 +482,10 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
 
     // While that turn runs, "Send now" delivers every queued message in order
     await waitFor(() => {
-      expect(screen.getByTestId("composer-midturn-bar")).toBeInTheDocument()
+      expect(screen.getByTestId("midturn-mode-trigger")).toBeInTheDocument()
     })
     softInterruptSpy.mockClear()
+    fireEvent.click(screen.getByTestId("midturn-mode-trigger"))
     fireEvent.click(screen.getByTestId("midturn-mode-queue"))
     for (const value of ["Queue A", "Queue B"]) {
       fireEvent.change(textarea, { target: { value } })
