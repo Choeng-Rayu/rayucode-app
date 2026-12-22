@@ -2,6 +2,7 @@ import * as React from "react"
 import {
   ArrowDownToLine,
   CheckCircle2,
+  CircleAlert,
   Copy,
   FolderOpen,
   RefreshCw,
@@ -13,6 +14,9 @@ import { Button } from "@/components/ui/button"
 import { ipcClient, type DesktopUpdateState } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
+const RELEASES_URL =
+  "https://github.com/Choeng-Rayu/rayucode-app/releases/latest"
+
 function formatMegabytes(bytes?: number): string {
   if (!bytes || bytes <= 0) return "0 MB"
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
@@ -21,6 +25,7 @@ function formatMegabytes(bytes?: number): string {
 export function UpdateBanner() {
   const [state, setState] = React.useState<DesktopUpdateState | null>(null)
   const [copiedCommand, setCopiedCommand] = React.useState(false)
+  const [showDetails, setShowDetails] = React.useState(false)
 
   React.useEffect(() => {
     let active = true
@@ -91,12 +96,14 @@ export function UpdateBanner() {
       className={cn(
         "flex shrink-0 flex-wrap items-center justify-between gap-3 border-b px-4 py-1.5 text-xs",
         isError
-          ? "border-danger/30 bg-danger-soft text-danger"
+          ? "border-hairline bg-pane text-body"
           : "border-brand/30 bg-brand-soft text-brand-text"
       )}
     >
       <div className="flex min-w-0 items-center gap-2.5">
-        {isDownloading ? (
+        {isError ? (
+          <CircleAlert className="size-3.5 shrink-0 text-warn" />
+        ) : isDownloading ? (
           <RefreshCw className="size-3.5 shrink-0 animate-spin" />
         ) : state.status === "ready" ? (
           <CheckCircle2 className="size-3.5 shrink-0" />
@@ -104,19 +111,24 @@ export function UpdateBanner() {
           <ArrowDownToLine className="size-3.5 shrink-0" />
         )}
 
-        <span className="truncate font-medium">
+        <span className={cn("truncate font-medium", isError && "text-ink")}>
           {state.status === "downloading"
             ? `Downloading RayuCode ${versionLabel}...`
             : state.status === "verifying"
-              ? `Verifying RayuCode ${versionLabel} SHA-256...`
+              ? `Checking RayuCode ${versionLabel}...`
               : state.status === "ready"
-                ? `RayuCode ${versionLabel} ready (SHA-256 verified)`
+                ? `RayuCode ${versionLabel} is ready to install`
                 : state.status === "installing"
                   ? `Installing RayuCode ${versionLabel} and restarting...`
                   : state.status === "available"
                     ? `RayuCode ${versionLabel} is available`
-                    : `Desktop update error: ${state.error ?? "Update failed"}`}
+                    : "Couldn't update RayuCode"}
         </span>
+        {isError ? (
+          <span className="truncate text-muted-ink">
+            You can keep working. Try again, or download it yourself.
+          </span>
+        ) : null}
 
         {isDownloading ? (
           <div className="flex items-center gap-2">
@@ -198,17 +210,41 @@ export function UpdateBanner() {
         ) : null}
 
         {isError ? (
-          <Button
-            type="button"
-            size="xs"
-            variant="outline"
-            data-testid="update-banner-retry-btn"
-            onClick={() => {
-              void ipcClient.updater.checkNow({ force: true })
-            }}
-          >
-            Retry
-          </Button>
+          <>
+            {state.error ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                aria-expanded={showDetails}
+                data-testid="update-banner-details-btn"
+                onClick={() => setShowDetails((open) => !open)}
+              >
+                Details
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              data-testid="update-banner-manual-btn"
+              onClick={() => void ipcClient.native.openExternal(RELEASES_URL)}
+            >
+              Download
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="outline"
+              data-testid="update-banner-retry-btn"
+              onClick={() => {
+                setShowDetails(false)
+                void ipcClient.updater.checkNow({ force: true })
+              }}
+            >
+              Try again
+            </Button>
+          </>
         ) : null}
 
         {state.status !== "installing" ? (
@@ -225,6 +261,14 @@ export function UpdateBanner() {
           </button>
         ) : null}
       </div>
+      {isError && showDetails && state.error ? (
+        <p
+          data-testid="update-banner-details"
+          className="m-0 w-full pb-1 font-mono text-[11px] leading-relaxed break-all text-muted-ink select-text"
+        >
+          {state.error}
+        </p>
+      ) : null}
     </div>
   )
 }

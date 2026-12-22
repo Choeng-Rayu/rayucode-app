@@ -471,7 +471,7 @@ export async function buildDesktopDeltas({
       if (prevVer) {
         let prevAsarPath = null
         // Prefer small previous `app.asar.zst` if listed in previous manifest
-        const prevManifestAsar = prevManifest?.appAsarTargets?.[target.key]
+        const prevManifestAsar = (prevManifest?.asarPatches ?? prevManifest)?.appAsarTargets?.[target.key]
         if (prevManifestAsar?.zstAsset) {
           const prevZst = findPrevAsset(prevManifestAsar.zstAsset, lookupCtx)
           if (prevZst) {
@@ -770,7 +770,16 @@ export async function buildDesktopDeltas({
     }
 
     const manifestPath = path.join(stagingDir, "desktop-update-manifest.json")
-    fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, "utf8")
+    // Apps up to 0.1.39 fail on these patches, so keep them out of the place
+    // those versions look. See parseDesktopUpdateManifest.
+    const { appAsarTargets, macBundlePatches, ...rest } = manifest
+    const published = {
+      ...rest,
+      appAsarTargets: {},
+      macBundlePatches: {},
+      asarPatches: { appAsarTargets, macBundlePatches },
+    }
+    fs.writeFileSync(manifestPath, `${JSON.stringify(published, null, 2)}\n`, "utf8")
     console.log(`[desktop-delta] Wrote ${manifestPath}`)
     return manifest
   } finally {

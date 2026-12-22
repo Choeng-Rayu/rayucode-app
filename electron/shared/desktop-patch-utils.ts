@@ -1,11 +1,12 @@
 import crypto from "node:crypto"
-import fs from "node:fs"
+import type { WriteStream } from "node:fs"
 import path from "node:path"
 import { type Readable, type Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import zlib from "node:zlib"
 
 import { isInsideDir, isSafeAssetFilename } from "./path-and-git-guards.js"
+import fs from "./real-fs.js"
 
 export type DesktopUpdateStrategy =
   | "full"
@@ -106,10 +107,19 @@ export function parseDesktopUpdateManifest(
   const electronVersion =
     typeof obj.electronVersion === "string" ? obj.electronVersion.trim() : ""
 
+  // Releases up to 0.1.39 cannot read app.asar, and a patch in the old place
+  // makes their update fail. New patches live under `asarPatches`, which those
+  // versions ignore, so they download the full package instead.
+  const patches = (
+    obj.asarPatches && typeof obj.asarPatches === "object"
+      ? obj.asarPatches
+      : obj
+  ) as Record<string, unknown>
+
   const appAsarTargets: Record<string, DesktopAsarTargetManifest> = {}
-  if (obj.appAsarTargets && typeof obj.appAsarTargets === "object") {
+  if (patches.appAsarTargets && typeof patches.appAsarTargets === "object") {
     for (const [key, val] of Object.entries(
-      obj.appAsarTargets as Record<string, unknown>
+      patches.appAsarTargets as Record<string, unknown>
     )) {
       if (!val || typeof val !== "object") continue
       const t = val as Record<string, unknown>
@@ -200,9 +210,9 @@ export function parseDesktopUpdateManifest(
   }
 
   const macBundlePatches: Record<string, DesktopMacBundlePatchEntry[]> = {}
-  if (obj.macBundlePatches && typeof obj.macBundlePatches === "object") {
+  if (patches.macBundlePatches && typeof patches.macBundlePatches === "object") {
     for (const [key, listRaw] of Object.entries(
-      obj.macBundlePatches as Record<string, unknown>
+      patches.macBundlePatches as Record<string, unknown>
     )) {
       if (!Array.isArray(listRaw)) continue
       const entries: DesktopMacBundlePatchEntry[] = []
@@ -416,7 +426,7 @@ export async function extractTarStreamToDir(
   let state: "header" | "file" | "meta" | "skip" = "header"
   let remainingBytes = 0
   let paddingBytes = 0
-  let currentWriteStream: fs.WriteStream | null = null
+  let currentWriteStream: WriteStream | null = null
   let currentFileDest = ""
   let currentFileMode = 0o644
   let currentMetaKind: "pax" | "gnu-longname" | "gnu-longlink" = "pax"
@@ -425,7 +435,7 @@ export async function extractTarStreamToDir(
   let nextLongName: string | null = null
   let nextLongLink: string | null = null
 
-  const flushWriteStream = async (ws: fs.WriteStream): Promise<void> => {
+  const flushWriteStream = async (ws: WriteStream): Promise<void> => {
     await new Promise<void>((resolve, reject) => {
       ws.on("error", reject)
       ws.end(() => resolve())
