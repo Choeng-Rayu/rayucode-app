@@ -58,6 +58,7 @@ import {
   isLiveTraceControllerMounted,
   processHarnessFrame,
   promoteQueuedMessageToSteer,
+  sendAllQueuedMessagesNow,
   sendQueuedMessageNow,
   toReconcilableTurn,
   useLiveTraceStore,
@@ -985,6 +986,10 @@ export function ChatStream({
         }}
         onSendQueuedNow={(id) => {
           void sendQueuedMessageNow(effectiveSessionId, id, queryClient)
+        }}
+        queueVariant="bubble"
+        onSendAllQueuedNow={() => {
+          void sendAllQueuedMessagesNow(effectiveSessionId, queryClient)
         }}
         onEditMidTurnMessage={(id) => {
           editMidTurnMessage(effectiveSessionId, id)

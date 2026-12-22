@@ -18,7 +18,7 @@ import type {
 } from "../types";
 import { ApprovalCard } from "./ApprovalCard";
 import { ClarifyingQuestionCard } from "./ClarifyingQuestionCard";
-import { MidTurnQueueStrip } from "./MidTurnQueueStrip";
+import { MidTurnQueueStrip, type MidTurnQueueStripProps } from "./MidTurnQueueStrip";
 import { TurnFileSummaryCard } from "./TurnFileSummaryCard";
 import { TurnView } from "./TurnView";
 
@@ -60,6 +60,8 @@ export interface MessageStreamProps {
   onPromoteQueuedToSteer?: (id: string) => void;
   onEditMidTurnMessage?: (id: string) => void;
   onSendQueuedNow?: (id: string) => void;
+  onSendAllQueuedNow?: () => void;
+  queueVariant?: MidTurnQueueStripProps["variant"];
   onCancelMidTurnMessage?: (id: string) => void;
   onRewindTurn?: (turnId: string) => void;
   onUndoRewind?: () => void;
@@ -108,6 +110,8 @@ export function MessageStream({
   onPromoteQueuedToSteer,
   onEditMidTurnMessage,
   onSendQueuedNow,
+  onSendAllQueuedNow,
+  queueVariant,
   onCancelMidTurnMessage,
   onRewindTurn,
   onUndoRewind,
@@ -533,6 +537,8 @@ export function MessageStream({
         isQueuePaused={isQueuePaused}
         onPromoteQueuedToSteer={onPromoteQueuedToSteer}
         onSendQueuedNow={onSendQueuedNow}
+        onSendAllQueuedNow={onSendAllQueuedNow}
+        variant={queueVariant}
         onEditMidTurnMessage={onEditMidTurnMessage}
         onCancelMidTurnMessage={onCancelMidTurnMessage}
       />
