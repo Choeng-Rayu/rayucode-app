@@ -3071,6 +3071,10 @@ export const WebviewToHostMessageSchema = z.discriminatedUnion("type", [
     frame: z.record(z.string(), z.unknown()),
   }),
   z.object({
+    type: z.literal("rayucode.ui.titleChanged"),
+    title: z.string().max(300).nullable(),
+  }),
+  z.object({
     type: z.literal("rayucode.ui.openEditorPanel"),
     route: AppRouteSchema.optional(),
     sessionId: z.string().optional(),

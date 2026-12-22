@@ -35,6 +35,7 @@ import {
   useAppStore,
   type MidTurnMessageItem,
 } from "@/lib";
+import { postToHost } from "@/lib/rpc-client";
 
 const PluginsView = React.lazy(() =>
   import("@/features/plugins").then((m) => ({ default: m.PluginsView })),
@@ -178,6 +179,19 @@ function WorkbenchApp() {
     (s) => s.requestSessionSearchFocus,
   );
   const requestComposerFocus = useAppStore((s) => s.requestComposerFocus);
+
+  // Name the editor tab after the open chat.
+  const hostSurface = useAppStore((s) => s.surface);
+  const editorTabTitle = useAppStore((s) =>
+    s.activeRoute === "workspace" ? s.activeSessionTitle : null,
+  );
+  React.useEffect(() => {
+    if (hostSurface !== "editorPanel") return;
+    postToHost({
+      type: "rayucode.ui.titleChanged",
+      title: editorTabTitle?.slice(0, 300) ?? null,
+    });
+  }, [editorTabTitle, hostSurface]);
 
   // Hydrate Rayu Cloud / account status immediately on mount (never blocked on daemon connection).
   React.useEffect(() => {

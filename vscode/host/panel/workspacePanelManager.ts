@@ -28,6 +28,11 @@ import type { GitChangesBridge } from "../bridges/gitChangesBridge.js";
 import type { BridgeManager } from "../runtime/bridgeManager.js";
 import type { FeatureRouter } from "../runtime/featureRouters.js";
 import type { SessionHub } from "../runtime/sessionHub.js";
+import {
+  editorPanelTitle,
+  revealColumn,
+  shouldLockGroup,
+} from "./editorPanelPlacement.js";
 
 function getVscode(): typeof vscode {
   return require("vscode") as typeof vscode;
@@ -707,6 +712,8 @@ export class WorkspacePanelManager
     sessionId?: string;
     openProcessesDrawer?: boolean;
     viewColumn?: vscode.ViewColumn;
+    /** Move an open panel to `viewColumn` instead of leaving it in place. */
+    moveExisting?: boolean;
   } = {}): Promise<void> {
     const vscodeApi = getVscode();
     if (options.route) {
@@ -715,7 +722,11 @@ export class WorkspacePanelManager
 
     if (this.editorPanel) {
       this.editorPanel.reveal(
-        options.viewColumn ?? this.editorPanel.viewColumn,
+        revealColumn(
+          this.editorPanel.viewColumn,
+          options.viewColumn,
+          options.moveExisting,
+        ),
         false,
       );
       if (options.route || options.sessionId || options.openProcessesDrawer) {
@@ -738,7 +749,7 @@ export class WorkspacePanelManager
 
     const panel = vscodeApi.window.createWebviewPanel(
       WORKSPACE_PANEL_VIEW_TYPE,
-      "RayuCode Mission Control",
+      editorPanelTitle(),
       targetColumn,
       {
         enableScripts: true,
@@ -762,6 +773,21 @@ export class WorkspacePanelManager
       },
       options,
     );
+
+    // `createWebviewPanel` returns before the tab groups are updated.
+    const openedBeside = targetColumn === vscodeApi.ViewColumn.Beside;
+    setTimeout(() => {
+      const group = vscodeApi.window.tabGroups.activeTabGroup;
+      if (
+        this.editorPanel === panel &&
+        panel.active &&
+        shouldLockGroup(openedBeside, group.tabs.length)
+      ) {
+        void vscodeApi.commands.executeCommand(
+          "workbench.action.lockEditorGroup",
+        );
+      }
+    }, 300);
   }
 
   async openSwarmTab(options: {
@@ -1229,6 +1255,12 @@ export class WorkspacePanelManager
             frame: replyFrame,
           });
         });
+        break;
+      }
+      case "rayucode.ui.titleChanged": {
+        if (this.editorPanel) {
+          this.editorPanel.title = editorPanelTitle(message.title);
+        }
         break;
       }
       case "rayucode.ui.openEditorPanel": {

@@ -632,6 +632,7 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand("rayucode.openBeside", async () => {
       await panelManager.openWorkspacePanel({
         viewColumn: vscode.ViewColumn.Beside,
+        moveExisting: true,
       });
     }),
     vscode.commands.registerCommand("rayucode.openSidebar", async () => {
