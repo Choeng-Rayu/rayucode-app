@@ -83,6 +83,14 @@ import { CreateProjectDialog } from "./create-project-dialog"
 import { EditProjectDialog } from "./edit-project-dialog"
 import { ImportSessionsDialog } from "./import-sessions-dialog"
 import { ProjectIconGlyph } from "./project-icon-picker"
+import {
+  PROJECT_SESSIONS_SHOWN,
+  readSectionCollapsed,
+  RECENT_SESSIONS_SHOWN,
+  SESSIONS_PER_STEP,
+  windowSessions,
+  writeSectionCollapsed,
+} from "../../../electron/shared/session-list-window.js"
 
 const SOURCE_FILTER_ORDER: SessionSourceFilter[] = [
   "all",
@@ -156,8 +164,7 @@ type ActiveHoverCard =
       left: number
     }
 
-const DEFAULT_VISIBLE_PROJECT_CHATS = 5
-const DEFAULT_VISIBLE_RECENT_CHATS = 8
+const FLAT_CHATS_SHOWN = 30
 
 const EMPTY_SIDEBAR_STATE: SidebarState = {
   projects: [],
@@ -228,9 +235,11 @@ export function SidebarProjectsPane({
   const [expandedOverrides, setExpandedOverrides] = React.useState<
     Record<string, boolean>
   >({})
-  const [expandedChatLists, setExpandedChatLists] = React.useState<
-    Record<string, boolean>
-  >({})
+  // How many chats each list shows; a missing list shows its first few.
+  const [listLimits, setListLimits] = React.useState<Record<string, number>>({})
+  const [recentsCollapsed, setRecentsCollapsed] = React.useState(() =>
+    readSectionCollapsed("recents")
+  )
   const [projectsCollapsed, setProjectsCollapsed] = React.useState(false)
   const [editingProject, setEditingProject] =
     React.useState<SidebarProjectMeta | null>(null)
@@ -255,7 +264,6 @@ export function SidebarProjectsPane({
   const [renamingTitle, setRenamingTitle] = React.useState("")
   // A chat can be in Recents and in its project; rename only the clicked row.
   const [renamingInRecents, setRenamingInRecents] = React.useState(false)
-  const [showAllRecents, setShowAllRecents] = React.useState(false)
   const [hoverCard, setHoverCard] = React.useState<ActiveHoverCard | null>(null)
   const [menuOpenCount, setMenuOpenCount] = React.useState(0)
 
@@ -1515,12 +1523,62 @@ export function SidebarProjectsPane({
     )
   }
 
+  const windowChats = (listId: string, chats: ChatListItem[], initial: number) =>
+    windowSessions(
+      chats,
+      normalizedSearch ? chats.length : (listLimits[listId] ?? initial),
+      (chat) =>
+        chat.id === activeSessionId ||
+        pinnedChatSet.has(chat.id) ||
+        runningSessionIds.has(chat.id)
+    )
+
+  const renderListControls = (listId: string, hidden: number, initial: number) => {
+    const limit = listLimits[listId] ?? initial
+    if (normalizedSearch || (hidden === 0 && limit === initial)) return null
+    const linkClass =
+      "inline-flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[12.5px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+    return (
+      <div className="flex items-center gap-1">
+        {hidden > 0 ? (
+          <button
+            type="button"
+            data-testid={`${listId}-show-more`}
+            title={`${hidden} more`}
+            onClick={() =>
+              setListLimits((prev) => ({
+                ...prev,
+                [listId]: limit + SESSIONS_PER_STEP,
+              }))
+            }
+            className={linkClass}
+          >
+            <MoreHorizontal className="size-3.5" aria-hidden="true" />
+            Show {Math.min(hidden, SESSIONS_PER_STEP)} more
+          </button>
+        ) : null}
+        {limit > initial ? (
+          <button
+            type="button"
+            data-testid={`${listId}-show-less`}
+            onClick={() =>
+              setListLimits((prev) => ({ ...prev, [listId]: initial }))
+            }
+            className={linkClass}
+          >
+            Show less
+          </button>
+        ) : null}
+      </div>
+    )
+  }
+
   const renderProjectBlock = (proj: MergedProject) => {
-    const showAll = Boolean(expandedChatLists[proj.id] || normalizedSearch)
-    const visibleSessions = showAll
-      ? proj.sessions
-      : proj.sessions.slice(0, DEFAULT_VISIBLE_PROJECT_CHATS)
-    const hiddenCount = proj.sessions.length - visibleSessions.length
+    const { visible: visibleSessions, hidden: hiddenCount } = windowChats(
+      proj.id,
+      proj.sessions,
+      PROJECT_SESSIONS_SHOWN
+    )
 
     return (
       <div key={proj.id} className="mb-0.5" data-testid="sidebar-project-group">
@@ -1721,35 +1779,7 @@ export function SidebarProjectsPane({
                 </button>
               ) : null}
               {visibleSessions.map((chat) => renderChatRow(chat, true))}
-              {hiddenCount > 0 ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setExpandedChatLists((prev) => ({
-                      ...prev,
-                      [proj.id]: true,
-                    }))
-                  }
-                  className="cursor-pointer rounded-[8px] py-1 pl-2.5 text-left text-[12.5px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-                >
-                  Show {hiddenCount} more
-                </button>
-              ) : expandedChatLists[proj.id] &&
-                proj.sessions.length > DEFAULT_VISIBLE_PROJECT_CHATS &&
-                !normalizedSearch ? (
-                <button
-                  type="button"
-                  onClick={() =>
-                    setExpandedChatLists((prev) => ({
-                      ...prev,
-                      [proj.id]: false,
-                    }))
-                  }
-                  className="cursor-pointer rounded-[8px] py-1 pl-2.5 text-left text-[12.5px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-                >
-                  Show less
-                </button>
-              ) : null}
+              {renderListControls(proj.id, hiddenCount, PROJECT_SESSIONS_SHOWN)}
             </div>
           ) : (
             <div className="py-1 pl-[30px] text-[13px] text-faint">No chats</div>
@@ -1916,10 +1946,12 @@ export function SidebarProjectsPane({
     </DropdownMenu>
   )
 
-  const visibleRecentChats =
-    showAllRecents || normalizedSearch
-      ? filteredRecentChats
-      : filteredRecentChats.slice(0, DEFAULT_VISIBLE_RECENT_CHATS)
+  const recents = windowChats(
+    "recents",
+    filteredRecentChats,
+    RECENT_SESSIONS_SHOWN
+  )
+  const flatChats = windowChats("flat", allFlatChats, FLAT_CHATS_SHOWN)
   // The newest chats come first. While searching, project matches do.
   const recentsFirst = sidebarState.organizeBy === "project" && !normalizedSearch
 
@@ -1927,13 +1959,38 @@ export function SidebarProjectsPane({
   const chatsSection = (
     <>
       <div className="flex items-center justify-between px-2.5 pt-3 pb-1 text-[12.5px] font-medium text-muted-ink">
-        <span>
-          {sidebarState.organizeBy === "connection"
-            ? "By connection"
-            : sidebarState.organizeBy === "flat"
-              ? "All chats"
-              : "Recents"}
-        </span>
+        {recentsFirst ? (
+          <button
+            type="button"
+            data-testid="recents-toggle"
+            aria-expanded={!recentsCollapsed}
+            onClick={() => {
+              writeSectionCollapsed("recents", !recentsCollapsed)
+              setRecentsCollapsed(!recentsCollapsed)
+            }}
+            className="inline-flex cursor-pointer items-center gap-1 transition-colors hover:text-ink"
+          >
+            <span>Recents</span>
+            {recentsCollapsed ? (
+              <>
+                <span className="font-normal text-faint tabular-nums">
+                  {filteredRecentChats.length}
+                </span>
+                <ChevronRight className="size-3" aria-hidden="true" />
+              </>
+            ) : (
+              <ChevronDown className="size-3" aria-hidden="true" />
+            )}
+          </button>
+        ) : (
+          <span>
+            {sidebarState.organizeBy === "connection"
+              ? "By connection"
+              : sidebarState.organizeBy === "flat"
+                ? "All chats"
+                : "Recents"}
+          </span>
+        )}
 
         <div className="flex items-center gap-0.5">
           {sidebarState.organizeBy !== "project" ? organizeMenu : null}
@@ -1956,7 +2013,8 @@ export function SidebarProjectsPane({
       </div>
 
       {/* Chats list according to active organizeBy mode */}
-      {sidebarState.organizeBy === "connection" ? (
+      {recentsFirst && recentsCollapsed ? null : sidebarState.organizeBy ===
+        "connection" ? (
         <div
           className="flex flex-col gap-2"
           data-testid="connection-grouped-list"
@@ -1987,7 +2045,10 @@ export function SidebarProjectsPane({
               {normalizedSearch ? "No matching chats" : "No conversations yet"}
             </div>
           ) : (
-            allFlatChats.map((c) => renderChatRow(c, false))
+            <>
+              {flatChats.visible.map((c) => renderChatRow(c, false))}
+              {renderListControls("flat", flatChats.hidden, FLAT_CHATS_SHOWN)}
+            </>
           )}
         </div>
       ) : filteredRecentChats.length === 0 && !ungroupedHasDraft ? (
@@ -2017,21 +2078,8 @@ export function SidebarProjectsPane({
               <span className="truncate">New chat</span>
             </button>
           ) : null}
-          {visibleRecentChats.map((c) => renderChatRow(c, false, true))}
-          {!normalizedSearch &&
-          filteredRecentChats.length > DEFAULT_VISIBLE_RECENT_CHATS ? (
-            <button
-              type="button"
-              data-testid="recents-show-more"
-              aria-expanded={showAllRecents}
-              onClick={() => setShowAllRecents((shown) => !shown)}
-              className="cursor-pointer rounded-[8px] py-1 pl-2.5 text-left text-[12.5px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-            >
-              {showAllRecents
-                ? "Show less"
-                : `Show ${filteredRecentChats.length - visibleRecentChats.length} more`}
-            </button>
-          ) : null}
+          {recents.visible.map((c) => renderChatRow(c, false, true))}
+          {renderListControls("recents", recents.hidden, RECENT_SESSIONS_SHOWN)}
         </div>
       )}
     </>
