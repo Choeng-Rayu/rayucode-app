@@ -737,6 +737,7 @@ export function SessionComposer({
     }
   }, [activeWorkspacePath, controlledCheckout, controlledProject, isTestEnv, mode])
 
+  const composerShellRef = React.useRef<HTMLDivElement>(null)
   const localTextareaRef = React.useRef<HTMLTextAreaElement>(null)
 
   React.useImperativeHandle(
@@ -2191,6 +2192,7 @@ export function SessionComposer({
         ) : null}
 
         <div
+          ref={composerShellRef}
           data-testid="composer-shell"
           className={cn(
             "@container/composer relative w-full max-w-[732px] overflow-hidden rounded-[20px] border border-premium bg-raised p-[3px] shadow-rayu-1 transition-colors has-[textarea:focus]:border-brand",
@@ -2692,11 +2694,10 @@ export function SessionComposer({
                   setSlashOpen(open)
                 }}
               >
-                {/* Typed menus open above the composer so the text stays visible */}
+                {/* Typed menus sit above the whole composer, so they cover neither
+                    its text nor its border */}
                 {plusMenuView !== "add" && (
-                  <PopoverAnchor asChild>
-                    <span className="pointer-events-none absolute top-0 left-0 size-px" aria-hidden="true" />
-                  </PopoverAnchor>
+                  <PopoverAnchor virtualRef={composerShellRef} />
                 )}
                 <Tooltip
                   open={!slashOpen && slashTipOpen}
@@ -2760,9 +2761,9 @@ export function SessionComposer({
                   }}
                   className={cn(
                     "rayu-card-bevel max-w-[calc(100vw-32px)] border border-premium-hi bg-popover-solid shadow-rayu-2",
-                    plusMenuView === "slash"
-                      ? "w-[min(560px,calc(100vw-48px))] rounded-[14px] p-1.5"
-                      : "w-[min(720px,calc(100vw-48px))] rounded-[18px] p-2"
+                    plusMenuView === "add"
+                      ? "w-[min(720px,calc(100vw-48px))] rounded-[18px] p-2"
+                      : "w-[var(--radix-popper-anchor-width)] rounded-[14px] p-1.5"
                   )}
                 >
                   {plusMenuView === "slash" ? (
