@@ -2761,7 +2761,7 @@ export function SessionComposer({
                     <>
                       <div
                         data-testid="composer-slash-menu"
-                        className="flex max-h-[300px] flex-col overflow-y-auto"
+                        className="flex max-h-[300px] flex-col overflow-x-hidden overflow-y-auto"
                       >
                         {slashMenuItems.length > 0 ? (
                           <>
@@ -2818,7 +2818,7 @@ export function SessionComposer({
                                         /{item.name}
                                       </span>
                                       {item.argHint ? (
-                                        <span className="shrink-0 font-mono text-[11px] text-faint">
+                                        <span className="min-w-0 max-w-[45%] shrink-0 truncate font-mono text-[11px] text-faint">
                                           {item.argHint}
                                         </span>
                                       ) : null}
