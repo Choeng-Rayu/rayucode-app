@@ -21,6 +21,7 @@ import { useShellFormFactor } from "@/features/shell";
 import { cn } from "@/lib";
 
 import {
+  onProcessOutputFocus,
   STALL_THRESHOLD_SECS,
   useProcesses,
   type ProcessFilterTab,
@@ -99,6 +100,11 @@ export function BackgroundProcessDrawer({
   const [drawerHeightPx, setDrawerHeightPx] = React.useState<number>(360);
   const [compactViewMode, setCompactViewMode] = React.useState<"list" | "tail">(
     "list",
+  );
+
+  React.useEffect(
+    () => onProcessOutputFocus(() => setCompactViewMode("tail")),
+    [],
   );
 
   const handleClose = () => {
