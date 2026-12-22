@@ -14,7 +14,10 @@ import {
   type SwarmAgentNode,
   type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client";
-import { ChatTaskChecklist } from "@rayu-dev/rayucode-message-ui";
+import {
+  ChatTaskChecklist,
+  HistoryLoadError,
+} from "@rayu-dev/rayucode-message-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -360,6 +363,14 @@ export function ChatWorkspaceView({
             sessionId={stream.sessionId}
             turns={stream.turns}
             isStreaming={stream.isStreaming}
+            isLoading={stream.isHistoryLoading || stream.isHistoryError}
+            loadingFallback={
+              stream.isHistoryError ? (
+                <HistoryLoadError onRetry={stream.retryHistory} />
+              ) : (
+                <ChatSkeleton />
+              )
+            }
             fileChangesSnapshot={stream.fileChangesSnapshot}
             latestSwarmActivityOverride={mergedLatestSwarmActivity}
             canControlSwarmLifecycle={canControlSwarmLifecycle}

@@ -392,6 +392,15 @@ const rayuApi = {
         ipcRenderer.removeListener("rayu:desktop:artifact", listener)
       }
     },
+    onOpenSession: (callback) => {
+      const listener = (_event, payload) => {
+        callback(payload)
+      }
+      ipcRenderer.on("rayu:desktop:open-session", listener)
+      return () => {
+        ipcRenderer.removeListener("rayu:desktop:open-session", listener)
+      }
+    },
   },
   browser: {
     navigate: (url) => ipcRenderer.invoke("rayu:browser:cdp-navigate", { url }),

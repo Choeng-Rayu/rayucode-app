@@ -888,6 +888,9 @@ export interface ChatStreamProps {
   onForked?: (session: SessionSummaryView) => void;
   onPinToggled?: (turnId: string, pinned: boolean) => void;
   onRetryTurn?: (turnId: string) => void;
+  /** Shows `loadingFallback` while there are no turns to show. */
+  isLoading?: boolean;
+  loadingFallback?: React.ReactNode;
   className?: string;
   ref?: React.Ref<HTMLDivElement>;
 }
@@ -928,6 +931,8 @@ export function ChatStream({
   onForked,
   onPinToggled,
   onRetryTurn,
+  isLoading,
+  loadingFallback,
   className,
   ref,
 }: ChatStreamProps) {
@@ -1030,6 +1035,8 @@ export function ChatStream({
         onBackgroundTool={onBackgroundTool}
         onPinToggled={onPinToggled}
         onRetryTurn={onRetryTurn}
+        isLoading={isLoading}
+        loadingFallback={loadingFallback}
         className={className}
       />
     </MessageHostProvider>

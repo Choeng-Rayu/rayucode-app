@@ -282,6 +282,11 @@ export interface UseChatStreamResult {
   softInterrupts: SoftInterruptQueueItem[];
   midTurnMessages: MidTurnMessageItem[];
   isQueuePaused: boolean;
+  /** First load of this session's saved messages is in progress. */
+  isHistoryLoading: boolean;
+  /** Saved messages could not be loaded and none are cached. */
+  isHistoryError: boolean;
+  retryHistory: () => void;
   rewoundTurnId: string | null;
   sendPrompt: (
     prompt: string,
@@ -1177,6 +1182,12 @@ export function useChatStream(
     midTurnMessages,
     isQueuePaused,
     rewoundTurnId,
+    isHistoryLoading: historyQuery.data === undefined && historyQuery.isFetching,
+    isHistoryError:
+      historyQuery.data === undefined &&
+      historyQuery.isError &&
+      !historyQuery.isFetching,
+    retryHistory: () => void historyQuery.refetch(),
     sendPrompt,
     pushLiveEvents,
     respondPermission,

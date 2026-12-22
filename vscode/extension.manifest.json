@@ -98,6 +98,11 @@
           "default": true,
           "description": "Automatically check GitHub Releases for newer Rayu engine binaries on startup, extension updates, and every hour, and install verified updates when idle."
         },
+        "rayucode.notifyWhenAway": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a notification when RayuCode needs approval, has a question, stops with an error, or finishes a longer turn while VS Code is unfocused or RayuCode is hidden."
+        },
         "rayucode.theme": {
           "type": "string",
           "enum": ["auto", "dark", "light", "vscode"],

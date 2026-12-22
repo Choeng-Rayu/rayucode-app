@@ -717,7 +717,11 @@ export async function buildDesktopDeltas({
               "--null",
               "-T",
               fileListPath,
-            ])
+            ], {
+              // macOS tar otherwise adds `._*` metadata files, which break the
+              // tree digest check and force a full download.
+              env: { ...process.env, COPYFILE_DISABLE: "1" },
+            })
           } else {
             // Empty tar archive (two 512-byte zero blocks)
             fs.writeFileSync(tmpTar, Buffer.alloc(1024))

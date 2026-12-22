@@ -6,6 +6,7 @@ import {
   findWorkspaceFolders,
 } from "./shared/workspace-folders.js"
 import { matchWorkspaceMentions } from "./shared/composer-context.js"
+import { AttentionTracker, type AttentionAlert } from "./shared/attention-alerts.js"
 import {
   installSkillsFromSource,
   isUnsupportedSkillsInstallError,
@@ -20,6 +21,7 @@ import {
   ipcMain,
   Menu,
   nativeImage,
+  Notification,
   powerSaveBlocker,
   protocol,
   screen,
@@ -402,6 +404,70 @@ function emitDesktopArtifact(artifact: DesktopArtifactEvent): void {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("rayu:desktop:artifact", artifact)
   }
+}
+
+/** Shown notifications stay referenced, or their click handler is collected. */
+const shownAttentionNotifications = new Map<string, Notification>()
+
+function showAttentionNotification(alert: AttentionAlert): void {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (mainWindow.isFocused() || !Notification.isSupported()) return
+  // One notification per session: a newer state replaces the older one.
+  shownAttentionNotifications.get(alert.sessionId)?.close()
+  const notification = new Notification({ title: alert.title, body: alert.body })
+  const forget = () => {
+    if (shownAttentionNotifications.get(alert.sessionId) === notification) {
+      shownAttentionNotifications.delete(alert.sessionId)
+    }
+  }
+  notification.on("click", () => {
+    forget()
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    if (mainWindow.isMinimized()) mainWindow.restore()
+    mainWindow.show()
+    mainWindow.focus()
+    mainWindow.webContents.send("rayu:desktop:open-session", {
+      sessionId: alert.sessionId,
+    })
+  })
+  notification.on("close", forget)
+  shownAttentionNotifications.set(alert.sessionId, notification)
+  notification.show()
+}
+
+const attentionTracker = new AttentionTracker({ onAlert: showAttentionNotification })
+
+let quitConfirmed = false
+
+/** Asks before a quit that would stop running turns. True means go ahead. */
+function confirmQuitWithRunningWork(): boolean {
+  if (quitConfirmed) return true
+  const running = attentionTracker.runningCount
+  if (
+    running > 0 &&
+    daemonClient.stopsEngineOnQuit() &&
+    !desktopUpdater.willApplyUpdateOnQuit()
+  ) {
+    const options = {
+      type: "warning" as const,
+      message:
+        running === 1
+          ? "RayuCode is still working in 1 session"
+          : `RayuCode is still working in ${running} sessions`,
+      detail: "Quitting now stops that work. Your chat history is kept.",
+      buttons: ["Keep Working", "Quit"],
+      defaultId: 0,
+      cancelId: 0,
+      noLink: true,
+    }
+    const choice =
+      mainWindow && !mainWindow.isDestroyed()
+        ? dialog.showMessageBoxSync(mainWindow, options)
+        : dialog.showMessageBoxSync(options)
+    if (choice !== 1) return false
+  }
+  quitConfirmed = true
+  return true
 }
 
 browserCdp.setEnsureBrowserOpen(async (url?: string) => {
@@ -1977,6 +2043,7 @@ function registerIpcHandlers(): void {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("rayu:daemon:status-changed", status)
     }
+    if (status && !status.connected) attentionTracker.reset()
     let isolationChanged: boolean
     syncingIsolation = true
     try {
@@ -2009,9 +2076,11 @@ function registerIpcHandlers(): void {
 
   daemonClient.on("harness-event", (frame: ServerFrame) => {
     harnessEventCoalescer.push(frame)
+    attentionTracker.handleFrame(frame)
   })
 
-  app.once("before-quit", () => {
+  // Not `before-quit`: that quit can still be cancelled by the user.
+  app.once("will-quit", () => {
     harnessEventCoalescer.flushAll()
     harnessEventCoalescer.dispose()
   })
@@ -2137,7 +2206,12 @@ async function createMainWindow(): Promise<void> {
   mainWindow.on("move", schedulePersistBounds)
   mainWindow.on("maximize", schedulePersistBounds)
   mainWindow.on("unmaximize", schedulePersistBounds)
-  mainWindow.on("close", () => {
+  mainWindow.on("close", (event) => {
+    // Closing the last window quits everywhere except macOS.
+    if (process.platform !== "darwin" && !confirmQuitWithRunningWork()) {
+      event.preventDefault()
+      return
+    }
     if (saveBoundsTimer !== null) {
       clearTimeout(saveBoundsTimer)
       saveBoundsTimer = null
@@ -2405,6 +2479,8 @@ app.on("before-quit", (event) => {
     return
   }
   event.preventDefault()
+  if (!confirmQuitWithRunningWork()) return
+  attentionTracker.reset()
   terminalPty.killAll()
   notificationsBridge.stop()
   authManager.dispose()

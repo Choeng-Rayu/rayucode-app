@@ -434,6 +434,12 @@ function WorkbenchApp() {
           requestComposerFocus();
         } else if (msg.command === "resumeSession") {
           requestSessionSearchFocus();
+        } else if (msg.command === "openSession") {
+          const { sessionId } = (msg.payload ?? {}) as { sessionId?: unknown };
+          if (typeof sessionId === "string" && sessionId) {
+            useAppStore.getState().setActiveSession(sessionId);
+            setActiveRoute("workspace");
+          }
         }
       }
     });

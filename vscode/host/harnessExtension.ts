@@ -1,6 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import * as vscode from "vscode";
+import {
+  AttentionTracker,
+  type AttentionAlert,
+  type AttentionFrame,
+} from "../../electron/shared/attention-alerts.js";
 import { formatWorkspaceMention } from "../../electron/shared/composer-context.js";
 import {
   AppRouteSchema,
@@ -354,6 +359,40 @@ export function activate(context: vscode.ExtensionContext): void {
 
   notificationsManager.start();
   context.subscriptions.push({ dispose: () => notificationsManager.stop() });
+
+  const showAttentionAlert = (alert: AttentionAlert): void => {
+    const enabled = vscode.workspace
+      .getConfiguration("rayucode")
+      .get<boolean>("notifyWhenAway", true);
+    const isWatching =
+      vscode.window.state.focused && panelManager.hasVisibleWebview();
+    if (!enabled || isWatching) return;
+    const showToast =
+      alert.kind === "finished"
+        ? vscode.window.showInformationMessage
+        : vscode.window.showWarningMessage;
+    void showToast(`${alert.title}. ${alert.body}`, "Open Session").then(
+      async (choice) => {
+        if (choice !== "Open Session") return;
+        const surfaceId = await panelManager.openPreferredSurface();
+        panelManager.dispatchToSurface(surfaceId, {
+          type: "rayucode.host.command",
+          command: "openSession",
+          payload: { sessionId: alert.sessionId },
+        });
+      },
+    );
+  };
+  const attentionTracker = new AttentionTracker({ onAlert: showAttentionAlert });
+  sessionHub.on("harnessFrame", (frame: AttentionFrame) =>
+    attentionTracker.handleFrame(frame),
+  );
+  bridgeManager.on("statusChanged", (status) => {
+    if (status.state === "disconnected" || status.state === "error") {
+      attentionTracker.reset();
+    }
+  });
+  context.subscriptions.push({ dispose: () => attentionTracker.reset() });
 
   bridgeManager.on("statusChanged", syncStatusBar);
   // Keep the extension's sign-in file in step with the engine it talks to:
