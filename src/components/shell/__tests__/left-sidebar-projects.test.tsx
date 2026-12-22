@@ -21,6 +21,12 @@ function renderPane(onOpenSession = vi.fn()) {
   )
 }
 
+/** Rows of open projects, which are the ones that show their chats. */
+async function findOpenProjectRows() {
+  const rows = await screen.findAllByTestId("sidebar-project-row")
+  return rows.filter((row) => row.querySelector('[aria-expanded="true"]'))
+}
+
 describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & organize menu)", () => {
   beforeEach(() => {
     vi.restoreAllMocks()
@@ -42,7 +48,7 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
 
     renderPane()
 
-    const projectRows = await screen.findAllByTestId("sidebar-project-row")
+    const projectRows = await findOpenProjectRows()
     expect(projectRows.length).toBeGreaterThan(0)
 
     // Verify 2-state folder icon toggles between open and closed on click
@@ -468,6 +474,68 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
     expect(screen.queryByText("Task item 1")).not.toBeInTheDocument()
   })
 
+  it("shows running chats on a closed project and keeps that project in the short list", async () => {
+    const now = Date.now()
+    const names = Array.from({ length: 11 }, (_, i) => `proj-${i + 1}`)
+    vi.spyOn(ipcClient.sidebar, "getState").mockResolvedValue({
+      projects: names.map((name, i) => ({
+        id: name,
+        name,
+        folders: [`/Users/dev/workspace/${name}`],
+        iconKind: "icon",
+        iconValue: "folder",
+        iconColor: "folder",
+        updatedAt: now - (i + 5) * 86_400_000,
+      })),
+      sections: [],
+      pinnedChatIds: [],
+      archivedChatIds: [],
+      organizeBy: "project",
+      sortBy: "updated",
+      showProjectChatsInRecents: false,
+      manualProjectOrder: [],
+    })
+    vi.spyOn(ipcClient.sessions, "listProjects").mockResolvedValue([])
+    vi.spyOn(ipcClient.sessions, "listRecents").mockResolvedValue([])
+    // Every project has a chat except proj-1. The last one has two at work.
+    vi.spyOn(ipcClient.sessions, "list").mockResolvedValue(
+      [...names.slice(1), "proj-11"].map((name, i) => ({
+        id: `chat_${i}`,
+        title: i === 0 ? "<cwd>/Users/dev/workspace/proj-2" : `Chat ${i}`,
+        project: name,
+        workingDir: `/Users/dev/workspace/${name}`,
+        checkout: "Local Checkout",
+        branch: "main",
+        updatedAt: "9d",
+        updatedAtMs: now - (i + 9) * 86_400_000,
+        connection: "local" as const,
+        modelId: "claude-opus-5-5",
+        modelLabel: "Claude Opus 5.5",
+        effort: "Medium" as const,
+        permissionMode: "default" as const,
+        kvWarmPct: 0,
+        creditsUsed: 0,
+        status: name === "proj-11" ? ("running" as const) : undefined,
+      })) as never
+    )
+    renderPane()
+
+    const row = (await screen.findByText("proj-11")).closest("button")!
+    expect(screen.queryByText("proj-1")).not.toBeInTheDocument()
+    expect(screen.queryByText(/<cwd>/)).not.toBeInTheDocument()
+
+    // Open: each chat has its own dot. Closed: the folder carries it.
+    expect(screen.queryByTestId("sidebar-project-running-proj-11")).toBeNull()
+    fireEvent.click(row)
+    const badge = screen.getByTestId("sidebar-project-running-proj-11")
+    expect(badge).toHaveAccessibleName("2 chats are working")
+    expect(badge).toHaveTextContent("2")
+    expect(screen.queryByTestId("sidebar-project-running-proj-2")).toBeNull()
+
+    fireEvent.click(screen.getByTestId("projects-show-more"))
+    expect(screen.getByText("proj-1")).toBeInTheDocument()
+  })
+
   it("excludes auto-discovered OS temp directories (/tmp, /private/tmp, /var/folders) from Projects and Recents while keeping real project folders", async () => {
     const now = Date.now()
     vi.spyOn(ipcClient.sidebar, "getState").mockResolvedValue({
@@ -743,7 +811,7 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
     vi.spyOn(ipcClient.workspace, "setPath").mockResolvedValue(null)
     renderPane()
 
-    const projectRows = await screen.findAllByTestId("sidebar-project-row")
+    const projectRows = await findOpenProjectRows()
     const projId = projectRows[0]!.getAttribute("data-project-id")!
     const newChatBtn = screen.getByTestId(`project-new-chat-${projId}`)
 

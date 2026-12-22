@@ -94,9 +94,12 @@ import {
 } from "./ProjectIconPicker";
 import {
   PROJECT_SESSIONS_SHOWN,
+  PROJECTS_SHOWN,
+  readableSessionTitle,
   readSectionCollapsed,
   RECENT_SESSIONS_SHOWN,
   SESSIONS_PER_STEP,
+  windowProjects,
   windowSessions,
   writeSectionCollapsed,
 } from "../../../../../../electron/shared/session-list-window.js";
@@ -393,7 +396,7 @@ export function SidebarProjectsPane({
     () =>
       allSessions.map((session) => ({
         id: session.sessionId,
-        title: session.title,
+        title: readableSessionTitle(session.title),
         workingDir: session.workingDir,
         updatedAtMs: session.updatedAtMs,
         status: session.status,
@@ -408,7 +411,7 @@ export function SidebarProjectsPane({
         externalProjectName: session.externalProjectName,
         imported: session.imported,
         syncStale: session.syncStale,
-        raw: session,
+        raw: { ...session, title: readableSessionTitle(session.title) },
       })),
     [allSessions, liveSessionIds],
   );
@@ -1005,6 +1008,95 @@ export function SidebarProjectsPane({
   const isSearching = searchQuery.trim().length > 0;
   const hideOthers = othersCollapsed && !isSearching;
 
+  const isRunning = (session: AdaptedSidebarSession) =>
+    session.isLive || session.raw.status === "running";
+
+  /** Shown on a closed project, where the sessions' own dots are hidden. */
+  const renderRunningBadge = (
+    sessions: readonly AdaptedSidebarSession[],
+    testId: string,
+  ) => {
+    const count = sessions.filter(isRunning).length;
+    if (count === 0) return null;
+    const label =
+      count === 1 ? "1 session is working" : `${count} sessions are working`;
+    return (
+      <span
+        role="img"
+        data-testid={testId}
+        aria-label={label}
+        title={label}
+        className="ml-auto inline-flex shrink-0 items-center gap-1 pr-1"
+      >
+        {count > 1 ? (
+          <span className="font-mono text-[10px] font-medium text-brand-text tabular-nums">
+            {count}
+          </span>
+        ) : null}
+        <RunStatusPulse status="running" />
+      </span>
+    );
+  };
+
+  const projectLimit = listLimits["projects"] ?? PROJECTS_SHOWN;
+  const { visible: visibleGroups, hidden: hiddenGroupCount } = windowProjects(
+    sidebarTree.groups.map((group) => ({
+      ...group,
+      lastActivityMs: group.latestUpdatedAtMs,
+    })),
+    isSearching ? sidebarTree.groups.length : projectLimit,
+    (group) =>
+      group.hasDraft ||
+      Boolean((group.workspace as EnrichedSidebarWorkspace).isPrimary) ||
+      group.sessions.some(
+        (session) => session.id === activeSessionId || isRunning(session),
+      ),
+  );
+
+  const renderListControls = (
+    listId: string,
+    hidden: number,
+    initial: number,
+  ) => {
+    const limit = listLimits[listId] ?? initial;
+    if (isSearching || (hidden === 0 && limit === initial)) return null;
+    const linkClass =
+      "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-muted-ink transition-colors hover:bg-hover hover:text-ink";
+    return (
+      <div className="flex items-center gap-1">
+        {hidden > 0 ? (
+          <button
+            type="button"
+            data-testid={`${listId}-show-more`}
+            title={`${hidden} more`}
+            onClick={() =>
+              setListLimits((prev) => ({
+                ...prev,
+                [listId]: limit + SESSIONS_PER_STEP,
+              }))
+            }
+            className={linkClass}
+          >
+            <MoreHorizontal className="size-3.5" aria-hidden="true" />
+            Show {Math.min(hidden, SESSIONS_PER_STEP)} more
+          </button>
+        ) : null}
+        {limit > initial ? (
+          <button
+            type="button"
+            data-testid={`${listId}-show-less`}
+            onClick={() =>
+              setListLimits((prev) => ({ ...prev, [listId]: initial }))
+            }
+            className={linkClass}
+          >
+            Show less
+          </button>
+        ) : null}
+      </div>
+    );
+  };
+
   const renderSessionList = (
     listId: string,
     sessions: AdaptedSidebarSession[],
@@ -1020,44 +1112,10 @@ export function SidebarProjectsPane({
         Boolean(session.raw.pinned) ||
         Boolean(liveSessionIds[session.id]),
     );
-    const linkClass =
-      "inline-flex cursor-pointer items-center gap-1.5 rounded-md px-2 py-1 text-[11px] text-muted-ink transition-colors hover:bg-hover hover:text-ink";
     return (
       <>
         {visible.map(renderSessionRow)}
-        {!isSearching && (hidden > 0 || limit > initial) ? (
-          <div className="flex items-center gap-1">
-            {hidden > 0 ? (
-              <button
-                type="button"
-                data-testid={`${listId}-show-more`}
-                title={`${hidden} more`}
-                onClick={() =>
-                  setListLimits((prev) => ({
-                    ...prev,
-                    [listId]: limit + SESSIONS_PER_STEP,
-                  }))
-                }
-                className={linkClass}
-              >
-                <MoreHorizontal className="size-3.5" aria-hidden="true" />
-                Show {Math.min(hidden, SESSIONS_PER_STEP)} more
-              </button>
-            ) : null}
-            {limit > initial ? (
-              <button
-                type="button"
-                data-testid={`${listId}-show-less`}
-                onClick={() =>
-                  setListLimits((prev) => ({ ...prev, [listId]: initial }))
-                }
-                className={linkClass}
-              >
-                Show less
-              </button>
-            ) : null}
-          </div>
-        ) : null}
+        {renderListControls(listId, hidden, initial)}
       </>
     );
   };
@@ -1406,7 +1464,7 @@ export function SidebarProjectsPane({
                   No matching sessions
                 </div>
               )}
-            {sidebarTree.groups.map((group) => {
+            {visibleGroups.map((group) => {
               const ws = group.workspace as EnrichedSidebarWorkspace;
               const folderSessions = sortByUiMode(group.sessions);
               const iconSpec = toProjectIconSpec(ws.icon);
@@ -1438,6 +1496,12 @@ export function SidebarProjectsPane({
                       ) : (
                         <ChevronDown className="size-3 shrink-0 text-muted-ink" />
                       )}
+                      {group.isCollapsed
+                        ? renderRunningBadge(
+                            group.sessions,
+                            `project-running-${ws.name}`,
+                          )
+                        : null}
                     </button>
                     <button
                       type="button"
@@ -1469,6 +1533,8 @@ export function SidebarProjectsPane({
               );
             })}
 
+            {renderListControls("projects", hiddenGroupCount, PROJECTS_SHOWN)}
+
             {(sidebarTree.ungrouped.length > 0 ||
               sidebarTree.ungroupedHasDraft) && (
               <div
@@ -1494,6 +1560,12 @@ export function SidebarProjectsPane({
                   ) : (
                     <ChevronDown className="size-3" aria-hidden="true" />
                   )}
+                  {hideOthers
+                    ? renderRunningBadge(
+                        sidebarTree.ungrouped,
+                        "other-sessions-running",
+                      )
+                    : null}
                 </button>
                 {hideOthers ? null : (
                   <div className="flex flex-col gap-0.5 pl-1.5">
