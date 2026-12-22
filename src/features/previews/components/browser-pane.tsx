@@ -1293,6 +1293,7 @@ export function BrowserPane({ className }: BrowserPaneProps) {
                     </button>
                   </div>
                 ) : null}
+                {/* White like every browser: pages without a background expect it. */}
                 {isElectronRuntime ? (
                   <webview
                     ref={webviewRef}
@@ -1300,7 +1301,7 @@ export function BrowserPane({ className }: BrowserPaneProps) {
                     src={activeTab.initialUrl || activeTab.url}
                     partition="persist:rayu-browser"
                     allowpopups
-                    className="h-full w-full flex-1 border-0 bg-canvas"
+                    className="h-full w-full flex-1 border-0 bg-white"
                   />
                 ) : (
                   <iframe
@@ -1315,7 +1316,7 @@ export function BrowserPane({ className }: BrowserPaneProps) {
                       width: zoom === 100 ? "100%" : `${10000 / zoom}%`,
                       height: zoom === 100 ? "100%" : `${10000 / zoom}%`,
                     }}
-                    className="h-full w-full flex-1 border-0 bg-canvas"
+                    className="h-full w-full flex-1 border-0 bg-white"
                   />
                 )}
               </div>
