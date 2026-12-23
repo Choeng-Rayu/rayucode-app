@@ -29,7 +29,7 @@ describe("UpdateBanner", () => {
     expect(screen.queryByTestId("desktop-update-banner")).not.toBeInTheDocument()
   })
 
-  it("renders download progress bar and transitions to ready with Restart & update", async () => {
+  it("renders download progress bar and offers Restart now or Later when it is ready", async () => {
     let listener: ((state: DesktopUpdateState) => void) | null = null
 
     vi.spyOn(ipcClient.updater, "getState").mockResolvedValue({
@@ -95,17 +95,33 @@ describe("UpdateBanner", () => {
     })
 
     const installBtn = screen.getByTestId("update-banner-install-btn")
-    expect(installBtn).toHaveTextContent("Restart & update")
+    expect(installBtn).toHaveTextContent("Restart now")
 
     await act(async () => {
       fireEvent.click(installBtn)
     })
     expect(installSpy).toHaveBeenCalledWith({ relaunch: true })
 
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("update-banner-dismiss-btn"))
-    })
-    expect(dismissSpy).toHaveBeenCalledWith("v0.2.0")
+    // Dismissing would also keep it from being installed on quit; later does not.
+    expect(screen.queryByTestId("update-banner-dismiss-btn")).toBeNull()
+    fireEvent.click(screen.getByTestId("update-banner-later-btn"))
+    expect(screen.queryByTestId("desktop-update-banner")).toBeNull()
+    expect(dismissSpy).not.toHaveBeenCalled()
+
+    const ready = {
+      status: "ready" as const,
+      currentVersion: "0.1.0",
+      channel: "stable" as const,
+      autoUpdateEnabled: true,
+      installMode: "mac-app" as const,
+      canSelfInstall: true,
+    }
+    await act(async () => listener?.({ ...ready, latestVersion: "v0.2.0" }))
+    expect(screen.queryByTestId("desktop-update-banner")).toBeNull()
+    await act(async () => listener?.({ ...ready, latestVersion: "v0.3.0" }))
+    expect(screen.getByTestId("desktop-update-banner")).toHaveTextContent(
+      "v0.3.0 is ready"
+    )
   })
 
   it("explains a failed update in plain words and keeps the raw error behind Details", async () => {

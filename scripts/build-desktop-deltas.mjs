@@ -350,11 +350,49 @@ function locateExtractedMacApp(rootDir) {
   return null
 }
 
+/** Joins what was built for several earlier versions. The app picks the one it has. */
+function mergeManifests(manifests) {
+  const [first, ...others] = manifests
+  for (const other of others) {
+    first.binaryDeltas.push(...other.binaryDeltas)
+    for (const [key, target] of Object.entries(other.appAsarTargets)) {
+      first.appAsarTargets[key]?.deltas.push(...target.deltas)
+    }
+    for (const [key, patches] of Object.entries(other.macBundlePatches)) {
+      ;(first.macBundlePatches[key] ??= []).push(...patches)
+    }
+  }
+  return first
+}
+
 /**
  * Build all compact desktop update artifacts in `stagingDir` and write
- * `desktop-update-manifest.json`.
+ * `desktop-update-manifest.json`. `prevTags` are the versions to update from.
  */
-export async function buildDesktopDeltas({
+export async function buildDesktopDeltas({ prevTag = "", prevTags = [prevTag], ...options }) {
+  const manifests = []
+  for (const tag of prevTags.length > 0 ? prevTags : [""]) {
+    manifests.push(await buildDeltasFrom({ ...options, prevTag: tag }))
+  }
+  const manifest = mergeManifests(manifests)
+
+  const manifestPath = path.join(options.stagingDir, "desktop-update-manifest.json")
+  // Apps up to 0.1.39 fail on these patches, so keep them out of the place
+  // those versions look. See parseDesktopUpdateManifest.
+  const { appAsarTargets, macBundlePatches, ...rest } = manifest
+  const published = {
+    ...rest,
+    appAsarTargets: {},
+    macBundlePatches: {},
+    asarPatches: { appAsarTargets, macBundlePatches },
+  }
+  fs.writeFileSync(manifestPath, `${JSON.stringify(published, null, 2)}\n`, "utf8")
+  console.log(`[desktop-delta] Wrote ${manifestPath}`)
+  return manifest
+}
+
+/** The artifacts for updates from one earlier version. */
+async function buildDeltasFrom({
   stagingDir,
   tag,
   semver,
@@ -769,18 +807,6 @@ export async function buildDesktopDeltas({
       }
     }
 
-    const manifestPath = path.join(stagingDir, "desktop-update-manifest.json")
-    // Apps up to 0.1.39 fail on these patches, so keep them out of the place
-    // those versions look. See parseDesktopUpdateManifest.
-    const { appAsarTargets, macBundlePatches, ...rest } = manifest
-    const published = {
-      ...rest,
-      appAsarTargets: {},
-      macBundlePatches: {},
-      asarPatches: { appAsarTargets, macBundlePatches },
-    }
-    fs.writeFileSync(manifestPath, `${JSON.stringify(published, null, 2)}\n`, "utf8")
-    console.log(`[desktop-delta] Wrote ${manifestPath}`)
     return manifest
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true })
@@ -793,7 +819,10 @@ async function main() {
   const semver = getArg("--semver", tag.replace(/^(desktop-)?v/i, ""))
   const electronVersion = getArg("--electron-version", process.env.ELECTRON_VERSION || "")
   const repo = getArg("--repo", process.env.GITHUB_REPOSITORY || "")
-  const prevTag = getArg("--prev-tag", process.env.PREV_TAG || "")
+  // The newest first. People who skipped some versions get a small update too.
+  const prevTags = getArg("--prev-tag", process.env.PREV_TAG || "")
+    .split(/[\s,]+/)
+    .filter(Boolean)
   const prevDir = getArg("--prev-dir", "")
   const maxDeltaRatio = Number.parseFloat(getArg("--max-delta-ratio", "0.8"))
 
@@ -803,7 +832,7 @@ async function main() {
     semver,
     electronVersion,
     repo,
-    prevTag,
+    prevTags,
     prevDir,
     maxDeltaRatio: Number.isFinite(maxDeltaRatio) ? maxDeltaRatio : 0.8,
   })

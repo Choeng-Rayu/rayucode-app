@@ -37,6 +37,8 @@ describe("resolve-release-version auto-bump logic", () => {
     expect(res.tag).toBe("v0.1.2")
     expect(res.semver).toBe("0.1.2")
     expect(res.prev_tag).toBe("v0.1.1")
+    // Small updates also for people who skipped a version.
+    expect(res.prev_tags).toBe("v0.1.1 v0.1.0")
     expect(res.create_tag).toBe("true")
   })
 

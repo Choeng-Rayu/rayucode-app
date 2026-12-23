@@ -6,7 +6,7 @@ function setup(overrides: Partial<QuitFlowOptions> = {}) {
   const options = {
     runningSessionIds: () => ["a", "b"],
     stopsWork: () => true,
-    skipPrompt: () => false,
+    restarts: () => false,
     showInApp: vi.fn(() => true),
     askNative: vi.fn(async () => true),
     closeWindows: vi.fn(),
@@ -49,6 +49,7 @@ describe("QuitFlow", () => {
       id: 1,
       sessionIds: ["a", "b"],
       stopsWork: true,
+      restarts: false,
     })
     flow.reply(1, "shown")
     await vi.advanceTimersByTimeAsync(60_000)
@@ -62,6 +63,27 @@ describe("QuitFlow", () => {
     flow.reply(1, "quit")
     expect(flow.isClosing).toBe(false)
     flow.reply(2, "quit")
+    expect(flow.isClosing).toBe(true)
+  })
+
+  it("asks before a restart that stops work, and tells when the user stays", () => {
+    const onStay = vi.fn()
+    const { flow, options } = setup({ restarts: () => true, onStay })
+    flow.request()
+    expect(options.showInApp).toHaveBeenCalledWith(
+      expect.objectContaining({ restarts: true })
+    )
+    flow.reply(1, "stay")
+    expect(onStay).toHaveBeenCalledTimes(1)
+  })
+
+  it("restarts at once when the shared engine works on meanwhile", () => {
+    const { flow, options } = setup({
+      restarts: () => true,
+      stopsWork: () => false,
+    })
+    flow.request()
+    expect(options.showInApp).not.toHaveBeenCalled()
     expect(flow.isClosing).toBe(true)
   })
 

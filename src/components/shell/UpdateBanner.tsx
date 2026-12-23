@@ -26,6 +26,8 @@ export function UpdateBanner() {
   const [state, setState] = React.useState<DesktopUpdateState | null>(null)
   const [copiedCommand, setCopiedCommand] = React.useState(false)
   const [showDetails, setShowDetails] = React.useState(false)
+  // Only hides the bar. The update stays ready and is installed on quit.
+  const [laterVersion, setLaterVersion] = React.useState<string | null>(null)
 
   React.useEffect(() => {
     let active = true
@@ -59,6 +61,11 @@ export function UpdateBanner() {
     state.status !== "installing" &&
     state.status !== "error"
   ) {
+    return null
+  }
+
+  const isReadyToRestart = state.status === "ready" && state.canSelfInstall
+  if (isReadyToRestart && laterVersion === (state.latestVersion ?? "")) {
     return null
   }
 
@@ -117,13 +124,22 @@ export function UpdateBanner() {
             : state.status === "verifying"
               ? `Checking RayuCode ${versionLabel}...`
               : state.status === "ready"
-                ? `RayuCode ${versionLabel} is ready to install`
+                ? isReadyToRestart
+                  ? `RayuCode ${versionLabel} is ready`
+                  : `RayuCode ${versionLabel} is ready to install`
                 : state.status === "installing"
                   ? `Installing RayuCode ${versionLabel} and restarting...`
                   : state.status === "available"
                     ? `RayuCode ${versionLabel} is available`
                     : "Couldn't update RayuCode"}
         </span>
+        {isReadyToRestart ? (
+          <span className="truncate text-muted-ink">
+            {state.autoUpdateEnabled
+              ? "Restart to use it. Or keep working, and it installs when you quit."
+              : "Restart to use it."}
+          </span>
+        ) : null}
         {isError ? (
           <span className="truncate text-muted-ink">
             You can keep working. Try again, or download it yourself.
@@ -162,18 +178,29 @@ export function UpdateBanner() {
           </Button>
         ) : null}
 
-        {state.status === "ready" && state.canSelfInstall ? (
-          <Button
-            type="button"
-            size="xs"
-            data-testid="update-banner-install-btn"
-            onClick={() => {
-              void ipcClient.updater.installUpdate({ relaunch: true })
-            }}
-          >
-            <RotateCw className="size-3" />
-            Restart &amp; update
-          </Button>
+        {isReadyToRestart ? (
+          <>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              data-testid="update-banner-later-btn"
+              onClick={() => setLaterVersion(state.latestVersion ?? "")}
+            >
+              Later
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              data-testid="update-banner-install-btn"
+              onClick={() => {
+                void ipcClient.updater.installUpdate({ relaunch: true })
+              }}
+            >
+              <RotateCw className="size-3" />
+              Restart now
+            </Button>
+          </>
         ) : null}
 
         {state.status === "ready" && !state.canSelfInstall ? (
@@ -247,7 +274,7 @@ export function UpdateBanner() {
           </>
         ) : null}
 
-        {state.status !== "installing" ? (
+        {state.status !== "installing" && !isReadyToRestart ? (
           <button
             type="button"
             data-testid="update-banner-dismiss-btn"

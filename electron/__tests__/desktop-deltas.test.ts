@@ -105,6 +105,55 @@ if (Test-Path -LiteralPath $OutZip) { Remove-Item -LiteralPath $OutZip -Force }
 describe("build-desktop-deltas release generator", () => {
   let tmpDir: string
 
+  it("gives a small update to people who skipped a version", async () => {
+    const prevDir = path.join(tmpDir, "prev")
+    const stagingDir = path.join(tmpDir, "staging")
+    fs.mkdirSync(prevDir, { recursive: true })
+    fs.mkdirSync(stagingDir, { recursive: true })
+    const shared = crypto.randomBytes(256 * 1024)
+    const files = (version: string) => ({
+      "Contents/Info.plist": Buffer.from(`<plist>${version}</plist>`),
+      "Contents/MacOS/RayuCode": shared,
+      "Contents/Resources/app.asar": Buffer.concat([shared, Buffer.from(version)]),
+    })
+    for (const [version, dir] of [
+      ["0.1.16", prevDir],
+      ["0.1.17", prevDir],
+      ["0.1.18", stagingDir],
+    ]) {
+      createFakeZip(path.join(dir, `RayuCode-${version}-mac-arm64.zip`), files(version), "RayuCode.app")
+      createFakeZip(path.join(dir, `RayuCode-${version}-win-x64.zip`), {
+        "RayuCode.exe": shared,
+        "resources/app.asar": files(version)["Contents/Resources/app.asar"],
+      })
+    }
+
+    const manifest = await buildDesktopDeltas({
+      stagingDir,
+      tag: "v0.1.18",
+      semver: "0.1.18",
+      electronVersion: "45.5.0",
+      prevTags: ["v0.1.17", "v0.1.16"],
+      prevDir,
+    })
+
+    const patches = [
+      manifest.macBundlePatches["mac-arm64"],
+      manifest.appAsarTargets["win-x64"].deltas,
+    ]
+    for (const list of patches) {
+      expect(list.map((patch) => patch.fromVersion)).toEqual(["0.1.17", "0.1.16"])
+      expect(new Set(list.map((patch) => patch.baseSha16 ?? patch.baseBundleSha16)).size).toBe(2)
+      for (const patch of list) {
+        expect(fs.existsSync(path.join(stagingDir, patch.asset))).toBe(true)
+      }
+    }
+    const published = JSON.parse(
+      fs.readFileSync(path.join(stagingDir, "desktop-update-manifest.json"), "utf8")
+    )
+    expect(published.asarPatches.macBundlePatches).toEqual(manifest.macBundlePatches)
+  })
+
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-desktop-deltas-test-"))
   })

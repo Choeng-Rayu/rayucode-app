@@ -65,7 +65,7 @@ export function QuitDialog() {
           <DialogTitle>Rayu is still working in {chats}</DialogTitle>
           <DialogDescription>
             {prompt?.stopsWork
-              ? "Quitting stops this work. Your chats are saved."
+              ? `${prompt.restarts ? "Restarting for the update" : "Quitting"} stops this work. Your chats are saved.`
               : "It keeps going after you quit. Open RayuCode again to see the result."}
           </DialogDescription>
         </DialogHeader>
@@ -111,7 +111,9 @@ export function QuitDialog() {
                 : "cursor-pointer rounded-xl bg-brand px-4 py-2 text-[13px] font-medium text-brand-ink transition-colors hover:bg-brand-bright focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             }
           >
-            {prompt?.stopsWork ? "Stop work and quit" : "Quit"}
+            {prompt?.stopsWork
+              ? `Stop work and ${prompt.restarts ? "restart" : "quit"}`
+              : "Quit"}
           </button>
         </div>
       </DialogContent>

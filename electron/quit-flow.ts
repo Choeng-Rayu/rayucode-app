@@ -4,13 +4,17 @@ export interface QuitPrompt {
   sessionIds: string[]
   /** False when the engine is shared and finishes the work after the app closes. */
   stopsWork: boolean
+  /** The app opens again by itself, to finish an update. */
+  restarts: boolean
 }
 
 export interface QuitFlowOptions {
   runningSessionIds: () => string[]
   stopsWork: () => boolean
-  /** An update that is about to be applied has already been agreed to. */
-  skipPrompt: () => boolean
+  /** The user asked for a restart to finish an update. */
+  restarts: () => boolean
+  /** The user does not want to quit after all. */
+  onStay?: () => void
   /** Ask inside the app window. Returns false when there is no usable window. */
   showInApp: (prompt: QuitPrompt) => boolean
   /** Plain system dialog, for when the window cannot answer. */
@@ -48,7 +52,10 @@ export class QuitFlow {
     if (this.state !== "open") return false
 
     const sessionIds = this.options.runningSessionIds()
-    if (sessionIds.length === 0 || this.options.skipPrompt()) {
+    const stopsWork = this.options.stopsWork()
+    const restarts = this.options.restarts()
+    // Nothing is lost when the shared engine works on during a restart.
+    if (sessionIds.length === 0 || (restarts && !stopsWork)) {
       this.close()
       return false
     }
@@ -57,7 +64,8 @@ export class QuitFlow {
     const prompt: QuitPrompt = {
       id: ++this.promptId,
       sessionIds,
-      stopsWork: this.options.stopsWork(),
+      stopsWork,
+      restarts,
     }
     if (this.options.showInApp(prompt)) {
       // A frozen window never answers; do not leave the user stuck.
@@ -75,7 +83,7 @@ export class QuitFlow {
   reply(id: number, action: "shown" | "stay" | "quit"): void {
     if (this.state !== "asking" || id !== this.promptId) return
     clearTimeout(this.ackTimer)
-    if (action === "stay") this.state = "open"
+    if (action === "stay") this.stay()
     if (action === "quit") this.close()
   }
 
@@ -83,8 +91,13 @@ export class QuitFlow {
   windowGone(): void {
     if (this.state === "asking") {
       clearTimeout(this.ackTimer)
-      this.state = "open"
+      this.stay()
     }
+  }
+
+  private stay(): void {
+    this.state = "open"
+    this.options.onStay?.()
   }
 
   private askNative(prompt: QuitPrompt): void {

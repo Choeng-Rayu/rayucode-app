@@ -49,6 +49,7 @@ jobs:
       tag: ${{ steps.meta.outputs.tag }}
       semver: ${{ steps.meta.outputs.semver }}
       prev_tag: ${{ steps.meta.outputs.prev_tag }}
+      prev_tags: ${{ steps.meta.outputs.prev_tags }}
       tag_sha: ${{ steps.meta.outputs.tag_sha }}
       create_tag: ${{ steps.meta.outputs.create_tag }}
       build_number: ${{ steps.meta.outputs.build_number }}
@@ -681,7 +682,7 @@ jobs:
     needs: [prepare, package, package-windows]
     if: needs.prepare.outputs.should_release == 'true' && needs.prepare.outputs.publish_release == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
 
     steps:
       - name: Checkout rayucode-app
@@ -758,7 +759,7 @@ jobs:
             --semver "${{ needs.prepare.outputs.semver }}" \
             --electron-version "${{ needs.prepare.outputs.electron_version }}" \
             --repo "${GITHUB_REPOSITORY}" \
-            --prev-tag "${{ needs.prepare.outputs.prev_tag }}"
+            --prev-tag "${{ needs.prepare.outputs.prev_tags }}"
 
           (
             cd staging
