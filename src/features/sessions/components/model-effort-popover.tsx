@@ -3,6 +3,7 @@ import {
   formatModelPickerContext,
   isHostedModelRoute,
   modelPickerProviderLabel,
+  splitModelPickerDiscount,
 } from "../../../../electron/shared/model-presentation.js"
 import {
   formatEffortLabel,
@@ -921,7 +922,19 @@ export function ModelEffortPopover({
                   ) : (
                     catalog.map((model) => {
                       const isSelected = model.id === (activeModel?.id ?? modelId)
-                      const ctxLabel = formatModelPickerContext(model.contextWindow, model.subtitle)
+                      const isHosted = isHostedModelRoute(model.provider, model.apiMethod, model.id)
+                      const subtitleSplit = isHosted
+                        ? splitModelPickerDiscount(model.subtitle)
+                        : { detail: model.subtitle?.trim() ?? "" }
+                      const unavailableSplit = model.unavailableReason
+                        ? isHosted
+                          ? splitModelPickerDiscount(model.unavailableReason)
+                          : { detail: model.unavailableReason.trim() }
+                        : undefined
+                      const discountLabel = subtitleSplit.discount ?? unavailableSplit?.discount
+                      const subtitleText = subtitleSplit.detail
+                      const unavailableText = unavailableSplit?.detail
+                      const ctxLabel = formatModelPickerContext(model.contextWindow, subtitleText)
                       const providerLabel = modelPickerProviderLabel(model.provider, model.apiMethod)
                       const locked = isModelAccessLocked(model)
                       const statusBadge = accessStatusBadgeLabel(
@@ -958,6 +971,14 @@ export function ModelEffortPopover({
                                   {ctxLabel}
                                 </span>
                               ) : null}
+                              {discountLabel ? (
+                                <span
+                                  data-testid="model-discount-badge"
+                                  className="shrink-0 rounded-full border border-brand/30 bg-brand-soft px-1.5 py-px text-[10px] font-medium whitespace-nowrap text-brand-text tabular-nums"
+                                >
+                                  {discountLabel}
+                                </span>
+                              ) : null}
                               {statusBadge ? (
                                 <span
                                   className={cn(
@@ -981,13 +1002,13 @@ export function ModelEffortPopover({
                                     ? "Access request pending review"
                                     : "Click to request admin access & accept policy"}
                               </span>
-                            ) : model.unavailableReason ? (
+                            ) : model.unavailableReason && unavailableText ? (
                               <span className="truncate text-xs leading-tight text-warn">
-                                {model.unavailableReason}
+                                {unavailableText}
                               </span>
-                            ) : model.subtitle ? (
+                            ) : subtitleText ? (
                               <span className="truncate text-xs leading-tight text-muted-ink">
-                                {model.subtitle}
+                                {subtitleText}
                               </span>
                             ) : null}
                           </span>

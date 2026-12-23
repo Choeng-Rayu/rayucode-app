@@ -24,7 +24,11 @@ import {
   type RayucodeClient,
   type RuntimeCommand,
 } from "@rayu-dev/rayucode-sdk";
-import { presentModelRoute } from "../../../electron/shared/model-presentation.js";
+import {
+  hasEnginePresentationDetail,
+  mergeModelPickerDiscount,
+  presentModelRoute,
+} from "../../../electron/shared/model-presentation.js";
 import {
   RAYU_ONLY_PROVIDER_ERROR,
   isRayuProviderId,
@@ -501,11 +505,15 @@ export function reconcileAuthConsistentRoutes(
   input: ReconcileAuthConsistentRoutesInput,
 ): ReconcileAuthConsistentRoutesResult {
   const seenIds = new Set<string>();
+  const enginePresentedCodes = new Set<string>();
   const mapped: ModelRouteOptionView[] = [];
   for (const raw of input.rawRoutes ?? []) {
     const option = mapModelRouteOption(raw);
     if (!option || option.provider !== "rayu" || seenIds.has(option.id)) continue;
     seenIds.add(option.id);
+    if (hasEnginePresentationDetail(asRecord(raw).presentation)) {
+      enginePresentedCodes.add(option.model);
+    }
     mapped.push(option);
   }
 
@@ -536,12 +544,16 @@ export function reconcileAuthConsistentRoutes(
       const policyVersion = hosted?.policyVersion ?? route.policyVersion;
       const policyTitle = hosted?.policyTitle ?? route.policyTitle;
       const locked = isLockedRouteAccessStatus(accessStatus);
+      const detail = enginePresentedCodes.has(route.model)
+        ? route.detail
+        : mergeModelPickerDiscount(route.detail, hosted?.discountPercent);
       return {
         ...route,
         available: locked ? false : true,
         authMethod: rayuAuthMethod,
         accountLabel: rayuAccountLabel,
         modelSpec: formatHarnessModelSpec(route.model, "rayu", "rayu"),
+        ...(detail ? { detail } : {}),
         ...(accessStatus !== undefined ? { accessStatus } : {}),
         ...(requestUrl !== undefined ? { requestUrl } : {}),
         ...(requiresPolicy !== undefined ? { requiresPolicy } : {}),
@@ -556,7 +568,11 @@ export function reconcileAuthConsistentRoutes(
       existingRayuCodes.add(bare);
       const locked = isLockedRouteAccessStatus(entry.accessStatus);
       const display = presentModelRoute({
-        model: bare, provider: "rayu", label: entry.label, detail: entry.description,
+        model: bare,
+        provider: "rayu",
+        label: entry.label,
+        detail: entry.description,
+        discountPercent: entry.discountPercent,
       });
       reconciled.push({
         id: `rayu:${bare}`,

@@ -2075,6 +2075,52 @@ test("formatHarnessModelSpec, mapModelRouteOption, and reconcileAuthConsistentRo
   );
   assert.equal(reconciledSignedOut.routes[0]?.detail, "Sign in to Rayu Cloud");
   assert.equal(reconciledSignedOut.defaultModel, "claude-opus-4-6");
+
+  // 5. Discounts flow from engine detail or fallback entitlements once without hiding 100% free models
+  const reconciledDiscounts = reconcileAuthConsistentRoutes({
+    rawRoutes: [
+      {
+        model: "discounted-live",
+        provider: "rayu",
+        api_method: "rayu",
+        available: true,
+        detail: "Credits x2.4 · rayu-hosted · 20% off · 1M ctx",
+        presentation: { label: "Discounted Live", detail: "Credits x2.4 · 20% off · 1M ctx" },
+      },
+      {
+        model: "older-engine-model",
+        provider: "rayu",
+        api_method: "rayu",
+        available: true,
+        detail: "Credits x1.6 · 1M ctx",
+      },
+      {
+        model: "discount-removed-live",
+        provider: "rayu",
+        api_method: "rayu",
+        available: true,
+        detail: "Credits x3 · rayu-hosted · 1M ctx",
+        presentation: { label: "Discount Removed Live", detail: "Credits x3 · 1M ctx" },
+      },
+    ],
+    hostAccount: {
+      signedIn: true,
+      authMethod: "oauth",
+      email: "alice@rayucode.com",
+      windows: [],
+    },
+    rayuHostedModels: [
+      { code: "discounted-live", label: "Discounted Live", discountPercent: 20 },
+      { code: "older-engine-model", label: "Older Engine Model", discountPercent: 20 },
+      { code: "discount-removed-live", label: "Discount Removed Live", discountPercent: 20 },
+      { code: "promo-free", label: "Promo Free", description: "Credits x0 · 1M ctx", discountPercent: 100 },
+    ],
+  });
+  assert.equal(reconciledDiscounts.routes[0]?.detail, "Credits x2.4 · 20% off · 1M ctx");
+  assert.equal(reconciledDiscounts.routes[1]?.detail, "Credits x1.6 · 1M ctx · 20% off");
+  assert.equal(reconciledDiscounts.routes[2]?.detail, "Credits x3 · 1M ctx");
+  assert.equal(reconciledDiscounts.routes[3]?.detail, "Credits x0 · 1M ctx · 100% off");
+  assert.equal(reconciledDiscounts.routes[3]?.available, true);
 });
 
 test("settings.models.get works with no active session (HomePage) and settings.models.refresh forces live refresh", async () => {

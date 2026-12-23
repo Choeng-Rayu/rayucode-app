@@ -4,6 +4,7 @@ import {
   formatModelPickerContext,
   isHostedModelRoute,
   modelPickerProviderLabel,
+  splitModelPickerDiscount,
 } from "../../../../../../electron/shared/model-presentation.js";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -109,6 +110,17 @@ function ModelProviderBadge({ model }: { model: ModelOption }) {
   );
   return label ? (
     <span className="shrink-0 rounded border border-hairline-soft bg-inset px-1.5 py-px text-[10px] font-normal text-muted-ink">
+      {label}
+    </span>
+  ) : null;
+}
+
+function ModelDiscountBadge({ label }: { label?: string }) {
+  return label ? (
+    <span
+      data-testid="model-discount-badge"
+      className="shrink-0 rounded-full border border-brand/30 bg-brand-soft px-1.5 py-px text-[10px] font-medium whitespace-nowrap text-brand-text tabular-nums"
+    >
       {label}
     </span>
   ) : null;
@@ -1502,8 +1514,12 @@ export function ModelEffortPopover({
                       const isSelected = matchedActiveModel
                         ? getOptionKey(matchedActiveModel) === key
                         : model.modelSpec === modelId || model.id === modelId;
+                      const isHosted = isHostedModelRoute(model.provider, model.apiMethod, model.id);
+                      const subtitleSplit = isHosted
+                        ? splitModelPickerDiscount(model.subtitle)
+                        : { detail: model.subtitle?.trim() ?? "" };
                       const ctxLabel = formatModelPickerContext(
-                        model.contextWindow, model.subtitle,
+                        model.contextWindow, subtitleSplit.detail,
                       );
                       return (
                         <button
@@ -1531,10 +1547,11 @@ export function ModelEffortPopover({
                                   {ctxLabel}
                                 </span>
                               ) : null}
+                              <ModelDiscountBadge label={subtitleSplit.discount} />
                             </span>
-                            {model.subtitle ? (
+                            {subtitleSplit.detail ? (
                               <span className="truncate text-xs leading-tight text-muted-ink">
-                                {model.subtitle}
+                                {subtitleSplit.detail}
                               </span>
                             ) : null}
                           </span>
@@ -1563,6 +1580,9 @@ export function ModelEffortPopover({
                         </div>
                         {approvalModels.map((model) => {
                           const key = getOptionKey(model);
+                          const subtitleSplit = isHostedModelRoute(model.provider, model.apiMethod, model.id)
+                            ? splitModelPickerDiscount(model.subtitle)
+                            : { detail: model.subtitle?.trim() ?? "" };
                           const badgeLabel =
                             accessStatusBadgeLabel(model.accessStatus) ??
                             "Request access";
@@ -1585,6 +1605,7 @@ export function ModelEffortPopover({
                                     {model.label}
                                   </span>
                                   <ModelProviderBadge model={model} />
+                                  <ModelDiscountBadge label={subtitleSplit.discount} />
                                   <span
                                     className={cn(
                                       "shrink-0 rounded-full border px-1.5 py-px text-[10px] font-medium",
@@ -1636,8 +1657,18 @@ export function ModelEffortPopover({
                           const providerLabel = modelPickerProviderLabel(
                             model.provider, model.apiMethod, formatProviderBadgeLabel(model.provider),
                           );
+                          const isHosted = isHostedModelRoute(model.provider, model.apiMethod, model.id);
+                          const subtitleSplit = isHosted
+                            ? splitModelPickerDiscount(model.subtitle)
+                            : { detail: model.subtitle?.trim() ?? "" };
+                          const unavailableSplit = model.unavailableReason
+                            ? isHosted
+                              ? splitModelPickerDiscount(model.unavailableReason)
+                              : { detail: model.unavailableReason.trim() }
+                            : undefined;
+                          const discountLabel = subtitleSplit.discount ?? unavailableSplit?.discount;
                           const ctxLabel = formatModelPickerContext(
-                            model.contextWindow, model.subtitle,
+                            model.contextWindow, subtitleSplit.detail,
                           );
                           return (
                             <button
@@ -1662,10 +1693,11 @@ export function ModelEffortPopover({
                                       {ctxLabel}
                                     </span>
                                   ) : null}
+                                  <ModelDiscountBadge label={discountLabel} />
                                 </span>
                                 <span className="truncate text-xs leading-tight text-warn">
-                                  {model.unavailableReason ??
-                                    model.subtitle ??
+                                  {unavailableSplit?.detail ||
+                                    subtitleSplit.detail ||
                                     (providerLabel ? `Requires ${providerLabel} API key` : "Model unavailable")}
                                 </span>
                               </span>

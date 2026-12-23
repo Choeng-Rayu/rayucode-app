@@ -1450,6 +1450,23 @@ test("signInWithApiKey clears prior VS Code OAuth session and pending browser si
   }
 });
 
+test("parseHostedModelsPayload preserves valid integer discountPercent 1..100 and omits 0 or invalid values", () => {
+  const parsed = parseHostedModelsPayload({
+    hostedModels: [
+      { code: "m-20", label: "M20", discountPercent: 20 },
+      { code: "m-100", label: "M100", discount_percent: 100 },
+      { code: "m-0", label: "M0", discountPercent: 0 },
+      { code: "m-invalid", label: "MInvalid", discountPercent: 120 },
+      { code: "m-float", label: "MFloat", discountPercent: 12.5 },
+    ],
+  });
+  assert.equal(parsed.find((m) => m.code === "m-20")?.discountPercent, 20);
+  assert.equal(parsed.find((m) => m.code === "m-100")?.discountPercent, 100);
+  assert.equal(parsed.find((m) => m.code === "m-0")?.discountPercent, undefined);
+  assert.equal(parsed.find((m) => m.code === "m-invalid")?.discountPercent, undefined);
+  assert.equal(parsed.find((m) => m.code === "m-float")?.discountPercent, undefined);
+});
+
 test("setProductIsolation(true) mid-flight preserves active VS Code deep-link sign-in and writes directly to auth/vscode.json", async () => {
   const mock = await startMockRayuServer();
   try {

@@ -1332,6 +1332,88 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
     expect(onRefreshModels).toHaveBeenCalledTimes(1);
   });
 
+  it("shows discount badges once per row, hides 0% off, and preserves 100% discounted models", () => {
+    renderWithQuery(
+      <ModelEffortPopover
+        defaultOpen
+        initialStage="list"
+        modelId="rayu:discount-20"
+        modelLabel="Discounted Model"
+        effort="medium"
+        models={[
+          {
+            id: "discount-20",
+            modelSpec: "rayu:discount-20",
+            label: "Discounted Model",
+            provider: "rayu",
+            apiMethod: "rayu",
+            available: true,
+            subtitle: "Credits x2.4 · 20% off · 1M ctx",
+          },
+          {
+            id: "discount-0",
+            modelSpec: "rayu:discount-0",
+            label: "Full Price Model",
+            provider: "rayu",
+            apiMethod: "rayu",
+            available: true,
+            subtitle: "Credits x3 · 0% off · 1M ctx",
+          },
+          {
+            id: "discount-100",
+            modelSpec: "rayu:discount-100",
+            label: "Promo Free Model",
+            provider: "rayu",
+            apiMethod: "rayu",
+            available: true,
+            subtitle: "Credits x0 · 100% off · 1M ctx",
+          },
+          {
+            id: "locked-discount",
+            modelSpec: "rayu:locked-discount",
+            label: "Locked Discount Model",
+            provider: "rayu",
+            apiMethod: "rayu",
+            available: false,
+            accessStatus: "request_required",
+            subtitle: "Credits x1.5 · 25% off · 1M ctx",
+          },
+          {
+            id: "claude-byok",
+            modelSpec: "claude-byok",
+            label: "BYOK Claude",
+            provider: "anthropic",
+            apiMethod: "messages",
+            available: true,
+            subtitle: "20% off",
+          },
+        ]}
+        onSelectModel={vi.fn()}
+        onSelectEffort={vi.fn()}
+      />,
+    );
+
+    const opt20 = screen.getByRole("option", { name: /Discounted Model/i });
+    expect(opt20.textContent?.match(/20% off/g)).toHaveLength(1);
+    expect(opt20.textContent).toContain("Credits x2.4 · 1M ctx");
+
+    const opt0 = screen.getByRole("option", { name: /Full Price Model/i });
+    expect(opt0.textContent).not.toMatch(/% off/i);
+    expect(opt0.textContent).toContain("Credits x3 · 1M ctx");
+
+    const opt100 = screen.getByRole("option", { name: /Promo Free Model/i });
+    expect(opt100.textContent?.match(/100% off/g)).toHaveLength(1);
+    expect(opt100.textContent).toContain("Credits x0 · 1M ctx");
+
+    const optLocked = screen.getByRole("option", { name: /Locked Discount Model/i });
+    expect(optLocked.textContent?.match(/25% off/g)).toHaveLength(1);
+    expect(optLocked.textContent).toContain("Request access");
+
+    const optByok = screen.getByRole("option", { name: /BYOK Claude/i });
+    expect(optByok.querySelector('[data-testid="model-discount-badge"]')).toBeNull();
+    expect(optByok.textContent).toContain("20% off");
+  });
+
   it("supports mid-turn Steer (default, urgent: false, caller clientId) vs Queue toggle, keeps Stop button visible, and toggles alternate mode on Alt+Enter", async () => {
     const rpcSpy = vi.spyOn(rpcClient, "callRpc");
     const onStop = vi.fn();

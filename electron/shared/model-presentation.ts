@@ -12,11 +12,78 @@ interface PickerRoute {
   detail?: string;
   // Older bridges and direct auth catalogs do not send this field.
   presentation?: unknown;
+  // Direct /me/entitlements and /v1/models fallback catalogs send discountPercent.
+  discountPercent?: number;
 }
 
 const RAYU_ROUTE_LABELS = new Set(["rayu", "rayu-hosted", "rayu-cloud", "rayu cloud", "rayu cloud gateway"]);
 const CONTEXT_FIELD = /^\d+(?:\.\d+)?[KM]? ctx(?:\s|$)/i;
 const ACCESS_SUFFIX = / (\((?:no permission|access request pending|accept Terms|visible,).*)$/;
+const DISCOUNT_SEGMENT = /^(\d{1,3})%\s+off(?:\s+(\(.+))?$/i;
+
+export function hasEnginePresentationDetail(presentation: unknown): boolean {
+  return Boolean(
+    presentation &&
+      typeof presentation === "object" &&
+      typeof (presentation as { detail?: unknown }).detail === "string",
+  );
+}
+
+export function normalizeModelDiscountPercent(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value)) {
+    return undefined;
+  }
+  return value >= 1 && value <= 100 ? value : undefined;
+}
+
+export function formatModelDiscountLabel(discountPercent?: number): string | undefined {
+  const normalized = normalizeModelDiscountPercent(discountPercent);
+  return normalized !== undefined ? `${normalized}% off` : undefined;
+}
+
+export function splitModelPickerDiscount(detail?: string): {
+  discount?: string;
+  detail: string;
+} {
+  const trimmed = detail?.trim() ?? "";
+  if (!trimmed) return { detail: "" };
+  const fields = trimmed.split(" · ");
+  let discount: string | undefined;
+  const kept: string[] = [];
+  for (const rawField of fields) {
+    const field = rawField.trim();
+    if (!field) continue;
+    const match = field.match(DISCOUNT_SEGMENT);
+    if (match) {
+      const rawPercent = Number(match[1]);
+      const normalized = normalizeModelDiscountPercent(rawPercent);
+      if (rawPercent === 0 || normalized !== undefined) {
+        if (normalized !== undefined && discount === undefined) {
+          discount = formatModelDiscountLabel(normalized);
+        }
+        if (match[2]) {
+          kept.push(match[2].trim());
+        }
+        continue;
+      }
+    }
+    kept.push(field);
+  }
+  return {
+    ...(discount ? { discount } : {}),
+    detail: kept.join(" · "),
+  };
+}
+
+export function mergeModelPickerDiscount(detail?: string, discountPercent?: number): string {
+  const trimmed = detail?.trim() ?? "";
+  const parsed = splitModelPickerDiscount(trimmed);
+  if (parsed.discount) return trimmed;
+  const discount = formatModelDiscountLabel(discountPercent);
+  if (!discount) return trimmed;
+  if (!parsed.detail) return discount;
+  return parsed.detail.startsWith("(") ? `${discount} · ${parsed.detail}` : `${parsed.detail} · ${discount}`;
+}
 
 export function isHostedModelRoute(provider?: string, apiMethod?: string, model?: string): boolean {
   return apiMethod?.trim().toLowerCase() === "rayu" ||
@@ -89,8 +156,9 @@ export function presentModelRoute(route: PickerRoute): ModelRoutePresentation {
     .filter((value): value is string => typeof value === "string")
     .map(cleanLine)
     .find((value) => value && value.toLowerCase() !== id.toLowerCase());
+  const baseDetail = cleanLine(typeof display?.detail === "string" ? display.detail : legacy.detail);
   return {
     label: label ?? id.split(/[-_]+/).filter(Boolean).map((part) => part[0]!.toUpperCase() + part.slice(1)).join(" "),
-    detail: cleanLine(typeof display?.detail === "string" ? display.detail : legacy.detail),
+    detail: mergeModelPickerDiscount(baseDetail, route.discountPercent),
   };
 }
