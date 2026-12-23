@@ -442,8 +442,12 @@ const attentionTracker = new AttentionTracker({ onAlert: showAttentionNotificati
 
 const quitFlow = new QuitFlow({
   runningSessionIds: () => attentionTracker.runningSessionIds,
-  stopsWork: () => daemonClient.stopsEngineOnQuit(),
-  skipPrompt: () => desktopUpdater.willApplyUpdateOnQuit(),
+  stopsWork: () =>
+    daemonClient.stopsEngineOnQuit({
+      updating: desktopUpdater.willApplyUpdateOnQuit(),
+    }),
+  restarts: () => desktopUpdater.isRestartRequested,
+  onStay: () => desktopUpdater.cancelRestart(),
   showInApp: (prompt) => {
     if (!mainWindow || mainWindow.isDestroyed()) return false
     if (mainWindow.isMinimized()) mainWindow.restore()
@@ -452,15 +456,15 @@ const quitFlow = new QuitFlow({
     mainWindow.webContents.send("rayu:desktop:confirm-quit", prompt)
     return true
   },
-  askNative: async ({ sessionIds, stopsWork }) => {
+  askNative: async ({ sessionIds, stopsWork, restarts }) => {
     const count = sessionIds.length
     const options = {
       type: "warning" as const,
       message: `Rayu is still working in ${count === 1 ? "1 chat" : `${count} chats`}`,
       detail: stopsWork
-        ? "Quitting stops this work. Your chats are saved."
+        ? `${restarts ? "Restarting" : "Quitting"} stops this work. Your chats are saved.`
         : "It keeps going after you quit. Open RayuCode again to see the result.",
-      buttons: ["Stay", "Quit"],
+      buttons: ["Stay", restarts ? "Restart" : "Quit"],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
@@ -488,7 +492,11 @@ const quitFlow = new QuitFlow({
         setTimeout(resolve, updatingDesktopApp ? 6500 : 4500)
       ),
     ]).catch(() => {})
-    desktopUpdater.applyReadyUpdateOnQuitIfEligible()
+    const restarts = desktopUpdater.isRestartRequested
+    if (!desktopUpdater.applyReadyUpdateOnQuitIfEligible() && restarts) {
+      // The installer could not start. Open the app again as it was.
+      app.relaunch()
+    }
     desktopUpdater.dispose()
     disposeWorkspaceRegistry()
   },
@@ -2012,9 +2020,9 @@ function registerIpcHandlers(): void {
     "rayu:updater:install",
     async (_event, rawPayload: unknown) => {
       const parsed = UpdaterInstallPayloadSchema.parse(rawPayload ?? undefined)
-      return desktopUpdater.installUpdate({
-        relaunch: parsed?.relaunch ?? true,
-      })
+      return (parsed?.relaunch ?? true)
+        ? desktopUpdater.restartToUpdate()
+        : desktopUpdater.installUpdate({ relaunch: false })
     }
   )
 

@@ -565,6 +565,8 @@ export class RayuDesktopUpdater extends EventEmitter {
   private activeCheckPromise: Promise<DesktopUpdateState> | null = null
   private activeDownloadPromise: Promise<DesktopUpdateState> | null = null
   private installDispatched = false
+  /** The user chose to restart; the update is installed once everything is closed. */
+  private restartRequested = false
   private initialTimer: ReturnType<typeof setTimeout> | null = null
   private periodicTimer: ReturnType<typeof setInterval> | null = null
   private disposed = false
@@ -2074,8 +2076,44 @@ export class RayuDesktopUpdater extends EventEmitter {
     return this.getState()
   }
 
+  /**
+   * Restart now to finish the update. The app quits first, so that it can ask about
+   * running chats and the user can still stay; nothing is replaced before that.
+   */
+  public restartToUpdate(): DesktopUpdateState {
+    if (this.installDispatched || this.restartRequested) {
+      return this.getState()
+    }
+    const artifactPath = this.state.downloadedPath ?? this.meta.stagedFilePath
+    const expectedSha = this.pendingSha256 ?? this.meta.stagedSha256
+    const intact =
+      artifactPath &&
+      expectedSha &&
+      this.verifyStagedArtifactSync(
+        artifactPath,
+        expectedSha,
+        this.pendingStagedKind ?? this.meta.stagedKind ?? "full"
+      )
+    if (this.state.status !== "ready" || !this.target.canSelfInstall || !intact) {
+      // Reports what is wrong, or how to install it by hand.
+      return this.installUpdate({ relaunch: true })
+    }
+    this.restartRequested = true
+    this.options.onQuitForUpdate?.()
+    return this.getState()
+  }
+
+  public get isRestartRequested(): boolean {
+    return this.restartRequested
+  }
+
+  /** The user was asked about running chats and stays. */
+  public cancelRestart(): void {
+    this.restartRequested = false
+  }
+
   public willApplyUpdateOnQuit(): boolean {
-    if (this.installDispatched) {
+    if (this.installDispatched || this.restartRequested) {
       return true
     }
     if (
@@ -2105,7 +2143,7 @@ export class RayuDesktopUpdater extends EventEmitter {
       return false
     }
 
-    const res = this.installUpdate({ relaunch: false })
+    const res = this.installUpdate({ relaunch: this.restartRequested })
     return res.status === "installing"
   }
 

@@ -4588,8 +4588,12 @@ export class RayuDaemonClient extends EventEmitter {
    * True when quitting stops the engine and every running turn with it. The
    * shared daemon outlives Desktop, so its turns keep running after quit.
    */
-  stopsEngineOnQuit(): boolean {
-    return !this.connectedToSharedDaemon && this.ownsLaunchedDaemon
+  /** An update also stops an engine of this app that an earlier start left running. */
+  stopsEngineOnQuit(options?: { updating?: boolean }): boolean {
+    return (
+      !this.connectedToSharedDaemon &&
+      (this.ownsLaunchedDaemon || Boolean(options?.updating))
+    )
   }
 
   async shutdown(options?: { stopExternalDesktopInstance?: boolean }): Promise<void> {

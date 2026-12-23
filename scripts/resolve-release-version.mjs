@@ -98,6 +98,25 @@ export function highestStableTag(tags) {
   return best
 }
 
+/** Versions that get a small update to the new one, for people who skipped some. */
+const SMALL_UPDATES_FROM = 3
+
+/**
+ * The newest stable tags, newest first.
+ * @param {string[]} tags
+ */
+export function recentStableTags(tags, count = SMALL_UPDATES_FROM) {
+  const rest = [...tags]
+  const recent = []
+  while (recent.length < count) {
+    const best = highestStableTag(rest)
+    if (!best) break
+    recent.push(best.tag)
+    rest.splice(0, rest.length, ...rest.filter((tag) => String(tag).trim() !== best.tag))
+  }
+  return recent
+}
+
 /**
  * @param {{
  *   packageVersion: [number, number, number]
@@ -183,6 +202,7 @@ export function computeNextMainRelease(input) {
     tag,
     semver,
     prev_tag: prevTag,
+    prev_tags: recentStableTags(allTags).join(" "),
     tag_sha: headSha,
     create_tag: "true",
     is_prerelease: "false",
@@ -321,6 +341,7 @@ export function resolveFromRepo(repo, opts) {
       tag,
       semver,
       prev_tag: prev ? prev.tag : "",
+      prev_tags: recentStableTags(olderTags).join(" "),
       tag_sha: tagSha,
       create_tag: exists ? "false" : "true",
       is_prerelease: "false",

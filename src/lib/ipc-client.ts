@@ -74,6 +74,8 @@ export interface DesktopQuitPrompt {
   sessionIds: string[]
   /** False when the shared engine finishes the work after the app closes. */
   stopsWork: boolean
+  /** The app opens again by itself, to finish an update. */
+  restarts?: boolean
 }
 
 export interface CommandDescriptor {

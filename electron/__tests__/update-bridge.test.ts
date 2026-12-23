@@ -393,6 +393,7 @@ describe("RayuDesktopUpdater check, SHA-256 download & install flow", () => {
     })
 
     const spawnMock = vi.fn()
+    const quitForUpdate = vi.fn()
     const updater = new RayuDesktopUpdater({
       appVersion: "0.1.1",
       isPackaged: true,
@@ -402,6 +403,7 @@ describe("RayuDesktopUpdater check, SHA-256 download & install flow", () => {
       configDir: tmpDir,
       fetchFn: mockFetch as unknown as typeof fetch,
       spawnUpdater: spawnMock,
+      onQuitForUpdate: quitForUpdate,
       readPreferences: () => ({ autoUpdateEnabled: true, updateChannel: "stable" }),
       writePreferences: () => {},
       pathExists: (p) => p.endsWith("Uninstall RayuCode.exe"),
@@ -415,6 +417,17 @@ describe("RayuDesktopUpdater check, SHA-256 download & install flow", () => {
 
     expect(updater.getState().latestVersion).toBe("v0.1.2")
     expect(updater.willApplyUpdateOnQuit()).toBe(true)
+
+    // A restart quits first and installs nothing yet, as the user may still stay.
+    updater.restartToUpdate()
+    updater.restartToUpdate()
+    expect(quitForUpdate).toHaveBeenCalledTimes(1)
+    expect(updater.isRestartRequested).toBe(true)
+    expect(spawnMock).not.toHaveBeenCalled()
+    updater.cancelRestart()
+    expect(updater.isRestartRequested).toBe(false)
+    expect(updater.getState().status).toBe("ready")
+
     // Verify win-nsis is eligible to auto-apply on quit
     expect(updater.applyReadyUpdateOnQuitIfEligible()).toBe(true)
     expect(spawnMock).toHaveBeenCalledTimes(1)
