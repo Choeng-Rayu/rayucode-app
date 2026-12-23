@@ -227,7 +227,7 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
     );
 
     const headline = screen.getByTestId("home-hero-headline");
-    expect(headline.textContent).toContain("What shall we build");
+    expect(headline.textContent).toContain("What's");
     expect(headline.textContent).toContain("next?");
     const italicAccent = headline.querySelector("em");
     expect(italicAccent?.textContent).toBe("next?");

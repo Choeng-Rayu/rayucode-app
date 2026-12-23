@@ -311,7 +311,7 @@ export function TopBar() {
                 <Plus className="size-3.5" />
               </button>
             </TooltipTrigger>
-            <TooltipContent side="bottom">New session</TooltipContent>
+            <TooltipContent side="bottom">New chat</TooltipContent>
           </Tooltip>
         </div>
       )}
@@ -344,7 +344,7 @@ export function TopBar() {
               }}
             >
               <Plus className="size-3.5" />
-              <span>New session</span>
+              <span>New chat</span>
             </DropdownMenuItem>
             {activeSessionId && (
               <>

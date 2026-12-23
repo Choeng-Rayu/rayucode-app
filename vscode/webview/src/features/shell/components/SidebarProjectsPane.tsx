@@ -44,13 +44,6 @@ import type {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
@@ -200,18 +193,28 @@ export function SidebarProjectsPane({
   const [organizeMode, setOrganizeMode] =
     React.useState<OrganizeMode>("project");
   const [sortMode, setSortMode] = React.useState<SortMode>("updated");
-  const [showAllProjects, setShowAllProjects] = React.useState(false);
+  const [showAllProjects, setShowAllProjects] = React.useState(() =>
+    readSectionCollapsed("outside-workspace-shown"),
+  );
+  const changeShowAllProjects = (next: boolean) => {
+    writeSectionCollapsed("outside-workspace-shown", next);
+    setShowAllProjects(next);
+  };
   const [localCollapsedIds, setLocalCollapsedIds] = React.useState<
     Record<string, boolean>
   >({});
   const [archivedExpanded, setArchivedExpanded] = React.useState(false);
   // How many sessions each list shows; a missing list shows its first few.
   const [listLimits, setListLimits] = React.useState<Record<string, number>>({});
-  const [othersCollapsed, setOthersCollapsed] = React.useState(() =>
-    readSectionCollapsed("other-sessions"),
+  const [recentsCollapsed, setRecentsCollapsed] = React.useState(() =>
+    readSectionCollapsed("recents"),
   );
-  const [renamingSession, setRenamingSession] =
-    React.useState<SessionSummaryView | null>(null);
+  const midTurnMessages = useAppStore((s) => s.midTurnMessagesBySession);
+  // A chat can be in Recents and in its project; only the row that was used changes.
+  const [renaming, setRenaming] = React.useState<{
+    sessionId: string;
+    inRecents: boolean;
+  } | null>(null);
   const [renameTitle, setRenameTitle] = React.useState("");
 
   const sessionsQuery = useQuery({
@@ -461,6 +464,33 @@ export function SidebarProjectsPane({
     ],
   );
 
+  // The newest chats of all projects, also of those that are not open in VS Code.
+  const recentSessions = React.useMemo(
+    () =>
+      deriveSidebarTree<AdaptedSidebarSession>({
+        sessions: filterSessionsByWords(adaptedSessions, searchQuery),
+        workspaces: sidebarWorkspaces,
+        pinnedSessionIds,
+        archivedSessionIds,
+        collapsedWorkspaceIds: [],
+        scopePaths: openFolderPaths,
+        showAllProjects: true,
+        viewMode: "flat",
+        sortBy: "updated",
+        searchQuery: sidebarTreeQuery(searchQuery),
+        sourceFilter,
+      }).flat,
+    [
+      adaptedSessions,
+      archivedSessionIds,
+      openFolderPaths,
+      pinnedSessionIds,
+      searchQuery,
+      sidebarWorkspaces,
+      sourceFilter,
+    ],
+  );
+
   const archivedSet = React.useMemo(
     () => new Set(archivedSessionIds),
     [archivedSessionIds],
@@ -684,19 +714,37 @@ export function SidebarProjectsPane({
     }
   };
 
-  const handleToggleArchive = async (session: SessionSummaryView) => {
-    try {
-      await requireOperation(
-        callRpc("sessions.archive", {
-          sessionId: session.sessionId,
-          archived: !session.archived,
-        }),
-      );
-      refreshSessions();
-    } catch {
-      // Error surfaced via requireOperation toast
-    }
+  const setArchived = async (sessionIds: string[], archived: boolean) => {
+    const results = await Promise.allSettled(
+      sessionIds.map((sessionId) =>
+        requireOperation(callRpc("sessions.archive", { sessionId, archived })),
+      ),
+    );
+    refreshSessions();
+    return sessionIds.filter((_, index) => results[index]?.status === "fulfilled");
   };
+
+  /** Archived chats can come back at once, so there is no question before. */
+  const archiveChats = async (sessionIds: string[], message: (count: number) => string) => {
+    const wasOpen = activeSessionId !== null && sessionIds.includes(activeSessionId);
+    const done = await setArchived(sessionIds, true);
+    if (done.length === 0) return;
+    if (wasOpen && done.includes(activeSessionId)) setActiveSession(null);
+    toast(message(done.length), {
+      action: { label: "Undo", onClick: () => void setArchived(done, false) },
+    });
+  };
+
+  const handleToggleArchive = (session: SessionSummaryView) =>
+    session.archived || archivedSet.has(session.sessionId)
+      ? setArchived([session.sessionId], false)
+      : archiveChats([session.sessionId], () => `Archived "${session.title}"`);
+
+  const handleArchiveProject = (name: string, sessions: AdaptedSidebarSession[]) =>
+    archiveChats(
+      sessions.map((session) => session.id),
+      (count) => `Archived ${count === 1 ? "1 chat" : `${count} chats`} in ${name}`,
+    );
 
   const handleForkSession = async (session: SessionSummaryView) => {
     try {
@@ -711,24 +759,20 @@ export function SidebarProjectsPane({
     }
   };
 
-  const handleRenameSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!renamingSession || !renameTitle.trim()) return;
-    const trimmed = renameTitle.trim();
+  const commitRename = async (session: SessionSummaryView) => {
+    const title = renameTitle.trim();
+    setRenaming(null);
+    if (!title || title === session.title) return;
     try {
       await requireOperation(
-        callRpc("sessions.rename", {
-          sessionId: renamingSession.sessionId,
-          title: trimmed,
-        }),
+        callRpc("sessions.rename", { sessionId: session.sessionId, title }),
       );
-      if (activeSessionId === renamingSession.sessionId) {
-        setActiveSession(renamingSession.sessionId, trimmed);
+      if (activeSessionId === session.sessionId) {
+        setActiveSession(session.sessionId, title);
       }
-      setRenamingSession(null);
       refreshSessions();
     } catch {
-      // Keep rename dialog open; error surfaced via requireOperation toast
+      // Error surfaced via requireOperation toast
     }
   };
 
@@ -790,8 +834,10 @@ export function SidebarProjectsPane({
     );
   };
 
-  const renderSessionRow = (adapted: AdaptedSidebarSession) => {
+  const renderSessionRow = (adapted: AdaptedSidebarSession, inRecents = false) => {
     const session = adapted.raw;
+    const testId = (name: string) =>
+      `${inRecents ? "recent" : "session"}-${name}-${session.sessionId}`;
     const isActive = activeSessionId === session.sessionId;
     const isPinned = pinnedSet.has(session.sessionId) || Boolean(session.pinned);
     const isOpening = openingSessionId === session.sessionId;
@@ -804,17 +850,50 @@ export function SidebarProjectsPane({
           : effectiveStatus === "error"
             ? "danger"
             : "idle";
+    const queuedCount = midTurnMessages[session.sessionId]?.length ?? 0;
+    const isArchived = session.archived || archivedSet.has(session.sessionId);
+    const iconButton =
+      "grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-active hover:text-ink";
+
+    if (
+      renaming?.sessionId === session.sessionId &&
+      renaming.inRecents === inRecents
+    ) {
+      return (
+        <form
+          key={session.sessionId}
+          onSubmit={(e) => {
+            e.preventDefault();
+            void commitRename(session);
+          }}
+          className="flex h-8 w-full items-center rounded-[9px] bg-inset px-2.5"
+        >
+          <input
+            type="text"
+            autoFocus
+            aria-label={`Rename chat ${session.title}`}
+            value={renameTitle}
+            onChange={(e) => setRenameTitle(e.target.value)}
+            onBlur={() => void commitRename(session)}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setRenaming(null);
+            }}
+            className="min-w-0 flex-1 bg-transparent text-[13px] text-ink outline-none"
+          />
+        </form>
+      );
+    }
 
     return (
       <HoverCard key={session.sessionId} openDelay={360}>
         <HoverCardTrigger asChild>
           <div
-            data-testid={`session-row-${session.sessionId}`}
+            data-testid={testId("row")}
             data-active={isActive ? "true" : "false"}
             className={cn(
-              "group/session relative flex h-8 items-center gap-2 rounded-md px-2 text-xs transition-colors",
+              "group/session relative flex h-8 items-center gap-1 rounded-[9px] pr-1 pl-2.5 text-[13px] transition-colors",
               isActive
-                ? "bg-active font-medium text-ink shadow-bevel-surface"
+                ? "bg-active font-medium text-ink"
                 : "text-body hover:bg-hover hover:text-ink",
             )}
           >
@@ -825,12 +904,11 @@ export function SidebarProjectsPane({
               onClick={() => void handleSelectSession(session)}
               className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none disabled:cursor-wait disabled:opacity-75"
             >
-              <RunStatusPulse status={tone} />
               <AgentSourceBadge source={session.source ?? session.sourceTool} />
               <span className="min-w-0 flex-1 truncate">{session.title}</span>
               {session.activeProducts && session.activeProducts.length > 0 && (
                 <span
-                  data-testid={`session-row-products-${session.sessionId}`}
+                  data-testid={testId("row-products")}
                   className="inline-flex shrink-0 items-center gap-0.5 group-hover/session:hidden"
                   title={`Open in ${session.activeProducts.map(formatActiveProductLabel).join(", ")}`}
                 >
@@ -846,11 +924,21 @@ export function SidebarProjectsPane({
               )}
               {isOpening && (
                 <Loader2
-                  data-testid={`session-row-loading-${session.sessionId}`}
+                  data-testid={testId("row-loading")}
                   aria-label="Loading external session"
                   className="size-3 shrink-0 animate-spin text-muted-ink"
                 />
               )}
+              {queuedCount > 0 && (
+                <span
+                  data-testid={testId("row-queued")}
+                  title={`${queuedCount} waiting message${queuedCount === 1 ? "" : "s"}`}
+                  className="shrink-0 rounded bg-brand-soft px-1.5 py-px font-mono text-[10px] font-medium text-brand-text tabular-nums"
+                >
+                  {queuedCount}
+                </span>
+              )}
+              {tone === "idle" ? null : <RunStatusPulse status={tone} />}
             </button>
 
             {isPinned && (
@@ -860,69 +948,59 @@ export function SidebarProjectsPane({
               />
             )}
 
-            {(session.diffAdditions || session.diffDeletions) && (
-              <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums group-hover/session:hidden">
-                {session.diffAdditions ? (
-                  <span className="text-brand-text">+{session.diffAdditions}</span>
-                ) : null}
-                {session.diffDeletions ? (
-                  <span className="text-danger">-{session.diffDeletions}</span>
-                ) : null}
-              </span>
-            )}
-
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={`Session options for ${session.title}`}
-                  onClick={(e) => e.stopPropagation()}
-                  className="hidden size-6 shrink-0 cursor-pointer place-items-center rounded-sm text-muted-ink hover:bg-control hover:text-ink group-hover/session:grid data-[state=open]:grid"
-                >
-                  <MoreHorizontal className="size-3.5" />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" className="w-44">
-                <DropdownMenuItem onClick={() => void handleTogglePin(session)}>
-                  <Pin className="size-3.5" />
-                  <span>{isPinned ? "Unpin session" : "Pin session"}</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onClick={() => {
-                    setRenamingSession(session);
-                    setRenameTitle(session.title);
-                  }}
-                >
-                  <Pencil className="size-3.5" />
-                  <span>Rename</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => void handleForkSession(session)}>
-                  <GitFork className="size-3.5" />
-                  <span>Fork session</span>
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  onClick={() => void handleToggleArchive(session)}
-                  title={
-                    session.archived
-                      ? "Restore this session to the local VS Code sidebar list without mutating engine history"
-                      : "Hide this session locally in the VS Code sidebar ledger without mutating engine history"
-                  }
-                >
-                  {session.archived ? (
-                    <>
-                      <ArchiveRestore className="size-3.5" />
-                      <span>Restore to Sidebar</span>
-                    </>
-                  ) : (
-                    <>
-                      <Archive className="size-3.5" />
-                      <span>Archive in Sidebar</span>
-                    </>
-                  )}
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <div className="hidden shrink-0 items-center group-focus-within/session:flex group-hover/session:flex has-data-[state=open]:flex">
+              <button
+                type="button"
+                aria-label={`Rename chat ${session.title}`}
+                title="Rename"
+                onClick={() => {
+                  setRenameTitle(session.title);
+                  setRenaming({ sessionId: session.sessionId, inRecents });
+                }}
+                className={iconButton}
+              >
+                <Pencil className="size-3.5" strokeWidth={1.65} />
+              </button>
+              <button
+                type="button"
+                aria-label={`${isPinned ? "Unpin" : "Pin"} chat ${session.title}`}
+                title={isPinned ? "Unpin" : "Pin"}
+                onClick={() => void handleTogglePin(session)}
+                className={cn(iconButton, isPinned && "text-brand-text")}
+              >
+                <Pin className="size-3.5" strokeWidth={1.65} />
+              </button>
+              <button
+                type="button"
+                aria-label={`${isArchived ? "Restore" : "Archive"} chat ${session.title}`}
+                title={isArchived ? "Restore" : "Archive"}
+                onClick={() => void handleToggleArchive(session)}
+                className={iconButton}
+              >
+                {isArchived ? (
+                  <ArchiveRestore className="size-3.5" strokeWidth={1.65} />
+                ) : (
+                  <Archive className="size-3.5" strokeWidth={1.65} />
+                )}
+              </button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button
+                    type="button"
+                    aria-label={`More for chat ${session.title}`}
+                    className={iconButton}
+                  >
+                    <MoreHorizontal className="size-3.5" />
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="w-40">
+                  <DropdownMenuItem onClick={() => void handleForkSession(session)}>
+                    <GitFork className="size-3.5" />
+                    <span>Fork chat</span>
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
           </div>
         </HoverCardTrigger>
 
@@ -953,6 +1031,12 @@ export function SidebarProjectsPane({
               {session.model && (
                 <span className="truncate font-mono">{session.model}</span>
               )}
+              {session.diffAdditions || session.diffDeletions ? (
+                <span className="inline-flex gap-1 font-mono tabular-nums">
+                  <span className="text-brand-text">+{session.diffAdditions ?? 0}</span>
+                  <span className="text-danger">-{session.diffDeletions ?? 0}</span>
+                </span>
+              ) : null}
             </div>
           </div>
         </HoverCardContent>
@@ -1006,7 +1090,8 @@ export function SidebarProjectsPane({
     sidebarTree.hiddenOutOfScopeCount > 0 || showAllProjects;
 
   const isSearching = searchQuery.trim().length > 0;
-  const hideOthers = othersCollapsed && !isSearching;
+  const sectionHeading =
+    "flex h-7 w-full cursor-pointer items-center gap-1 px-2.5 text-[12px] font-medium text-muted-ink transition-colors hover:text-ink";
 
   const isRunning = (session: AdaptedSidebarSession) =>
     session.isLive || session.raw.status === "running";
@@ -1019,7 +1104,7 @@ export function SidebarProjectsPane({
     const count = sessions.filter(isRunning).length;
     if (count === 0) return null;
     const label =
-      count === 1 ? "1 session is working" : `${count} sessions are working`;
+      count === 1 ? "1 chat is working" : `${count} chats are working`;
     return (
       <span
         role="img"
@@ -1101,6 +1186,7 @@ export function SidebarProjectsPane({
     listId: string,
     sessions: AdaptedSidebarSession[],
     initial: number,
+    inRecents = false,
   ) => {
     const limit = listLimits[listId] ?? initial;
     const { visible, hidden } = windowSessions(
@@ -1110,11 +1196,11 @@ export function SidebarProjectsPane({
         session.id === activeSessionId ||
         pinnedSet.has(session.id) ||
         Boolean(session.raw.pinned) ||
-        Boolean(liveSessionIds[session.id]),
+        isRunning(session),
     );
     return (
       <>
-        {visible.map(renderSessionRow)}
+        {visible.map((session) => renderSessionRow(session, inRecents))}
         {renderListControls(listId, hidden, initial)}
       </>
     );
@@ -1133,14 +1219,14 @@ export function SidebarProjectsPane({
       <div className="flex h-[46px] shrink-0 items-center justify-between gap-1.5 px-2.5">
         <Button
           type="button"
-          variant="default"
+          variant="ghost"
           size="sm"
           data-testid="sidebar-new-session-btn"
           onClick={() => handleNewChatDraft()}
-          className="flex-1 justify-start gap-2 px-2.5 text-xs font-medium"
+          className="flex-1 justify-start gap-2 px-2.5 text-[13px] font-medium"
         >
           <Plus className="size-3.5 text-brand-text" />
-          <span>New session</span>
+          <span>New chat</span>
         </Button>
 
         <Button
@@ -1159,10 +1245,14 @@ export function SidebarProjectsPane({
           type="button"
           variant={searchOpen ? "secondary" : "ghost"}
           size="icon-sm"
-          aria-label="Search sessions"
+          aria-label="Search chats"
           aria-pressed={searchOpen}
           data-testid="sidebar-search-toggle"
-          onClick={() => setSearchOpen((v) => !v)}
+          onClick={() => {
+            // A closed search must not go on hiding chats.
+            if (searchOpen) setSearchQuery("");
+            setSearchOpen(!searchOpen);
+          }}
         >
           <Search className="size-3.5" />
         </Button>
@@ -1173,7 +1263,7 @@ export function SidebarProjectsPane({
               type="button"
               variant="ghost"
               size="icon-sm"
-              aria-label="Organize and sort sessions"
+              aria-label="Organize and sort chats"
             >
               <SlidersHorizontal className="size-3.5" />
             </Button>
@@ -1224,7 +1314,7 @@ export function SidebarProjectsPane({
 
       {sessionsQuery.isError && (
         <div role="alert" className="mx-2 mb-2 flex items-center gap-2 text-xs text-muted-ink">
-          <span>{sessionsQuery.data ? "Showing last known sessions." : "Could not load sessions."}</span>
+          <span>{sessionsQuery.data ? "Showing the last known chats." : "Could not load chats."}</span>
           <Button type="button" variant="ghost" size="xs" onClick={() => void sessionsQuery.refetch()}>Retry</Button>
         </div>
       )}
@@ -1237,8 +1327,8 @@ export function SidebarProjectsPane({
               ref={searchInputRef}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter sessions..."
-              aria-label="Filter sessions"
+              placeholder="Search chats..."
+              aria-label="Search chats"
               data-testid="sidebar-search-input"
               className="h-7 pr-7 text-xs"
             />
@@ -1329,7 +1419,7 @@ export function SidebarProjectsPane({
                     scopedCount === 0 &&
                     globalCount > 0
                   ) {
-                    setShowAllProjects(true);
+                    changeShowAllProjects(true);
                   }
                 }}
                 className={cn(
@@ -1423,7 +1513,7 @@ export function SidebarProjectsPane({
             type="button"
             data-testid="sidebar-scope-toggle"
             aria-pressed={showAllProjects}
-            onClick={() => setShowAllProjects((v) => !v)}
+            onClick={() => changeShowAllProjects(!showAllProjects)}
             className={cn(
               "inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[10.5px] font-medium transition-colors",
               showAllProjects
@@ -1453,7 +1543,13 @@ export function SidebarProjectsPane({
         ) : organizeMode === "chronological" ? (
           <div className="flex flex-col gap-0.5">
             {activeDraft && renderDraftRow()}
-            {sortByUiMode(sidebarTree.flat).map(renderSessionRow)}
+            {sidebarTree.flat.length === 0 && !activeDraft ? (
+              <div className="px-2 py-1.5 text-[11px] text-faint">
+                {isSearching ? "No matching chats" : "No chats yet"}
+              </div>
+            ) : (
+              renderSessionList("all-chats", sortByUiMode(sidebarTree.flat), 30)
+            )}
           </div>
         ) : (
           <div className="flex flex-col gap-3">
@@ -1461,9 +1557,60 @@ export function SidebarProjectsPane({
               sidebarTree.groups.length === 0 &&
               sidebarTree.ungrouped.length === 0 && (
                 <div className="px-2 py-1.5 text-[11px] text-faint">
-                  No matching sessions
+                  No matching chats
                 </div>
               )}
+            {isSearching ? null : (
+              <div data-testid="recent-chats" className="flex flex-col gap-0.5">
+                <button
+                  type="button"
+                  data-testid="recents-toggle"
+                  aria-expanded={!recentsCollapsed}
+                  onClick={() => {
+                    writeSectionCollapsed("recents", !recentsCollapsed);
+                    setRecentsCollapsed(!recentsCollapsed);
+                  }}
+                  className={sectionHeading}
+                >
+                  <span>Recents</span>
+                  {recentsCollapsed ? (
+                    <>
+                      <span className="font-normal text-faint tabular-nums">
+                        {recentSessions.length}
+                      </span>
+                      <ChevronRight className="size-3" aria-hidden="true" />
+                      {renderRunningBadge(recentSessions, "recents-running")}
+                    </>
+                  ) : (
+                    <ChevronDown className="size-3" aria-hidden="true" />
+                  )}
+                </button>
+                {sidebarTree.ungroupedHasDraft && renderDraftRow()}
+                {recentsCollapsed ? null : recentSessions.length === 0 ? (
+                  <div className="px-2.5 py-1.5 text-[11px] text-faint">
+                    No chats yet
+                  </div>
+                ) : (
+                  renderSessionList(
+                    "recents",
+                    recentSessions,
+                    RECENT_SESSIONS_SHOWN,
+                    true,
+                  )
+                )}
+              </div>
+            )}
+            {/* Chats without a project are in Recents; a search has to list them. */}
+            {isSearching
+              ? sortByUiMode(sidebarTree.ungrouped).map((session) =>
+                  renderSessionRow(session),
+                )
+              : null}
+            {visibleGroups.length > 0 && !isSearching ? (
+              <div className={cn(sectionHeading, "-mb-2 cursor-default hover:text-muted-ink")}>
+                Projects
+              </div>
+            ) : null}
             {visibleGroups.map((group) => {
               const ws = group.workspace as EnrichedSidebarWorkspace;
               const folderSessions = sortByUiMode(group.sessions);
@@ -1503,9 +1650,31 @@ export function SidebarProjectsPane({
                           )
                         : null}
                     </button>
+                    <DropdownMenu>
+                      <DropdownMenuTrigger asChild>
+                        <button
+                          type="button"
+                          aria-label={`Options for ${ws.name}`}
+                          className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-muted-ink opacity-0 transition-opacity hover:bg-active hover:text-ink group-hover/proj:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
+                        >
+                          <MoreHorizontal className="size-3" />
+                        </button>
+                      </DropdownMenuTrigger>
+                      <DropdownMenuContent align="end" className="w-44">
+                        <DropdownMenuItem
+                          disabled={group.sessions.length === 0}
+                          onClick={() =>
+                            void handleArchiveProject(ws.name, group.sessions)
+                          }
+                        >
+                          <Archive className="size-3.5" />
+                          <span>Archive chats</span>
+                        </DropdownMenuItem>
+                      </DropdownMenuContent>
+                    </DropdownMenu>
                     <button
                       type="button"
-                      aria-label={`New session in ${ws.name}`}
+                      aria-label={`New chat in ${ws.name}`}
                       onClick={() => handleNewChatDraft(ws.path, ws.id)}
                       className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-muted-ink opacity-0 transition-opacity hover:bg-active hover:text-ink group-hover/proj:opacity-100 focus-visible:opacity-100"
                     >
@@ -1524,7 +1693,7 @@ export function SidebarProjectsPane({
                         )
                       ) : !group.hasDraft ? (
                         <div className="px-2 py-1.5 text-[11px] text-faint">
-                          No sessions in this project
+                          No chats
                         </div>
                       ) : null}
                     </div>
@@ -1534,51 +1703,6 @@ export function SidebarProjectsPane({
             })}
 
             {renderListControls("projects", hiddenGroupCount, PROJECTS_SHOWN)}
-
-            {(sidebarTree.ungrouped.length > 0 ||
-              sidebarTree.ungroupedHasDraft) && (
-              <div
-                data-testid="project-group-ungrouped"
-                className="flex flex-col gap-0.5"
-              >
-                <button
-                  type="button"
-                  data-testid="other-sessions-toggle"
-                  aria-expanded={!hideOthers}
-                  onClick={() => {
-                    writeSectionCollapsed("other-sessions", !othersCollapsed);
-                    setOthersCollapsed(!othersCollapsed);
-                  }}
-                  className="flex h-7 w-full cursor-pointer items-center gap-1 rounded-md px-2 text-[11px] font-medium text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-                >
-                  <span>Other sessions</span>
-                  <span className="font-normal text-faint tabular-nums">
-                    {sidebarTree.ungrouped.length}
-                  </span>
-                  {hideOthers ? (
-                    <ChevronRight className="size-3" aria-hidden="true" />
-                  ) : (
-                    <ChevronDown className="size-3" aria-hidden="true" />
-                  )}
-                  {hideOthers
-                    ? renderRunningBadge(
-                        sidebarTree.ungrouped,
-                        "other-sessions-running",
-                      )
-                    : null}
-                </button>
-                {hideOthers ? null : (
-                  <div className="flex flex-col gap-0.5 pl-1.5">
-                    {sidebarTree.ungroupedHasDraft && renderDraftRow()}
-                    {renderSessionList(
-                      "other-sessions",
-                      sortByUiMode(sidebarTree.ungrouped),
-                      RECENT_SESSIONS_SHOWN,
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         )}
 
@@ -1588,12 +1712,11 @@ export function SidebarProjectsPane({
             <button
               type="button"
               onClick={() => setArchivedExpanded((v) => !v)}
-              title="Hides sessions locally in the sidebar ledger without mutating engine history"
               className="flex h-7 w-full cursor-pointer items-center justify-between rounded-md px-2 text-[11px] font-medium text-muted-ink hover:bg-hover hover:text-ink"
             >
               <span className="inline-flex items-center gap-1.5">
                 <Archive className="size-3" />
-                <span>Archived (Local Sidebar) ({sidebarTree.archived.length})</span>
+                <span>Archived ({sidebarTree.archived.length})</span>
               </span>
               {archivedExpanded ? (
                 <ChevronDown className="size-3" />
@@ -1603,7 +1726,7 @@ export function SidebarProjectsPane({
             </button>
             {archivedExpanded && (
               <div className="mt-1 flex flex-col gap-0.5 opacity-80">
-                {sidebarTree.archived.map(renderSessionRow)}
+                {sidebarTree.archived.map((session) => renderSessionRow(session))}
               </div>
             )}
           </div>
@@ -1634,43 +1757,6 @@ export function SidebarProjectsPane({
             .catch(() => {});
         }}
       />
-
-      {/* Rename Session Dialog */}
-      <Dialog
-        open={renamingSession !== null}
-        onOpenChange={(open) => {
-          if (!open) setRenamingSession(null);
-        }}
-      >
-        <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>Rename session</DialogTitle>
-          </DialogHeader>
-          <form
-            onSubmit={(e) => void handleRenameSubmit(e)}
-            className="flex flex-col gap-3"
-          >
-            <Input
-              value={renameTitle}
-              onChange={(e) => setRenameTitle(e.target.value)}
-              placeholder="Session title"
-              autoFocus
-            />
-            <DialogFooter>
-              <Button
-                type="button"
-                variant="ghost"
-                onClick={() => setRenamingSession(null)}
-              >
-                Cancel
-              </Button>
-              <Button type="submit" variant="primary">
-                Save
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
     </aside>
   );
 }

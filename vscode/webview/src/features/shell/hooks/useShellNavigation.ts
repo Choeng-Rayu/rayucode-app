@@ -13,7 +13,7 @@ export interface RouteMeta {
 }
 
 export const SHELL_ROUTES: Record<AppRoute, RouteMeta> = {
-  home: { id: "home", title: "New session" },
+  home: { id: "home", title: "New chat" },
   workspace: { id: "workspace", title: "Active session" },
   swarm: { id: "swarm", title: "Swarm Mission Control" },
   agents: { id: "agents", title: "Agents & Personas" },
