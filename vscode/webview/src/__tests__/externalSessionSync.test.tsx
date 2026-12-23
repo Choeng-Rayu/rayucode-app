@@ -169,7 +169,7 @@ describe("Cross-platform external session import & open flow (Codex / Claude Cod
 
     renderWithQuery(<SidebarProjectsPane />);
 
-    const row = await screen.findByText("Codex Desktop API Audit");
+    const [row] = await screen.findAllByText("Codex Desktop API Audit");
     fireEvent.click(row);
 
     const banner = await screen.findByTestId("sidebar-import-error-banner");
@@ -229,7 +229,7 @@ describe("Cross-platform external session import & open flow (Codex / Claude Cod
 
     renderWithQuery(<SidebarProjectsPane />);
 
-    const row = await screen.findByText("Codex Desktop API Audit");
+    const [row] = await screen.findAllByText("Codex Desktop API Audit");
     fireEvent.click(row);
 
     await waitFor(() => {
@@ -348,10 +348,10 @@ describe("Cross-platform external session import & open flow (Codex / Claude Cod
             Array.isArray(call?.sources) && call.sources.includes("codex"),
         ),
       ).toBe(true);
-      expect(screen.getByText("Deep Codex Zstd Session")).toBeTruthy();
+      expect(screen.getAllByText("Deep Codex Zstd Session")).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByText("Deep Codex Zstd Session"));
+    fireEvent.click(screen.getAllByText("Deep Codex Zstd Session").at(-1)!);
     await screen.findByTestId("session-row-loading-codex:deep-codex-2");
 
     resolveImport({

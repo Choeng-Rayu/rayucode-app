@@ -1,7 +1,8 @@
 import * as React from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Toaster } from "sonner";
 
 import {
   BrandLogo,
@@ -594,7 +595,7 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
     await waitFor(() => {
       expect(
         screen.getByTestId(`project-running-${name}`).getAttribute("aria-label"),
-      ).toBe("1 session is working");
+      ).toBe("1 chat is working");
     });
     expect(screen.queryByTestId("session-row-ses_busy")).toBeNull();
 
@@ -604,7 +605,7 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
     vi.restoreAllMocks();
   });
 
-  it("labels archive/restore explicitly as a local sidebar preference in SidebarProjectsPane and confirms whole-session Fork is present while bounded Fork-from-turn is absent", async () => {
+  it("restores an archived chat, and forks a whole chat or one up to a turn", async () => {
     const origCallRpc = rpcClient.callRpc;
     const rpcSpy = vi.spyOn(rpcClient, "callRpc");
     rpcSpy.mockImplementation((async (
@@ -652,22 +653,10 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
         expect(screen.getByTestId("sidebar-new-session-btn")).toBeTruthy();
       });
 
-      // Archived section header explicitly indicates local sidebar archive
-      const archivedToggle = await screen.findByText(
-        /Archived \(Local Sidebar\)/i,
-      );
-      expect(archivedToggle).toBeTruthy();
-
-      // Open active session row menu and verify whole-session Fork + Archive in Sidebar are present,
-      // and bounded TurnActions Fork-from-here dispatches sessions.fork with upToMessageIndex/upToMessageId
-      const menuButtons = screen.getAllByLabelText(/Session options for/i);
-      expect(menuButtons.length).toBeGreaterThan(0);
+      const archivedToggle = await screen.findByText(/^Archived \(/);
+      const menuButtons = screen.getAllByLabelText(/^More for chat/);
       fireEvent.keyDown(menuButtons[0]!, { key: "Enter" });
-
-      await waitFor(() => {
-        expect(screen.getByText(/^Fork session$/i)).toBeTruthy();
-        expect(screen.getByText(/^Archive in Sidebar$/i)).toBeTruthy();
-      });
+      expect(await screen.findByText(/^Fork chat$/)).toBeTruthy();
       const turnForkBtn = screen.getByTestId("turn-fork-turn_1");
       expect(turnForkBtn).toBeTruthy();
       fireEvent.click(turnForkBtn);
@@ -679,20 +668,99 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
         });
       });
 
-      // Close active menu, expand Archived (Local Sidebar), and verify Restore to Sidebar label
       fireEvent.keyDown(menuButtons[0]!, { key: "Escape" });
       fireEvent.click(archivedToggle);
-
-      const archivedRowMenu = await screen.findByLabelText(
-        "Session options for Locally Archived Session",
+      fireEvent.click(
+        await screen.findByLabelText("Restore chat Locally Archived Session"),
       );
-      fireEvent.keyDown(archivedRowMenu, { key: "Enter" });
       await waitFor(() => {
-        expect(screen.getByText(/^Restore to Sidebar$/i)).toBeTruthy();
+        expect(rpcSpy).toHaveBeenCalledWith("sessions.archive", {
+          sessionId: "ses_archived_local",
+          archived: false,
+        });
       });
     } finally {
       rpcSpy.mockRestore();
     }
+  });
+
+  it("archives one chat or a whole project, and Undo brings them back", async () => {
+    window.localStorage?.clear();
+    const chat = (id: string, minutes: number) => ({
+      sessionId: id,
+      title: `Chat ${id}`,
+      workingDir: "/w/shop",
+      status: "idle",
+      updatedAtMs: Date.now() - minutes * 60_000,
+    });
+    const rpcSpy = vi.spyOn(rpcClient, "callRpc").mockImplementation((async (
+      method: string,
+    ) =>
+      method === "sessions.list"
+        ? { sessions: [chat("a", 1), chat("b", 2)] }
+        : method === "workspace.listFolders"
+          ? { folders: [{ name: "shop", path: "/w/shop", isPrimary: true }] }
+          : method === "sessions.archive"
+            ? { ok: true }
+            : null) as never);
+    const archived = () =>
+      rpcSpy.mock.calls
+        .filter(([method]) => method === "sessions.archive")
+        .map(([, params]) => params);
+    useAppStore.setState({
+      activeSessionId: "a",
+      activeDraft: null,
+      workspaceLedger: null,
+      workspaces: [{ name: "shop", path: "/w/shop", isPrimary: true }],
+    });
+    try {
+      renderWithQuery(
+        <div>
+          <SidebarProjectsPane />
+          <Toaster />
+        </div>,
+      );
+      const project = await screen.findByTestId("project-group-shop");
+      fireEvent.click(
+        await within(project).findByLabelText("Archive chat Chat a"),
+      );
+      expect(await screen.findByText('Archived "Chat a"')).toBeTruthy();
+      expect(useAppStore.getState().activeSessionId).toBeNull();
+      fireEvent.click(screen.getByText("Undo"));
+      await waitFor(() =>
+        expect(archived().at(-1)).toEqual({ sessionId: "a", archived: false }),
+      );
+
+      fireEvent.keyDown(within(project).getByLabelText("Options for shop"), {
+        key: "Enter",
+      });
+      fireEvent.click(await screen.findByText("Archive chats"));
+      expect(await screen.findByText("Archived 2 chats in shop")).toBeTruthy();
+      expect(archived().slice(-2)).toEqual([
+        { sessionId: "a", archived: true },
+        { sessionId: "b", archived: true },
+      ]);
+    } finally {
+      rpcSpy.mockRestore();
+    }
+  });
+
+  it("shows all chats again when the search is closed", async () => {
+    renderWithQuery(<SidebarProjectsPane />);
+    const toggle = await screen.findByTestId("sidebar-search-toggle");
+    fireEvent.click(toggle);
+    fireEvent.change(screen.getByTestId("sidebar-search-input"), {
+      target: { value: "no such chat" },
+    });
+    expect(await screen.findByText("No matching chats")).toBeTruthy();
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(screen.queryByText("No matching chats")).toBeNull(),
+    );
+    fireEvent.click(toggle);
+    expect(
+      (screen.getByTestId("sidebar-search-input") as HTMLInputElement).value,
+    ).toBe("");
   });
 
   it("preserves mounted child component state when resizing across 560px and 960px form-factor breakpoints (C4)", () => {

@@ -384,9 +384,17 @@ describe("VS Code webview integration with @rayu-dev/rayucode-session-core", () 
     expect(within(groupA).queryByText("Orphan without dir")).toBeNull();
     expect(screen.queryByTestId("project-group-repo-b")).toBeNull();
 
-    // Empty-workingDir session appears once in ungrouped "Other sessions" (never duplicated!)
-    const ungrouped = await screen.findByTestId("project-group-ungrouped");
-    expect(within(ungrouped).getByText("Orphan without dir")).toBeTruthy();
+    // Recents come first and have the newest chats of every project, once each
+    const recents = screen.getByTestId("recent-chats");
+    expect(
+      recents.compareDocumentPosition(groupA) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    const titles = within(recents).getAllByText(/task$|^Orphan/);
+    expect(titles.map((title) => title.textContent)).toEqual([
+      "Alpha task",
+      "Beta task",
+      "Orphan without dir",
+    ]);
     expect(screen.getAllByText("Orphan without dir")).toHaveLength(1);
 
     // Click "All Projects (+1)" scope toggle -> reveals repo-b disjointly
@@ -435,7 +443,7 @@ describe("VS Code webview integration with @rayu-dev/rayucode-session-core", () 
     expect(pill.textContent).not.toContain("vrayu-harness");
   });
 
-  it("keeps Other sessions short: 8 first, 20 per step, untitled last, and collapsible", async () => {
+  it("keeps Recents short: 8 first, 20 per step, untitled last, and collapsible", async () => {
     window.localStorage?.clear();
     const now = Date.now();
     vi.spyOn(rpcClient, "callRpc").mockImplementation((async (method: string) =>
@@ -464,22 +472,22 @@ describe("VS Code webview integration with @rayu-dev/rayucode-session-core", () 
         </TooltipProvider>
       </QueryClientProvider>,
     );
-    const group = await screen.findByTestId("project-group-ungrouped");
+    const group = await screen.findByTestId("recent-chats");
     const count = () => within(group).queryAllByText(/^(Chat|Untitled)/).length;
     await waitFor(() => expect(count()).toBe(8));
     expect(within(group).queryByText("Untitled session")).toBeNull();
 
-    fireEvent.click(screen.getByTestId("other-sessions-show-more"));
+    fireEvent.click(screen.getByTestId("recents-show-more"));
     expect(count()).toBe(28);
-    fireEvent.click(screen.getByTestId("other-sessions-show-more"));
+    fireEvent.click(screen.getByTestId("recents-show-more"));
     expect(count()).toBe(40);
-    expect(screen.queryByTestId("other-sessions-show-more")).toBeNull();
-    fireEvent.click(screen.getByTestId("other-sessions-show-less"));
+    expect(screen.queryByTestId("recents-show-more")).toBeNull();
+    fireEvent.click(screen.getByTestId("recents-show-less"));
     expect(count()).toBe(8);
 
-    const toggle = screen.getByTestId("other-sessions-toggle");
-    expect(toggle.textContent).toContain("40");
+    const toggle = screen.getByTestId("recents-toggle");
     fireEvent.click(toggle);
+    expect(toggle.textContent).toContain("40");
     expect(count()).toBe(0);
     window.localStorage?.clear();
   });
