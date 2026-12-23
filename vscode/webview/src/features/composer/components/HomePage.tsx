@@ -282,20 +282,17 @@ export function HomePage({
             className="h-[48px] w-auto object-contain select-none @min-[640px]/home:h-[74px]"
           />
 
-          <div className="flex flex-col items-center gap-1">
-            {displayName ? (
-              <p
-                data-testid="home-greeting-sub"
-                className="m-0 text-xs font-medium text-muted-ink"
-              >
-                Good to see you, {displayName}.
-              </p>
-            ) : null}
+          <div className="text-center">
             <h1
               data-testid="home-hero-headline"
               className="m-0 text-lg font-medium tracking-[-0.025em] text-ink @min-[640px]/home:text-2xl"
             >
-              What shall we build{" "}
+              {displayName ? (
+                <span data-testid="home-greeting-sub">
+                  Good to see you, {displayName}.{" "}
+                </span>
+              ) : null}
+              What&apos;s{" "}
               <em className="font-serif text-[1.08em] font-normal tracking-[-0.005em] text-brand-text italic">
                 next?
               </em>
@@ -342,7 +339,7 @@ export function HomePage({
               <div className="mb-1 flex items-center justify-between px-1.5 text-[11px] font-medium text-muted-ink">
                 <span className="inline-flex items-center gap-1">
                   <Clock className="size-3 text-muted-ink" aria-hidden="true" />
-                  <span>Recent sessions</span>
+                  <span>Recents</span>
                 </span>
                 <span className="font-mono text-[10px] text-faint">
                   {recentSessions.length} active

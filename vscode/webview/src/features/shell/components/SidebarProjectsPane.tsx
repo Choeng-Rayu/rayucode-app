@@ -948,17 +948,6 @@ export function SidebarProjectsPane({
               />
             )}
 
-            {(session.diffAdditions || session.diffDeletions) && (
-              <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] tabular-nums group-hover/session:hidden">
-                {session.diffAdditions ? (
-                  <span className="text-brand-text">+{session.diffAdditions}</span>
-                ) : null}
-                {session.diffDeletions ? (
-                  <span className="text-danger">-{session.diffDeletions}</span>
-                ) : null}
-              </span>
-            )}
-
             <div className="hidden shrink-0 items-center group-focus-within/session:flex group-hover/session:flex has-data-[state=open]:flex">
               <button
                 type="button"
@@ -1042,6 +1031,12 @@ export function SidebarProjectsPane({
               {session.model && (
                 <span className="truncate font-mono">{session.model}</span>
               )}
+              {session.diffAdditions || session.diffDeletions ? (
+                <span className="inline-flex gap-1 font-mono tabular-nums">
+                  <span className="text-brand-text">+{session.diffAdditions ?? 0}</span>
+                  <span className="text-danger">-{session.diffDeletions ?? 0}</span>
+                </span>
+              ) : null}
             </div>
           </div>
         </HoverCardContent>

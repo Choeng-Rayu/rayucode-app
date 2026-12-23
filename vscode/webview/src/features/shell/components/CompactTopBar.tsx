@@ -126,7 +126,7 @@ export function CompactTopBar({
           <TooltipTrigger asChild>
             <button
               type="button"
-              aria-label="New session"
+              aria-label="New chat"
               data-testid="compact-new-session"
               onClick={() => {
                 openNewChatDraft({ workingDir: activeProjectPath });
@@ -137,7 +137,7 @@ export function CompactTopBar({
               <Plus className="size-3.5" />
             </button>
           </TooltipTrigger>
-          <TooltipContent side="bottom">New session</TooltipContent>
+          <TooltipContent side="bottom">New chat</TooltipContent>
         </Tooltip>
 
         {/* [N] Agent map (shown only while an agent or background task works) */}
