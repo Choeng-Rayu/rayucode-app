@@ -24,6 +24,7 @@ import { EventEmitter } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { normalizeModelDiscountPercent } from "../../../electron/shared/model-presentation.js";
 import {
   RAYU_API_KEY_STATE_FILE,
   RAYU_ENV_FILE,
@@ -159,6 +160,7 @@ export interface RayuCloudModelEntry {
   description?: string;
   supportsEffort?: boolean;
   supportsFast?: boolean;
+  discountPercent?: number;
   accessMode?: string;
   accessStatus?: string;
   requestUrl?: string;
@@ -483,6 +485,9 @@ export function parseHostedModelsPayload(
           ? rawPolicyVersion
           : undefined;
       const policyTitle = readStr(obj, "policyTitle", "policy_title") ?? undefined;
+      const discountPercent = normalizeModelDiscountPercent(
+        obj.discountPercent ?? obj.discount_percent,
+      );
 
       entries.push({
         code: bare,
@@ -490,6 +495,7 @@ export function parseHostedModelsPayload(
         ...(description !== undefined ? { description } : {}),
         ...(supportsEffort !== undefined ? { supportsEffort } : {}),
         ...(supportsFast !== undefined ? { supportsFast } : {}),
+        ...(discountPercent !== undefined ? { discountPercent } : {}),
         ...(accessMode !== undefined ? { accessMode } : {}),
         ...(accessStatus !== undefined ? { accessStatus } : {}),
         ...(requestUrl !== undefined ? { requestUrl } : {}),

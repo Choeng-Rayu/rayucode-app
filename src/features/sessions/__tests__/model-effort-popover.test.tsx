@@ -484,4 +484,78 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
       screen.getByRole("option", { name: /Claude Opus 5\.5/i })
     ).toBeInTheDocument()
   })
+
+  it("displays discount badges once, hides 0% off, and preserves 100% discounted models", () => {
+    const discountedModels: readonly ModelOption[] = [
+      {
+        id: "rayu:discount-20",
+        label: "Discounted Model",
+        provider: "Rayu",
+        apiMethod: "rayu",
+        subtitle: "Credits x2.4 · 20% off · 1M ctx",
+      },
+      {
+        id: "rayu:discount-0",
+        label: "Full Price Model",
+        provider: "Rayu",
+        apiMethod: "rayu",
+        subtitle: "Credits x3 · 0% off · 1M ctx",
+      },
+      {
+        id: "rayu:discount-100",
+        label: "Promo Free Model",
+        provider: "Rayu",
+        apiMethod: "rayu",
+        subtitle: "Credits x0 · 100% off · 1M ctx",
+      },
+      {
+        id: "rayu:locked-discount",
+        label: "Locked Discount Model",
+        provider: "Rayu",
+        apiMethod: "rayu",
+        accessStatus: "request_required",
+        subtitle: "Credits x1.5 · 25% off · 1M ctx",
+      },
+      {
+        id: "claude-byok",
+        label: "BYOK Claude",
+        provider: "Anthropic",
+        apiMethod: "messages",
+        subtitle: "20% off",
+      },
+    ]
+
+    renderWithProviders(
+      <ModelEffortPopover
+        defaultOpen
+        initialStage="list"
+        modelId="rayu:discount-20"
+        modelLabel="Discounted Model"
+        effort="medium"
+        models={discountedModels}
+        onSelectModel={vi.fn()}
+        onSelectEffort={vi.fn()}
+      />
+    )
+
+    const opt20 = screen.getByRole("option", { name: /Discounted Model/i })
+    expect(opt20.textContent?.match(/20% off/g)).toHaveLength(1)
+    expect(opt20).toHaveTextContent("Credits x2.4 · 1M ctx")
+
+    const opt0 = screen.getByRole("option", { name: /Full Price Model/i })
+    expect(opt0.textContent).not.toMatch(/% off/i)
+    expect(opt0).toHaveTextContent("Credits x3 · 1M ctx")
+
+    const opt100 = screen.getByRole("option", { name: /Promo Free Model/i })
+    expect(opt100.textContent?.match(/100% off/g)).toHaveLength(1)
+    expect(opt100).toHaveTextContent("Credits x0 · 1M ctx")
+
+    const optLocked = screen.getByRole("option", { name: /Locked Discount Model/i })
+    expect(optLocked.textContent?.match(/25% off/g)).toHaveLength(1)
+    expect(optLocked).toHaveTextContent("Request access")
+
+    const optByok = screen.getByRole("option", { name: /BYOK Claude/i })
+    expect(optByok.querySelector('[data-testid="model-discount-badge"]')).toBeNull()
+    expect(optByok).toHaveTextContent("20% off")
+  })
 })

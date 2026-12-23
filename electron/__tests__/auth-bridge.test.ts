@@ -445,12 +445,19 @@ describe("auth-bridge Wave 1 guarantees", () => {
                   supports_reasoning: true,
                   supported_efforts: ["none", "low", "medium", "high", "xhigh", "max"],
                   default_effort: "medium",
+                  discountPercent: 20,
                 },
                 {
                   code: "claude-haiku-4-5",
                   label: "Claude Haiku 4.5",
                   supports_reasoning: false,
                   supported_efforts: [],
+                  discountPercent: 0,
+                },
+                {
+                  code: "promo-free",
+                  label: "Promo Free",
+                  discount_percent: 100,
                 },
               ],
             }),
@@ -478,13 +485,19 @@ describe("auth-bridge Wave 1 guarantees", () => {
         supportsReasoning: true,
         supportedEfforts: ["none", "low", "medium", "high", "xhigh", "max"],
         defaultEffort: "medium",
+        discountPercent: 20,
       }),
       expect.objectContaining({
         code: "claude-haiku-4-5",
         supportsReasoning: false,
         supportedEfforts: [],
       }),
+      expect.objectContaining({
+        code: "promo-free",
+        discountPercent: 100,
+      }),
     ])
+    expect(authState.allowedModels[1]?.discountPercent).toBeUndefined()
 
     // 1. Adaptive model + xhigh effort
     await manager.streamCloudChat({

@@ -8,7 +8,11 @@ import {
 // Comprehensive typed IPC client with Live Electron + RayuCode Harness SDK wiring
 // Shared contract between Electron window.rayu.*, Vite browser preview, and Vitest
 
-import { presentModelRoute } from "../../electron/shared/model-presentation.js"
+import {
+  hasEnginePresentationDetail,
+  mergeModelPickerDiscount,
+  presentModelRoute,
+} from "../../electron/shared/model-presentation.js"
 import {
   normalizeTodoItems,
   sessionSourceToFilterGroup,
@@ -3656,6 +3660,7 @@ export interface RayuCloudModelEntry {
   supportsReasoning?: boolean
   supportedEfforts?: string[]
   defaultEffort?: string
+  discountPercent?: number
   accessMode?: string
   accessStatus?: string
   requestUrl?: string
@@ -4629,11 +4634,18 @@ function isLockedModelStatus(status?: string): boolean {
 
 function mergeRayuCloudGovernance(
   options: ModelOption[],
-  authState: RayuAuthState | null
+  authState: RayuAuthState | null,
+  rawRoutes?: readonly { model?: string; presentation?: unknown }[]
 ): ModelOption[] {
   const cloudModels = authState?.allowedModels
   if (!authState?.signedIn || !Array.isArray(cloudModels) || cloudModels.length === 0) {
     return options
+  }
+  const enginePresentedCodes = new Set<string>()
+  for (const raw of rawRoutes ?? []) {
+    if (!raw.model || !hasEnginePresentationDetail(raw.presentation)) continue
+    const key = raw.model.trim().replace(/^rayu:/i, "").toLowerCase()
+    if (key) enginePresentedCodes.add(key)
   }
   const byCode = new Map<string, RayuCloudModelEntry>()
   for (const entry of cloudModels) {
@@ -4655,8 +4667,12 @@ function mergeRayuCloudGovernance(
     if (!cloud) return opt
     matchedCodes.add(bareKey)
     const locked = isLockedModelStatus(cloud.accessStatus)
+    const mergedSubtitle = enginePresentedCodes.has(bareKey)
+      ? opt.subtitle ?? ""
+      : mergeModelPickerDiscount(opt.subtitle, cloud.discountPercent)
     return {
       ...opt,
+      ...(mergedSubtitle !== (opt.subtitle ?? "") ? { subtitle: mergedSubtitle } : {}),
       ...(cloud.accessMode ? { accessMode: cloud.accessMode } : {}),
       ...(cloud.accessStatus ? { accessStatus: cloud.accessStatus } : {}),
       ...(cloud.requestUrl ? { requestUrl: cloud.requestUrl } : {}),
@@ -4677,7 +4693,11 @@ function mergeRayuCloudGovernance(
     if (!isLockedModelStatus(entry.accessStatus)) continue
     const effortMeta = resolveRayuCloudFallbackEffort(entry)
     const display = presentModelRoute({
-      model: entry.code, provider: "rayu", label: entry.label, detail: entry.description,
+      model: entry.code,
+      provider: "rayu",
+      label: entry.label,
+      detail: entry.description,
+      discountPercent: entry.discountPercent,
     })
     merged.push({
       id: entry.code,
@@ -5966,7 +5986,8 @@ export const ipcClient = {
             if (info.routes && info.routes.length > 0) {
               const mapped = mergeRayuCloudGovernance(
                 mapModelRoutesToOptions(info.routes),
-                lastKnownAuthState
+                lastKnownAuthState,
+                info.routes
               )
               lastListedModelOptions = mapped
               return mapped
@@ -5983,7 +6004,8 @@ export const ipcClient = {
                   if (info.routes && info.routes.length > 0) {
                     const mapped = mergeRayuCloudGovernance(
                       mapModelRoutesToOptions(info.routes),
-                      lastKnownAuthState
+                      lastKnownAuthState,
+                      info.routes
                     )
                     lastListedModelOptions = mapped
                     return mapped
@@ -6015,7 +6037,11 @@ export const ipcClient = {
             const effortMeta = resolveRayuCloudFallbackEffort(m)
             const locked = isLockedModelStatus(m.accessStatus)
             const display = presentModelRoute({
-              model: m.code, provider: "rayu", label: m.label, detail: m.description,
+              model: m.code,
+              provider: "rayu",
+              label: m.label,
+              detail: m.description,
+              discountPercent: m.discountPercent,
             })
             return {
               id: m.code,

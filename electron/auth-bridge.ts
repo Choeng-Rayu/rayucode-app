@@ -20,6 +20,7 @@ import {
   extractModelFallbackFromRayuPayload,
   type GatewayModelFallback,
 } from "./shared/model-fallback.js"
+import { normalizeModelDiscountPercent } from "./shared/model-presentation.js"
 import { isInsideDir } from "./shared/path-and-git-guards.js"
 import {
   RAYU_ENV_FILE,
@@ -108,6 +109,7 @@ export interface RayuCloudModelEntry {
   supportsReasoning?: boolean
   supportedEfforts?: string[]
   defaultEffort?: string
+  discountPercent?: number
   accessMode?: string
   accessStatus?: string
   requestUrl?: string
@@ -997,6 +999,9 @@ export class RayuAuthManager extends EventEmitter {
               typeof rawPolicyTitle === "string" && rawPolicyTitle.trim()
                 ? rawPolicyTitle.trim()
                 : undefined
+            const discountPercent = normalizeModelDiscountPercent(
+              item.discountPercent ?? item.discount_percent
+            )
 
             return {
               code,
@@ -1006,6 +1011,7 @@ export class RayuAuthManager extends EventEmitter {
               ...(supportsReasoning !== undefined ? { supportsReasoning } : {}),
               ...(supportedEfforts !== undefined ? { supportedEfforts } : {}),
               ...(defaultEffort ? { defaultEffort } : {}),
+              ...(discountPercent !== undefined ? { discountPercent } : {}),
               ...(accessMode ? { accessMode } : {}),
               ...(accessStatus ? { accessStatus } : {}),
               ...(requestUrl ? { requestUrl } : {}),
