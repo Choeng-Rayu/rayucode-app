@@ -107,7 +107,7 @@ export function UpdateBanner() {
           : "border-brand/30 bg-brand-soft text-brand-text"
       )}
     >
-      <div className="flex min-w-0 items-center gap-2.5">
+      <div className="flex min-w-0 flex-1 items-center gap-2.5">
         {isError ? (
           <CircleAlert className="size-3.5 shrink-0 text-warn" />
         ) : isDownloading ? (
@@ -136,8 +136,8 @@ export function UpdateBanner() {
         {isReadyToRestart ? (
           <span className="truncate text-muted-ink">
             {state.autoUpdateEnabled
-              ? "Restart to use it. Or keep working, and it installs when you quit."
-              : "Restart to use it."}
+              ? "Restart now, or it installs when you quit."
+              : "Restart to install it."}
           </span>
         ) : null}
         {isError ? (
