@@ -412,12 +412,26 @@ export function parseHostedModelsPayload(
   webBase = getRayuWebBase(),
 ): RayuCloudModelEntry[] {
   const candidates: unknown[][] = [];
+  let allowedCodeSet: Set<string> | null = null;
   if (Array.isArray(raw)) {
     candidates.push(raw);
   } else {
     const r = asRecord(raw);
-    if (Array.isArray(r.hostedModels)) candidates.push(r.hostedModels);
-    if (Array.isArray(r.allowedModels)) candidates.push(r.allowedModels);
+    const hasHostedModels = Array.isArray(r.hostedModels);
+    const hasAllowedModels = Array.isArray(r.allowedModels);
+    if (hasHostedModels && hasAllowedModels) {
+      allowedCodeSet = new Set<string>();
+      for (const item of r.allowedModels as unknown[]) {
+        const rawCode =
+          typeof item === "string"
+            ? item.trim()
+            : readStr(asRecord(item), "code", "model", "id");
+        const bare = rawCode?.replace(/^rayu:/i, "").trim();
+        if (bare) allowedCodeSet.add(bare);
+      }
+    }
+    if (hasHostedModels) candidates.push(r.hostedModels as unknown[]);
+    if (hasAllowedModels) candidates.push(r.allowedModels as unknown[]);
     if (Array.isArray(r.models)) candidates.push(r.models);
     if (Array.isArray(r.data)) candidates.push(r.data);
   }
@@ -430,7 +444,19 @@ export function parseHostedModelsPayload(
         const bare = item.trim().replace(/^rayu:/i, "").trim();
         if (!bare || seen.has(bare)) continue;
         seen.add(bare);
-        entries.push({ code: bare });
+        if (allowedCodeSet) {
+          if (allowedCodeSet.has(bare)) {
+            entries.push({ code: bare, accessStatus: "allowed" });
+          } else {
+            entries.push({
+              code: bare,
+              accessStatus: "permission_required",
+              requestUrl: `${webBase.replace(/\/+$/, "")}/dashboard/models/request/${encodeURIComponent(bare)}`,
+            });
+          }
+        } else {
+          entries.push({ code: bare });
+        }
         continue;
       }
       const obj = asRecord(item);
@@ -459,7 +485,17 @@ export function parseHostedModelsPayload(
             ? obj.supports_fast
             : undefined;
       const accessMode = readStr(obj, "accessMode", "access_mode") ?? undefined;
-      const accessStatus = readStr(obj, "accessStatus", "access_status") ?? undefined;
+      const rawAccessStatus = readStr(obj, "accessStatus", "access_status") ?? undefined;
+      const hasNonAllowedStatus = Boolean(
+        rawAccessStatus && rawAccessStatus.toLowerCase() !== "allowed",
+      );
+      const accessStatus = allowedCodeSet
+        ? !allowedCodeSet.has(bare) && !hasNonAllowedStatus
+          ? "permission_required"
+          : allowedCodeSet.has(bare) && rawAccessStatus === undefined
+            ? "allowed"
+            : rawAccessStatus
+        : rawAccessStatus;
       const rawRequestUrl = readStr(obj, "requestUrl", "request_url") ?? undefined;
       const requestUrl =
         rawRequestUrl ??
@@ -705,13 +741,22 @@ export class RayuHostAuthManager extends EventEmitter {
     cliHadPriorSession: boolean;
   } | null = null;
   private cachedCredits: RayuCloudCreditsSnapshot | null = null;
-  private hostedCatalog: { key: string; models: RayuCloudModelEntry[]; fetchedAt: number; stale: boolean } | undefined;
+  private hostedCatalog:
+    | {
+        key: string;
+        models: RayuCloudModelEntry[];
+        fetchedAt: number;
+        stale: boolean;
+        source?: "entitlements" | "gateway";
+      }
+    | undefined;
   private hostedCatalogRequest = 0;
   private hostedCatalogInFlight = new Map<
     string,
     Promise<{
       models: RayuCloudModelEntry[];
       status: "fresh" | "cached" | "stale" | "failed" | "unavailable";
+      source?: "entitlements" | "gateway";
     }>
   >();
   private lastError: string | null = null;
@@ -949,12 +994,16 @@ export class RayuHostAuthManager extends EventEmitter {
   private async fetchHostedModelsWithCredential(cred: {
     token: string;
     isOAuth: boolean;
-  }): Promise<RayuCloudModelEntry[] | null> {
+  }): Promise<{
+    models: RayuCloudModelEntry[];
+    source: "entitlements" | "gateway";
+  } | null> {
     const fetchAndParse = async (url: string): Promise<RayuCloudModelEntry[] | null> => {
       try {
         const res = await fetch(url, {
           headers: { Authorization: `Bearer ${cred.token}` },
           redirect: "manual",
+          signal: AbortSignal.timeout(10_000),
         });
         if (!res.ok) return null;
         const raw: unknown = await res.json();
@@ -968,9 +1017,10 @@ export class RayuHostAuthManager extends EventEmitter {
     };
     if (cred.isOAuth) {
       const entitlements = await fetchAndParse(`${getRayuApiBase()}/me/entitlements`);
-      if (entitlements?.length) return entitlements;
+      if (entitlements?.length) return { models: entitlements, source: "entitlements" };
     }
-    return fetchAndParse(`${getRayuGatewayBase()}/v1/models`);
+    const gatewayModels = await fetchAndParse(`${getRayuGatewayBase()}/v1/models`);
+    return gatewayModels !== null ? { models: gatewayModels, source: "gateway" } : null;
   }
 
   private hostedCatalogKey(): string | undefined {
@@ -1010,12 +1060,21 @@ export class RayuHostAuthManager extends EventEmitter {
   async getHostedModelCatalog(forceRefresh = false): Promise<{
     models: RayuCloudModelEntry[];
     status: "fresh" | "cached" | "stale" | "failed" | "unavailable";
+    source?: "entitlements" | "gateway";
   }> {
     const key = this.hostedCatalogKey();
     if (!key) return { models: [], status: "unavailable" };
+    const inFlightForced = this.hostedCatalogInFlight.get(`${key}::true`);
+    if (inFlightForced) {
+      return inFlightForced.then((res) => ({ ...res, models: [...res.models] }));
+    }
     const cached = this.hostedCatalog?.key === key ? this.hostedCatalog : undefined;
     if (!forceRefresh && cached && !cached.stale && Date.now() - cached.fetchedAt < MODELS_STALE_MS) {
-      return { models: [...cached.models], status: "cached" };
+      return {
+        models: [...cached.models],
+        status: "cached",
+        ...(cached.source ? { source: cached.source } : {}),
+      };
     }
 
     const inFlightKey = `${key}::${forceRefresh}`;
@@ -1028,10 +1087,11 @@ export class RayuHostAuthManager extends EventEmitter {
     const run = (async (): Promise<{
       models: RayuCloudModelEntry[];
       status: "fresh" | "cached" | "stale" | "failed" | "unavailable";
+      source?: "entitlements" | "gateway";
     }> => {
       const auth = this.resolveCurrentAuth();
       const credential = await this.getGatewayCredential();
-      const models =
+      const fetched =
         credential && credential.isOAuth === (auth.method === "oauth")
           ? await this.fetchHostedModelsWithCredential(credential)
           : null;
@@ -1045,18 +1105,33 @@ export class RayuHostAuthManager extends EventEmitter {
           return {
             models: [...current.models],
             status: current.stale ? "stale" : "cached",
+            ...(current.source ? { source: current.source } : {}),
           };
         }
         return { models: [], status: "failed" };
       }
-      if (models !== null) {
-        this.hostedCatalog = { key, models, fetchedAt: Date.now(), stale: false };
-        return { models: [...models], status: "fresh" };
+      if (fetched !== null) {
+        this.hostedCatalog = {
+          key,
+          models: fetched.models,
+          fetchedAt: Date.now(),
+          stale: false,
+          source: fetched.source,
+        };
+        return {
+          models: [...fetched.models],
+          status: "fresh",
+          source: fetched.source,
+        };
       }
       const fallbackCached = this.hostedCatalog?.key === key ? this.hostedCatalog : cached;
       if (fallbackCached) {
         this.hostedCatalog = { ...fallbackCached, stale: true };
-        return { models: [...fallbackCached.models], status: "stale" };
+        return {
+          models: [...fallbackCached.models],
+          status: "stale",
+          ...(fallbackCached.source ? { source: fallbackCached.source } : {}),
+        };
       }
       return { models: [], status: "failed" };
     })().finally(() => {

@@ -558,4 +558,168 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
     expect(optByok.querySelector('[data-testid="model-discount-badge"]')).toBeNull()
     expect(optByok).toHaveTextContent("20% off")
   })
+
+  it("revalidates on open (nonblocking, throttled), unlocks newly allowed models, and preserves denial", async () => {
+    const lockedCatalog: readonly ModelOption[] = [
+      {
+        id: "claude-opus-4-6",
+        label: "Claude Opus 4.6",
+        provider: "rayu",
+        supportedEfforts: ["low", "high"],
+        defaultEffort: "low",
+      },
+      {
+        id: "addon-model",
+        label: "Addon Model",
+        provider: "rayu",
+        available: false,
+        accessStatus: "request_required",
+      },
+    ]
+    const unlockedCatalog: readonly ModelOption[] = [
+      lockedCatalog[0]!,
+      {
+        id: "addon-model",
+        label: "Addon Model",
+        provider: "rayu",
+        available: true,
+        accessStatus: "allowed",
+      },
+      {
+        id: "revoked-model",
+        label: "Revoked Model",
+        provider: "rayu",
+        available: false,
+        accessStatus: "denied",
+      },
+    ]
+
+    function RevalidateHarness() {
+      const [models, setModels] = React.useState<readonly ModelOption[]>(lockedCatalog)
+      const [calls, setCalls] = React.useState(0)
+      const onRefresh = React.useCallback(async () => {
+        setCalls((c) => c + 1)
+        setModels(unlockedCatalog)
+      }, [])
+      return (
+        <div>
+          <span data-testid="refresh-calls">{calls}</span>
+          <ModelEffortPopover
+            modelId="claude-opus-4-6"
+            modelLabel="Claude Opus 4.6"
+            effort="low"
+            models={models}
+            onSelectModel={onSelectModel}
+            onSelectEffort={vi.fn()}
+            onRefreshModels={onRefresh}
+            initialStage="list"
+          />
+        </div>
+      )
+    }
+
+    const onSelectModel = vi.fn()
+    renderWithProviders(<RevalidateHarness />)
+
+    // Open popover: triggers non-blocking refresh and transitions locked -> allowed
+    fireEvent.click(screen.getByTestId("model-effort-trigger"))
+    await waitFor(() => {
+      expect(screen.getByTestId("refresh-calls")).toHaveTextContent("1")
+    })
+
+    const unlockedOption = await screen.findByRole("option", { name: /Addon Model/i })
+    expect(unlockedOption).toHaveAttribute("data-access-status", "allowed")
+    const deniedOption = await screen.findByRole("option", { name: /Revoked Model/i })
+    expect(deniedOption).toHaveAttribute("data-access-status", "denied")
+
+    // Clicking denied model still opens access-required card and does NOT select it
+    fireEvent.click(deniedOption)
+    expect(onSelectModel).not.toHaveBeenCalled()
+    expect(screen.getByTestId("model-access-required-card")).toBeInTheDocument()
+
+    // Close and immediately reopen: throttled, no duplicate request
+    fireEvent.click(screen.getByTestId("model-effort-trigger"))
+    fireEvent.click(screen.getByTestId("model-effort-trigger"))
+    expect(screen.getByTestId("refresh-calls")).toHaveTextContent("1")
+
+    // Newly allowed model is selectable
+    fireEvent.click(screen.getByRole("option", { name: /Addon Model/i }))
+    expect(onSelectModel).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "addon-model", accessStatus: "allowed" })
+    )
+  })
+
+  it("resets activeLockedModel when removed from the latest catalog instead of showing an obsolete access card", () => {
+    const baseModel: ModelOption = {
+      id: "claude-opus-4-6",
+      label: "Claude Opus 4.6",
+      provider: "rayu",
+      supportedEfforts: ["low", "high"],
+      defaultEffort: "low",
+    }
+    const lockedModel: ModelOption = {
+      id: "retired-locked",
+      label: "Retired Locked",
+      provider: "rayu",
+      available: false,
+      accessStatus: "request_required",
+    }
+
+    const { rerender } = renderWithProviders(
+      <ModelEffortPopover
+        modelId="claude-opus-4-6"
+        modelLabel="Claude Opus 4.6"
+        effort="low"
+        models={[baseModel, lockedModel]}
+        onSelectModel={vi.fn()}
+        onSelectEffort={vi.fn()}
+        defaultOpen
+        initialStage="list"
+      />
+    )
+
+    fireEvent.click(screen.getByRole("option", { name: /Retired Locked/i }))
+    expect(screen.getByTestId("model-access-required-card")).toBeInTheDocument()
+
+    // Model disappears from refreshed catalog -> access card resets to list
+    const nextClient = createQueryClient()
+    rerender(
+      <QueryClientProvider client={nextClient}>
+        <TooltipProvider delayDuration={0}>
+          <ModelEffortPopover
+            modelId="claude-opus-4-6"
+            modelLabel="Claude Opus 4.6"
+            effort="low"
+            models={[baseModel]}
+            onSelectModel={vi.fn()}
+            onSelectEffort={vi.fn()}
+            defaultOpen
+            initialStage="list"
+          />
+        </TooltipProvider>
+      </QueryClientProvider>
+    )
+    expect(screen.queryByTestId("model-access-required-card")).not.toBeInTheDocument()
+    expect(screen.getByTestId("model-list-card")).toBeInTheDocument()
+
+    // Reappearing later does not resurrect the dismissed access card
+    rerender(
+      <QueryClientProvider client={nextClient}>
+        <TooltipProvider delayDuration={0}>
+          <ModelEffortPopover
+            modelId="claude-opus-4-6"
+            modelLabel="Claude Opus 4.6"
+            effort="low"
+            models={[baseModel, lockedModel]}
+            onSelectModel={vi.fn()}
+            onSelectEffort={vi.fn()}
+            defaultOpen
+            initialStage="list"
+          />
+        </TooltipProvider>
+      </QueryClientProvider>
+    )
+    expect(screen.queryByTestId("model-access-required-card")).not.toBeInTheDocument()
+    expect(screen.getByTestId("model-list-card")).toBeInTheDocument()
+  })
 })

@@ -2375,6 +2375,153 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
     }
   });
 
+  it("revalidates silently and coalesces on picker open for locked->allowed, hidden->allowed, revocation, and outage", async () => {
+    const toastErrorSpy = vi.spyOn(toast, "error");
+    const toastWarningSpy = vi.spyOn(toast, "warning");
+    let refreshCalls = 0;
+    let refreshResponse: Record<string, unknown> = {
+      ok: true,
+      sources: { engine: "fresh", hosted: "fresh" },
+      routeCount: 2,
+      routes: [
+        {
+          id: "rayu:addon-alpha",
+          model: "addon-alpha",
+          modelSpec: "rayu:addon-alpha",
+          provider: "rayu",
+          apiMethod: "rayu",
+          label: "Addon Alpha",
+          available: true,
+        },
+        {
+          id: "rayu:addon-hidden-new",
+          model: "addon-hidden-new",
+          modelSpec: "rayu:addon-hidden-new",
+          provider: "rayu",
+          apiMethod: "rayu",
+          label: "Addon Hidden New",
+          available: true,
+        },
+      ],
+    };
+
+    const origCallRpc = rpcClient.callRpc;
+    const rpcSpy = vi.spyOn(rpcClient, "callRpc").mockImplementation((async (
+      method: string,
+      params?: Record<string, unknown>,
+    ) => {
+      if (method === "settings.models.get") {
+        return {
+          defaultModel: "rayu:addon-alpha",
+          defaultEffort: "medium",
+          serviceTier: "auto",
+          cacheTtl: "5m",
+          transport: "auto",
+          roleOverrides: [],
+          routes: [
+            {
+              id: "rayu:addon-alpha",
+              model: "addon-alpha",
+              modelSpec: "rayu:addon-alpha",
+              provider: "rayu",
+              apiMethod: "rayu",
+              label: "Addon Alpha",
+              available: false,
+              accessStatus: "request_required",
+            },
+            {
+              id: "rayu:addon-revoked",
+              model: "addon-revoked",
+              modelSpec: "rayu:addon-revoked",
+              provider: "rayu",
+              apiMethod: "rayu",
+              label: "Addon Revoked",
+              available: true,
+            },
+          ],
+        };
+      }
+      if (method === "settings.models.refresh") {
+        refreshCalls += 1;
+        return refreshResponse;
+      }
+      return origCallRpc(method as never, params as never);
+    }) as typeof rpcClient.callRpc);
+
+    try {
+      renderWithQuery(
+        <SessionComposer mode="workspace" sessionId="ses_addon_open" />,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByTestId("model-effort-trigger")).toBeTruthy();
+      });
+      expect(refreshCalls).toBe(0);
+
+      // Opening the picker triggers one nonblocking silent refresh
+      fireEvent.click(screen.getByTestId("model-effort-trigger"));
+      fireEvent.click(screen.getByTestId("open-model-list-btn"));
+
+      await waitFor(() => {
+        expect(refreshCalls).toBe(1);
+        // Hidden model appeared
+        expect(screen.getByRole("option", { name: /Addon Hidden New/i })).toBeTruthy();
+        // Locked model moved to authenticated/selectable (no approval group)
+        expect(screen.queryByTestId("model-group-approval")).toBeNull();
+        // Revoked model removed
+        expect(screen.queryByRole("option", { name: /Addon Revoked/i })).toBeNull();
+      });
+
+      // Closing and immediately reopening within cooldown does NOT duplicate refresh
+      fireEvent.click(screen.getByTestId("model-effort-trigger"));
+      fireEvent.click(screen.getByTestId("model-effort-trigger"));
+      expect(refreshCalls).toBe(1);
+
+      // Manual refresh bypasses cooldown and handles outage gracefully with stale notice
+      refreshResponse = {
+        ok: false,
+        message: "Hosted catalogs could not refresh. Keeping last known models.",
+        sources: { engine: "failed", hosted: "stale" },
+        routes: [
+          {
+            id: "rayu:addon-alpha",
+            model: "addon-alpha",
+            modelSpec: "rayu:addon-alpha",
+            provider: "rayu",
+            apiMethod: "rayu",
+            label: "Addon Alpha",
+            available: true,
+          },
+          {
+            id: "rayu:addon-hidden-new",
+            model: "addon-hidden-new",
+            modelSpec: "rayu:addon-hidden-new",
+            provider: "rayu",
+            apiMethod: "rayu",
+            label: "Addon Hidden New",
+            available: true,
+          },
+        ],
+      };
+      fireEvent.click(screen.getByTestId("open-model-list-btn"));
+      fireEvent.click(screen.getByTestId("model-refresh-btn"));
+
+      await waitFor(() => {
+        expect(refreshCalls).toBe(2);
+        expect(screen.getByTestId("model-catalog-stale-notice")).toBeTruthy();
+        expect(screen.getByRole("option", { name: /Addon Alpha/i })).toBeTruthy();
+      });
+
+      // Opening silent refresh produced no spurious error/warning toasts
+      expect(toastWarningSpy).not.toHaveBeenCalled();
+      expect(toastErrorSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      rpcSpy.mockRestore();
+      toastErrorSpy.mockRestore();
+      toastWarningSpy.mockRestore();
+    }
+  });
+
   it("supports Orchestrator mode toggle in + menu, /mode validation, and /orchestrator [task] submission", async () => {
     const rpcSpy = vi
       .spyOn(rpcClient, "callRpc")

@@ -487,10 +487,33 @@ function isLockedRouteAccessStatus(status?: string): boolean {
   return Boolean(status && LOCKED_ROUTE_ACCESS_STATUSES.has(status));
 }
 
+const ENGINE_UNAVAILABLE_STATUSES = new Set([
+  "disabled",
+  "maintenance",
+  "unavailable",
+]);
+
+function isAllowedRouteAccessStatus(status?: string): boolean {
+  return status === undefined || status.trim().toLowerCase() === "allowed";
+}
+
+function isExplicitAllowedAccessStatus(status?: string): boolean {
+  return typeof status === "string" && status.trim().toLowerCase() === "allowed";
+}
+
+function isEngineUnavailableStatus(status?: string): boolean {
+  return (
+    typeof status === "string" &&
+    ENGINE_UNAVAILABLE_STATUSES.has(status.trim().toLowerCase())
+  );
+}
+
 export interface ReconcileAuthConsistentRoutesInput {
   rawRoutes?: readonly unknown[];
   hostAccount?: AccountStatusView;
   rayuHostedModels?: readonly RayuCloudModelEntry[];
+  hostedCatalogStatus?: CatalogSourceStatus;
+  hostedCatalogSource?: "entitlements" | "gateway";
   runtimeModel?: string;
   runtimeProvider?: string;
   fallbackActiveModel?: string;
@@ -499,6 +522,11 @@ export interface ReconcileAuthConsistentRoutesInput {
 export interface ReconcileAuthConsistentRoutesResult {
   routes: ModelRouteOptionView[];
   defaultModel?: string;
+}
+
+function accountScopeKey(account?: AccountStatusView): string {
+  if (!account?.signedIn) return "signed_out";
+  return `${account.authMethod}:${account.userId ?? ""}:${account.email ?? ""}:${account.displayName ?? ""}`;
 }
 
 export function reconcileAuthConsistentRoutes(
@@ -534,38 +562,97 @@ export function reconcileAuthConsistentRoutes(
       if (bare) hostedByCode.set(bare, entry);
     }
 
+    const hasAuthoritativeEntitlements =
+      input.hostedCatalogSource === "entitlements" &&
+      (input.hostedCatalogStatus === "fresh" ||
+        input.hostedCatalogStatus === "cached");
+    const isStaleHosted = input.hostedCatalogStatus === "stale";
+
     const existingRayuCodes = new Set<string>();
-    reconciled = mapped.map((route) => {
-      existingRayuCodes.add(route.model);
+    reconciled = [];
+    for (const route of mapped) {
       const hosted = hostedByCode.get(route.model);
-      const accessStatus = hosted?.accessStatus ?? route.accessStatus;
-      const requestUrl = hosted?.requestUrl ?? route.requestUrl;
-      const requiresPolicy = hosted?.requiresPolicy ?? route.requiresPolicy;
-      const policyVersion = hosted?.policyVersion ?? route.policyVersion;
-      const policyTitle = hosted?.policyTitle ?? route.policyTitle;
-      const locked = isLockedRouteAccessStatus(accessStatus);
+      if (!hosted && hasAuthoritativeEntitlements) {
+        continue;
+      }
+      existingRayuCodes.add(route.model);
+
+      const routeEngineUnavailable = isEngineUnavailableStatus(
+        route.accessStatus,
+      );
+      const hostedIsExplicitAllowed = isExplicitAllowedAccessStatus(
+        hosted?.accessStatus,
+      );
+      const routeIsExplicitAllowed = isExplicitAllowedAccessStatus(
+        route.accessStatus,
+      );
+      const hostedIsDenialOrLock =
+        hosted?.accessStatus !== undefined && !hostedIsExplicitAllowed;
+      const routeIsDenialOrLock =
+        route.accessStatus !== undefined &&
+        !isAllowedRouteAccessStatus(route.accessStatus);
+      const staleHostedConflictsWithRuntime =
+        isStaleHosted &&
+        ((hostedIsExplicitAllowed && routeIsDenialOrLock) ||
+          (hostedIsDenialOrLock && routeIsExplicitAllowed));
+
+      const useHostedAccess =
+        !routeEngineUnavailable &&
+        hosted?.accessStatus !== undefined &&
+        !staleHostedConflictsWithRuntime;
+
+      const accessMeta = useHostedAccess
+        ? hosted
+        : {
+            accessStatus: route.accessStatus,
+            requestUrl: hosted?.requestUrl ?? route.requestUrl,
+            requiresPolicy: hosted?.requiresPolicy ?? route.requiresPolicy,
+            policyVersion: hosted?.policyVersion ?? route.policyVersion,
+            policyTitle: hosted?.policyTitle ?? route.policyTitle,
+          };
+
+      const available = isAllowedRouteAccessStatus(accessMeta?.accessStatus);
       const detail = enginePresentedCodes.has(route.model)
         ? route.detail
         : mergeModelPickerDiscount(route.detail, hosted?.discountPercent);
-      return {
-        ...route,
-        available: locked ? false : true,
+      const {
+        accessStatus: _prevAccessStatus,
+        requestUrl: _prevRequestUrl,
+        requiresPolicy: _prevRequiresPolicy,
+        policyVersion: _prevPolicyVersion,
+        policyTitle: _prevPolicyTitle,
+        ...baseRoute
+      } = route;
+      reconciled.push({
+        ...baseRoute,
+        available,
         authMethod: rayuAuthMethod,
         accountLabel: rayuAccountLabel,
         modelSpec: formatHarnessModelSpec(route.model, "rayu", "rayu"),
         ...(detail ? { detail } : {}),
-        ...(accessStatus !== undefined ? { accessStatus } : {}),
-        ...(requestUrl !== undefined ? { requestUrl } : {}),
-        ...(requiresPolicy !== undefined ? { requiresPolicy } : {}),
-        ...(policyVersion !== undefined ? { policyVersion } : {}),
-        ...(policyTitle !== undefined ? { policyTitle } : {}),
-      };
-    });
+        ...(accessMeta?.accessStatus !== undefined
+          ? { accessStatus: accessMeta.accessStatus }
+          : {}),
+        ...(accessMeta?.requestUrl !== undefined
+          ? { requestUrl: accessMeta.requestUrl }
+          : {}),
+        ...(accessMeta?.requiresPolicy !== undefined
+          ? { requiresPolicy: accessMeta.requiresPolicy }
+          : {}),
+        ...(accessMeta?.policyVersion !== undefined
+          ? { policyVersion: accessMeta.policyVersion }
+          : {}),
+        ...(accessMeta?.policyTitle !== undefined
+          ? { policyTitle: accessMeta.policyTitle }
+          : {}),
+      });
+    }
 
     for (const entry of input.rayuHostedModels ?? []) {
       const bare = entry.code.trim().replace(/^rayu:/i, "").trim();
       if (!bare || existingRayuCodes.has(bare)) continue;
       existingRayuCodes.add(bare);
+      const available = isAllowedRouteAccessStatus(entry.accessStatus);
       const locked = isLockedRouteAccessStatus(entry.accessStatus);
       const display = presentModelRoute({
         model: bare,
@@ -583,7 +670,7 @@ export function reconcileAuthConsistentRoutes(
         apiMethod: "rayu",
         authMethod: rayuAuthMethod,
         accountLabel: rayuAccountLabel,
-        available: locked ? false : true,
+        available,
         ...(display.detail ? { detail: display.detail } : {}),
         ...(entry.supportsEffort !== undefined
           ? { supportsEffort: entry.supportsEffort }
@@ -594,16 +681,16 @@ export function reconcileAuthConsistentRoutes(
         ...(entry.accessStatus !== undefined
           ? { accessStatus: entry.accessStatus }
           : {}),
-        ...(entry.requestUrl !== undefined
+        ...(locked && entry.requestUrl !== undefined
           ? { requestUrl: entry.requestUrl }
           : {}),
-        ...(entry.requiresPolicy !== undefined
+        ...(locked && entry.requiresPolicy !== undefined
           ? { requiresPolicy: entry.requiresPolicy }
           : {}),
-        ...(entry.policyVersion !== undefined
+        ...(locked && entry.policyVersion !== undefined
           ? { policyVersion: entry.policyVersion }
           : {}),
-        ...(entry.policyTitle !== undefined
+        ...(locked && entry.policyTitle !== undefined
           ? { policyTitle: entry.policyTitle }
           : {}),
       });
@@ -2525,6 +2612,7 @@ export interface FeatureRouterAuthManager {
   getHostedModelCatalog?(forceRefresh?: boolean): Promise<{
     models: RayuCloudModelEntry[];
     status: "fresh" | "cached" | "stale" | "failed" | "unavailable";
+    source?: "entitlements" | "gateway";
   }>;
   getModelAccessDetail?(
     modelCode: string,
@@ -7281,8 +7369,22 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
                     status: "unavailable" as CatalogSourceStatus,
                   }),
         ]);
+      const latestAccount =
+        deps.authManager?.getAccountStatusSnapshot() ?? hostAccount;
+      const accountSwitched =
+        accountScopeKey(latestAccount) !== accountScopeKey(hostAccount);
       const runtimeInfo = runtimeInfoResult.info;
-      const rayuHostedModels = hostedCatalog.models;
+      const rayuHostedModels = accountSwitched ? [] : hostedCatalog.models;
+      const hostedCatalogStatus: CatalogSourceStatus = accountSwitched
+        ? "unavailable"
+        : hostedCatalog.status;
+      const hostedCatalogSource: "entitlements" | "gateway" | undefined =
+        !accountSwitched &&
+        "source" in hostedCatalog &&
+        (hostedCatalog.source === "entitlements" ||
+          hostedCatalog.source === "gateway")
+          ? hostedCatalog.source
+          : undefined;
       const data = agentsRes.data;
       const subagentData = subagentRes.data;
 
@@ -7387,9 +7489,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         : undefined;
 
       const { routes, defaultModel } = reconcileAuthConsistentRoutes({
-        rawRoutes: runtimeInfo?.routes,
-        hostAccount,
+        rawRoutes: accountSwitched ? [] : runtimeInfo?.routes,
+        hostAccount: latestAccount,
         rayuHostedModels,
+        hostedCatalogStatus,
+        hostedCatalogSource,
         runtimeModel: sessionScopedPrefs?.model ?? runtimeInfo?.model,
         runtimeProvider: sessionScopedPrefs?.provider ?? runtimeInfo?.provider,
         fallbackActiveModel:
@@ -7481,6 +7585,8 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     "settings.models.refresh": async (params) => {
       const hostAccount = deps.authManager?.getAccountStatusSnapshot();
       const daemonConnected = deps.bridgeManager.getStatus().state === "connected";
+      const targetSessionId =
+        params?.sessionId ?? deps.sessionHub.getActiveSessionId();
 
       const [hostedRefresh, daemonRefresh] = await Promise.all([
         !hostAccount?.signedIn
@@ -7512,12 +7618,48 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           : Promise.resolve({ ok: false, data: {} as Record<string, unknown>, message: "" }),
       ]);
 
-      const rayuHostedModels = hostedRefresh.models;
-      const rawRoutes = asArray(daemonRefresh.data.routes);
+      const latestAccount =
+        deps.authManager?.getAccountStatusSnapshot() ?? hostAccount;
+      const accountSwitched =
+        accountScopeKey(latestAccount) !== accountScopeKey(hostAccount);
+
+      const rayuHostedModels = accountSwitched ? [] : hostedRefresh.models;
+      const hostedStatus: CatalogSourceStatus = accountSwitched
+        ? "unavailable"
+        : hostedRefresh.status;
+      const hostedSource: "entitlements" | "gateway" | undefined =
+        !accountSwitched &&
+        "source" in hostedRefresh &&
+        (hostedRefresh.source === "entitlements" ||
+          hostedRefresh.source === "gateway")
+          ? hostedRefresh.source
+          : undefined;
+
+      let rawRoutes = accountSwitched ? [] : asArray(daemonRefresh.data.routes);
+      if (
+        !accountSwitched &&
+        daemonConnected &&
+        daemonRefresh.ok &&
+        !Array.isArray(daemonRefresh.data.routes) &&
+        targetSessionId
+      ) {
+        const runtimeRoutes = await getSessionClient(targetSessionId)
+          .then((c) =>
+            typeof c.getRuntimeInfo === "function"
+              ? c.getRuntimeInfo(targetSessionId)
+              : null,
+          )
+          .then((info) => asArray(info?.routes))
+          .catch(() => [] as unknown[]);
+        if (runtimeRoutes.length > 0) rawRoutes = runtimeRoutes;
+      }
+
       const { routes } = reconcileAuthConsistentRoutes({
         rawRoutes,
-        hostAccount,
+        hostAccount: latestAccount,
         rayuHostedModels,
+        hostedCatalogStatus: hostedStatus,
+        hostedCatalogSource: hostedSource,
       });
       const routeCount =
         routes.length > 0
@@ -7527,15 +7669,15 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
             : 0;
       deps.sessionHub.notifyCatalogChanged?.(params?.sessionId);
       return {
-        ok: daemonRefresh.ok || hostedRefresh.status === "fresh",
-        message: hostedRefresh.status === "stale"
+        ok: daemonRefresh.ok || hostedStatus === "fresh",
+        message: hostedStatus === "stale"
           ? "Hosted catalogs could not refresh. Keeping last known models."
-          : !daemonRefresh.ok && hostedRefresh.status !== "fresh"
+          : !daemonRefresh.ok && hostedStatus !== "fresh"
             ? daemonRefresh.message || "Model catalogs could not refresh."
             : undefined,
         sources: {
           engine: daemonConnected ? (daemonRefresh.ok ? "fresh" : "failed") : "unavailable",
-          hosted: hostedRefresh.status,
+          hosted: hostedStatus,
         },
         routeCount,
         routes,

@@ -1,3 +1,4 @@
+import * as React from "react";
 import { inferencePickerStage, mergeBuiltinSlashCommands, rankSlashMatches } from "../../../../../../electron/shared/session-slash-requests.js";
 import { toast } from "sonner";
 import { requireOperation } from "@/lib/operation-result";
@@ -223,20 +224,43 @@ export function useComposerModelCatalog(sessionId?: string | null) {
   const modelSettingsQuery = useQuery(modelSettingsQueryOptions(sessionId));
   const providersQuery = useQuery(providersQueryOptions());
 
+  const accountScope = accountStatus?.signedIn
+    ? `${accountStatus.authMethod}:${accountStatus.userId ?? ""}:${accountStatus.email ?? ""}:${accountStatus.displayName ?? ""}`
+    : accountStatus === null
+      ? "unknown"
+      : "signed_out";
+  const scopeKey = `${accountScope}::${sessionId ?? "global"}`;
+  const scopeRef = React.useRef(scopeKey);
+  scopeRef.current = scopeKey;
+  const refreshInFlightRef = React.useRef<{
+    scope: string;
+    promise: Promise<unknown>;
+  } | null>(null);
+
   const refreshMutation = useMutation({
-    mutationFn: () =>
-      requireOperation(callRpc("settings.models.refresh", {
+    mutationFn: async (options?: { silent?: boolean }) => {
+      const silent = Boolean(options?.silent);
+      const capturedScope = scopeKey;
+      const rpcPromise = callRpc("settings.models.refresh", {
         sessionId: sessionId ?? undefined,
-      })),
-    onSuccess: (res) => {
-      const isStaleResult = res.sources?.hosted === "stale";
+      });
+      const res = silent ? await rpcPromise : await requireOperation(rpcPromise);
+      return { res, silent, capturedScope };
+    },
+    onSuccess: ({ res, silent, capturedScope }) => {
+      if (scopeRef.current !== capturedScope) return;
+      const isStaleResult = res.sources?.hosted === "stale" || !res.ok;
       const resultMessage =
         res.message ??
         (isStaleResult
           ? "Showing last known models — refresh failed"
           : undefined);
-      if (resultMessage) toast.warning(resultMessage);
-      if (res.routes && res.routes.length > 0) {
+      if (!silent && resultMessage) toast.warning(resultMessage);
+      const hasFreshRoutes =
+        res.ok &&
+        res.sources?.hosted === "fresh" &&
+        Array.isArray(res.routes);
+      if ((res.routes && res.routes.length > 0) || hasFreshRoutes) {
         queryClient.setQueryData(
           ["composer", "model-settings", sessionId ?? "global"] as const,
           (prev: Record<string, unknown> | undefined) =>
@@ -245,7 +269,11 @@ export function useComposerModelCatalog(sessionId?: string | null) {
                   ...prev,
                   routes: res.routes,
                   stale: isStaleResult,
-                  message: isStaleResult ? resultMessage : undefined,
+                  message: isStaleResult
+                    ? silent && prev.stale && typeof prev.message === "string"
+                      ? prev.message
+                      : resultMessage
+                    : undefined,
                 }
               : prev,
         );
@@ -257,7 +285,10 @@ export function useComposerModelCatalog(sessionId?: string | null) {
               ? {
                   ...prev,
                   stale: true,
-                  message: resultMessage,
+                  message:
+                    silent && prev.stale && typeof prev.message === "string"
+                      ? prev.message
+                      : resultMessage,
                 }
               : prev,
         );
@@ -273,7 +304,8 @@ export function useComposerModelCatalog(sessionId?: string | null) {
         queryKey: ["settings", "models"],
       });
     },
-    onError: (err) => {
+    onError: (err, options) => {
+      if (options?.silent && scopeRef.current !== scopeKey) return;
       const message =
         err instanceof Error && err.message.trim()
           ? err.message
@@ -285,12 +317,34 @@ export function useComposerModelCatalog(sessionId?: string | null) {
             ? {
                 ...prev,
                 stale: true,
-                message,
+                message:
+                  options?.silent && prev.stale && typeof prev.message === "string"
+                    ? prev.message
+                    : message,
               }
             : prev,
       );
     },
   });
+
+  const refreshModels = React.useCallback(
+    (options?: { silent?: boolean }) => {
+      if (refreshInFlightRef.current?.scope === scopeKey) {
+        return refreshInFlightRef.current.promise;
+      }
+      const promise = refreshMutation
+        .mutateAsync(options)
+        .then((payload) => payload.res)
+        .finally(() => {
+          if (refreshInFlightRef.current?.promise === promise) {
+            refreshInFlightRef.current = null;
+          }
+        });
+      refreshInFlightRef.current = { scope: scopeKey, promise };
+      return promise;
+    },
+    [refreshMutation, scopeKey],
+  );
 
   const setFastMutation = useMutation({
     mutationFn: (tier: ServiceTier) =>
@@ -478,7 +532,7 @@ export function useComposerModelCatalog(sessionId?: string | null) {
     stale,
     catalogMessage,
     isRefreshing: refreshMutation.isPending,
-    refreshModels: () => refreshMutation.mutateAsync(),
+    refreshModels,
     setServiceTier: (tier: ServiceTier) => setFastMutation.mutateAsync(tier),
     setCacheTtl: (ttl: CacheTtl) => setCacheTtlMutation.mutateAsync(ttl),
   };

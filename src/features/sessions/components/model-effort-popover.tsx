@@ -66,6 +66,8 @@ export interface ModelEffortPopoverProps {
   className?: string
 }
 
+const OPEN_REFRESH_THROTTLE_MS = 5_000
+
 const LOCKED_ACCESS_STATUSES = new Set([
   "request_required",
   "request_pending",
@@ -175,6 +177,8 @@ export function ModelEffortPopover({
     openRequest?.stage ?? effectiveInitialStage
   )
   const [lockedModel, setLockedModel] = React.useState<ModelOption | null>(null)
+  const lastOpenRefreshAtRef = React.useRef(0)
+  const openRefreshInFlightRef = React.useRef(false)
   const [previousOpenRequest, setPreviousOpenRequest] = React.useState(openRequest)
   if (openRequest !== previousOpenRequest) {
     setPreviousOpenRequest(openRequest)
@@ -185,8 +189,52 @@ export function ModelEffortPopover({
     }
   }
 
+  const triggerOpenRefresh = React.useCallback(() => {
+    if (!onRefreshModels || isRefreshing || openRefreshInFlightRef.current) {
+      return
+    }
+    const now = Date.now()
+    if (now - lastOpenRefreshAtRef.current < OPEN_REFRESH_THROTTLE_MS) {
+      return
+    }
+    lastOpenRefreshAtRef.current = now
+    openRefreshInFlightRef.current = true
+    void Promise.resolve(onRefreshModels())
+      .catch(() => undefined)
+      .finally(() => {
+        openRefreshInFlightRef.current = false
+      })
+  }, [isRefreshing, onRefreshModels])
+
+  const prevOpenRequestRef = React.useRef(openRequest)
+  React.useEffect(() => {
+    if (openRequest && openRequest !== prevOpenRequestRef.current) {
+      triggerOpenRefresh()
+    }
+    prevOpenRequestRef.current = openRequest
+  }, [openRequest, triggerOpenRefresh])
+
+  const activeLockedModel = React.useMemo(() => {
+    if (!lockedModel) return null
+    const bareLocked = lockedModel.id.trim().replace(/^rayu[:/]/i, "").toLowerCase()
+    const fresh = catalog.find(
+      (m) =>
+        m.id === lockedModel.id ||
+        m.id.trim().replace(/^rayu[:/]/i, "").toLowerCase() === bareLocked
+    )
+    if (!fresh) return null
+    return isModelAccessLocked(fresh) ? fresh : null
+  }, [catalog, lockedModel])
+
+  if (lockedModel && !activeLockedModel) {
+    setLockedModel(null)
+    if (stage === "access") {
+      setStage("list")
+    }
+  }
+
   const displayedStage: "effort" | "list" | "access" =
-    stage === "access" && lockedModel
+    stage === "access" && activeLockedModel
       ? "access"
       : supportsEffort
         ? stage === "effort"
@@ -235,6 +283,7 @@ export function ModelEffortPopover({
     if (nextOpen) {
       setLockedModel(null)
       setStage(supportsEffort ? initialStage : "list")
+      triggerOpenRefresh()
     } else {
       setIsDragging(false)
       setLockedModel(null)
@@ -557,7 +606,10 @@ export function ModelEffortPopover({
                   ) : null}
                   <button
                     type="button"
-                    onClick={() => setStage("list")}
+                    onClick={() => {
+                      setStage("list")
+                      triggerOpenRefresh()
+                    }}
                     data-testid="open-model-list-btn"
                     className="group inline-flex cursor-pointer items-center gap-0.5 rounded-full py-0.5 pr-2 pl-2.5 text-[13.5px] font-normal text-body transition-colors hover:bg-hover hover:text-ink"
                   >
@@ -710,7 +762,7 @@ export function ModelEffortPopover({
                 </div>
               )}
             </div>
-          ) : displayedStage === "access" && lockedModel ? (
+          ) : displayedStage === "access" && activeLockedModel ? (
             <div
               data-testid="model-access-required-card"
               className="w-[310px] p-3"
@@ -736,12 +788,12 @@ export function ModelEffortPopover({
                   <span
                     className={cn(
                       "mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border",
-                      lockedModel.accessStatus === "policy_acceptance_required"
+                      activeLockedModel.accessStatus === "policy_acceptance_required"
                         ? "border-brand/30 bg-brand-soft text-brand-text"
                         : "border-warn/30 bg-warn-soft text-warn"
                     )}
                   >
-                    {lockedModel.accessStatus ===
+                    {activeLockedModel.accessStatus ===
                     "policy_acceptance_required" ? (
                       <ShieldAlert className="size-4" aria-hidden="true" />
                     ) : (
@@ -750,47 +802,47 @@ export function ModelEffortPopover({
                   </span>
                   <div className="min-w-0">
                     <div className="text-[13px] leading-snug font-semibold text-ink">
-                      {lockedModel.accessStatus === "policy_acceptance_required"
+                      {activeLockedModel.accessStatus === "policy_acceptance_required"
                         ? "First-time Terms & Conditions required"
-                        : lockedModel.accessStatus === "request_pending"
+                        : activeLockedModel.accessStatus === "request_pending"
                           ? "Access request pending review"
-                          : lockedModel.accessStatus === "request_rejected"
+                          : activeLockedModel.accessStatus === "request_rejected"
                             ? "Access request declined"
-                            : lockedModel.accessStatus === "denied"
+                            : activeLockedModel.accessStatus === "denied"
                               ? "Model access revoked"
                               : "Permission required"}
                     </div>
                     <div className="truncate font-mono text-[11px] text-muted-ink">
-                      {lockedModel.label}
+                      {activeLockedModel.label}
                     </div>
                   </div>
                 </div>
 
                 <p className="text-xs leading-relaxed text-muted-ink">
-                  {lockedModel.accessStatus === "policy_acceptance_required"
+                  {activeLockedModel.accessStatus === "policy_acceptance_required"
                     ? "You have permission to use this model, but you must review and accept the active Terms & Conditions before your first use."
-                    : lockedModel.accessStatus === "request_pending"
+                    : activeLockedModel.accessStatus === "request_pending"
                       ? "Your request is pending review by the RayuCode team. Open the status page or manage it below."
-                      : lockedModel.accessStatus === "request_rejected"
+                      : activeLockedModel.accessStatus === "request_rejected"
                         ? "Your previous request was declined. Review the RayuCode team feedback and submit a new request below."
-                        : lockedModel.accessStatus === "denied"
+                        : activeLockedModel.accessStatus === "denied"
                           ? "Your access to this model was revoked by an administrator. Contact the RayuCode team for assistance."
                           : "You don't have permission to use this model. Please request access from the RayuCode team before using it."}
                 </p>
 
                 <div className="mt-1 flex flex-col gap-1.5">
-                  {lockedModel.accessStatus === "policy_acceptance_required" ? (
+                  {activeLockedModel.accessStatus === "policy_acceptance_required" ? (
                     <button
                       type="button"
                       data-testid="model-access-review-terms-btn"
                       onClick={() => {
                         useAppStore.getState().openModelAccessPrompt({
-                          modelCode: lockedModel.id,
-                          modelLabel: lockedModel.label,
-                          accessStatus: lockedModel.accessStatus || "policy_acceptance_required",
-                          requestUrl: resolveRequestUrl(lockedModel),
-                          policyTitle: lockedModel.policyTitle,
-                          policyVersion: lockedModel.policyVersion,
+                          modelCode: activeLockedModel.id,
+                          modelLabel: activeLockedModel.label,
+                          accessStatus: activeLockedModel.accessStatus || "policy_acceptance_required",
+                          requestUrl: resolveRequestUrl(activeLockedModel),
+                          policyTitle: activeLockedModel.policyTitle,
+                          policyVersion: activeLockedModel.policyVersion,
                         })
                         setOpen(false)
                       }}
@@ -805,18 +857,18 @@ export function ModelEffortPopover({
                     type="button"
                     data-testid="model-access-open-form-btn"
                     onClick={() => {
-                      const url = resolveRequestUrl(lockedModel)
+                      const url = resolveRequestUrl(activeLockedModel)
                       void ipcClient.native.openExternal(url)
                     }}
                     className={cn(
                       "inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] px-3 py-2 text-xs font-medium transition-opacity hover:opacity-90",
-                      lockedModel.accessStatus === "policy_acceptance_required"
+                      activeLockedModel.accessStatus === "policy_acceptance_required"
                         ? "border border-hairline bg-raised text-ink hover:bg-hover"
                         : "bg-brand text-brand-ink"
                     )}
                   >
                     <span>
-                      {lockedModel.accessStatus === "policy_acceptance_required"
+                      {activeLockedModel.accessStatus === "policy_acceptance_required"
                         ? "Open Policy Acceptance Page"
                         : "Request Access from RayuCode Team"}
                     </span>

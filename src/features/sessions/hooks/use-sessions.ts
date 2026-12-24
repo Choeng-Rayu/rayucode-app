@@ -136,10 +136,25 @@ export function useModelCatalog() {
   const query = useQuery(modelsQueryOptions(activeSessionId))
 
   const refreshMutation = useMutation({
-    mutationFn: () => refreshModelsCatalog(activeSessionId),
-    onSuccess: (models) => {
-      queryClient.setQueryData(sessionsQueryKeys.models(activeSessionId), models)
-      if (activeSessionId) {
+    mutationFn: async () => {
+      const targetSessionId = activeSessionId
+      const authSnapshot = useAppStore.getState().authState
+      const authKey = authSnapshot?.signedIn
+        ? `${authSnapshot.method}|${authSnapshot.user?.id ?? authSnapshot.user?.email ?? ""}`
+        : "signed-out"
+      const models = await refreshModelsCatalog(targetSessionId)
+      return { targetSessionId, authKey, models }
+    },
+    onSuccess: ({ targetSessionId, authKey, models }) => {
+      const currentAuth = useAppStore.getState().authState
+      const currentAuthKey = currentAuth?.signedIn
+        ? `${currentAuth.method}|${currentAuth.user?.id ?? currentAuth.user?.email ?? ""}`
+        : "signed-out"
+      if (authKey !== "signed-out" && authKey !== currentAuthKey) {
+        return
+      }
+      queryClient.setQueryData(sessionsQueryKeys.models(targetSessionId), models)
+      if (targetSessionId) {
         queryClient.setQueryData(sessionsQueryKeys.models(), models)
       }
     },

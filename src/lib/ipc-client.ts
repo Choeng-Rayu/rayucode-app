@@ -3723,6 +3723,7 @@ export interface RayuAuthState {
   user: RayuSessionUser | null
   credits: RayuCloudCredits | null
   allowedModels: RayuCloudModelEntry[]
+  modelsFresh?: boolean
   apiBase: string
   webBase: string
   gatewayBase: string
@@ -4521,10 +4522,51 @@ async function devAuthFetch<T>(
 let lastKnownDaemonLive = false
 let lastActiveHarnessSessionId: string | null = null
 let lastKnownAuthState: RayuAuthState | null = null
+let hasFreshCloudAuth = false
 let lastListedModelOptions: ModelOption[] = []
+let authStateVersion = 0
+let inFlightModelsRefresh: {
+  key: string
+  promise: Promise<ModelOption[]>
+} | null = null
 const lastSyncedModelBySession = new Map<string, string>()
 const lastSyncedEffortBySession = new Map<string, string>()
 const pendingEffortBySession = new Map<string, string>()
+
+function getAuthIdentityKey(authState: RayuAuthState | null | undefined): string {
+  if (!authState?.signedIn) return "signed-out"
+  const userId = authState.user?.id
+  const userEmail = authState.user?.email?.trim().toLowerCase() ?? ""
+  const userPart =
+    userId !== undefined && userId !== null
+      ? `id:${String(userId)}`
+      : userEmail
+        ? `email:${userEmail}`
+        : "unknown"
+  return `${authState.method}|${authState.apiBase ?? ""}|${authState.gatewayBase ?? ""}|${userPart}`
+}
+
+function setLastKnownAuthState(
+  next: RayuAuthState | null,
+  options?: { fresh?: boolean }
+): void {
+  const prevKey = getAuthIdentityKey(lastKnownAuthState)
+  const nextKey = getAuthIdentityKey(next)
+  lastKnownAuthState = next
+  const nextFresh =
+    next?.modelsFresh !== undefined
+      ? next.modelsFresh
+      : Boolean(options?.fresh)
+  if (prevKey !== nextKey) {
+    authStateVersion += 1
+    hasFreshCloudAuth = nextFresh
+    lastListedModelOptions = []
+    lastActiveHarnessSessionId = null
+    inFlightModelsRefresh = null
+  } else if (next?.modelsFresh !== undefined || options?.fresh !== undefined) {
+    hasFreshCloudAuth = nextFresh
+  }
+}
 
 function isLiveHarnessSessionId(sessionId?: string | null): sessionId is string {
   return Boolean(sessionId && sessionId.trim().length > 0 && !sessionId.startsWith("ses_"))
@@ -4655,20 +4697,107 @@ function isLockedModelStatus(status?: string): boolean {
   return Boolean(status && LOCKED_MODEL_STATUSES.has(status))
 }
 
+function isGovernanceGatedStatus(status?: string): boolean {
+  return isLockedModelStatus(status) || status === "plan_required"
+}
+
+const GOVERNANCE_META_KEYS = [
+  "accessMode",
+  "requestUrl",
+  "requiresPolicy",
+  "policyVersion",
+  "policyTitle",
+] as const
+
+function applyGovernanceField(
+  next: ModelOption,
+  cloud: RayuCloudModelEntry,
+  key: (typeof GOVERNANCE_META_KEYS)[number],
+  clearMissing: boolean
+): void {
+  const value = cloud[key]
+  if (value !== undefined) {
+    Object.assign(next, { [key]: value })
+  } else if (clearMissing) {
+    delete next[key]
+  }
+}
+
+function buildRayuCloudModelOption(
+  entry: RayuCloudModelEntry,
+  options?: {
+    provider?: string
+    available?: boolean
+    recommended?: boolean
+  }
+): ModelOption {
+  const effortMeta = resolveRayuCloudFallbackEffort(entry)
+  const display = presentModelRoute({
+    model: entry.code,
+    provider: "rayu",
+    label: entry.label,
+    detail: entry.description,
+    discountPercent: entry.discountPercent,
+  })
+  return {
+    id: entry.code,
+    label: display.label,
+    subtitle: display.detail || undefined,
+    provider: options?.provider ?? "rayu",
+    apiMethod: "rayu",
+    ...(options?.available !== undefined ? { available: options.available } : {}),
+    ...(options?.recommended !== undefined
+      ? { recommended: options.recommended }
+      : {}),
+    ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
+    supportedEfforts: effortMeta.supportedEfforts,
+    ...(effortMeta.defaultEffort
+      ? { defaultEffort: effortMeta.defaultEffort }
+      : {}),
+    ...(entry.accessMode ? { accessMode: entry.accessMode } : {}),
+    ...(entry.accessStatus ? { accessStatus: entry.accessStatus } : {}),
+    ...(entry.requestUrl ? { requestUrl: entry.requestUrl } : {}),
+    ...(entry.requiresPolicy !== undefined
+      ? { requiresPolicy: entry.requiresPolicy }
+      : {}),
+    ...(entry.policyVersion !== undefined
+      ? { policyVersion: entry.policyVersion }
+      : {}),
+    ...(entry.policyTitle ? { policyTitle: entry.policyTitle } : {}),
+  }
+}
+
 function mergeRayuCloudGovernance(
   options: ModelOption[],
   authState: RayuAuthState | null,
-  rawRoutes?: readonly { model?: string; presentation?: unknown }[]
+  rawRoutes?: readonly {
+    model?: string
+    available?: boolean
+    presentation?: unknown
+  }[],
+  mergeOptions?: { authoritative?: boolean }
 ): ModelOption[] {
+  const authoritative = Boolean(mergeOptions?.authoritative)
   const cloudModels = authState?.allowedModels
-  if (!authState?.signedIn || !Array.isArray(cloudModels) || cloudModels.length === 0) {
+  if (
+    !authState?.signedIn ||
+    !Array.isArray(cloudModels) ||
+    (cloudModels.length === 0 && !authoritative)
+  ) {
     return options
   }
   const enginePresentedCodes = new Set<string>()
+  const rawAvailableByCode = new Map<string, boolean>()
   for (const raw of rawRoutes ?? []) {
-    if (!raw.model || !hasEnginePresentationDetail(raw.presentation)) continue
+    if (!raw.model) continue
     const key = raw.model.trim().replace(/^rayu:/i, "").toLowerCase()
-    if (key) enginePresentedCodes.add(key)
+    if (!key) continue
+    if (hasEnginePresentationDetail(raw.presentation)) {
+      enginePresentedCodes.add(key)
+    }
+    if (typeof raw.available === "boolean") {
+      rawAvailableByCode.set(key, raw.available)
+    }
   }
   const byCode = new Map<string, RayuCloudModelEntry>()
   for (const entry of cloudModels) {
@@ -4676,7 +4805,8 @@ function mergeRayuCloudGovernance(
     if (key) byCode.set(key, entry)
   }
   const matchedCodes = new Set<string>()
-  const merged = options.map((opt) => {
+  const merged: ModelOption[] = []
+  for (const opt of options) {
     const normProvider = opt.provider.trim().toLowerCase()
     const isRayu =
       normProvider === "rayu" ||
@@ -4684,68 +4814,96 @@ function mergeRayuCloudGovernance(
       normProvider === "rayu-hosted" ||
       opt.apiMethod?.toLowerCase() === "rayu" ||
       /^rayu:/i.test(opt.id)
-    if (!isRayu) return opt
+    if (!isRayu) {
+      merged.push(opt)
+      continue
+    }
     const bareKey = opt.id.trim().replace(/^rayu:/i, "").toLowerCase()
     const cloud = byCode.get(bareKey)
-    if (!cloud) return opt
+    if (!cloud) {
+      if (!authoritative) {
+        merged.push(opt)
+      }
+      continue
+    }
     matchedCodes.add(bareKey)
-    const locked = isLockedModelStatus(cloud.accessStatus)
     const mergedSubtitle = enginePresentedCodes.has(bareKey)
       ? opt.subtitle ?? ""
       : mergeModelPickerDiscount(opt.subtitle, cloud.discountPercent)
-    return {
-      ...opt,
-      ...(mergedSubtitle !== (opt.subtitle ?? "") ? { subtitle: mergedSubtitle } : {}),
-      ...(cloud.accessMode ? { accessMode: cloud.accessMode } : {}),
-      ...(cloud.accessStatus ? { accessStatus: cloud.accessStatus } : {}),
-      ...(cloud.requestUrl ? { requestUrl: cloud.requestUrl } : {}),
-      ...(cloud.requiresPolicy !== undefined
-        ? { requiresPolicy: cloud.requiresPolicy }
-        : {}),
-      ...(cloud.policyVersion !== undefined
-        ? { policyVersion: cloud.policyVersion }
-        : {}),
-      ...(cloud.policyTitle ? { policyTitle: cloud.policyTitle } : {}),
-      ...(locked ? { available: false, recommended: false } : {}),
+    const baseSubtitlePatch =
+      mergedSubtitle !== (opt.subtitle ?? "") ? { subtitle: mergedSubtitle } : {}
+
+    const cloudStatus = cloud.accessStatus?.trim()
+    const engineStatus = opt.accessStatus?.trim()
+    const cloudLocked = isLockedModelStatus(cloudStatus)
+    const cloudAllowed = cloudStatus === "allowed"
+    const cloudExplicitNonAllowed = Boolean(cloudStatus) && !cloudAllowed
+    const engineAllowed = engineStatus === "allowed"
+    const engineGated = isGovernanceGatedStatus(engineStatus)
+    const engineAffirmative =
+      opt.available === true ||
+      engineAllowed ||
+      rawAvailableByCode.get(bareKey) === true
+    const engineExplicitNonGatedStatus =
+      Boolean(engineStatus) && !engineGated && !engineAllowed
+    const canUnlock = authoritative && cloudAllowed
+    const applyCloudNonAllowed =
+      (authoritative && cloudExplicitNonAllowed) ||
+      (!authoritative &&
+        cloudLocked &&
+        !engineAffirmative &&
+        !engineGated &&
+        !engineExplicitNonGatedStatus)
+
+    if (applyCloudNonAllowed || canUnlock) {
+      const next: ModelOption = {
+        ...opt,
+        ...baseSubtitlePatch,
+        accessStatus: cloudStatus,
+      }
+      const clearMissing = canUnlock || opt.accessStatus !== cloudStatus
+      for (const key of GOVERNANCE_META_KEYS) {
+        applyGovernanceField(next, cloud, key, clearMissing)
+      }
+      if (applyCloudNonAllowed) {
+        next.available = false
+        next.recommended = false
+      } else if (engineGated) {
+        // Clear stale lock/plan-gate unavailability; preserve independent disabled/outage states.
+        next.available = true
+        delete next.unavailableReason
+      }
+      merged.push(next)
+      continue
     }
-  })
+
+    // Without an authoritative allowed/locked verdict, never strip engine governance
+    // locks or alter unrelated availability.
+    merged.push({
+      ...opt,
+      ...baseSubtitlePatch,
+      ...(!engineGated && cloud.accessMode ? { accessMode: cloud.accessMode } : {}),
+    })
+  }
+
+  if (!authoritative) {
+    return merged
+  }
 
   for (const entry of cloudModels) {
     const bareKey = entry.code.trim().replace(/^rayu:/i, "").toLowerCase()
     if (!bareKey || matchedCodes.has(bareKey)) continue
-    if (!isLockedModelStatus(entry.accessStatus)) continue
-    const effortMeta = resolveRayuCloudFallbackEffort(entry)
-    const display = presentModelRoute({
-      model: entry.code,
-      provider: "rayu",
-      label: entry.label,
-      detail: entry.description,
-      discountPercent: entry.discountPercent,
-    })
-    merged.push({
-      id: entry.code,
-      label: display.label,
-      subtitle: display.detail || undefined,
-      provider: "Rayu",
-      apiMethod: "rayu",
-      available: false,
-      recommended: false,
-      ...(entry.contextWindow ? { contextWindow: entry.contextWindow } : {}),
-      supportedEfforts: effortMeta.supportedEfforts,
-      ...(effortMeta.defaultEffort
-        ? { defaultEffort: effortMeta.defaultEffort }
-        : {}),
-      ...(entry.accessMode ? { accessMode: entry.accessMode } : {}),
-      ...(entry.accessStatus ? { accessStatus: entry.accessStatus } : {}),
-      ...(entry.requestUrl ? { requestUrl: entry.requestUrl } : {}),
-      ...(entry.requiresPolicy !== undefined
-        ? { requiresPolicy: entry.requiresPolicy }
-        : {}),
-      ...(entry.policyVersion !== undefined
-        ? { policyVersion: entry.policyVersion }
-        : {}),
-      ...(entry.policyTitle ? { policyTitle: entry.policyTitle } : {}),
-    })
+    const entryStatus = entry.accessStatus?.trim()
+    const locked = isLockedModelStatus(entryStatus)
+    if (entryStatus !== "allowed" && !locked) continue
+    matchedCodes.add(bareKey)
+    merged.push(
+      buildRayuCloudModelOption(entry, {
+        provider: "Rayu",
+        available: !locked,
+        recommended: false,
+      })
+    )
   }
 
   return merged
@@ -5996,6 +6154,7 @@ export const ipcClient = {
   models: {
     async list(sessionId?: string | null): Promise<ModelOption[]> {
       const bridge = getBridge()
+      const listAuthVersion = authStateVersion
       if (bridge?.harness?.getRuntimeInfo && (await isHarnessLive())) {
         const usedCachedOnly =
           !isLiveHarnessSessionId(sessionId) &&
@@ -6010,9 +6169,12 @@ export const ipcClient = {
               const mapped = mergeRayuCloudGovernance(
                 mapModelRoutesToOptions(info.routes),
                 lastKnownAuthState,
-                info.routes
+                info.routes,
+                { authoritative: hasFreshCloudAuth }
               )
-              lastListedModelOptions = mapped
+              if (authStateVersion === listAuthVersion) {
+                lastListedModelOptions = mapped
+              }
               return mapped
             }
           } catch {
@@ -6028,9 +6190,12 @@ export const ipcClient = {
                     const mapped = mergeRayuCloudGovernance(
                       mapModelRoutesToOptions(info.routes),
                       lastKnownAuthState,
-                      info.routes
+                      info.routes,
+                      { authoritative: hasFreshCloudAuth }
                     )
-                    lastListedModelOptions = mapped
+                    if (authStateVersion === listAuthVersion) {
+                      lastListedModelOptions = mapped
+                    }
                     return mapped
                   }
                 } catch {
@@ -6041,58 +6206,43 @@ export const ipcClient = {
           }
         }
       }
-      if (
-        lastKnownAuthState?.signedIn &&
-        lastKnownAuthState.allowedModels.length > 0
-      ) {
-        const cloudOptions: ModelOption[] = [
-          {
-            id: "default",
-            label: "Default",
-            subtitle: "Recommended model",
-            provider: "rayu",
-            apiMethod: "rayu",
-            recommended: true,
-            supportedEfforts: [...RAYU_FALLBACK_EFFORTS],
-            defaultEffort: "low",
-          },
-          ...lastKnownAuthState.allowedModels.map((m) => {
-            const effortMeta = resolveRayuCloudFallbackEffort(m)
-            const locked = isLockedModelStatus(m.accessStatus)
-            const display = presentModelRoute({
-              model: m.code,
-              provider: "rayu",
-              label: m.label,
-              detail: m.description,
-              discountPercent: m.discountPercent,
-            })
-            return {
-              id: m.code,
-              label: display.label,
-              subtitle: display.detail || undefined,
+      if (lastKnownAuthState?.signedIn) {
+        if (lastKnownAuthState.allowedModels.length > 0) {
+          const cloudOptions: ModelOption[] = [
+            {
+              id: "default",
+              label: "Default",
+              subtitle: "Recommended model",
               provider: "rayu",
               apiMethod: "rayu",
-              ...(locked ? { available: false } : {}),
-              ...(m.contextWindow ? { contextWindow: m.contextWindow } : {}),
-              supportedEfforts: effortMeta.supportedEfforts,
-              ...(effortMeta.defaultEffort
-                ? { defaultEffort: effortMeta.defaultEffort }
-                : {}),
-              ...(m.accessMode ? { accessMode: m.accessMode } : {}),
-              ...(m.accessStatus ? { accessStatus: m.accessStatus } : {}),
-              ...(m.requestUrl ? { requestUrl: m.requestUrl } : {}),
-              ...(m.requiresPolicy !== undefined
-                ? { requiresPolicy: m.requiresPolicy }
-                : {}),
-              ...(m.policyVersion !== undefined
-                ? { policyVersion: m.policyVersion }
-                : {}),
-              ...(m.policyTitle ? { policyTitle: m.policyTitle } : {}),
-            }
-          }),
-        ]
-        lastListedModelOptions = cloudOptions
-        return cloudOptions
+              recommended: true,
+              supportedEfforts: [...RAYU_FALLBACK_EFFORTS],
+              defaultEffort: "low",
+            },
+            ...lastKnownAuthState.allowedModels.map((m) => {
+              const entryStatus = m.accessStatus?.trim()
+              const available = entryStatus
+                ? entryStatus === "allowed"
+                : hasFreshCloudAuth
+                  ? false
+                  : undefined
+              return buildRayuCloudModelOption(m, {
+                provider: "rayu",
+                available,
+              })
+            }),
+          ]
+          if (authStateVersion === listAuthVersion) {
+            lastListedModelOptions = cloudOptions
+          }
+          return cloudOptions
+        }
+        if (hasFreshCloudAuth) {
+          if (authStateVersion === listAuthVersion) {
+            lastListedModelOptions = []
+          }
+          return []
+        }
       }
       if (!IS_TEST_ENV) {
         return lastListedModelOptions.length > 0 ? [...lastListedModelOptions] : []
@@ -6100,19 +6250,50 @@ export const ipcClient = {
       return [...MOCK_MODELS]
     },
     async refresh(sessionId?: string | null): Promise<ModelOption[]> {
-      const bridge = getBridge()
-      const live = await isHarnessLive()
-      const targetSid = live ? await resolveLiveHarnessSessionId(sessionId) : null
-      if (bridge?.auth?.refresh) {
-        const refreshed = await bridge.auth.refresh().catch(() => null)
-        if (refreshed) lastKnownAuthState = refreshed
+      const startVersion = authStateVersion
+      const refreshKey = `${startVersion}|${getAuthIdentityKey(lastKnownAuthState)}|${sessionId ?? ""}`
+      if (inFlightModelsRefresh && inFlightModelsRefresh.key === refreshKey) {
+        return inFlightModelsRefresh.promise
       }
-      if (bridge?.harness?.runtimeCommand && targetSid && live) {
-        await bridge.harness
-          .runtimeCommand(targetSid, "refresh_model_list")
-          .catch(() => {})
-      }
-      return ipcClient.models.list(targetSid)
+
+      const run = (async (): Promise<ModelOption[]> => {
+        const bridge = getBridge()
+        const live = await isHarnessLive()
+        const targetSid = live ? await resolveLiveHarnessSessionId(sessionId) : null
+        if (bridge?.auth?.refresh) {
+          const refreshed = await bridge.auth.refresh().catch(() => null)
+          if (authStateVersion !== startVersion) {
+            return ipcClient.models.list(targetSid)
+          }
+          if (refreshed) {
+            setLastKnownAuthState(refreshed, {
+              fresh: refreshed.modelsFresh === true,
+            })
+          } else {
+            hasFreshCloudAuth = false
+          }
+        }
+        if (live) {
+          if (bridge?.harness?.runtimeCommand && targetSid) {
+            await bridge.harness
+              .runtimeCommand(targetSid, "refresh_model_list")
+              .catch(() => {})
+          } else if (bridge?.harness?.globalRuntimeCommand && !targetSid) {
+            await bridge.harness
+              .globalRuntimeCommand("refresh_model_list")
+              .catch(() => {})
+          }
+        }
+        return ipcClient.models.list(targetSid)
+      })()
+
+      const entry = { key: refreshKey, promise: run }
+      inFlightModelsRefresh = entry
+      return run.finally(() => {
+        if (inFlightModelsRefresh === entry) {
+          inFlightModelsRefresh = null
+        }
+      })
     },
   },
 
@@ -9895,7 +10076,7 @@ export const ipcClient = {
         const nextAuth = await bridge.auth.setLimitMode(
           useAllCredits ? "full_credits" : "gated"
         )
-        lastKnownAuthState = nextAuth
+        setLastKnownAuthState(nextAuth)
       }
       mockSettings = {
         ...mockSettings,
@@ -10214,13 +10395,13 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.auth?.getState) {
         const state = await bridge.auth.getState()
-        lastKnownAuthState = state
+        setLastKnownAuthState(state)
         return state
       }
       if (IS_DEV_SERVER) {
         try {
           const state = await devAuthFetch<RayuAuthState>("auth/state")
-          lastKnownAuthState = state
+          setLastKnownAuthState(state)
           return state
         } catch {
           // Fall through
@@ -10232,7 +10413,7 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.auth?.refresh) {
         const state = await bridge.auth.refresh()
-        lastKnownAuthState = state
+        setLastKnownAuthState(state, { fresh: state.modelsFresh === true })
         return state
       }
       if (IS_DEV_SERVER) {
@@ -10240,7 +10421,7 @@ export const ipcClient = {
           const state = await devAuthFetch<RayuAuthState>("auth/refresh", {
             method: "POST",
           })
-          lastKnownAuthState = state
+          setLastKnownAuthState(state, { fresh: state.modelsFresh === true })
           return state
         } catch {
           // Fall through
@@ -10289,7 +10470,7 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.auth?.setLimitMode) {
         const state = await bridge.auth.setLimitMode(mode)
-        lastKnownAuthState = state
+        setLastKnownAuthState(state)
         return state
       }
       throw new Error(
@@ -10300,7 +10481,7 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.auth?.signInWithBrowser) {
         const state = await bridge.auth.signInWithBrowser()
-        lastKnownAuthState = state
+        setLastKnownAuthState(state)
         return state
       }
       if (IS_DEV_SERVER) {
@@ -10308,7 +10489,7 @@ export const ipcClient = {
           "auth/sign-in-browser",
           { method: "POST" }
         )
-        lastKnownAuthState = state
+        setLastKnownAuthState(state)
         return state
       }
       throw new Error(
@@ -10319,14 +10500,14 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.auth?.cancelSignIn) {
         const state = await bridge.auth.cancelSignIn()
-        lastKnownAuthState = state
+        setLastKnownAuthState(state)
         return state
       }
       if (IS_DEV_SERVER) {
         const state = await devAuthFetch<RayuAuthState>("auth/cancel-sign-in", {
           method: "POST",
         })
-        lastKnownAuthState = state
+        setLastKnownAuthState(state)
         return state
       }
       return { ...DEFAULT_SIGNED_OUT_AUTH_STATE }
@@ -10335,7 +10516,7 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.auth?.signInWithApiKey) {
         const state = await bridge.auth.signInWithApiKey(apiKey)
-        lastKnownAuthState = state
+        setLastKnownAuthState(state)
         return state
       }
       if (IS_DEV_SERVER) {
@@ -10343,7 +10524,7 @@ export const ipcClient = {
           method: "POST",
           body: { apiKey },
         })
-        lastKnownAuthState = state
+        setLastKnownAuthState(state)
         return state
       }
       throw new Error(
@@ -10354,7 +10535,7 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.auth?.completeCallback) {
         const state = await bridge.auth.completeCallback(callbackUrl)
-        lastKnownAuthState = state
+        setLastKnownAuthState(state)
         return state
       }
       if (IS_DEV_SERVER) {
@@ -10365,7 +10546,7 @@ export const ipcClient = {
             body: { callbackUrl },
           }
         )
-        lastKnownAuthState = state
+        setLastKnownAuthState(state)
         return state
       }
       throw new Error(
@@ -10376,7 +10557,7 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.auth?.signOut) {
         const state = await bridge.auth.signOut()
-        lastKnownAuthState = state
+        setLastKnownAuthState(state)
         return state
       }
       if (IS_DEV_SERVER) {
@@ -10384,20 +10565,21 @@ export const ipcClient = {
           const state = await devAuthFetch<RayuAuthState>("auth/sign-out", {
             method: "POST",
           })
-          lastKnownAuthState = state
+          setLastKnownAuthState(state)
           return state
         } catch {
           // Fall through
         }
       }
-      lastKnownAuthState = { ...DEFAULT_SIGNED_OUT_AUTH_STATE }
-      return lastKnownAuthState
+      const signedOut = { ...DEFAULT_SIGNED_OUT_AUTH_STATE }
+      setLastKnownAuthState(signedOut)
+      return signedOut
     },
     onAuthChange(cb: (state: RayuAuthState) => void): () => void {
       const bridge = getBridge()
       if (bridge?.auth?.onAuthChange) {
         return bridge.auth.onAuthChange((state) => {
-          lastKnownAuthState = state
+          setLastKnownAuthState(state)
           cb(state)
         })
       }
@@ -10406,7 +10588,7 @@ export const ipcClient = {
         es.onmessage = (event) => {
           try {
             const state = JSON.parse(event.data) as RayuAuthState
-            lastKnownAuthState = state
+            setLastKnownAuthState(state)
             cb(state)
           } catch {
             // ignore malformed event
