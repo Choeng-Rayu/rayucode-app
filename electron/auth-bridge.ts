@@ -176,6 +176,7 @@ export interface RayuAuthState {
   user: RayuSessionUser | null
   credits: RayuCloudCredits | null
   allowedModels: RayuCloudModelEntry[]
+  modelsFresh?: boolean
   apiBase: string
   webBase: string
   gatewayBase: string
@@ -685,6 +686,7 @@ export class RayuAuthManager extends EventEmitter {
   } | null = null
   private cachedCredits: RayuCloudCredits | null = null
   private cachedModels: RayuCloudModelEntry[] = []
+  private cachedModelsFresh = false
   private lastError: string | null = null
   private activeStreams = new Map<string, AbortController>()
 
@@ -701,6 +703,7 @@ export class RayuAuthManager extends EventEmitter {
     this.refreshDetailsInFlight = null
     this.cachedCredits = null
     this.cachedModels = []
+    this.cachedModelsFresh = false
     this.lastError = null
     if (enabled && this.preIsolationSignIn) {
       const pending = this.preIsolationSignIn
@@ -744,6 +747,7 @@ export class RayuAuthManager extends EventEmitter {
       user: hasOAuth ? (session?.user ?? null) : null,
       credits: this.cachedCredits,
       allowedModels: [...this.cachedModels],
+      modelsFresh: this.cachedModelsFresh,
       apiBase: getRayuApiBase(),
       webBase: getRayuWebBase(),
       gatewayBase: getRayuGatewayBase(),
@@ -828,6 +832,7 @@ export class RayuAuthManager extends EventEmitter {
     if (!credential) {
       this.cachedCredits = null
       this.cachedModels = []
+      this.cachedModelsFresh = false
       return this.emitState()
     }
 
@@ -902,6 +907,7 @@ export class RayuAuthManager extends EventEmitter {
       }
     }
 
+    let modelsFetchedFresh = false
     if (modelsRes.status === "fulfilled" && modelsRes.value.ok) {
       try {
         const body = (await modelsRes.value.json()) as {
@@ -910,8 +916,17 @@ export class RayuAuthManager extends EventEmitter {
           data?: Array<Record<string, unknown>>
         }
         if (this.authGeneration !== gen) return this.getState()
-        const rawList = body.hostedModels ?? body.allowedModels ?? body.data ?? []
-        const entries: RayuCloudModelEntry[] = rawList
+        const hasHostedModels = Array.isArray(body.hostedModels)
+        const rawList = Array.isArray(body.hostedModels)
+          ? body.hostedModels
+          : Array.isArray(body.allowedModels)
+            ? body.allowedModels
+            : Array.isArray(body.data)
+              ? body.data
+              : null
+        const isPositiveList = !hasHostedModels && rawList !== null
+        if (rawList !== null) {
+          const entries: RayuCloudModelEntry[] = rawList
           .map((item): RayuCloudModelEntry | null => {
             const rawCode =
               typeof item.code === "string"
@@ -967,7 +982,9 @@ export class RayuAuthManager extends EventEmitter {
             const accessStatus =
               typeof rawAccessStatus === "string" && rawAccessStatus.trim()
                 ? rawAccessStatus.trim()
-                : undefined
+                : isPositiveList
+                  ? "allowed"
+                  : undefined
             const isLockedStatus =
               accessStatus === "request_required" ||
               accessStatus === "request_pending" ||
@@ -1021,13 +1038,14 @@ export class RayuAuthManager extends EventEmitter {
             }
           })
           .filter((entry): entry is RayuCloudModelEntry => entry !== null)
-        if (entries.length > 0) {
           this.cachedModels = entries
+          modelsFetchedFresh = true
         }
       } catch {
         // ignore parse error
       }
     }
+    this.cachedModelsFresh = modelsFetchedFresh
 
     if (this.authGeneration !== gen) return this.getState()
     return this.emitState()
@@ -1311,6 +1329,7 @@ export class RayuAuthManager extends EventEmitter {
     purgeRayuAccountCaches(getRayuConfigDir(), false)
     this.cachedCredits = null
     this.cachedModels = []
+    this.cachedModelsFresh = false
     saveApiKeyToEnvFile(key)
     process.env.RAYU_API_KEY = key
     return this.refreshAccountDetails()
@@ -1396,6 +1415,7 @@ export class RayuAuthManager extends EventEmitter {
     purgeRayuAccountCaches(getRayuConfigDir(), !clearSharedKey)
     this.cachedCredits = null
     this.cachedModels = []
+    this.cachedModelsFresh = false
     this.lastError = null
     return this.emitState()
   }

@@ -77,7 +77,7 @@ export interface ModelEffortPopoverProps {
   onSelectEffort: (effort: EffortLevel) => void;
   onSelectServiceTier?: (tier: ServiceTier) => void;
   onSelectCacheTtl?: (ttl: CacheTtl) => void;
-  onRefreshModels?: () => void | Promise<unknown>;
+  onRefreshModels?: (options?: { silent?: boolean }) => void | Promise<unknown>;
   isRefreshing?: boolean;
   isStreaming?: boolean;
   defaultOpen?: boolean;
@@ -174,6 +174,8 @@ function accessStatusBadgeLabel(status?: string): string | null {
   }
 }
 
+const AUTO_REFRESH_COOLDOWN_MS = 2_000;
+
 export function ModelEffortPopover({
   modelId,
   modelLabel,
@@ -213,6 +215,17 @@ export function ModelEffortPopover({
     string | null
   >(null);
   const sliderRef = React.useRef<HTMLDivElement>(null);
+  const mountedRef = React.useRef(true);
+  const wasOpenRef = React.useRef(open);
+  const lastAutoRefreshAtRef = React.useRef(0);
+  const autoRefreshInFlightRef = React.useRef<Promise<void> | null>(null);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const cachedModelSettings = useQuery({
     ...modelSettingsQueryOptions(sessionId),
@@ -830,6 +843,55 @@ export function ModelEffortPopover({
         );
       });
   };
+
+  const revalidateOnOpen = React.useCallback(() => {
+    const now = Date.now();
+    if (autoRefreshInFlightRef.current || isRefreshing) return;
+    if (now - lastAutoRefreshAtRef.current < AUTO_REFRESH_COOLDOWN_MS) return;
+    lastAutoRefreshAtRef.current = now;
+
+    const run: Promise<void> = onRefreshModels
+      ? Promise.resolve(onRefreshModels({ silent: true }))
+          .then(() => undefined)
+          .catch(() => undefined)
+      : callRpc("settings.models.refresh", {
+          sessionId: sessionId ?? undefined,
+        })
+          .then((res) => {
+            if (!mountedRef.current) return;
+            const isStaleRes = res.sources?.hosted === "stale" || !res.ok;
+            setLocalRefreshStale(isStaleRes);
+            setLocalRefreshMessage((prev) =>
+              isStaleRes
+                ? (prev ??
+                  res.message ??
+                  "Showing last known models — refresh failed")
+                : null,
+            );
+          })
+          .catch(() => {
+            if (!mountedRef.current) return;
+            setLocalRefreshStale(true);
+            setLocalRefreshMessage(
+              (prev) => prev ?? "Showing last known models — refresh failed",
+            );
+          });
+
+    autoRefreshInFlightRef.current = run;
+    void run.finally(() => {
+      if (autoRefreshInFlightRef.current === run) {
+        autoRefreshInFlightRef.current = null;
+      }
+    });
+  }, [isRefreshing, onRefreshModels, sessionId]);
+
+  React.useEffect(() => {
+    const wasOpen = wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!wasOpen && open) {
+      revalidateOnOpen();
+    }
+  }, [open, revalidateOnOpen]);
 
   const authTag = React.useMemo(() => {
     if (!activeModel) return null;

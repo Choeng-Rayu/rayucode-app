@@ -1568,4 +1568,163 @@ describe("Desktop per-product Rayu sign-in isolation", () => {
       fs.rmSync(tmpHome, { recursive: true, force: true })
     }
   })
+
+  it("reports modelsFresh:false when /me/entitlements fails and replaces cached models on explicit empty array", async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-models-fresh-"))
+    const manager = new RayuAuthManager()
+    let mode: "ok" | "fail" | "empty" = "ok"
+    try {
+      process.env.RAYU_HOME = tmpHome
+      process.env.RAYU_AUTH_CONFIG_DIR = tmpHome
+      process.env.XDG_CONFIG_HOME = path.join(tmpHome, "xdg")
+      process.env.RAYU_API_URL = "http://127.0.0.1:43210/api"
+      process.env.RAYU_GATEWAY_URL = "http://127.0.0.1:43210"
+      manager.setProductIsolation(true)
+
+      const desktopSessionPath = path.join(tmpHome, "auth", "desktop.json")
+      fs.mkdirSync(path.dirname(desktopSessionPath), { recursive: true, mode: 0o700 })
+      const user = {
+        id: 8,
+        email: "fresh@rayucode.com",
+        displayName: "Fresh User",
+        avatarUrl: null,
+        role: "user",
+      }
+      fs.writeFileSync(
+        desktopSessionPath,
+        JSON.stringify({
+          accessToken: "jwt_fresh",
+          refreshToken: "rt_fresh",
+          expiresAt: Date.now() + 3_600_000,
+          user,
+        }),
+        { mode: 0o600 }
+      )
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockImplementation(async (input: string) => {
+          if (String(input).endsWith("/me/entitlements")) {
+            if (mode === "fail") {
+              return { ok: false, status: 503, headers: new Headers(), json: async () => ({ error: "down" }) }
+            }
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              json: async () => ({
+                hostedModels:
+                  mode === "empty"
+                    ? []
+                    : [{ code: "addon-a", label: "Addon A", accessStatus: "allowed" }],
+              }),
+            }
+          }
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ user }) }
+        })
+      )
+
+      const fresh = await manager.refreshAccountDetails()
+      expect(fresh.modelsFresh).toBe(true)
+      expect(fresh.allowedModels.map((m) => m.code)).toEqual(["addon-a"])
+
+      mode = "fail"
+      const duringOutage = await manager.refreshAccountDetails()
+      expect(duringOutage.modelsFresh).toBe(false)
+      expect(duringOutage.allowedModels.map((m) => m.code)).toEqual(["addon-a"])
+
+      mode = "empty"
+      const afterRevoke = await manager.refreshAccountDetails()
+      expect(afterRevoke.modelsFresh).toBe(true)
+      expect(afterRevoke.allowedModels).toEqual([])
+    } finally {
+      manager.setProductIsolation(false)
+      manager.dispose()
+      fs.rmSync(tmpHome, { recursive: true, force: true })
+    }
+  })
+
+  it("treats allowedModels-only and gateway data responses as positive lists while leaving hostedModels missing status undefined", async () => {
+    const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-positive-list-"))
+    const manager = new RayuAuthManager()
+    let payload: Record<string, unknown> = {}
+    try {
+      process.env.RAYU_HOME = tmpHome
+      process.env.RAYU_AUTH_CONFIG_DIR = tmpHome
+      process.env.XDG_CONFIG_HOME = path.join(tmpHome, "xdg")
+      process.env.RAYU_API_URL = "http://127.0.0.1:43210/api"
+      process.env.RAYU_GATEWAY_URL = "http://127.0.0.1:43210"
+      manager.setProductIsolation(true)
+
+      const desktopSessionPath = path.join(tmpHome, "auth", "desktop.json")
+      fs.mkdirSync(path.dirname(desktopSessionPath), { recursive: true, mode: 0o700 })
+      const user = {
+        id: 9,
+        email: "pos@rayucode.com",
+        displayName: "Positive User",
+        avatarUrl: null,
+        role: "user",
+      }
+      fs.writeFileSync(
+        desktopSessionPath,
+        JSON.stringify({
+          accessToken: "jwt_pos",
+          refreshToken: "rt_pos",
+          expiresAt: Date.now() + 3_600_000,
+          user,
+        }),
+        { mode: 0o600 }
+      )
+      vi.stubGlobal(
+        "fetch",
+        vi.fn().mockImplementation(async (input: string) => {
+          if (String(input).endsWith("/me/entitlements")) {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers(),
+              json: async () => payload,
+            }
+          }
+          return { ok: true, status: 200, headers: new Headers(), json: async () => ({ user }) }
+        })
+      )
+
+      payload = {
+        allowedModels: [
+          { code: "pos-allowed", label: "Pos Allowed" },
+          { code: "pos-denied", label: "Pos Denied", accessStatus: "denied" },
+        ],
+      }
+      const allowedOnly = await manager.refreshAccountDetails()
+      expect(allowedOnly.allowedModels).toEqual([
+        expect.objectContaining({ code: "pos-allowed", accessStatus: "allowed" }),
+        expect.objectContaining({ code: "pos-denied", accessStatus: "denied" }),
+      ])
+
+      payload = {
+        data: [
+          { id: "gw-model" },
+          { id: "gw-plan", access_status: "plan_required" },
+        ],
+      }
+      const gatewayData = await manager.refreshAccountDetails()
+      expect(gatewayData.allowedModels).toEqual([
+        expect.objectContaining({ code: "gw-model", accessStatus: "allowed" }),
+        expect.objectContaining({ code: "gw-plan", accessStatus: "plan_required" }),
+      ])
+
+      payload = {
+        hostedModels: [
+          { code: "hosted-missing", label: "Hosted Missing" },
+        ],
+      }
+      const hostedOnly = await manager.refreshAccountDetails()
+      expect(hostedOnly.allowedModels[0]?.code).toBe("hosted-missing")
+      expect(hostedOnly.allowedModels[0]?.accessStatus).toBeUndefined()
+    } finally {
+      manager.setProductIsolation(false)
+      manager.dispose()
+      fs.rmSync(tmpHome, { recursive: true, force: true })
+    }
+  })
 })

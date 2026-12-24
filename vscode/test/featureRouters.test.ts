@@ -4797,6 +4797,341 @@ test("settings.models.get exposes per-source status and stale flag; settings.mod
   assert.deepEqual(catalogNotifications, [{ sessionId: "sess_catalog", credentialsChanged: undefined }]);
 });
 
+test("reconcileAuthConsistentRoutes handles add-on locked->allowed, hidden->allowed, revocation, gateway fallback, and stale outage without stale lockouts", () => {
+  const signedInAccount = {
+    signedIn: true,
+    authMethod: "oauth" as const,
+    email: "buyer@rayucode.com",
+    windows: [],
+  };
+
+  // 1. locked -> allowed (explicit "allowed" clears stale daemon request/policy metadata)
+  const explicitUnlock = reconcileAuthConsistentRoutes({
+    rawRoutes: [
+      {
+        model: "addon-alpha",
+        provider: "rayu",
+        api_method: "rayu",
+        available: false,
+        access_status: "policy_acceptance_required",
+        request_url: "https://rayucode.com/dashboard/models/request/addon-alpha",
+        requires_policy: true,
+        policy_version: 3,
+        policy_title: "Alpha Terms",
+      },
+      {
+        model: "addon-beta",
+        provider: "rayu",
+        api_method: "rayu",
+        available: false,
+        access_status: "request_required",
+        request_url: "https://rayucode.com/dashboard/models/request/addon-beta",
+      },
+      {
+        model: "addon-maint",
+        provider: "rayu",
+        api_method: "rayu",
+        available: false,
+        access_status: "maintenance",
+      },
+      {
+        model: "addon-disabled",
+        provider: "rayu",
+        api_method: "rayu",
+        available: false,
+        access_status: "disabled",
+      },
+    ],
+    hostAccount: signedInAccount,
+    rayuHostedModels: [
+      { code: "addon-alpha", label: "Addon Alpha", accessStatus: "allowed" },
+      // Missing accessStatus without normalized allowedModels membership must NOT clear daemon lock
+      { code: "addon-beta", label: "Addon Beta" },
+      // Explicitly unavailable engine operational states stay unavailable even if entitlement is allowed
+      { code: "addon-maint", label: "Addon Maint", accessStatus: "allowed" },
+      { code: "addon-disabled", label: "Addon Disabled", accessStatus: "allowed" },
+      // Previously hidden model now appears in /me/entitlements
+      { code: "addon-hidden-new", label: "Addon Hidden New", accessStatus: "allowed" },
+    ],
+    hostedCatalogStatus: "fresh",
+    hostedCatalogSource: "entitlements",
+    runtimeModel: "addon-alpha",
+    runtimeProvider: "rayu",
+  });
+  assert.deepEqual(
+    explicitUnlock.routes.map((r) => `${r.id}:${r.available}:${r.accessStatus ?? "none"}`),
+    [
+      "rayu:addon-alpha:true:allowed",
+      "rayu:addon-hidden-new:true:allowed",
+      "rayu:addon-beta:false:request_required",
+      "rayu:addon-maint:false:maintenance",
+      "rayu:addon-disabled:false:disabled",
+    ],
+  );
+  assert.equal(explicitUnlock.routes[0]?.requestUrl, undefined);
+  assert.equal(explicitUnlock.routes[0]?.requiresPolicy, undefined);
+  assert.equal(explicitUnlock.routes[0]?.policyVersion, undefined);
+  assert.equal(explicitUnlock.routes[0]?.policyTitle, undefined);
+  assert.equal(
+    explicitUnlock.routes[2]?.requestUrl,
+    "https://rayucode.com/dashboard/models/request/addon-beta",
+  );
+
+  // 2. Revocation: explicit denied locks model; complete removal from fresh authoritative entitlements drops stale daemon route
+  const revoked = reconcileAuthConsistentRoutes({
+    rawRoutes: [
+      { model: "base-model", provider: "rayu", api_method: "rayu", available: true },
+      { model: "addon-denied", provider: "rayu", api_method: "rayu", available: true },
+      { model: "addon-removed", provider: "rayu", api_method: "rayu", available: true },
+    ],
+    hostAccount: signedInAccount,
+    rayuHostedModels: [
+      { code: "base-model", label: "Base Model" },
+      { code: "addon-denied", label: "Addon Denied", accessStatus: "denied" },
+    ],
+    hostedCatalogStatus: "fresh",
+    hostedCatalogSource: "entitlements",
+    runtimeModel: "addon-removed",
+    runtimeProvider: "rayu",
+  });
+  assert.deepEqual(
+    revoked.routes.map((r) => `${r.id}:${r.available}:${r.accessStatus ?? "none"}`),
+    ["rayu:base-model:true:none", "rayu:addon-denied:false:denied"],
+  );
+  assert.equal(revoked.defaultModel, "rayu:base-model");
+
+  // 3. Gateway /v1/models fallback omits accessStatus — must NOT unlock a locked/denied daemon route
+  const gatewayFallback = reconcileAuthConsistentRoutes({
+    rawRoutes: [
+      {
+        model: "addon-denied",
+        provider: "rayu",
+        api_method: "rayu",
+        available: false,
+        access_status: "denied",
+        request_url: "https://rayucode.com/dashboard/models/request/addon-denied",
+      },
+    ],
+    hostAccount: signedInAccount,
+    rayuHostedModels: [{ code: "addon-denied", label: "Addon Denied" }],
+    hostedCatalogStatus: "fresh",
+    hostedCatalogSource: "gateway",
+  });
+  assert.equal(gatewayFallback.routes[0]?.available, false);
+  assert.equal(gatewayFallback.routes[0]?.accessStatus, "denied");
+
+  // 4. Stale hosted cache during outage must NOT unlock a daemon-locked route or drop daemon routes
+  const staleOutage = reconcileAuthConsistentRoutes({
+    rawRoutes: [
+      {
+        model: "addon-locked",
+        provider: "rayu",
+        api_method: "rayu",
+        available: false,
+        access_status: "permission_required",
+      },
+      {
+        model: "daemon-only-denied",
+        provider: "rayu",
+        api_method: "rayu",
+        available: false,
+        access_status: "denied",
+      },
+      {
+        model: "runtime-explicit-allowed",
+        provider: "rayu",
+        api_method: "rayu",
+        available: true,
+        access_status: "allowed",
+      },
+    ],
+    hostAccount: signedInAccount,
+    rayuHostedModels: [
+      { code: "addon-locked", label: "Addon Locked", accessStatus: "allowed" },
+      { code: "runtime-explicit-allowed", label: "Runtime Allowed", accessStatus: "request_required" },
+      { code: "addon-plan-gated", label: "Plan Gated", accessStatus: "plan_required" },
+      { code: "addon-unknown-gate", label: "Unknown Gate", accessStatus: "disabled_by_policy" },
+    ],
+    hostedCatalogStatus: "stale",
+    hostedCatalogSource: "entitlements",
+  });
+  assert.deepEqual(
+    staleOutage.routes.map((r) => `${r.id}:${r.available}:${r.accessStatus ?? "none"}`),
+    [
+      "rayu:runtime-explicit-allowed:true:allowed",
+      "rayu:addon-locked:false:permission_required",
+      "rayu:daemon-only-denied:false:denied",
+      "rayu:addon-plan-gated:false:plan_required",
+      "rayu:addon-unknown-gate:false:disabled_by_policy",
+    ],
+  );
+});
+
+test("settings.models.refresh reconciles authoritative entitlements, preserves daemon metadata without routes payload, and drops stale account models on account switch", async () => {
+  let accountSnapshot = {
+    signedIn: true,
+    authMethod: "oauth" as const,
+    email: "alice@rayucode.com",
+    windows: [],
+  };
+  let switchAccountDuringRefresh = false;
+
+  const router = createFeatureRouter({
+    bridgeManager: {
+      getStatus: () => ({
+        state: "connected",
+        version: "rayu-harness-v1.16",
+        protocolVersion: "1.16",
+        capabilities: ["permissions"],
+      }),
+      ping: async () => ({ ok: true, latencyMs: 1 }),
+      reconnect: async () => ({ state: "connected", version: "1", protocolVersion: "1.16", capabilities: [] }),
+      restart: async () => ({ state: "connected", version: "1", protocolVersion: "1.16", capabilities: [] }),
+      reloadDaemon: async () => ({ ok: true }),
+      openOutputLog: () => {},
+    },
+    sessionHub: {
+      getActiveSessionId: () => "sess_addon",
+      getActiveModel: () => undefined,
+      getActiveProvider: () => undefined,
+      getActivePermissionMode: () => "default",
+      getClient: async () =>
+        ({
+          getRuntimeInfo: async () => ({
+            server: "rayu-harness-v1.16",
+            protocolVersion: 1,
+            capabilities: ["permissions"],
+            healthy: true,
+            sessionId: "sess_addon",
+            provider: "rayu",
+            model: "rayu:addon-pro",
+            providers: ["rayu"],
+            routes: [
+              {
+                model: "addon-pro",
+                provider: "rayu",
+                api_method: "rayu",
+                available: false,
+                access_status: "request_required",
+                request_url: "https://rayucode.com/dashboard/models/request/addon-pro",
+                supported_efforts: ["low", "high"],
+                context_window: 200000,
+              },
+            ],
+          }),
+        }) as unknown as Awaited<ReturnType<FeatureRouterDeps["sessionHub"]["getClient"]>>,
+      listSessions: async () => ({ sessions: [] }),
+      createSession: async () => ({ sessionId: "sess_addon", title: "Addon", status: "idle", updatedAtMs: 1 }),
+      attachSession: async (sessionId) => ({ sessionId, title: "Addon", status: "idle", updatedAtMs: 1 }),
+      getHistory: async (sessionId) => ({ sessionId, messages: [] }),
+      setSessionPinned: async () => {},
+      setSessionArchived: async () => {},
+      setPermissionMode: async (_sid, mode) => ({ ok: true, mode }),
+      respondPermission: async () => {},
+      runtimeCommand: async (command) => ({
+        session_id: "sess_addon",
+        command,
+        data: { route_count: 1 }, // intentionally omits routes array
+        message: "ok",
+      }),
+      getBackgroundTasks: () => [],
+      refreshBackgroundProcesses: async () => [],
+      removeCompletedBackgroundTasks: () => 0,
+      getSidePanelState: () => ({ pages: [] }),
+      closeSidePanelPage: () => {},
+      getApplets: () => [],
+      getCachedTodos: () => [],
+      mapSessionInfoToSummary: (info) => ({
+        sessionId: info.session_id,
+        title: info.title ?? "Untitled",
+        status: "idle",
+        updatedAtMs: 1,
+      }),
+      notifyCatalogChanged: () => {},
+    },
+    authManager: {
+      getAccountStatusSnapshot: () => ({ ...accountSnapshot }),
+      getAccountStatus: async () => ({ ...accountSnapshot }),
+      startBrowserSignIn: async () => ({ ok: true, authUrl: "https://rayucode.com/login", state: accountSnapshot }),
+      cancelSignIn: () => accountSnapshot,
+      signInWithApiKey: async () => accountSnapshot,
+      completeManualCallback: async () => accountSnapshot,
+      signOut: async () => ({ signedIn: false, authMethod: "none", windows: [] }),
+      clearSavedApiKeyOnly: async () => ({ signedIn: false, authMethod: "none", windows: [] }),
+      setBypassPacing: async (enabled) => ({ ok: true, enabled }),
+      getHostedModelCatalog: async () => {
+        if (switchAccountDuringRefresh) {
+          accountSnapshot = {
+            signedIn: true,
+            authMethod: "oauth",
+            email: "bob@rayucode.com",
+            windows: [],
+          };
+          return {
+            models: [{ code: "alice-private-addon", label: "Alice Private" }],
+            status: "fresh" as const,
+            source: "entitlements" as const,
+          };
+        }
+        return {
+          models: [
+            { code: "addon-pro", label: "Addon Pro", accessStatus: "allowed" },
+            { code: "addon-hidden", label: "Addon Hidden", accessStatus: "allowed" },
+          ],
+          status: "fresh" as const,
+          source: "entitlements" as const,
+        };
+      },
+    },
+    gitBridge: {
+      getStatus: async () => ({ branch: "main", totalAdditions: 0, totalDeletions: 0, files: [], stagedCount: 0 }),
+      getDiff: async ({ path: p }) => ({ path: p, originalContent: "", modifiedContent: "", unifiedDiff: "", additions: 0, deletions: 0 }),
+      stage: async () => ({ ok: true }),
+      unstage: async () => ({ ok: true }),
+      keep: () => ({ ok: true }),
+      undo: async () => ({ ok: true }),
+      commit: async () => ({ ok: true }),
+      createPr: async () => ({ ok: true }),
+      listBranches: async () => ({ current: "main", branches: ["main"] }),
+      checkoutBranch: async (_w, branch) => ({ ok: true, branch }),
+    },
+    editorBridge: {
+      openFile: async () => {},
+      openWorktreeWindow: async () => {},
+      openExternal: async () => {},
+      pickFiles: async () => [],
+      findWorkspaceFiles: async () => [],
+    },
+    getWorkspaceFolders: async () => [],
+    setProjectIcon: async () => {},
+    getGlobalState: <T>(_k: string, d: T) => d,
+    updateGlobalState: async () => {},
+    getRuntimeSettings: () => ({ socketPath: "/tmp/rayu-test.sock", binaryPath: "/usr/local/bin/rayu", autoStart: true }),
+    updateRuntimeSettings: async () => {},
+    openKeybindings: async () => {},
+  });
+
+  // 1. Daemon omitted routes array -> falls back to runtimeInfo routes, unlocks addon-pro, keeps supportedEfforts/contextWindow, adds hidden model
+  const refreshed = await router.call("settings.models.refresh", { sessionId: "sess_addon" });
+  assert.equal(refreshed.ok, true);
+  assert.deepEqual(
+    refreshed.routes?.map((r) => `${r.id}:${r.available}:${r.accessStatus ?? "none"}`),
+    ["rayu:addon-pro:true:allowed", "rayu:addon-hidden:true:allowed"],
+  );
+  assert.deepEqual(refreshed.routes?.[0]?.supportedEfforts, ["low", "high"]);
+  assert.equal(refreshed.routes?.[0]?.contextWindow, 200000);
+  assert.equal(refreshed.routes?.[0]?.requestUrl, undefined);
+
+  // 2. Account switched mid-refresh -> Alice's hosted model must NOT leak into Bob's refresh result
+  switchAccountDuringRefresh = true;
+  const switchedRefresh = await router.call("settings.models.refresh", { sessionId: "sess_addon" });
+  assert.equal(
+    switchedRefresh.routes?.some((r) => r.model === "alice-private-addon"),
+    false,
+    "Old account hosted models must not leak across account switch",
+  );
+});
+
 test("featureRouters wires Rust engine parity for swarm_mutations_v1, schedules_cron_v1, overnight_v1, memory list, skills toggle, mcp live_tools/last_error, context breakdown, and telegram bridge_warning", async () => {
   const runtimeCalls: Array<{ command: RuntimeCommand; args: string[] }> = [];
   let pushedSwarm: unknown = null;

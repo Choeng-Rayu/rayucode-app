@@ -329,7 +329,10 @@ function AuthQuerySync() {
   const signedIn = authState?.signedIn ?? false
   const method = authState?.method ?? "none"
   const remainingCredits = authState?.credits?.remainingCredits ?? null
-  const allowedModelsCount = authState?.allowedModels.length ?? 0
+  const allowedModelsSignature =
+    authState?.allowedModels
+      .map((m) => `${m.code}:${m.accessStatus ?? ""}`)
+      .join(",") ?? ""
 
   React.useEffect(() => {
     void queryClient.invalidateQueries({ queryKey: ["settings"] })
@@ -344,7 +347,7 @@ function AuthQuerySync() {
     signedIn,
     method,
     remainingCredits,
-    allowedModelsCount,
+    allowedModelsSignature,
     daemonMode,
   ])
 

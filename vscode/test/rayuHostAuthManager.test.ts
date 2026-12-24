@@ -1395,6 +1395,140 @@ test("parseHostedModelsPayload synthesizes fallback requestUrl from configured w
   assert.equal(entries[1]?.requestUrl, undefined);
 });
 
+test("parseHostedModelsPayload gates hostedModels against allowedModels when both are present", () => {
+  const entries = parseHostedModelsPayload(
+    {
+      hostedModels: [
+        { code: "addon-allowed", label: "Addon Allowed" },
+        { code: "addon-explicit-allowed", label: "Explicit Allowed", accessStatus: "allowed" },
+        { code: "addon-not-in-allowed", label: "Not Allowed Yet" },
+        { code: "addon-denied", label: "Denied", accessStatus: "denied" },
+      ],
+      allowedModels: ["rayu:addon-allowed", { code: "addon-explicit-allowed" }],
+    },
+    "https://staging.rayucode.com/",
+  );
+  assert.deepEqual(
+    entries.map((e) => [e.code, e.accessStatus ?? null]),
+    [
+      ["addon-allowed", "allowed"],
+      ["addon-explicit-allowed", "allowed"],
+      ["addon-not-in-allowed", "permission_required"],
+      ["addon-denied", "denied"],
+    ],
+  );
+  assert.equal(
+    entries[2]?.requestUrl,
+    "https://staging.rayucode.com/dashboard/models/request/addon-not-in-allowed",
+  );
+
+  // String-only hostedModels entries are also normalized & gated against allowedModels
+  const stringMixed = parseHostedModelsPayload(
+    { hostedModels: ["allowed-str", "locked"], allowedModels: ["allowed-str"] },
+    "https://staging.rayucode.com/",
+  );
+  assert.deepEqual(stringMixed, [
+    {
+      code: "allowed-str",
+      accessStatus: "allowed",
+    },
+    {
+      code: "locked",
+      accessStatus: "permission_required",
+      requestUrl: "https://staging.rayucode.com/dashboard/models/request/locked",
+    },
+  ]);
+  // Gateway-only string entries (no allowedModels) remain unrestricted
+  assert.deepEqual(parseHostedModelsPayload({ models: ["gw-str"] }), [
+    { code: "gw-str" },
+  ]);
+});
+
+test("getHostedModelCatalog reports authoritative source and coalesces non-forced read onto in-flight forced refresh", async () => {
+  const mock = await startMockRayuServer({
+    entitlementsResponse: {
+      status: 200,
+      body: {
+        hostedModels: [
+          { code: "addon-pro", label: "Addon Pro", accessStatus: "allowed" },
+        ],
+        allowedModels: ["addon-pro"],
+      },
+    },
+    gatewayModelsResponse: {
+      status: 200,
+      body: { object: "list", data: [{ id: "gateway-fallback-1" }] },
+    },
+  });
+
+  try {
+    await withIsolatedAuthEnv(mock.baseUrl, async () => {
+      const manager = new RayuHostAuthManager();
+      try {
+        const started = await manager.startBrowserSignIn("vscode");
+        const state = new URL(started.authUrl).searchParams.get("state")!;
+        await manager.handleUriCallback(
+          `vscode://rayucode.rayucode/auth?code=c_coalesce_src&state=${state}`,
+        );
+
+        let releaseForced!: () => void;
+        const forcedGate = new Promise<void>((resolve) => {
+          releaseForced = resolve;
+        });
+        mock.setEntitlementsHandler(async () => {
+          await forcedGate;
+          return {
+            status: 200,
+            body: {
+              hostedModels: [
+                { code: "addon-pro", label: "Addon Pro", accessStatus: "allowed" },
+                { code: "addon-hidden-new", label: "Hidden New" },
+              ],
+              allowedModels: ["addon-pro", "addon-hidden-new"],
+            },
+          };
+        });
+
+        const entBefore = mock.requests.filter((r) => r.path === "/api/me/entitlements").length;
+        const forcedPromise = manager.getHostedModelCatalog(true);
+        await new Promise((r) => setTimeout(r, 15));
+        const nonForcedPromise = manager.getHostedModelCatalog(false);
+        releaseForced();
+
+        const [forcedRes, nonForcedRes] = await Promise.all([forcedPromise, nonForcedPromise]);
+        const entAfter = mock.requests.filter((r) => r.path === "/api/me/entitlements").length;
+        assert.equal(
+          entAfter - entBefore,
+          1,
+          "non-forced read arriving during forced refresh must coalesce onto the forced request",
+        );
+        assert.equal(forcedRes.status, "fresh");
+        assert.equal(forcedRes.source, "entitlements");
+        assert.equal(nonForcedRes.status, "fresh");
+        assert.equal(nonForcedRes.source, "entitlements");
+        assert.deepEqual(
+          forcedRes.models.map((m) => m.code),
+          ["addon-pro", "addon-hidden-new"],
+        );
+
+        // Fallback to /v1/models reports source: "gateway"
+        mock.setEntitlementsHandler(() => ({ status: 503, body: { error: "outage" } }));
+        const fallbackRes = await manager.getHostedModelCatalog(true);
+        assert.equal(fallbackRes.status, "fresh");
+        assert.equal(fallbackRes.source, "gateway");
+        assert.deepEqual(
+          fallbackRes.models.map((m) => m.code),
+          ["gateway-fallback-1"],
+        );
+      } finally {
+        manager.dispose();
+      }
+    });
+  } finally {
+    await mock.close();
+  }
+});
+
 test("signInWithApiKey clears prior VS Code OAuth session and pending browser sign-in so API key is active immediately", async () => {
   const mock = await startMockRayuServer();
   try {
