@@ -252,6 +252,7 @@ function TreeNodeRow({
 
 export function DataTreePane({ className }: DataTreePaneProps) {
   const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
+  const activeSessionId = useAppStore((s) => s.activeSessionId)
   const activeDataFilePath = useAppStore((s) => s.activeDataFilePath)
   const activeDocPill = useAppStore((s) => s.activeDocPill)
   const openCodeFile = useAppStore((s) => s.openCodeFile)
@@ -260,7 +261,13 @@ export function DataTreePane({ className }: DataTreePaneProps) {
   const targetPath = activeDataFilePath?.trim() || activeDocPill?.trim() || ""
 
   const fileQuery = useQuery({
-    queryKey: ["data-tree-pane", "file", activeWorkspacePath, targetPath],
+    queryKey: [
+      "data-tree-pane",
+      "file",
+      activeWorkspacePath ?? "default",
+      activeSessionId ?? "global",
+      targetPath,
+    ],
     queryFn: () =>
       ipcClient.inspector.getCodeFile(targetPath, {
         maxBytes: DATA_TREE_MAX_BYTES,

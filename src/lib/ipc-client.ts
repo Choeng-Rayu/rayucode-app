@@ -3974,7 +3974,7 @@ export interface RayuBridgeApi {
     captureAppshot?: () => Promise<{ name: string; dataUrl: string } | null>
     readFile?: (
       filePath: string,
-      options?: { maxBytes?: number }
+      options?: { maxBytes?: number; sessionId?: string }
     ) => Promise<{
       pill: string
       path: string
@@ -4197,8 +4197,14 @@ export interface RayuBridgeApi {
     cancelStream?: (sessionId: string) => Promise<{ ok: boolean }>
   }
   native?: {
-    openInExcel?: (filePath: string) => Promise<{ ok: boolean; error?: string }>
-    openInWord?: (filePath: string) => Promise<{ ok: boolean; error?: string }>
+    openInExcel?: (
+      filePath: string,
+      sessionId?: string
+    ) => Promise<{ ok: boolean; error?: string }>
+    openInWord?: (
+      filePath: string,
+      sessionId?: string
+    ) => Promise<{ ok: boolean; error?: string }>
     openInPowerPoint?: (input: {
       filePath?: string
       fileName?: string
@@ -4224,18 +4230,23 @@ export interface RayuBridgeApi {
     }>
     openInVSCode?: (
       targetPath: string,
-      line?: number
+      line?: number,
+      sessionId?: string
     ) => Promise<{ ok: boolean; error?: string }>
     openExternal?: (url: string) => Promise<{ ok: boolean }>
     revealInFinder?: (targetPath: string) => Promise<{ ok: boolean }>
     openPath?: (
-      filePath: string
+      filePath: string,
+      sessionId?: string
     ) => Promise<{ ok: boolean; filePath?: string; error?: string }>
     setKeepAwake?: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean }>
   }
   office?: {
     pickExcelFile?: () => Promise<OfficeExcelWorkbookData | null>
-    readExcel?: (filePath: string) => Promise<OfficeExcelWorkbookData>
+    readExcel?: (
+      filePath: string,
+      sessionId?: string
+    ) => Promise<OfficeExcelWorkbookData>
     writeExcel?: (input: {
       filePath: string
       sheets: OfficeExcelSheetPayload[]
@@ -4249,9 +4260,15 @@ export interface RayuBridgeApi {
       workbook?: OfficeExcelWorkbookPayload
     }>
     pickPowerPointFile?: () => Promise<OfficePowerPointDeckPayload | null>
-    readPowerPoint?: (filePath: string) => Promise<OfficePowerPointDeckPayload>
+    readPowerPoint?: (
+      filePath: string,
+      sessionId?: string
+    ) => Promise<OfficePowerPointDeckPayload>
     pickWordFile?: () => Promise<OfficeWordDocumentPayload | null>
-    readWord?: (filePath: string) => Promise<OfficeWordDocumentPayload>
+    readWord?: (
+      filePath: string,
+      sessionId?: string
+    ) => Promise<OfficeWordDocumentPayload>
     writeWord?: (input: {
       filePath?: string
       fileName?: string
@@ -4270,7 +4287,10 @@ export interface RayuBridgeApi {
       patched?: boolean
     }>
     pickMarkdownFile?: () => Promise<OfficeMarkdownPayload | null>
-    readMarkdown?: (filePath: string) => Promise<OfficeMarkdownPayload>
+    readMarkdown?: (
+      filePath: string,
+      sessionId?: string
+    ) => Promise<OfficeMarkdownPayload>
     createPowerPoint?: (input: {
       filePath?: string
       fileName?: string
@@ -4321,7 +4341,10 @@ export interface RayuBridgeApi {
     onOpenSession?: (cb: (payload: { sessionId?: string }) => void) => () => void
   }
   media?: {
-    inspect?: (filePath: string) => Promise<MediaAssetDescriptor>
+    inspect?: (
+      filePath: string,
+      sessionId?: string
+    ) => Promise<MediaAssetDescriptor>
     pick?: (
       category?: MediaAssetCategory | "any"
     ) => Promise<MediaAssetDescriptor | null>
@@ -6964,7 +6987,7 @@ export const ipcClient = {
     },
     async getCodeFile(
       fileKey: string,
-      options?: { maxBytes?: number }
+      options?: { maxBytes?: number; sessionId?: string }
     ): Promise<{
       pill: string
       path: string
@@ -6979,10 +7002,22 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.workspace?.readFile && fileKey) {
         try {
-          const realFile =
-            options?.maxBytes !== undefined
-              ? await bridge.workspace.readFile(fileKey, options)
-              : await bridge.workspace.readFile(fileKey)
+          const sessionId =
+            options?.sessionId ||
+            useAppStore.getState().activeSessionId ||
+            undefined
+          const readOptions =
+            options?.maxBytes !== undefined || sessionId
+              ? {
+                  ...(options?.maxBytes !== undefined
+                    ? { maxBytes: options.maxBytes }
+                    : {}),
+                  ...(sessionId ? { sessionId } : {}),
+                }
+              : undefined
+          const realFile = readOptions
+            ? await bridge.workspace.readFile(fileKey, readOptions)
+            : await bridge.workspace.readFile(fileKey)
           if (realFile && realFile.lines.length > 0) {
             return realFile
           }
@@ -10450,17 +10485,29 @@ export const ipcClient = {
   },
 
   native: {
-    async openInExcel(filePath: string): Promise<{ ok: boolean; error?: string }> {
+    async openInExcel(
+      filePath: string,
+      sessionId?: string
+    ): Promise<{ ok: boolean; error?: string }> {
       const bridge = getBridge()
       if (bridge?.native?.openInExcel) {
-        return bridge.native.openInExcel(filePath)
+        return bridge.native.openInExcel(
+          filePath,
+          sessionId || useAppStore.getState().activeSessionId || undefined
+        )
       }
       return { ok: true }
     },
-    async openInWord(filePath: string): Promise<{ ok: boolean; error?: string }> {
+    async openInWord(
+      filePath: string,
+      sessionId?: string
+    ): Promise<{ ok: boolean; error?: string }> {
       const bridge = getBridge()
       if (bridge?.native?.openInWord) {
-        return bridge.native.openInWord(filePath)
+        return bridge.native.openInWord(
+          filePath,
+          sessionId || useAppStore.getState().activeSessionId || undefined
+        )
       }
       return { ok: true }
     },
@@ -10502,11 +10549,16 @@ export const ipcClient = {
     },
     async openInVSCode(
       targetPath: string,
-      line?: number
+      line?: number,
+      sessionId?: string
     ): Promise<{ ok: boolean; error?: string }> {
       const bridge = getBridge()
       if (bridge?.native?.openInVSCode) {
-        return bridge.native.openInVSCode(targetPath, line)
+        return bridge.native.openInVSCode(
+          targetPath,
+          line,
+          sessionId || useAppStore.getState().activeSessionId || undefined
+        )
       }
       return { ok: true }
     },
@@ -10528,11 +10580,15 @@ export const ipcClient = {
       return { ok: true }
     },
     async openPath(
-      filePath: string
+      filePath: string,
+      sessionId?: string
     ): Promise<{ ok: boolean; filePath?: string; error?: string }> {
       const bridge = getBridge()
       if (bridge?.native?.openPath) {
-        return bridge.native.openPath(filePath)
+        return bridge.native.openPath(
+          filePath,
+          sessionId || useAppStore.getState().activeSessionId || undefined
+        )
       }
       return { ok: false, error: "Desktop native bridge unavailable" }
     },
@@ -10785,10 +10841,16 @@ export const ipcClient = {
       }
       return null
     },
-    async readExcel(filePath: string): Promise<OfficeExcelWorkbookData | null> {
+    async readExcel(
+      filePath: string,
+      sessionId?: string
+    ): Promise<OfficeExcelWorkbookData | null> {
       const bridge = getBridge()
       if (bridge?.office?.readExcel) {
-        return bridge.office.readExcel(filePath)
+        return bridge.office.readExcel(
+          filePath,
+          sessionId || useAppStore.getState().activeSessionId || undefined
+        )
       }
       return null
     },
@@ -10823,11 +10885,15 @@ export const ipcClient = {
       return null
     },
     async readPowerPoint(
-      filePath: string
+      filePath: string,
+      sessionId?: string
     ): Promise<OfficePowerPointDeckPayload | null> {
       const bridge = getBridge()
       if (bridge?.office?.readPowerPoint) {
-        return bridge.office.readPowerPoint(filePath)
+        return bridge.office.readPowerPoint(
+          filePath,
+          sessionId || useAppStore.getState().activeSessionId || undefined
+        )
       }
       return null
     },
@@ -10875,10 +10941,16 @@ export const ipcClient = {
       }
       return null
     },
-    async readWord(filePath: string): Promise<OfficeWordDocumentPayload | null> {
+    async readWord(
+      filePath: string,
+      sessionId?: string
+    ): Promise<OfficeWordDocumentPayload | null> {
       const bridge = getBridge()
       if (bridge?.office?.readWord) {
-        return bridge.office.readWord(filePath)
+        return bridge.office.readWord(
+          filePath,
+          sessionId || useAppStore.getState().activeSessionId || undefined
+        )
       }
       return null
     },
@@ -10925,20 +10997,32 @@ export const ipcClient = {
       }
       return null
     },
-    async readMarkdown(filePath: string): Promise<OfficeMarkdownPayload | null> {
+    async readMarkdown(
+      filePath: string,
+      sessionId?: string
+    ): Promise<OfficeMarkdownPayload | null> {
       const bridge = getBridge()
       if (bridge?.office?.readMarkdown) {
-        return bridge.office.readMarkdown(filePath)
+        return bridge.office.readMarkdown(
+          filePath,
+          sessionId || useAppStore.getState().activeSessionId || undefined
+        )
       }
       return null
     },
   },
 
   media: {
-    async inspect(filePath: string): Promise<MediaAssetDescriptor | null> {
+    async inspect(
+      filePath: string,
+      sessionId?: string
+    ): Promise<MediaAssetDescriptor | null> {
       const bridge = getBridge()
       if (bridge?.media?.inspect) {
-        return bridge.media.inspect(filePath)
+        return bridge.media.inspect(
+          filePath,
+          sessionId || useAppStore.getState().activeSessionId || undefined
+        )
       }
       return null
     },

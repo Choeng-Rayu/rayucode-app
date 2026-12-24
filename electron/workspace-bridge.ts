@@ -5,7 +5,14 @@ import os from "node:os"
 import path from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import type { BrowserWindow, OpenDialogOptions } from "electron"
-import { renameWithWindowsRetry } from "./shared/path-and-git-guards.js"
+import {
+  isExplicitOutsideEscapePath,
+  resolveExistingWorkspaceFile,
+} from "./shared/file-open-resolver.js"
+import {
+  isPathWithinAnyRoot,
+  renameWithWindowsRetry,
+} from "./shared/path-and-git-guards.js"
 
 import { getGitBranch } from "./git-bridge.js"
 
@@ -163,10 +170,25 @@ export async function getWorkspaceInfo(rootDir: string): Promise<WorkspaceInfo> 
 export const DEFAULT_MAX_READ_BYTES = 2 * 1024 * 1024
 export const MAX_READ_BYTES_CEILING = 32 * 1024 * 1024
 
+function dedupeNonEmptyRoots(roots: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of roots) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const key = path.resolve(trimmed)
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
+  }
+  return result
+}
+
 export async function readWorkspaceFile(
   rootDir: string,
   filePath: string,
-  maxBytes = DEFAULT_MAX_READ_BYTES
+  maxBytes = DEFAULT_MAX_READ_BYTES,
+  extraRoots?: readonly string[]
 ): Promise<WorkspaceCodeFile> {
   const effectiveMaxBytes = Math.max(
     1,
@@ -175,8 +197,22 @@ export async function readWorkspaceFile(
       MAX_READ_BYTES_CEILING
     )
   )
-  const resolved = resolveSafeWorkspacePath(rootDir, filePath)
-  const realRoot = resolveRealpathWithFallback(rootDir)
+  const roots = dedupeNonEmptyRoots([...(extraRoots ?? []), rootDir])
+  if (isExplicitOutsideEscapePath(filePath, roots)) {
+    throw new Error("Path escapes active workspace root")
+  }
+  const matchedPath = resolveExistingWorkspaceFile(filePath, {
+    roots,
+    allowedRoots: roots,
+  })
+  const matchedRoot = matchedPath
+    ? (roots.find((root) => isPathWithinAnyRoot([root], matchedPath)) ??
+      rootDir)
+    : rootDir
+  const resolved = matchedPath
+    ? resolveRealpathWithFallback(matchedPath)
+    : resolveSafeWorkspacePath(rootDir, filePath)
+  const realRoot = resolveRealpathWithFallback(matchedRoot)
   const stat = await fs.stat(resolved)
   if (!stat.isFile()) {
     throw new Error(`Not a file: ${filePath}`)
@@ -193,7 +229,7 @@ export async function readWorkspaceFile(
     const truncated = stat.size > bytesRead
     const relPath =
       path.relative(realRoot, resolved) ||
-      path.relative(path.resolve(rootDir), resolved) ||
+      path.relative(path.resolve(matchedRoot), resolved) ||
       path.basename(resolved)
 
     if (hasNulByte) {

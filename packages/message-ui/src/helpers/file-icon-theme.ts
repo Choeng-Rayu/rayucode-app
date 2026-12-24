@@ -1,4 +1,5 @@
 import {
+  isAmbiguousBareFilename,
   isRecognizedFilePath,
   KNOWN_EXTENSIONLESS_FILENAMES,
   parseFileLineTarget,
@@ -45,6 +46,7 @@ function classifyPathLikeFile(rawToken: string): InlineCodeCategory | null {
 
   const cleaned = parseFileLineTarget(rawToken).path;
   if (!cleaned || cleaned.endsWith("/") || cleaned.endsWith("\\")) return null;
+  if (isAmbiguousBareFilename(cleaned)) return null;
 
   const baseName = cleaned.split(/[\\/]/).pop()?.toLowerCase() ?? "";
   if (!baseName) return null;

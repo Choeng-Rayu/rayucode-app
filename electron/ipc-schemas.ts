@@ -13,10 +13,12 @@ export const DaemonUpdateEnginePayloadSchema = z
 
 export const OpenInExcelPayloadSchema = z.object({
   filePath: z.string().min(1),
+  sessionId: z.string().max(120).optional(),
 })
 
 export const OpenInWordPayloadSchema = z.object({
   filePath: z.string().min(1),
+  sessionId: z.string().max(120).optional(),
 })
 
 export const OpenInPowerPointPayloadSchema = z.object({
@@ -74,6 +76,7 @@ export const OpenInPowerPointPayloadSchema = z.object({
 export const OpenInVSCodePayloadSchema = z.object({
   targetPath: z.string().min(1),
   line: z.number().int().positive().optional(),
+  sessionId: z.string().max(120).optional(),
 })
 
 export const OpenExternalPayloadSchema = z.object({
@@ -150,6 +153,7 @@ export const WorkspaceReadFilePayloadSchema = z.object({
     .min(1024)
     .max(32 * 1024 * 1024)
     .optional(),
+  sessionId: z.string().max(120).optional(),
 })
 
 export const WorkspaceWriteFilePayloadSchema = z.object({
@@ -567,6 +571,7 @@ export const ExtensionWriteInstructionSchema = z.object({
 
 export const OfficeReadExcelPayloadSchema = z.object({
   filePath: z.string().trim().min(1).max(2048),
+  sessionId: z.string().max(120).optional(),
 })
 
 export const OfficeWriteExcelPayloadSchema = z.object({
@@ -688,14 +693,17 @@ const OfficeWordBlockInputSchema = z.object({
 
 export const OfficeReadPptxPayloadSchema = z.object({
   filePath: z.string().trim().min(1).max(2048),
+  sessionId: z.string().max(120).optional(),
 })
 
 export const OfficeReadWordPayloadSchema = z.object({
   filePath: z.string().trim().min(1).max(2048),
+  sessionId: z.string().max(120).optional(),
 })
 
 export const OfficeReadMarkdownPayloadSchema = z.object({
   filePath: z.string().trim().min(1).max(2048),
+  sessionId: z.string().max(120).optional(),
 })
 
 export const OfficeWriteWordPayloadSchema = z.object({
@@ -710,6 +718,7 @@ export const OfficeWriteWordPayloadSchema = z.object({
 
 export const MediaInspectPayloadSchema = z.object({
   filePath: z.string().trim().min(1).max(2048),
+  sessionId: z.string().max(120).optional(),
 })
 
 export const MediaPickPayloadSchema = z
@@ -720,6 +729,7 @@ export const MediaPickPayloadSchema = z
 
 export const OpenPathPayloadSchema = z.object({
   filePath: z.string().trim().min(1).max(2048),
+  sessionId: z.string().max(120).optional(),
 })
 
 export const BrowserCdpNavigateSchema = z.object({

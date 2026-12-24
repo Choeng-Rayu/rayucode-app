@@ -76,6 +76,8 @@ function extractMarkdownSections(
 export function MarkdownPane({ className }: MarkdownPaneProps) {
   const queryClient = useQueryClient()
   const fullView = useAppStore((s) => s.fullView)
+  const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
+  const activeSessionId = useAppStore((s) => s.activeSessionId)
   const activeRightTab = useAppStore((s) => s.activeRightTab)
   const activeDocPill = useAppStore((s) => s.activeDocPill)
   const activeMarkdownFilePath = useAppStore((s) => s.activeMarkdownFilePath)
@@ -106,8 +108,16 @@ export function MarkdownPane({ className }: MarkdownPaneProps) {
         (pillLooksLikeFile ? activeDocPill!.trim() : "")
       : ""
 
+  const liveFileQueryKey = [
+    "markdown-pane",
+    "file",
+    activeWorkspacePath ?? "default",
+    activeSessionId ?? "global",
+    requestedPath,
+  ] as const
+
   const liveFileQuery = useQuery({
-    queryKey: ["markdown-pane", "file", requestedPath],
+    queryKey: liveFileQueryKey,
     queryFn: async (): Promise<OfficeMarkdownPayload> => {
       const md = await ipcClient.office.readMarkdown(requestedPath)
       if (md) return md
@@ -233,7 +243,7 @@ export function MarkdownPane({ className }: MarkdownPaneProps) {
       )
       setIsDirty(false)
       await queryClient.invalidateQueries({
-        queryKey: ["markdown-pane", "file", requestedPath],
+        queryKey: liveFileQueryKey,
       })
       toast.success(`Saved ${fileName}`)
     } catch (err) {

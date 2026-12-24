@@ -5,6 +5,11 @@ import PptxGenJS from "pptxgenjs"
 
 import { getRayuConfigDir } from "./auth-bridge.js"
 import {
+  isExplicitOutsideEscapePath,
+  resolveExistingWorkspaceFile,
+  sanitizeFileOpenTarget,
+} from "./shared/file-open-resolver.js"
+import {
   expandHomePath,
   isPathWithinAnyRoot,
   normalizeFsPathForCompare,
@@ -552,11 +557,87 @@ function stripDrawingsForPreview(raw: Buffer): Buffer | null {
   return writeZipEntries(Array.from(entries, ([name, data]) => ({ name, data })))
 }
 
+function dedupeNonEmptyRoots(roots: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of roots) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const key = path.resolve(trimmed)
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
+  }
+  return result
+}
+
+function isAllowedExternalOfficePath(resolvedPath: string): boolean {
+  let canonicalResolved = resolvedPath
+  try {
+    canonicalResolved = fs.realpathSync(resolvedPath)
+  } catch {
+    // Non-existent file; keep lexical resolved path
+  }
+  return (
+    allowedExternalOfficePaths.has(normalizeFsPathForCompare(canonicalResolved)) ||
+    allowedExternalOfficePaths.has(normalizeFsPathForCompare(resolvedPath))
+  )
+}
+
+function resolveReadableOfficePath(
+  rawPath: string,
+  workspaceDir: string,
+  extraRoots?: readonly string[]
+): string {
+  const roots = dedupeNonEmptyRoots([...(extraRoots ?? []), workspaceDir])
+  const allowedRoots = dedupeNonEmptyRoots([...roots, getRayuConfigDir()])
+  const fallbackRoot = roots[0] ?? workspaceDir
+
+  const directExpanded = expandHomePath(rawPath)
+  const directResolved = path.isAbsolute(directExpanded)
+    ? path.resolve(directExpanded)
+    : path.resolve(workspaceDir, directExpanded)
+  if (isAllowedExternalOfficePath(directResolved)) {
+    return directResolved
+  }
+
+  const sanitized = sanitizeFileOpenTarget(rawPath).path || rawPath
+  const sanitizedExpanded = expandHomePath(sanitized)
+  const sanitizedResolved = path.isAbsolute(sanitizedExpanded)
+    ? path.resolve(sanitizedExpanded)
+    : path.resolve(fallbackRoot, sanitizedExpanded)
+  if (isAllowedExternalOfficePath(sanitizedResolved)) {
+    return sanitizedResolved
+  }
+
+  if (!isExplicitOutsideEscapePath(rawPath, allowedRoots)) {
+    const matched = resolveExistingWorkspaceFile(rawPath, {
+      roots,
+      allowedRoots,
+    })
+    if (matched) {
+      return matched
+    }
+  }
+
+  if (
+    !isPathWithinAnyRoot(allowedRoots, sanitizedResolved, {
+      allowNonExistent: true,
+    })
+  ) {
+    throw new Error(
+      `Refused to access Office document outside the active workspace or Rayu directory: ${path.basename(sanitizedResolved)}`
+    )
+  }
+  return sanitizedResolved
+}
+
 export async function readRealExcelWorkbook(
   workspaceDir: string,
-  targetPath: string
+  targetPath: string,
+  extraRoots?: readonly string[]
 ): Promise<OfficeExcelWorkbookPayload> {
-  const resolved = expandPath(targetPath, workspaceDir)
+  const resolved = resolveReadableOfficePath(targetPath, workspaceDir, extraRoots)
   if (!fs.existsSync(resolved)) {
     throw new Error(`Excel file not found: ${resolved}`)
   }
@@ -1676,20 +1757,23 @@ function computeWordStats(
 
 export async function readRealWordDocument(
   workspaceDir: string,
-  targetPath: string
+  targetPath: string,
+  extraRoots?: readonly string[]
 ): Promise<OfficeWordDocumentPayload> {
-  return (await readWordDocumentWithSources(workspaceDir, targetPath)).document
+  return (await readWordDocumentWithSources(workspaceDir, targetPath, extraRoots))
+    .document
 }
 
 async function readWordDocumentWithSources(
   workspaceDir: string,
-  targetPath: string
+  targetPath: string,
+  extraRoots?: readonly string[]
 ): Promise<{
   document: OfficeWordDocumentPayload
   parsed: ParsedWordBody | null
   entries: Map<string, Buffer>
 }> {
-  const resolved = expandPath(targetPath, workspaceDir)
+  const resolved = resolveReadableOfficePath(targetPath, workspaceDir, extraRoots)
   if (!fs.existsSync(resolved)) {
     throw new Error(`Word document not found: ${resolved}`)
   }
@@ -2623,20 +2707,23 @@ function extractSlideNotesText(notesXml?: string): string | undefined {
 
 export async function readRealPowerPointDeck(
   workspaceDir: string,
-  targetPath: string
+  targetPath: string,
+  extraRoots?: readonly string[]
 ): Promise<OfficePowerPointDeckPayload> {
-  return (await readPowerPointDeckWithSources(workspaceDir, targetPath)).deck
+  return (await readPowerPointDeckWithSources(workspaceDir, targetPath, extraRoots))
+    .deck
 }
 
 export async function readPowerPointDeckWithSources(
   workspaceDir: string,
-  targetPath: string
+  targetPath: string,
+  extraRoots?: readonly string[]
 ): Promise<{
   deck: OfficePowerPointDeckPayload
   sources: PowerPointSlideSource[]
   entries: Map<string, Buffer>
 }> {
-  const resolved = expandPath(targetPath, workspaceDir)
+  const resolved = resolveReadableOfficePath(targetPath, workspaceDir, extraRoots)
   if (!fs.existsSync(resolved)) {
     throw new Error(`PowerPoint file not found: ${resolved}`)
   }
@@ -2960,9 +3047,10 @@ const MAX_MARKDOWN_PREVIEW_BYTES = 2 * 1024 * 1024
 
 export function readRealMarkdownFile(
   workspaceDir: string,
-  targetPath: string
+  targetPath: string,
+  extraRoots?: readonly string[]
 ): OfficeMarkdownPayload {
-  const resolved = expandPath(targetPath, workspaceDir)
+  const resolved = resolveReadableOfficePath(targetPath, workspaceDir, extraRoots)
   if (!/\.(md|mdx|markdown|mkd|mdown)$/i.test(resolved)) {
     throw new Error(`Unsupported markdown file: ${path.basename(resolved)}`)
   }

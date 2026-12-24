@@ -1055,7 +1055,6 @@ export const WorkTrace = React.memo(function WorkTrace({
   const host = useMessageHost();
   const resolvedSessionId = useMessageSessionId(sessionId);
   const effectivePlacement = liveStatusPlacement ?? "header";
-  const isDesktopProfile = host.capabilities?.testIdProfile === "desktop";
 
   const [userExpanded, setUserExpanded] = React.useState<boolean | null>(null);
   const bodyId = React.useId();
@@ -1075,18 +1074,20 @@ export const WorkTrace = React.memo(function WorkTrace({
 
   const handleOpenCodeFile = React.useCallback(
     (file: string, line?: number | null, path?: string) => {
+      const resolvedPath = path || file;
       if (onOpenCodeFile) {
-        onOpenCodeFile(isDesktopProfile ? file : (path ?? file), line);
+        onOpenCodeFile(resolvedPath, line);
         return;
       }
       host.onOpenFile({
-        path: isDesktopProfile ? file : (path ?? file),
+        path: resolvedPath,
         line: line ?? null,
         kind: "code",
+        pillLabel: file,
         sessionId: resolvedSessionId,
       });
     },
-    [host, isDesktopProfile, onOpenCodeFile, resolvedSessionId],
+    [host, onOpenCodeFile, resolvedSessionId],
   );
 
   const handleOpenDocPreview = React.useCallback(

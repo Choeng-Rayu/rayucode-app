@@ -524,6 +524,15 @@ const trustedOriginOptions = {
   distDir: path.join(__dirname, "..", "dist"),
 }
 
+function resolveSessionExtraRoots(sessionId?: string): string[] {
+  const sessionDir = sessionId
+    ? daemonClient.getWorkingDirForSession(sessionId)?.trim()
+    : undefined
+  if (!sessionDir) return []
+  if (path.resolve(sessionDir) === path.resolve(activeWorkspaceDir)) return []
+  return [sessionDir]
+}
+
 function registerIpcHandlers(): void {
   const handleTrusted: typeof ipcMain.handle = (channel, listener) =>
     ipcMain.handle(channel, (event, ...args) => {
@@ -1004,7 +1013,8 @@ function registerIpcHandlers(): void {
       return readWorkspaceFile(
         activeWorkspaceDir,
         parsed.filePath,
-        parsed.maxBytes
+        parsed.maxBytes,
+        resolveSessionExtraRoots(parsed.sessionId)
       )
     }
   )
@@ -1599,7 +1609,11 @@ function registerIpcHandlers(): void {
     "rayu:native:open-excel",
     async (_event, rawPayload: unknown) => {
       const parsed = OpenInExcelPayloadSchema.parse(rawPayload)
-      return openInExcel(parsed.filePath, activeWorkspaceDir)
+      return openInExcel(
+        parsed.filePath,
+        activeWorkspaceDir,
+        resolveSessionExtraRoots(parsed.sessionId)
+      )
     }
   )
 
@@ -1607,7 +1621,11 @@ function registerIpcHandlers(): void {
     "rayu:native:open-word",
     async (_event, rawPayload: unknown) => {
       const parsed = OpenInWordPayloadSchema.parse(rawPayload)
-      return openInWord(parsed.filePath, activeWorkspaceDir)
+      return openInWord(
+        parsed.filePath,
+        activeWorkspaceDir,
+        resolveSessionExtraRoots(parsed.sessionId)
+      )
     }
   )
 
@@ -1623,7 +1641,12 @@ function registerIpcHandlers(): void {
     "rayu:native:open-vscode",
     async (_event, rawPayload: unknown) => {
       const parsed = OpenInVSCodePayloadSchema.parse(rawPayload)
-      return openInVSCode(parsed.targetPath, parsed.line, activeWorkspaceDir)
+      return openInVSCode(
+        parsed.targetPath,
+        parsed.line,
+        activeWorkspaceDir,
+        resolveSessionExtraRoots(parsed.sessionId)
+      )
     }
   )
 
@@ -1647,7 +1670,11 @@ function registerIpcHandlers(): void {
     "rayu:native:open-path",
     async (_event, rawPayload: unknown) => {
       const parsed = OpenPathPayloadSchema.parse(rawPayload)
-      return openPathInDefaultApp(parsed.filePath, activeWorkspaceDir)
+      return openPathInDefaultApp(
+        parsed.filePath,
+        activeWorkspaceDir,
+        resolveSessionExtraRoots(parsed.sessionId)
+      )
     }
   )
 
@@ -1710,7 +1737,11 @@ function registerIpcHandlers(): void {
     "rayu:office:read-excel",
     async (_event, rawPayload: unknown) => {
       const parsed = OfficeReadExcelPayloadSchema.parse(rawPayload)
-      return readRealExcelWorkbook(activeWorkspaceDir, parsed.filePath)
+      return readRealExcelWorkbook(
+        activeWorkspaceDir,
+        parsed.filePath,
+        resolveSessionExtraRoots(parsed.sessionId)
+      )
     }
   )
 
@@ -1746,7 +1777,11 @@ function registerIpcHandlers(): void {
     "rayu:office:read-pptx",
     async (_event, rawPayload: unknown) => {
       const parsed = OfficeReadPptxPayloadSchema.parse(rawPayload)
-      return readRealPowerPointDeck(activeWorkspaceDir, parsed.filePath)
+      return readRealPowerPointDeck(
+        activeWorkspaceDir,
+        parsed.filePath,
+        resolveSessionExtraRoots(parsed.sessionId)
+      )
     }
   )
 
@@ -1782,7 +1817,11 @@ function registerIpcHandlers(): void {
     "rayu:office:read-word",
     async (_event, rawPayload: unknown) => {
       const parsed = OfficeReadWordPayloadSchema.parse(rawPayload)
-      return readRealWordDocument(activeWorkspaceDir, parsed.filePath)
+      return readRealWordDocument(
+        activeWorkspaceDir,
+        parsed.filePath,
+        resolveSessionExtraRoots(parsed.sessionId)
+      )
     }
   )
 
@@ -1822,7 +1861,11 @@ function registerIpcHandlers(): void {
     "rayu:office:read-markdown",
     async (_event, rawPayload: unknown) => {
       const parsed = OfficeReadMarkdownPayloadSchema.parse(rawPayload)
-      return readRealMarkdownFile(activeWorkspaceDir, parsed.filePath)
+      return readRealMarkdownFile(
+        activeWorkspaceDir,
+        parsed.filePath,
+        resolveSessionExtraRoots(parsed.sessionId)
+      )
     }
   )
 
@@ -1831,7 +1874,11 @@ function registerIpcHandlers(): void {
     "rayu:media:inspect",
     async (_event, rawPayload: unknown) => {
       const parsed = MediaInspectPayloadSchema.parse(rawPayload)
-      return inspectMediaFile(activeWorkspaceDir, parsed.filePath)
+      return inspectMediaFile(
+        activeWorkspaceDir,
+        parsed.filePath,
+        resolveSessionExtraRoots(parsed.sessionId)
+      )
     }
   )
 

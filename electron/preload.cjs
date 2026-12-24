@@ -191,12 +191,15 @@ const rayuApi = {
       ipcRenderer.invoke("rayu:workspace:list-files", { query, sessionId }),
     captureAppshot: () => ipcRenderer.invoke("rayu:workspace:capture-appshot"),
     readFile: (filePath, options) =>
-      ipcRenderer.invoke(
-        "rayu:workspace:read-file",
-        options && typeof options.maxBytes === "number"
-          ? { filePath, maxBytes: options.maxBytes }
-          : { filePath }
-      ),
+      ipcRenderer.invoke("rayu:workspace:read-file", {
+        filePath,
+        ...(options && typeof options.maxBytes === "number"
+          ? { maxBytes: options.maxBytes }
+          : {}),
+        ...(options && typeof options.sessionId === "string" && options.sessionId
+          ? { sessionId: options.sessionId }
+          : {}),
+      }),
     writeFile: (input) =>
       ipcRenderer.invoke("rayu:workspace:write-file", input),
     listFiles: () => ipcRenderer.invoke("rayu:workspace:list-files"),
@@ -341,44 +344,72 @@ const rayuApi = {
       ipcRenderer.invoke("rayu:cloud:cancel-stream", { sessionId }),
   },
   native: {
-    openInExcel: (filePath) =>
-      ipcRenderer.invoke("rayu:native:open-excel", { filePath }),
-    openInWord: (filePath) =>
-      ipcRenderer.invoke("rayu:native:open-word", { filePath }),
+    openInExcel: (filePath, sessionId) =>
+      ipcRenderer.invoke(
+        "rayu:native:open-excel",
+        sessionId ? { filePath, sessionId } : { filePath }
+      ),
+    openInWord: (filePath, sessionId) =>
+      ipcRenderer.invoke(
+        "rayu:native:open-word",
+        sessionId ? { filePath, sessionId } : { filePath }
+      ),
     openInPowerPoint: (input) =>
       ipcRenderer.invoke("rayu:native:open-powerpoint", input),
-    openInVSCode: (targetPath, line) =>
-      ipcRenderer.invoke("rayu:native:open-vscode", { targetPath, line }),
+    openInVSCode: (targetPath, line, sessionId) =>
+      ipcRenderer.invoke("rayu:native:open-vscode", {
+        targetPath,
+        line,
+        ...(sessionId ? { sessionId } : {}),
+      }),
     openExternal: (url) =>
       ipcRenderer.invoke("rayu:native:open-external", { url }),
     revealInFinder: (targetPath) =>
       ipcRenderer.invoke("rayu:native:reveal-in-finder", { targetPath }),
-    openPath: (filePath) =>
-      ipcRenderer.invoke("rayu:native:open-path", { filePath }),
+    openPath: (filePath, sessionId) =>
+      ipcRenderer.invoke(
+        "rayu:native:open-path",
+        sessionId ? { filePath, sessionId } : { filePath }
+      ),
     setKeepAwake: (enabled) =>
       ipcRenderer.invoke("rayu:native:keep-awake", { enabled }),
   },
   office: {
     pickExcelFile: () => ipcRenderer.invoke("rayu:office:pick-excel"),
-    readExcel: (filePath) =>
-      ipcRenderer.invoke("rayu:office:read-excel", { filePath }),
+    readExcel: (filePath, sessionId) =>
+      ipcRenderer.invoke(
+        "rayu:office:read-excel",
+        sessionId ? { filePath, sessionId } : { filePath }
+      ),
     writeExcel: (input) => ipcRenderer.invoke("rayu:office:write-excel", input),
     pickPowerPointFile: () => ipcRenderer.invoke("rayu:office:pick-pptx"),
-    readPowerPoint: (filePath) =>
-      ipcRenderer.invoke("rayu:office:read-pptx", { filePath }),
+    readPowerPoint: (filePath, sessionId) =>
+      ipcRenderer.invoke(
+        "rayu:office:read-pptx",
+        sessionId ? { filePath, sessionId } : { filePath }
+      ),
     createPowerPoint: (input) =>
       ipcRenderer.invoke("rayu:office:create-pptx", input),
     pickWordFile: () => ipcRenderer.invoke("rayu:office:pick-word"),
-    readWord: (filePath) =>
-      ipcRenderer.invoke("rayu:office:read-word", { filePath }),
+    readWord: (filePath, sessionId) =>
+      ipcRenderer.invoke(
+        "rayu:office:read-word",
+        sessionId ? { filePath, sessionId } : { filePath }
+      ),
     writeWord: (input) => ipcRenderer.invoke("rayu:office:write-word", input),
     pickMarkdownFile: () => ipcRenderer.invoke("rayu:office:pick-markdown"),
-    readMarkdown: (filePath) =>
-      ipcRenderer.invoke("rayu:office:read-markdown", { filePath }),
+    readMarkdown: (filePath, sessionId) =>
+      ipcRenderer.invoke(
+        "rayu:office:read-markdown",
+        sessionId ? { filePath, sessionId } : { filePath }
+      ),
   },
   media: {
-    inspect: (filePath) =>
-      ipcRenderer.invoke("rayu:media:inspect", { filePath }),
+    inspect: (filePath, sessionId) =>
+      ipcRenderer.invoke(
+        "rayu:media:inspect",
+        sessionId ? { filePath, sessionId } : { filePath }
+      ),
     pick: (category) =>
       ipcRenderer.invoke("rayu:media:pick", category ? { category } : undefined),
   },
