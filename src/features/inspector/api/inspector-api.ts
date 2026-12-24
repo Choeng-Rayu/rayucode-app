@@ -397,8 +397,18 @@ export const inspectorKeys = {
   all: ["inspector"] as const,
   state: (sessionId?: string | null) =>
     [...inspectorKeys.all, "state", sessionId ?? "global"] as const,
-  codeFile: (fileKey: string) =>
-    [...inspectorKeys.all, "code-file", fileKey] as const,
+  codeFile: (
+    fileKey: string,
+    workspacePath?: string | null,
+    sessionId?: string | null
+  ) =>
+    [
+      ...inspectorKeys.all,
+      "code-file",
+      workspacePath ?? "default",
+      sessionId ?? "global",
+      fileKey,
+    ] as const,
   changes: () => [...inspectorKeys.all, "changes"] as const,
   workspaceFiles: () => [...inspectorKeys.all, "workspace-files"] as const,
 }
@@ -607,9 +617,13 @@ export function inspectorStateQueryOptions(sessionId?: string | null) {
   })
 }
 
-export function codeFileQueryOptions(fileKey: string) {
+export function codeFileQueryOptions(
+  fileKey: string,
+  workspacePath?: string | null,
+  sessionId?: string | null
+) {
   return queryOptions({
-    queryKey: inspectorKeys.codeFile(fileKey),
+    queryKey: inspectorKeys.codeFile(fileKey, workspacePath, sessionId),
     queryFn: () => fetchCodeFile(fileKey),
     staleTime: 60_000,
   })

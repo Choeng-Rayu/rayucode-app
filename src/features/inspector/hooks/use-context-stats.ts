@@ -119,16 +119,24 @@ export function useContextStats() {
 }
 
 export function useCodeFile(fileKey: string) {
-  return useQuery(codeFileQueryOptions(fileKey))
+  const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
+  const activeSessionId = useAppStore((s) => s.activeSessionId)
+  return useQuery(
+    codeFileQueryOptions(fileKey, activeWorkspacePath, activeSessionId)
+  )
 }
 
 export function usePrefetchCodeFile() {
   const queryClient = useQueryClient()
+  const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
+  const activeSessionId = useAppStore((s) => s.activeSessionId)
   return React.useCallback(
     (fileKey: string) => {
-      void queryClient.prefetchQuery(codeFileQueryOptions(fileKey))
+      void queryClient.prefetchQuery(
+        codeFileQueryOptions(fileKey, activeWorkspacePath, activeSessionId)
+      )
     },
-    [queryClient]
+    [queryClient, activeWorkspacePath, activeSessionId]
   )
 }
 
@@ -166,18 +174,34 @@ export function useSaveCodeFile() {
       content: string
       expectedRevision?: string
       force?: boolean
-    }
+    },
+    { workspacePath: string | null; sessionId: string | null }
   >({
     mutationFn: ({ filePath, content, expectedRevision, force }) =>
       saveCodeFile(filePath, content, { expectedRevision, force }),
-    onSuccess: (result, variables) => {
+    onMutate: () => {
+      const state = useAppStore.getState()
+      return {
+        workspacePath: state.activeWorkspacePath,
+        sessionId: state.activeSessionId,
+      }
+    },
+    onSuccess: (result, variables, context) => {
       if (!result.ok || !result.file) return
       queryClient.setQueryData(
-        inspectorKeys.codeFile(variables.fileKey),
+        inspectorKeys.codeFile(
+          variables.fileKey,
+          context?.workspacePath,
+          context?.sessionId
+        ),
         result.file
       )
       queryClient.setQueryData(
-        inspectorKeys.codeFile(result.file.path),
+        inspectorKeys.codeFile(
+          result.file.path,
+          context?.workspacePath,
+          context?.sessionId
+        ),
         result.file
       )
       void Promise.all([

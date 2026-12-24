@@ -1334,16 +1334,13 @@ export class WorkspacePanelManager
           const baseDir = message.sessionId
             ? this.resolveStrictSessionWorkingDir(message.sessionId)
             : undefined;
-          if (message.sessionId && !baseDir && !path.isAbsolute(message.path)) {
-            throw new Error("Could not resolve the session worktree.");
-          }
           await this.editorBridge.openFile({
             path: message.path,
             line: message.line,
             column: message.column,
             preview: message.preview,
             baseDir,
-            strictBase: Boolean(message.sessionId),
+            strictBase: Boolean(baseDir),
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);

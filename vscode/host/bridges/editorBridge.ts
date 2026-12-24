@@ -3,8 +3,30 @@ import os from "node:os";
 import path from "node:path";
 import type * as vscode from "vscode";
 import { matchWorkspaceMentions } from "../../../electron/shared/composer-context.js";
-import { isPathWithinAnyRoot } from "../../../electron/shared/path-and-git-guards.js";
+import {
+  buildFilePathCandidates,
+  isAbsoluteFilePath,
+  isExplicitOutsideEscapePath,
+  rankWorkspaceFileMatches,
+  resolveExistingWorkspaceFile,
+  sanitizeFileOpenTarget,
+  type SanitizedFileOpenTarget,
+} from "../../../electron/shared/file-open-resolver.js";
+import {
+  isInsideDir,
+  isPathWithinAnyRoot,
+} from "../../../electron/shared/path-and-git-guards.js";
 import type { EditorSelectionView } from "../../shared/vscodeProtocol.js";
+
+export {
+  buildFilePathCandidates,
+  isAbsoluteFilePath,
+  isExplicitOutsideEscapePath,
+  rankWorkspaceFileMatches,
+  resolveExistingWorkspaceFile,
+  sanitizeFileOpenTarget,
+  type SanitizedFileOpenTarget,
+};
 
 function getVscode(): typeof vscode {
   return require("vscode") as typeof vscode;
@@ -94,14 +116,6 @@ class VirtualDiffDocumentProvider implements vscode.TextDocumentContentProvider 
   }
 }
 
-function isAbsolutePath(filePath: string): boolean {
-  return (
-    filePath.startsWith("/") ||
-    /^[A-Za-z]:[\\/]/.test(filePath) ||
-    filePath.startsWith("\\\\")
-  );
-}
-
 const BINARY_VIEWER_EXTENSIONS = new Set([
   ".png",
   ".jpg",
@@ -148,200 +162,6 @@ export function shouldOpenWithVscodeOpen(
 const FIND_FILES_EXCLUDE_GLOB =
   "**/{node_modules,.git,dist,target,.next,build,coverage,.turbo}/**";
 
-export interface SanitizedFileOpenTarget {
-  path: string;
-  line?: number;
-  column?: number;
-}
-
-/**
- * Normalizes a raw file reference from markdown, citations, or user pills:
- * strips quotes/backticks, leading `@`, `file://` scheme, percent-encoding,
- * and trailing `:line`, `:line-end`, `:line:col`, or `#Lline-Lend` suffixes.
- */
-export function sanitizeFileOpenTarget(rawPath: string): SanitizedFileOpenTarget {
-  let text = rawPath.trim().replace(/^[`'"<]+|[`'">,;.!?]+$/g, "");
-  if (text.startsWith("@") && !text.startsWith("@/")) {
-    text = text.slice(1);
-  }
-
-  let line: number | undefined;
-  let column: number | undefined;
-
-  const hashMatch = text.match(/^(.+?)#L(\d+)(?:-L?\d+)?$/i);
-  if (hashMatch && hashMatch[1]) {
-    text = hashMatch[1];
-    line = Number.parseInt(hashMatch[2] ?? "1", 10);
-  } else {
-    const colonMatch = text.match(/^(.+?):(\d+)(?:-(\d+)|:(\d+))?$/);
-    if (colonMatch && colonMatch[1] && !/^[A-Za-z]$/.test(colonMatch[1])) {
-      text = colonMatch[1];
-      line = Number.parseInt(colonMatch[2] ?? "1", 10);
-      if (colonMatch[4]) {
-        column = Number.parseInt(colonMatch[4], 10);
-      }
-    }
-  }
-
-  if (/^file:\/\//i.test(text)) {
-    let withoutScheme = text.replace(/^file:\/\//i, "");
-    try {
-      withoutScheme = decodeURIComponent(withoutScheme);
-    } catch {
-      // keep raw path if malformed escape sequence
-    }
-    // Windows file:///C:/path -> C:/path
-    if (/^\/[A-Za-z]:[\\/]/.test(withoutScheme)) {
-      withoutScheme = withoutScheme.slice(1);
-    }
-    text = withoutScheme;
-  } else if (text.includes("%20")) {
-    try {
-      text = decodeURIComponent(text);
-    } catch {
-      // keep raw path
-    }
-  }
-
-  // Normalize leading ./ on relative paths
-  while (text.startsWith("./") || text.startsWith(".\\")) {
-    text = text.slice(2);
-  }
-
-  return {
-    path: text.trim(),
-    ...(line !== undefined && Number.isFinite(line) && line > 0 ? { line } : {}),
-    ...(column !== undefined && Number.isFinite(column) && column > 0
-      ? { column }
-      : {}),
-  };
-}
-
-/**
- * Pure helper generating ordered filesystem candidate paths for a file mention
- * given candidate root directories (active session workingDir, workspace folders,
- * and active editor directory). Handles:
- * - `~` / `~/...`
- * - absolute paths
- * - root-relative paths
- * - workspace-folder-name-prefixed paths (e.g. `rayucode-v2/desktop/MIGRATION_PLAN.md`
- *   when root is `/home/rayu/rayu/rayucode-v2`)
- * - sibling/parent-relative paths (`path.dirname(root)` + `rel`)
- */
-export function buildFilePathCandidates(
-  rawPath: string,
-  roots: readonly string[],
-): string[] {
-  const { path: clean } = sanitizeFileOpenTarget(rawPath);
-  if (!clean) return [];
-
-  const candidates: string[] = [];
-  const seen = new Set<string>();
-  const add = (candidate: string) => {
-    const normalized = candidate.trim();
-    if (!normalized || seen.has(normalized)) return;
-    seen.add(normalized);
-    candidates.push(normalized);
-  };
-
-  if (clean === "~") {
-    add(os.homedir());
-    return candidates;
-  }
-  if (clean.startsWith("~/") || clean.startsWith("~\\")) {
-    add(path.join(os.homedir(), clean.slice(2)));
-    return candidates;
-  }
-  if (isAbsolutePath(clean)) {
-    add(clean);
-    return candidates;
-  }
-
-  const normalizedRel = clean.replace(/\\/g, "/");
-  for (const rawRoot of roots) {
-    const root = rawRoot.trim();
-    if (!root) continue;
-
-    // 1. Direct root-relative match
-    add(path.join(root, normalizedRel));
-
-    // 2. Strip leading workspace folder name prefix (e.g. `rayucode-v2/how-to-run.md`)
-    const rootBase = path.basename(root);
-    if (
-      rootBase &&
-      normalizedRel.length > rootBase.length + 1 &&
-      normalizedRel.slice(0, rootBase.length).toLowerCase() ===
-        rootBase.toLowerCase() &&
-      normalizedRel[rootBase.length] === "/"
-    ) {
-      add(path.join(root, normalizedRel.slice(rootBase.length + 1)));
-    }
-
-    // 3. Parent directory fallback (when AI prefixes the repo folder name)
-    const parent = path.dirname(root);
-    if (parent && parent !== root) {
-      add(path.join(parent, normalizedRel));
-    }
-  }
-
-  return candidates;
-}
-
-/**
- * Pure helper ranking workspace `findFiles` matches for a file mention.
- * Prefers exact suffix matches, matches inside `preferredDirs`, shallower paths,
- * and deterministic alphabetical ordering.
- */
-export function rankWorkspaceFileMatches(
-  rawTarget: string,
-  candidatePaths: readonly string[],
-  preferredDirs: readonly string[] = [],
-): string[] {
-  const { path: clean } = sanitizeFileOpenTarget(rawTarget);
-  const targetNorm = clean.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase();
-  const targetBase = path.posix.basename(targetNorm);
-  const targetSegments = targetNorm.split("/").filter(Boolean);
-  const strippedFirst =
-    targetSegments.length > 1 ? targetSegments.slice(1).join("/") : "";
-  const normPreferred = preferredDirs
-    .map((d) => d.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase())
-    .filter(Boolean);
-
-  const scored = candidatePaths.map((fsPath) => {
-    const norm = fsPath.replace(/\\/g, "/").toLowerCase();
-    let score = 0;
-    if (norm === targetNorm || norm.endsWith(`/${targetNorm}`)) {
-      score += 1000;
-    } else if (
-      strippedFirst &&
-      (norm === strippedFirst || norm.endsWith(`/${strippedFirst}`))
-    ) {
-      score += 800;
-    } else if (path.posix.basename(norm) === targetBase) {
-      score += 500;
-    }
-
-    for (let i = 0; i < normPreferred.length; i += 1) {
-      const pref = normPreferred[i]!;
-      if (norm === pref || norm.startsWith(`${pref}/`)) {
-        score += 120 - Math.min(i * 20, 80);
-        break;
-      }
-    }
-
-    const depth = norm.split("/").length;
-    return { fsPath, score, depth };
-  });
-
-  scored.sort(
-    (a, b) =>
-      b.score - a.score ||
-      a.depth - b.depth ||
-      a.fsPath.localeCompare(b.fsPath),
-  );
-  return scored.map((entry) => entry.fsPath);
-}
-
 /**
  * Normalizes a browser URL entered by a user or passed from the webview,
  * prepending `http://` when no scheme is specified (e.g. `localhost:3000`).
@@ -367,6 +187,65 @@ function escapeGlobPattern(segment: string): string {
   return segment.replace(/[\[\]{}()*?!]/g, "\\$&");
 }
 
+function buildFindFilesGlobs(clean: string): string[] {
+  const normalizedSuffix = clean.replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!normalizedSuffix) return [];
+
+  const globs: string[] = [];
+  const seen = new Set<string>();
+  const add = (glob: string) => {
+    if (!glob || seen.has(glob)) return;
+    seen.add(glob);
+    globs.push(glob);
+  };
+
+  if (normalizedSuffix.startsWith("@/")) {
+    const rest = normalizedSuffix.slice(2);
+    if (!rest) return [];
+    add(`**/src/${escapeGlobPattern(rest)}`);
+    add(`**/${escapeGlobPattern(rest)}`);
+    const restSegments = rest.split("/").filter(Boolean);
+    const baseName = restSegments[restSegments.length - 1];
+    if (baseName && restSegments.length > 1) {
+      add(`**/${escapeGlobPattern(baseName)}`);
+    }
+    return globs;
+  }
+
+  const segments = normalizedSuffix.split("/").filter(Boolean);
+  add(`**/${escapeGlobPattern(normalizedSuffix)}`);
+  if (segments.length > 1) {
+    add(`**/${escapeGlobPattern(segments.slice(1).join("/"))}`);
+  }
+  const baseName = segments[segments.length - 1];
+  if (baseName && segments.length > 1) {
+    add(`**/${escapeGlobPattern(baseName)}`);
+  }
+  return globs;
+}
+
+function hasSymlinkEscapeCandidate(
+  rawPath: string,
+  roots: readonly string[],
+  allowedRoots: readonly string[],
+): boolean {
+  const candidates = buildFilePathCandidates(rawPath, roots);
+  for (const candidate of candidates) {
+    if (!isExistingRegularFile(candidate)) continue;
+    const lexicallyAllowed = allowedRoots.some((root) => {
+      const trimmed = root.trim();
+      return trimmed ? isInsideDir(trimmed, candidate) : false;
+    });
+    if (
+      lexicallyAllowed &&
+      !isPathWithinAnyRoot(allowedRoots, candidate, { allowNonExistent: false })
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function resolveMarkdownPreviewPath(
   filePath: string,
   baseDir?: string,
@@ -379,7 +258,7 @@ export function resolveMarkdownPreviewPath(
   if (clean.startsWith("~/") || clean.startsWith("~\\")) {
     return path.join(os.homedir(), clean.slice(2));
   }
-  if (isAbsolutePath(clean)) {
+  if (isAbsoluteFilePath(clean)) {
     return clean;
   }
   if (baseDir?.trim()) {
@@ -426,7 +305,7 @@ export function resolveWorkspaceFileUri(
       clean.slice(2).replace(/\\/g, "/"),
     );
   }
-  if (isAbsolutePath(clean)) {
+  if (isAbsoluteFilePath(clean)) {
     return vscodeApi.Uri.file(clean);
   }
   if (baseDir?.trim()) {
@@ -630,62 +509,152 @@ export class EditorBridge implements vscode.Disposable {
     return roots;
   }
 
-  private async resolveExistingFileUri(
-    rawPath: string,
-    baseDir?: string,
+  private collectAllowedRoots(baseDir?: string): string[] {
+    const vscodeApi = getVscode();
+    const roots: string[] = [];
+    const seen = new Set<string>();
+    const push = (dir?: string) => {
+      const trimmed = dir?.trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      roots.push(trimmed);
+    };
+
+    if (baseDir?.trim()) {
+      push(baseDir);
+    }
+    push(path.join(os.homedir(), ".rayu"));
+    for (const folder of vscodeApi.workspace.workspaceFolders ?? []) {
+      push(folder.uri.fsPath);
+    }
+    return roots;
+  }
+
+  private async findFileWithGlobs(
+    clean: string,
+    roots: readonly string[],
+    allowedRoots: readonly string[],
+    scopedDir?: string,
   ): Promise<vscode.Uri | null> {
     const vscodeApi = getVscode();
-    const { path: clean } = sanitizeFileOpenTarget(rawPath);
-    if (!clean) return null;
+    if (typeof vscodeApi.workspace.findFiles !== "function") {
+      return null;
+    }
+    if (scopedDir && typeof vscodeApi.RelativePattern !== "function") {
+      return null;
+    }
 
-    const roots = this.collectResolutionRoots(baseDir);
-    const directCandidates = buildFilePathCandidates(clean, roots);
-    for (const candidate of directCandidates) {
-      if (isExistingRegularFile(candidate)) {
-        return vscodeApi.Uri.file(candidate);
+    const globs = buildFindFilesGlobs(clean);
+    if (globs.length === 0) return null;
+    const normalizedTarget = clean.replace(/\\/g, "/").replace(/^\/+/, "");
+
+    for (const glob of globs) {
+      try {
+        const pattern = scopedDir
+          ? new vscodeApi.RelativePattern(scopedDir, glob)
+          : glob;
+        const found = await vscodeApi.workspace.findFiles(
+          pattern,
+          FIND_FILES_EXCLUDE_GLOB,
+          25,
+        );
+        if (found.length > 0) {
+          const ranked = rankWorkspaceFileMatches(
+            normalizedTarget,
+            found.map((u) => u.fsPath),
+            roots,
+          );
+          for (const candidate of ranked) {
+            if (
+              isExistingRegularFile(candidate) &&
+              isPathWithinAnyRoot(allowedRoots, candidate, {
+                allowNonExistent: false,
+              })
+            ) {
+              return vscodeApi.Uri.file(candidate);
+            }
+          }
+        }
+      } catch {
+        // ignore malformed glob or workspace search error and continue fallback
       }
     }
 
-    // Fallback: search across all open workspace folders (handles bare filenames like
-    // `MIGRATION_PLAN.md` or partial paths like `desktop/MIGRATION_PLAN.md` or
-    // workspace-prefixed paths like `rayucode-v2/how-to-run.md`).
-    if ((vscodeApi.workspace.workspaceFolders?.length ?? 0) > 0) {
-      const normalizedSuffix = clean.replace(/\\/g, "/").replace(/^\/+/, "");
-      const segments = normalizedSuffix.split("/").filter(Boolean);
-      const globs: string[] = [];
-      if (normalizedSuffix) {
-        globs.push(`**/${escapeGlobPattern(normalizedSuffix)}`);
-      }
-      if (segments.length > 1) {
-        const withoutFirst = segments.slice(1).join("/");
-        globs.push(`**/${escapeGlobPattern(withoutFirst)}`);
-      }
-      const baseName = segments[segments.length - 1];
-      if (baseName && segments.length > 1) {
-        globs.push(`**/${escapeGlobPattern(baseName)}`);
-      }
+    return null;
+  }
 
-      for (const glob of globs) {
-        try {
-          const found = await vscodeApi.workspace.findFiles(
-            glob,
-            FIND_FILES_EXCLUDE_GLOB,
-            25,
-          );
-          if (found.length > 0) {
-            const ranked = rankWorkspaceFileMatches(
-              normalizedSuffix,
-              found.map((u) => u.fsPath),
-              roots,
-            );
-            const best = ranked[0];
-            if (best) {
-              return vscodeApi.Uri.file(best);
-            }
-          }
-        } catch {
-          // ignore malformed glob or workspace search error and continue fallback
+  private async resolveExistingFileUri(
+    rawPath: string,
+    baseDir?: string,
+    options?: { strictBase?: boolean; allowedRoots?: readonly string[] },
+  ): Promise<vscode.Uri | null> {
+    const vscodeApi = getVscode();
+    const { path: clean } = sanitizeFileOpenTarget(rawPath);
+    if (!clean || clean.includes("\0")) return null;
+
+    const allowedRoots = options?.allowedRoots
+      ? [...options.allowedRoots]
+      : this.collectAllowedRoots(baseDir);
+
+    if (isExplicitOutsideEscapePath(rawPath, allowedRoots)) {
+      return null;
+    }
+
+    const trimmedBase = baseDir?.trim();
+    const allRoots = this.collectResolutionRoots(trimmedBase);
+    const isTildePath =
+      clean === "~" || clean.startsWith("~/") || clean.startsWith("~\\");
+
+    // Priority 1: session baseDir (preserves git worktree isolation)
+    if (trimmedBase) {
+      const fromBase = resolveExistingWorkspaceFile(rawPath, {
+        roots: [trimmedBase],
+        allowedRoots,
+      });
+      if (fromBase) {
+        return vscodeApi.Uri.file(fromBase);
+      }
+      if (hasSymlinkEscapeCandidate(rawPath, [trimmedBase], allowedRoots)) {
+        return null;
+      }
+      if (!isTildePath) {
+        const fromBaseFind = await this.findFileWithGlobs(
+          clean,
+          [trimmedBase],
+          allowedRoots,
+          trimmedBase,
+        );
+        if (fromBaseFind) {
+          return fromBaseFind;
         }
+      }
+    }
+
+    // Priority 2: open workspace folders & active editor dir fallback
+    const remainingRoots = trimmedBase
+      ? allRoots.filter((r) => r !== trimmedBase)
+      : allRoots;
+    if (remainingRoots.length > 0) {
+      const fromRemaining = resolveExistingWorkspaceFile(rawPath, {
+        roots: remainingRoots,
+        allowedRoots,
+      });
+      if (fromRemaining) {
+        return vscodeApi.Uri.file(fromRemaining);
+      }
+      if (hasSymlinkEscapeCandidate(rawPath, remainingRoots, allowedRoots)) {
+        return null;
+      }
+    }
+
+    if (!isTildePath && (vscodeApi.workspace.workspaceFolders?.length ?? 0) > 0) {
+      const fromWorkspaceFind = await this.findFileWithGlobs(
+        clean,
+        allRoots,
+        allowedRoots,
+      );
+      if (fromWorkspaceFind) {
+        return fromWorkspaceFind;
       }
     }
 
@@ -704,31 +673,14 @@ export class EditorBridge implements vscode.Disposable {
     const parsed = sanitizeFileOpenTarget(options.path);
     if (!parsed.path) return;
 
-    const allowedRoots: string[] = [
-      path.join(os.homedir(), ".rayu"),
-      ...(vscodeApi.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath),
-    ];
-    if (options.baseDir) allowedRoots.unshift(options.baseDir);
-
-    const uri = options.strictBase
-      ? (() => {
-          const candidate = path.isAbsolute(parsed.path)
-            ? path.resolve(parsed.path)
-            : options.baseDir
-              ? path.resolve(options.baseDir, parsed.path)
-              : null;
-          if (
-            !candidate ||
-            !isPathWithinAnyRoot(allowedRoots, candidate, { allowNonExistent: true })
-          ) {
-            return null;
-          }
-          return vscodeApi.Uri.file(candidate);
-        })()
-      : await this.resolveExistingFileUri(parsed.path, options.baseDir);
+    const allowedRoots = this.collectAllowedRoots(options.baseDir);
+    const uri = await this.resolveExistingFileUri(options.path, options.baseDir, {
+      strictBase: options.strictBase,
+      allowedRoots,
+    });
     if (
       !uri ||
-      !isPathWithinAnyRoot(allowedRoots, uri.fsPath, { allowNonExistent: true })
+      !isPathWithinAnyRoot(allowedRoots, uri.fsPath, { allowNonExistent: false })
     ) {
       void vscodeApi.window.showWarningMessage(
         `File not found in workspace: ${options.path}`,
@@ -790,7 +742,7 @@ export class EditorBridge implements vscode.Disposable {
     const vscodeApi = getVscode();
     const clean = sanitizeFileOpenTarget(options.path).path;
     const fileUri = options.sessionId
-      ? isAbsolutePath(clean)
+      ? isAbsoluteFilePath(clean)
         ? vscodeApi.Uri.file(clean)
         : options.baseDir ? vscodeApi.Uri.file(path.resolve(options.baseDir, clean)) : null
       : resolveWorkspaceFileUri(options.path, options.baseDir);
@@ -999,13 +951,40 @@ export class EditorBridge implements vscode.Disposable {
     baseDir?: string,
   ): Promise<void> {
     const vscodeApi = getVscode();
-    const resolved = baseDir?.trim()
-      ? resolveMarkdownPreviewPath(filePath, baseDir)
-      : null;
-    const uri = resolved
-      ? vscodeApi.Uri.file(resolved)
-      : resolveWorkspaceFileUri(filePath);
-    if (!uri) return;
+    const allowedRoots = this.collectAllowedRoots(baseDir);
+    let uri = await this.resolveExistingFileUri(filePath, baseDir, {
+      strictBase: Boolean(baseDir?.trim()),
+      allowedRoots,
+    });
+    if (!uri) {
+      if (isExplicitOutsideEscapePath(filePath, allowedRoots)) {
+        void vscodeApi.window.showWarningMessage(
+          `File not found in workspace: ${filePath}`,
+        );
+        return;
+      }
+      const fallback = baseDir?.trim()
+        ? resolveMarkdownPreviewPath(filePath, baseDir)
+        : null;
+      const fallbackUri = fallback
+        ? vscodeApi.Uri.file(fallback)
+        : resolveWorkspaceFileUri(filePath, baseDir);
+      if (
+        fallbackUri &&
+        isExistingRegularFile(fallbackUri.fsPath) &&
+        isPathWithinAnyRoot(allowedRoots, fallbackUri.fsPath, {
+          allowNonExistent: false,
+        })
+      ) {
+        uri = fallbackUri;
+      }
+    }
+    if (!uri) {
+      void vscodeApi.window.showWarningMessage(
+        `File not found in workspace: ${filePath}`,
+      );
+      return;
+    }
     try {
       await vscodeApi.commands.executeCommand("markdown.showPreviewToSide", uri);
     } catch {

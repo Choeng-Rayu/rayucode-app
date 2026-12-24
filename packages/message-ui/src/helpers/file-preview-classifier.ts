@@ -188,7 +188,7 @@ export const KNOWN_EXTENSIONLESS_FILENAMES = new Set([
 ]);
 
 // Common un-slashed library/framework names in natural prose that should NOT be auto-linkified
-const AMBIGUOUS_PROSE_FRAMEWORK_NAMES = new Set([
+export const AMBIGUOUS_PROSE_FRAMEWORK_NAMES = new Set([
   "node.js",
   "next.js",
   "vue.js",
@@ -218,7 +218,27 @@ const AMBIGUOUS_PROSE_FRAMEWORK_NAMES = new Set([
   "tailwind.css",
 ]);
 
-const SINGLE_LETTER_PROSE_EXTS = new Set([".c", ".h"]);
+export const SINGLE_LETTER_PROSE_EXTS = new Set([".c", ".h", ".r"]);
+
+const CODE_OBJECT_PREFIX_RE =
+  /^(?:this|window|document|globalThis|Math|Object|Array|Promise|JSON|console|process)\./;
+
+const EDITOR_FILE_URL_PREFIX_RE =
+  /^(?:vscode(?:-insiders)?|cursor|rayucode):\/\/file(?=[\\/])/i;
+
+export function isAmbiguousBareFilename(cleanedPath: string): boolean {
+  if (!cleanedPath || /[\\/]/.test(cleanedPath)) return false;
+  const base = cleanedPath.trim();
+  const lowerBase = base.toLowerCase();
+  if (AMBIGUOUS_PROSE_FRAMEWORK_NAMES.has(lowerBase)) return true;
+  if (lowerBase === "console.log" || lowerBase === "process.env") return true;
+  if (/^(?:self|super|crate)\.rs$/i.test(lowerBase)) return true;
+  if (base.includes("()")) return true;
+  if (CODE_OBJECT_PREFIX_RE.test(base)) return true;
+  const ext = getExtLower(base);
+  if (SINGLE_LETTER_PROSE_EXTS.has(ext)) return true;
+  return false;
+}
 
 function getExtLower(filePath: string): string {
   const base = filePath.split(/[\\/]/).pop() ?? filePath;
@@ -229,8 +249,15 @@ function getExtLower(filePath: string): string {
 
 export function parseFileLineTarget(raw: string): ParsedFileLineTarget {
   let trimmed = raw.trim().replace(/^[`'"<]+|[`'">]+$/g, "");
+  const withoutTrailingPunct = trimmed.replace(/[.,;!?]+$/, "");
+  if (withoutTrailingPunct) {
+    trimmed = withoutTrailingPunct;
+  }
   if (trimmed.startsWith("@") && !trimmed.startsWith("@/")) {
     trimmed = trimmed.slice(1);
+  }
+  if (/^(?:https?|mailto|tel|data|javascript|blob):/i.test(trimmed)) {
+    return { path: trimmed };
   }
   let wasFileUrl = false;
   if (/^file:\/\//i.test(trimmed)) {
@@ -245,41 +272,121 @@ export function parseFileLineTarget(raw: string): ParsedFileLineTarget {
     } else {
       trimmed = `\\\\${withoutScheme.replace(/\//g, "\\")}`;
     }
-    try {
-      trimmed = decodeURIComponent(trimmed);
-    } catch {
-      // keep raw path if malformed escape sequence
-    }
-    if (/^\/[A-Za-z]:[\\/]/.test(trimmed)) {
-      trimmed = trimmed.slice(1);
-    }
+  } else if (EDITOR_FILE_URL_PREFIX_RE.test(trimmed)) {
+    wasFileUrl = true;
+    trimmed = trimmed.replace(EDITOR_FILE_URL_PREFIX_RE, "");
   }
 
   let line: number | undefined;
   let endLine: number | undefined;
   let column: number | undefined;
 
-  const hashMatch = trimmed.match(/^(.+?)#L(\d+)(?:-L?(\d+))?$/i);
-  if (hashMatch && hashMatch[1]) {
-    trimmed = hashMatch[1];
-    line = Number.parseInt(hashMatch[2] ?? "1", 10);
-    endLine = hashMatch[3] ? Number.parseInt(hashMatch[3], 10) : undefined;
-  } else {
-    const colonMatch = trimmed.match(/^(.+?):(\d+)(?:-(\d+)|:(\d+))?$/);
-    if (colonMatch && colonMatch[1] && !/^[A-Za-z]$/.test(colonMatch[1])) {
-      trimmed = colonMatch[1];
-      line = Number.parseInt(colonMatch[2] ?? "1", 10);
-      endLine = colonMatch[3] ? Number.parseInt(colonMatch[3], 10) : undefined;
-      column = colonMatch[4] ? Number.parseInt(colonMatch[4], 10) : undefined;
+  const hashIdx = trimmed.lastIndexOf("#");
+  const lastSepIdx = Math.max(
+    trimmed.lastIndexOf("/"),
+    trimmed.lastIndexOf("\\"),
+  );
+  if (hashIdx > lastSepIdx && hashIdx > 0) {
+    const beforeHash = trimmed.slice(0, hashIdx);
+    const fragment = trimmed.slice(hashIdx + 1);
+    if (fragment) {
+      const lineHashMatch = fragment.match(
+        /^L(\d+)(?:C(\d+))?(?:-L?(\d+)(?:C(\d+))?)?$/i,
+      );
+      const bareLineHashMatch = !lineHashMatch
+        ? fragment.match(/^(\d+)(?:-(\d+))?$/)
+        : null;
+      const looksLikeFileBeforeHash =
+        wasFileUrl ||
+        /[\\/.]/.test(beforeHash) ||
+        KNOWN_EXTENSIONLESS_FILENAMES.has(beforeHash.toLowerCase());
+
+      if (lineHashMatch) {
+        trimmed = beforeHash;
+        line = Number.parseInt(lineHashMatch[1] ?? "1", 10);
+        if (lineHashMatch[2]) {
+          column = Number.parseInt(lineHashMatch[2], 10);
+        }
+        if (lineHashMatch[3]) {
+          endLine = Number.parseInt(lineHashMatch[3], 10);
+        }
+      } else if (bareLineHashMatch && looksLikeFileBeforeHash) {
+        trimmed = beforeHash;
+        line = Number.parseInt(bareLineHashMatch[1] ?? "1", 10);
+        if (bareLineHashMatch[2]) {
+          endLine = Number.parseInt(bareLineHashMatch[2], 10);
+        }
+      } else if (looksLikeFileBeforeHash && /^[^\s#?]+$/.test(fragment)) {
+        trimmed = beforeHash;
+      }
     }
   }
 
-  if (!wasFileUrl && /%[0-9A-Fa-f]{2}/.test(trimmed)) {
+  // Skip Windows extended-length path prefix (`\\?\`) when stripping query strings.
+  const querySearchStart = trimmed.startsWith("\\\\?\\") ? 4 : 0;
+  const queryIdx = trimmed.indexOf("?", querySearchStart);
+  if (queryIdx > querySearchStart) {
+    const beforeQuery = trimmed.slice(0, queryIdx);
+    const queryPart = trimmed.slice(queryIdx + 1);
+    if (
+      queryPart &&
+      (wasFileUrl ||
+        /[\\/.]/.test(beforeQuery) ||
+        KNOWN_EXTENSIONLESS_FILENAMES.has(beforeQuery.toLowerCase()))
+    ) {
+      trimmed = beforeQuery;
+    }
+  }
+
+  if (line === undefined) {
+    const colonRangeMatch = trimmed.match(
+      /^(.+?):(\d+):(\d+)-(\d+)(?::(\d+))?$/,
+    );
+    if (
+      colonRangeMatch &&
+      colonRangeMatch[1] &&
+      !/^[A-Za-z]$/.test(colonRangeMatch[1])
+    ) {
+      trimmed = colonRangeMatch[1];
+      line = Number.parseInt(colonRangeMatch[2] ?? "1", 10);
+      column = Number.parseInt(colonRangeMatch[3] ?? "1", 10);
+      endLine = Number.parseInt(colonRangeMatch[4] ?? "1", 10);
+    } else {
+      const colonMatch = trimmed.match(/^(.+?):(\d+)(?:-(\d+)|:(\d+))?$/);
+      if (colonMatch && colonMatch[1] && !/^[A-Za-z]$/.test(colonMatch[1])) {
+        trimmed = colonMatch[1];
+        line = Number.parseInt(colonMatch[2] ?? "1", 10);
+        endLine = colonMatch[3] ? Number.parseInt(colonMatch[3], 10) : undefined;
+        column = colonMatch[4] ? Number.parseInt(colonMatch[4], 10) : undefined;
+      } else {
+        const parenMatch = trimmed.match(/^(.+?)\((\d+)(?:\s*,\s*(\d+))?\)$/);
+        if (parenMatch && parenMatch[1]) {
+          const candidateBase = parenMatch[1];
+          const looksLikeFile =
+            wasFileUrl ||
+            /[\\/.]/.test(candidateBase) ||
+            KNOWN_EXTENSIONLESS_FILENAMES.has(candidateBase.toLowerCase());
+          if (looksLikeFile) {
+            trimmed = candidateBase;
+            line = Number.parseInt(parenMatch[2] ?? "1", 10);
+            column = parenMatch[3]
+              ? Number.parseInt(parenMatch[3], 10)
+              : undefined;
+          }
+        }
+      }
+    }
+  }
+
+  if (wasFileUrl || /%[0-9A-Fa-f]{2}/.test(trimmed)) {
     try {
       trimmed = decodeURIComponent(trimmed);
     } catch {
       // keep raw path when percent sequence is malformed
     }
+  }
+  if (wasFileUrl && /^[\\/][A-Za-z]:[\\/]/.test(trimmed)) {
+    trimmed = trimmed.slice(1);
   }
 
   return {
@@ -375,6 +482,14 @@ export function isRecognizedFilePath(
     return false;
   }
 
+  if (
+    !/[\\/]/.test(parsed.cleanPath) &&
+    (parsed.basename.includes("()") ||
+      CODE_OBJECT_PREFIX_RE.test(parsed.basename))
+  ) {
+    return false;
+  }
+
   return true;
 }
 
@@ -384,7 +499,9 @@ export function isLocalFileLinkUrl(href: string): boolean {
   if (/^(?:https?|mailto|tel|data|javascript|blob):/i.test(trimmed)) {
     return false;
   }
-  if (/^file:\/\//i.test(trimmed)) return true;
+  if (/^file:\/\//i.test(trimmed) || EDITOR_FILE_URL_PREFIX_RE.test(trimmed)) {
+    return true;
+  }
   if (
     trimmed.startsWith("./") ||
     trimmed.startsWith(".\\") ||
@@ -406,7 +523,7 @@ export type PlainTextSegment =
   | { type: "file"; value: string; category: FilePreviewCategory };
 
 const PLAIN_FILE_CANDIDATE_RE =
-  /(?:^|[\s([{"'`])((?:(?:~[\\/]|(?:\.\.?)[\\/]|\/|\\\\|[A-Za-z]:[\\/])[A-Za-z0-9._@+\-\\/]*[A-Za-z0-9_-]|[A-Za-z0-9][A-Za-z0-9._@+\-\\/]*)\.[A-Za-z0-9]{1,8}(?::\d+(?:-\d+|:\d+)?|#L\d+(?:-L?\d+)?)?)(?=$|[\s)\]}"'`,;!?]|(?:\.(?:\s|$)))/g;
+  /(?:^|[\s([{"'`])((?:(?:~[\\/]|(?:\.\.?)[\\/]|\/|\\\\|[A-Za-z]:[\\/])[A-Za-z0-9._@+\-\\/]*[A-Za-z0-9_-]|[A-Za-z0-9][A-Za-z0-9._@+\-\\/]*)\.[A-Za-z0-9]{1,8}(?::\d+(?:-\d+|:\d+(?:-\d+(?::\d+)?)?)?|#[Ll]\d+(?:[Cc]\d+)?(?:-[Ll]?\d+(?:[Cc]\d+)?)?|#\d+(?:-\d+)?|#[A-Za-z0-9](?:[A-Za-z0-9_.\-%~]*[A-Za-z0-9_%\-~])?|\?[A-Za-z0-9_=&.\-%~]+|\(\d+(?:,\s?\d+)?\))?)(?=$|[\s)\]}"'`,;!?]|(?:\.(?:\s|$)))/g;
 
 export function extractPlainTextFileSegments(text: string): PlainTextSegment[] {
   if (!text || !text.includes(".")) {
@@ -448,18 +565,8 @@ export function extractPlainTextFileSegments(text: string): PlainTextSegment[] {
     }
 
     const parsedCandidate = parseFileReference(candidate);
-    const hasPathSep = /[\\/]/.test(parsedCandidate.cleanPath);
-    if (!hasPathSep) {
-      if (
-        AMBIGUOUS_PROSE_FRAMEWORK_NAMES.has(
-          parsedCandidate.basename.toLowerCase(),
-        )
-      ) {
-        continue;
-      }
-      if (SINGLE_LETTER_PROSE_EXTS.has(parsedCandidate.ext)) {
-        continue;
-      }
+    if (isAmbiguousBareFilename(parsedCandidate.cleanPath)) {
+      continue;
     }
 
     if (startIdx > lastIndex) {

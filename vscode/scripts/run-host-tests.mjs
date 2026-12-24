@@ -14,6 +14,7 @@ const testEntries = isLiveRust
   : [
       "test/binaryInstaller.test.ts",
       "test/bridgeManager.test.ts",
+      "test/editorBridgeOpenFile.test.ts",
       "test/featureRouters.test.ts",
       "test/harnessSession.test.ts",
       "test/rayuHostAuthManager.test.ts",
@@ -40,6 +41,9 @@ await Promise.all(
       platform: "node",
       packages: "external",
       format: "esm",
+      banner: {
+        js: "import { createRequire as __rayuCreateRequire } from 'node:module'; const require = __rayuCreateRequire(import.meta.url);",
+      },
     });
   }),
 );

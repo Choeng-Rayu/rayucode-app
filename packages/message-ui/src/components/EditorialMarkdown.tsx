@@ -566,7 +566,7 @@ function MermaidCodeBlockCard({ value }: { value: string }) {
 }
 
 const AT_FILE_MENTION_RE =
-  /(^|[\s([{"'])(@[A-Za-z0-9._\\/-]+(?::\d+(?:-\d+|:\d+)?|#L\d+(?:-L?\d+)?)?)/g;
+  /(^|[\s([{"'])(@[A-Za-z0-9._\\/-]+(?::\d+(?:-\d+|:\d+(?:-\d+(?::\d+)?)?)?|#[Ll]\d+(?:[Cc]\d+)?(?:-[Ll]?\d+(?:[Cc]\d+)?)?|#\d+(?:-\d+)?|#[A-Za-z0-9](?:[A-Za-z0-9_.\-%~]*[A-Za-z0-9_%\-~])?|\?[A-Za-z0-9_=&.\-%~]+)?)/g;
 
 function renderPlainTextWithFilesAndMentions(
   text: string,

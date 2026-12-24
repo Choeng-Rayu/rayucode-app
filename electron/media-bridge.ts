@@ -6,6 +6,11 @@ import { fileURLToPath } from "node:url"
 
 import { getRayuConfigDir } from "./auth-bridge.js"
 import {
+  isExplicitOutsideEscapePath,
+  resolveExistingWorkspaceFile,
+  sanitizeFileOpenTarget,
+} from "./shared/file-open-resolver.js"
+import {
   expandHomePath,
   isPathWithinAnyRoot,
   normalizeFsPathForCompare,
@@ -218,11 +223,54 @@ export function clearMediaRegistryForTests(): void {
   pathToToken.clear()
 }
 
+function dedupeNonEmptyRoots(roots: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of roots) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const key = path.resolve(trimmed)
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
+  }
+  return result
+}
+
+function isAllowedExternalMediaCandidate(candidatePath: string): boolean {
+  let realCandidate: string
+  try {
+    realCandidate = fs.realpathSync(candidatePath)
+  } catch {
+    return false
+  }
+  return allowedExternalMediaPaths.has(normalizeFsPathForCompare(realCandidate))
+}
+
 export function inspectMediaFile(
   workspaceDir: string,
-  targetPath: string
+  targetPath: string,
+  extraRoots?: readonly string[]
 ): MediaAssetDescriptor {
-  const resolved = expandMediaPath(targetPath, workspaceDir)
+  const roots = dedupeNonEmptyRoots([...(extraRoots ?? []), workspaceDir])
+  const allowedRoots = dedupeNonEmptyRoots([...roots, getRayuConfigDir()])
+  const fallbackRoot = roots[0] ?? workspaceDir
+
+  const direct = expandMediaPath(targetPath, fallbackRoot)
+  let resolved = direct
+  if (!isAllowedExternalMediaCandidate(direct)) {
+    const sanitized = sanitizeFileOpenTarget(targetPath).path || targetPath
+    const sanitizedDirect = expandMediaPath(sanitized, fallbackRoot)
+    if (isAllowedExternalMediaCandidate(sanitizedDirect)) {
+      resolved = sanitizedDirect
+    } else if (!isExplicitOutsideEscapePath(targetPath, allowedRoots)) {
+      resolved =
+        resolveExistingWorkspaceFile(targetPath, { roots, allowedRoots }) ??
+        sanitizedDirect
+    } else {
+      resolved = sanitizedDirect
+    }
+  }
   if (!fs.existsSync(resolved)) {
     throw new Error(`Media file not found: ${resolved}`)
   }
@@ -239,7 +287,6 @@ export function inspectMediaFile(
   }
 
   const realPath = fs.realpathSync(resolved)
-  const allowedRoots = [workspaceDir, getRayuConfigDir()]
   if (
     !allowedExternalMediaPaths.has(normalizeFsPathForCompare(realPath)) &&
     !isPathWithinAnyRoot(allowedRoots, realPath)

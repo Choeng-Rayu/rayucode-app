@@ -8,13 +8,55 @@ import {
   createRealPowerPointDeck,
   type OfficePowerPointSlideSpec,
 } from "./office-bridge.js"
+import {
+  isExplicitOutsideEscapePath,
+  resolveExistingWorkspaceFile,
+  sanitizeFileOpenTarget,
+} from "./shared/file-open-resolver.js"
 import { expandHomePath } from "./shared/path-and-git-guards.js"
+
+function dedupeNonEmptyRoots(roots: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of roots) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    const key = path.resolve(trimmed)
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
+  }
+  return result
+}
 
 function resolveBridgeUserPath(rawPath: string, workspaceDir: string): string {
   const expanded = expandHomePath(rawPath)
   return path.isAbsolute(expanded)
     ? path.resolve(expanded)
     : path.resolve(workspaceDir, expanded)
+}
+
+function resolveReadableNativePath(
+  rawPath: string,
+  workspaceDir: string,
+  extraRoots?: readonly string[]
+): string {
+  const roots = dedupeNonEmptyRoots([...(extraRoots ?? []), workspaceDir])
+  const allowedRoots = dedupeNonEmptyRoots([
+    ...roots,
+    path.join(os.homedir(), ".rayu"),
+  ])
+  if (!isExplicitOutsideEscapePath(rawPath, allowedRoots)) {
+    const matched = resolveExistingWorkspaceFile(rawPath, {
+      roots,
+      allowedRoots,
+    })
+    if (matched) {
+      return matched
+    }
+  }
+  const sanitized = sanitizeFileOpenTarget(rawPath).path || rawPath
+  return resolveBridgeUserPath(sanitized, roots[0] ?? workspaceDir)
 }
 
 const EXCEL_EXTENSIONS = new Set([
@@ -98,10 +140,11 @@ function openFileWithAppOrDefault(
 
 export async function openInExcel(
   filePath: string,
-  workspaceDir = process.cwd()
+  workspaceDir = process.cwd(),
+  extraRoots?: readonly string[]
 ): Promise<{ ok: boolean; filePath?: string; error?: string }> {
   try {
-    const target = resolveBridgeUserPath(filePath, workspaceDir)
+    const target = resolveReadableNativePath(filePath, workspaceDir, extraRoots)
 
     if (!fs.existsSync(target)) {
       return { ok: false, error: `Excel file not found: ${target}` }
@@ -126,10 +169,11 @@ export async function openInExcel(
 
 export async function openInWord(
   filePath: string,
-  workspaceDir = process.cwd()
+  workspaceDir = process.cwd(),
+  extraRoots?: readonly string[]
 ): Promise<{ ok: boolean; filePath?: string; error?: string }> {
   try {
-    const target = resolveBridgeUserPath(filePath, workspaceDir)
+    const target = resolveReadableNativePath(filePath, workspaceDir, extraRoots)
 
     if (!fs.existsSync(target)) {
       return { ok: false, error: `Word document not found: ${target}` }
@@ -239,29 +283,33 @@ function isPathWithinAllowedRoot(candidatePath: string, rootPath: string): boole
 export async function openInVSCode(
   targetPath: string,
   line?: number,
-  workspaceDir = process.cwd()
+  workspaceDir = process.cwd(),
+  extraRoots?: readonly string[]
 ): Promise<{ ok: boolean; error?: string }> {
   const trimmed = targetPath.trim()
   if (!trimmed || /[\0\r\n]/.test(trimmed) || trimmed.startsWith("-")) {
     return { ok: false, error: "Invalid path for VS Code." }
   }
-  const expanded = resolveBridgeUserPath(trimmed, workspaceDir)
+  const roots = dedupeNonEmptyRoots([...(extraRoots ?? []), workspaceDir])
+  const sanitized = sanitizeFileOpenTarget(trimmed)
+  const expanded = resolveReadableNativePath(trimmed, workspaceDir, extraRoots)
   if (expanded.startsWith("-")) {
     return { ok: false, error: "Invalid path for VS Code." }
   }
-  const allowedRoots = [
-    path.resolve(workspaceDir),
+  const allowedRoots = dedupeNonEmptyRoots([
+    ...roots.map((root) => path.resolve(root)),
     path.join(os.homedir(), ".rayu", "worktrees"),
-  ]
+  ])
   if (!allowedRoots.some((root) => isPathWithinAllowedRoot(expanded, root))) {
     return {
       ok: false,
       error: "Refused to open path outside the active workspace or ~/.rayu/worktrees.",
     }
   }
+  const effectiveLine = line ?? sanitized.line
   const safeLine =
-    typeof line === "number" && Number.isInteger(line) && line > 0
-      ? line
+    typeof effectiveLine === "number" && Number.isInteger(effectiveLine) && effectiveLine > 0
+      ? effectiveLine
       : undefined
   const target = safeLine ? `${expanded}:${safeLine}` : expanded
   return new Promise((resolve) => {
@@ -315,10 +363,11 @@ export async function revealInFinder(
 
 export async function openPathInDefaultApp(
   filePath: string,
-  workspaceDir = process.cwd()
+  workspaceDir = process.cwd(),
+  extraRoots?: readonly string[]
 ): Promise<{ ok: boolean; filePath?: string; error?: string }> {
   try {
-    const target = resolveBridgeUserPath(filePath, workspaceDir)
+    const target = resolveReadableNativePath(filePath, workspaceDir, extraRoots)
 
     if (!fs.existsSync(target)) {
       return { ok: false, error: `File not found: ${target}` }

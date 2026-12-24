@@ -256,7 +256,7 @@ describe("execution-trace feature", () => {
     })
     fireEvent.click(cacheLink)
     expect(useAppStore.getState().activeRightTab).toBe("code")
-    expect(useAppStore.getState().activeCodeFile).toBe("cache.rs")
+    expect(useAppStore.getState().activeCodeFile).toBe("src/session/cache.rs")
     expect(useAppStore.getState().activeCodeLine).toBe(1)
 
     const excelThumb = screen.getByRole("button", {
