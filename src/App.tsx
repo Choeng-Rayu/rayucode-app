@@ -1,4 +1,8 @@
 import * as React from "react"
+import {
+  forgetRunningCompactions,
+  readCompactionFrame,
+} from "@rayu-dev/rayucode-message-ui"
 import { extractTodosFromHarnessFrame } from "@rayu-dev/rayucode-session-core/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -354,7 +358,10 @@ function AuthQuerySync() {
   // Reload open chats once the engine is back, so nothing sent while it was
   // away is missing and a running turn is followed again.
   React.useEffect(() => {
-    if (daemonMode !== "live") return
+    if (daemonMode !== "live") {
+      forgetRunningCompactions()
+      return
+    }
     void queryClient.invalidateQueries({ queryKey: ["execution-trace", "turns"] })
   }, [queryClient, daemonMode])
 
@@ -382,6 +389,10 @@ function AuthQuerySync() {
       }
       if (frame.ev === "todo_state") {
         void queryClient.invalidateQueries({ queryKey: ["inspector", "state"] })
+        return
+      }
+      if (readCompactionFrame(frame)) {
+        void queryClient.invalidateQueries({ queryKey: ["inspector"] })
         return
       }
       if (frame.ev === "session_renamed") {

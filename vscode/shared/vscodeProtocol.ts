@@ -1769,7 +1769,11 @@ export const RpcContractSchemas = {
   },
   "workspace.compact": {
     params: z.object({ sessionId: z.string() }),
-    result: OkResultSchema.extend({ code: z.string().optional() }),
+    result: OkResultSchema.extend({
+      code: z.string().optional(),
+      /** The engine will tell how the compaction ended (`compaction_ended`). */
+      outcomeFollows: z.boolean().optional(),
+    }),
   },
   "workspace.setProjectIcon": {
     params: z.object({

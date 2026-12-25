@@ -1,4 +1,5 @@
 import * as React from "react";
+import { requestCompaction } from "@rayu-dev/rayucode-message-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -212,8 +213,12 @@ export function TopBar() {
   const handleCompactCurrent = async () => {
     if (!activeSessionId) return;
     try {
-      const res = await callRpc("workspace.compact", { sessionId: activeSessionId });
-      if (res && res.ok === false) {
+      const res = await requestCompaction(activeSessionId, () =>
+        callRpc("workspace.compact", { sessionId: activeSessionId }),
+      );
+      // The line above the input shows how it goes.
+      if (!res) return;
+      if (res.ok === false) {
         toast.error(res.message || "Could not compact session.");
         return;
       }

@@ -4044,9 +4044,14 @@ export class RayuDaemonClient extends EventEmitter {
     })
   }
 
-  async compact(
-    sessionId: string
-  ): Promise<{ ok: boolean; message?: string; error?: string; code?: string }> {
+  async compact(sessionId: string): Promise<{
+    ok: boolean
+    message?: string
+    error?: string
+    code?: string
+    /** `compaction_ended` will tell how it ended. */
+    outcomeFollows?: boolean
+  }> {
     if (!sessionId || sessionId.startsWith("ses_")) {
       return { ok: false, error: "No active daemon session to compact." }
     }
@@ -4055,7 +4060,10 @@ export class RayuDaemonClient extends EventEmitter {
         let client = await this.connect()
         client = await this.ensureAttached(client, sessionId)
         const message = await client.compact(sessionId)
-        return { ok: true, message }
+        const outcomeFollows =
+          typeof client.supports === "function" &&
+          client.supports("compaction_outcome_v1")
+        return { ok: true, message, outcomeFollows }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         const code = extractHarnessErrorCode(err)

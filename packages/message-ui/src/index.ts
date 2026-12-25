@@ -122,6 +122,14 @@ export {
   type AgentChatsToggleProps,
 } from "./components/AgentChats";
 export {
+  dismissCompactionNotice,
+  forgetRunningCompactions,
+  readCompactionFrame,
+  requestCompaction,
+  useCompactionNotice,
+  type CompactionNotice,
+} from "./lib/compaction-notice";
+export {
   agentFailed,
   AGENTS_SHOWN,
   groupAgentChats,

@@ -10,6 +10,11 @@ import {
 } from "@/features/execution-trace"
 import * as React from "react"
 import {
+  dismissCompactionNotice,
+  requestCompaction,
+  useCompactionNotice,
+} from "@rayu-dev/rayucode-message-ui"
+import {
   formatEffortLabel,
   parseSlashInvocation,
 } from "@rayu-dev/rayucode-session-core/client"
@@ -579,6 +584,12 @@ export function SessionComposer({
   const persisted = usePersistedInferenceSettings(models)
   const [commandFeedback, setCommandFeedback] =
     React.useState<CommandFeedbackState | null>(null)
+  const compactionNotice = useCompactionNotice(activeSessionId)
+  const feedback: CommandFeedbackState | null = commandFeedback ?? compactionNotice
+  const dismissFeedback = () => {
+    if (commandFeedback) setCommandFeedback(null)
+    else if (activeSessionId) dismissCompactionNotice(activeSessionId)
+  }
   const slashRequestPending = React.useRef(false)
   const [modelPickerRequest, setModelPickerRequest] = React.useState<{ stage: "effort" | "list" }>()
   const liveCommands = React.useMemo<readonly CommandDescriptor[]>(
@@ -1527,7 +1538,14 @@ export function SessionComposer({
       if (invocation.kind === "api_request") {
         const targetSid = sid ?? ""
         if (invocation.req === "compact") {
-          const res = await ipcClient.harness.compact(targetSid)
+          const res = await requestCompaction(targetSid, () =>
+            ipcClient.harness.compact(targetSid)
+          )
+          if (!res) {
+            consumeCommandDraft()
+            setCommandFeedback(null)
+            return true
+          }
           if (!res.ok) {
             setCommandFeedback({
               status: res.code === "busy" ? "busy" : "error",
@@ -2420,35 +2438,35 @@ export function SessionComposer({
           ) : null}
 
           {/* Inline Command Feedback Banner (Anchored cleanly above composer-inner) */}
-          {commandFeedback ? (
+          {feedback ? (
             <div
-              role={commandFeedback.status === "error" ? "alert" : "status"}
+              role={feedback.status === "error" ? "alert" : "status"}
               data-testid="composer-command-feedback"
-              data-feedback-status={commandFeedback.status}
+              data-feedback-status={feedback.status}
               className={cn(
                 "mb-1.5 flex items-center justify-between gap-2 rounded-[10px] border px-3 py-1.5 text-xs",
-                commandFeedback.status === "running" &&
+                feedback.status === "running" &&
                   "border-hairline bg-pane text-body",
-                commandFeedback.status === "success" &&
+                feedback.status === "success" &&
                   "border-brand/30 bg-brand-soft text-ink",
-                commandFeedback.status === "busy" &&
+                feedback.status === "busy" &&
                   "border-warn/30 bg-warn-soft text-warn",
-                commandFeedback.status === "error" &&
+                feedback.status === "error" &&
                   "border-danger/30 bg-danger-soft text-danger"
               )}
             >
               <span className="flex min-w-0 items-center gap-2">
-                {commandFeedback.status === "running" ? (
+                {feedback.status === "running" ? (
                   <Loader2
                     className="size-3.5 shrink-0 animate-spin text-brand-text"
                     aria-hidden="true"
                   />
-                ) : commandFeedback.status === "success" ? (
+                ) : feedback.status === "success" ? (
                   <Check
                     className="size-3.5 shrink-0 text-brand-text"
                     aria-hidden="true"
                   />
-                ) : commandFeedback.status === "busy" ? (
+                ) : feedback.status === "busy" ? (
                   <Clock className="size-3.5 shrink-0" aria-hidden="true" />
                 ) : (
                   <AlertCircle
@@ -2456,14 +2474,14 @@ export function SessionComposer({
                     aria-hidden="true"
                   />
                 )}
-                <span className="truncate">{commandFeedback.message}</span>
+                <span className="truncate">{feedback.message}</span>
               </span>
-              {commandFeedback.status === "error" ||
-              commandFeedback.status === "busy" ? (
+              {feedback.status === "error" ||
+              feedback.status === "busy" ? (
                 <button
                   type="button"
                   aria-label="Dismiss command error"
-                  onClick={() => setCommandFeedback(null)}
+                  onClick={dismissFeedback}
                   className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-current opacity-80 transition-opacity hover:opacity-100"
                 >
                   <X className="size-3" aria-hidden="true" />
@@ -2472,10 +2490,10 @@ export function SessionComposer({
             </div>
           ) : null}
 
-          {commandFeedback?.output && (
+          {feedback?.output && (
             <details className="max-w-full rounded border border-hairline-soft bg-raised p-2 text-xs">
               <summary className="cursor-pointer">Command output</summary>
-              <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words">{commandFeedback.output}</pre>
+              <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words">{feedback.output}</pre>
             </details>
           )}
 

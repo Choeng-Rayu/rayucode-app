@@ -1,4 +1,8 @@
 import * as React from "react";
+import {
+  forgetRunningCompactions,
+  readCompactionFrame,
+} from "@rayu-dev/rayucode-message-ui";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import type { HostToWebviewMessage } from "@shared/vscodeProtocol";
@@ -359,6 +363,14 @@ function WorkbenchApp() {
         }
         return;
       }
+      if (msg.type === "rayucode.harness.frame") {
+        if (readCompactionFrame(msg.frame)) {
+          void queryClient.invalidateQueries({
+            queryKey: ["composer", "context-snapshot"],
+          });
+        }
+        return;
+      }
       if (msg.type === "rayucode.daemon.statusChanged") {
         if (msg.status.state === "connected") {
           invalidateModelAndProviderQueries();
@@ -369,6 +381,8 @@ function WorkbenchApp() {
             queryKey: ["workspace", "ledger"],
           });
           void queryClient.invalidateQueries({ queryKey: ["settings", "config"] });
+        } else {
+          forgetRunningCompactions();
         }
         return;
       }
