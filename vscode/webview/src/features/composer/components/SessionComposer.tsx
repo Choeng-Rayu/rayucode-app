@@ -2267,6 +2267,13 @@ export function SessionComposer({
                 onRefreshModels={catalog.refreshModels}
                 isRefreshing={catalog.isRefreshing}
                 isStreaming={isSubmitting}
+                subagentModel={catalog.subagentModel}
+                globalSubagentModel={catalog.globalSubagentModel}
+                subagentProfiles={catalog.agentProfiles}
+                canUseSessionSubagentScope={Boolean(effectiveSessionId)}
+                subagentPending={catalog.isSettingSubagentModel}
+                onSelectSubagentModel={catalog.setSubagentModel}
+                onManageAgents={() => setActiveRoute("agents")}
                 disabled={disabled}
               />
 

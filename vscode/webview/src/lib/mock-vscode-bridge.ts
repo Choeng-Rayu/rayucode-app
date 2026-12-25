@@ -90,6 +90,7 @@ interface MockBridgeState {
     cacheTtl: CacheTtl;
     transport: ProviderTransport;
     subagentModel?: string | null;
+    globalSubagentModel?: string | null;
     inheritModel?: string | null;
     roleOverrides: AgentRoleOverrideView[];
     effectiveRoleModels?: Record<string, string | null>;
@@ -1094,6 +1095,7 @@ const mockState: MockBridgeState = {
     cacheTtl: "5m",
     transport: "auto",
     subagentModel: null,
+    globalSubagentModel: "rayu:claude-sonnet-4-5",
     inheritModel: "rayu:claude-sonnet-4-5",
     roleOverrides: [
       { role: "swarm", label: "Swarm Workers", model: "rayu:claude-sonnet-4-5", scope: "global" },
@@ -2843,11 +2845,23 @@ export async function handleMockRpcCall<M extends RpcMethod>(
     }
     case "settings.agents.setSubagentModel": {
       const model = String(params.model ?? "inherit");
-      mockState.modelSettings.subagentModel = model === "default" ? null : model;
+      const scope = params.scope === "global" ? "global" : "session";
+      const nextVal = model === "default" ? null : model;
+      if (scope === "global") {
+        mockState.modelSettings.globalSubagentModel = nextVal;
+        mockState.modelSettings.roleOverrides =
+          mockState.modelSettings.roleOverrides.map((r) =>
+            r.role === "swarm" && r.scope === "global"
+              ? { ...r, model: nextVal ?? "inherit" }
+              : r,
+          );
+      } else {
+        mockState.modelSettings.subagentModel = nextVal;
+      }
       return {
         ok: true,
         model: mockState.modelSettings.subagentModel,
-        configuredDefault: mockState.modelSettings.subagentModel,
+        configuredDefault: mockState.modelSettings.globalSubagentModel ?? null,
       } as RpcResult<M>;
     }
     case "settings.agents.upsertProfile": {

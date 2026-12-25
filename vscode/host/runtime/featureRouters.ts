@@ -7404,6 +7404,15 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
               ? data.subagent_model.trim()
               : null
           : undefined;
+      const globalSubagentModel =
+        subagentRes.ok || agentsRes.ok
+          ? typeof subagentData.configured_default === "string" &&
+            subagentData.configured_default.trim()
+            ? subagentData.configured_default.trim()
+            : typeof defaultsObj.swarm === "string" && defaultsObj.swarm.trim()
+              ? defaultsObj.swarm.trim()
+              : null
+          : undefined;
       const inheritModel =
         subagentRes.ok || agentsRes.ok
           ? typeof subagentData.inherit_model === "string" &&
@@ -7452,6 +7461,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           "auto",
         ),
         ...(subagentModel !== undefined ? { subagentModel } : {}),
+        ...(globalSubagentModel !== undefined ? { globalSubagentModel } : {}),
         ...(inheritModel !== undefined ? { inheritModel } : {}),
         roleOverrides,
         ...(effectiveRoleModels !== undefined ? { effectiveRoleModels } : {}),

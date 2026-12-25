@@ -324,6 +324,25 @@ export function useComposerModelCatalog(sessionId?: string | null) {
     },
   });
 
+  const setSubagentModelMutation = useMutation({
+    mutationFn: (input: { model: string; scope: "session" | "global" }) =>
+      requireOperation(
+        callRpc("settings.agents.setSubagentModel", {
+          model: input.model,
+          scope: input.scope,
+          ...(input.scope === "session" && sessionId ? { sessionId } : {}),
+        }),
+      ),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({
+        queryKey: ["composer", "model-settings"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: ["settings", "models"],
+      });
+    },
+  });
+
   // Preserve exact backend order from live discovered routes.
   // Never mix hardcoded FALLBACK_MODELS over real routes; in real VS Code webview return [] while loading/empty.
   const models: readonly ModelOption[] = (() => {
@@ -466,6 +485,18 @@ export function useComposerModelCatalog(sessionId?: string | null) {
     | undefined;
   const stale = Boolean(rawModelSettings?.stale);
   const catalogMessage = rawModelSettings?.message;
+  const subagentModel = modelSettingsQuery.data?.subagentModel ?? null;
+  const swarmGlobalDefault =
+    modelSettingsQuery.data?.globalSubagentModel !== undefined
+      ? modelSettingsQuery.data.globalSubagentModel
+      : (modelSettingsQuery.data?.roleOverrides?.find(
+          (r) => r.role === "swarm" && r.scope === "global",
+        )?.model ?? null);
+  const globalSubagentModel =
+    swarmGlobalDefault && swarmGlobalDefault.trim().toLowerCase() !== "inherit"
+      ? swarmGlobalDefault
+      : null;
+  const agentProfiles = modelSettingsQuery.data?.profiles ?? [];
 
   return {
     models,
@@ -475,12 +506,18 @@ export function useComposerModelCatalog(sessionId?: string | null) {
     defaultEffort,
     serviceTier,
     cacheTtl,
+    subagentModel,
+    globalSubagentModel,
+    agentProfiles,
     stale,
     catalogMessage,
     isRefreshing: refreshMutation.isPending,
+    isSettingSubagentModel: setSubagentModelMutation.isPending,
     refreshModels: () => refreshMutation.mutateAsync(),
     setServiceTier: (tier: ServiceTier) => setFastMutation.mutateAsync(tier),
     setCacheTtl: (ttl: CacheTtl) => setCacheTtlMutation.mutateAsync(ttl),
+    setSubagentModel: (input: { model: string; scope: "session" | "global" }) =>
+      setSubagentModelMutation.mutateAsync(input),
   };
 }
 

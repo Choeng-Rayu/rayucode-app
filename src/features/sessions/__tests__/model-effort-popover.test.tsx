@@ -558,4 +558,220 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
     expect(optByok.querySelector('[data-testid="model-discount-badge"]')).toBeNull()
     expect(optByok).toHaveTextContent("20% off")
   })
+
+  it("supports Main | Subagent tabs, session/global scope toggle, personas, locked-model back navigation, override dot, and Manage roles", async () => {
+    const onSelectSubagentModel = vi.fn().mockResolvedValue({ ok: true })
+    const onManageAgents = vi.fn()
+    const lockedSubModel: ModelOption = {
+      id: "enterprise-sub",
+      label: "Enterprise Sub",
+      provider: "rayu",
+      available: false,
+      accessStatus: "request_required",
+    }
+
+    renderWithProviders(
+      <ModelEffortPopover
+        modelId="claude-opus-4-6"
+        modelLabel="Claude Opus 4.6"
+        effort="medium"
+        models={[...TEST_MODELS, lockedSubModel]}
+        onSelectModel={vi.fn()}
+        onSelectEffort={vi.fn()}
+        subagentModel="openai:gpt-4o-mini"
+        globalSubagentModel="anthropic:claude-opus-4-6"
+        subagentProfiles={[
+          {
+            name: "coder",
+            model: "rayu:claude-haiku-4-5",
+            effort: "low",
+            description: "Fast implementation worker",
+          },
+        ]}
+        canUseSessionSubagentScope
+        onSelectSubagentModel={onSelectSubagentModel}
+        onManageAgents={onManageAgents}
+        defaultOpen
+      />
+    )
+
+    // Closed trigger shows subtle override dot because session subagent model is overridden
+    expect(screen.getByTestId("model-subagent-override-dot")).toBeInTheDocument()
+
+    // Top Main | Subagent tab bar is visible
+    expect(screen.getByTestId("model-popover-tab-main")).toHaveAttribute(
+      "aria-selected",
+      "true"
+    )
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"))
+    expect(screen.getByTestId("subagent-model-card")).toBeInTheDocument()
+
+    // Defaults to "This chat" scope when session scope is available
+    expect(screen.getByTestId("subagent-scope-session")).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    )
+    expect(screen.getByTestId("subagent-option-default")).toHaveTextContent(
+      /Use global default/i
+    )
+    expect(screen.getByTestId("subagent-option-inherit")).toHaveTextContent(
+      /Inherit main model/i
+    )
+    expect(screen.getByTestId("subagent-group-personas")).toBeInTheDocument()
+
+    // Clicking locked model in Subagent tab opens access card, and Back returns to Subagent tab
+    fireEvent.click(screen.getByRole("option", { name: /Enterprise Sub/i }))
+    expect(screen.getByTestId("model-access-required-card")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("model-access-back-btn"))
+    expect(screen.getByTestId("subagent-model-card")).toBeInTheDocument()
+
+    // Selecting a persona in session scope forwards persona name + scope="session"
+    fireEvent.click(screen.getByTestId("subagent-persona-coder"))
+    await waitFor(() => {
+      expect(onSelectSubagentModel).toHaveBeenCalledWith({
+        model: "coder",
+        scope: "session",
+      })
+    })
+
+    // Re-open, switch to Global scope, filter, and pick a model
+    fireEvent.click(screen.getByTestId("model-effort-trigger"))
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"))
+    fireEvent.click(screen.getByTestId("subagent-scope-global"))
+    expect(screen.getByTestId("subagent-scope-global")).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    )
+    fireEvent.change(screen.getByTestId("subagent-search-input"), {
+      target: { value: "gpt-4o" },
+    })
+    fireEvent.click(screen.getByRole("option", { name: /GPT-4o Mini/i }))
+    await waitFor(() => {
+      expect(onSelectSubagentModel).toHaveBeenCalledWith({
+        model: "openai:gpt-4o-mini",
+        scope: "global",
+      })
+    })
+
+    // Re-open and click Manage roles
+    fireEvent.click(screen.getByTestId("model-effort-trigger"))
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"))
+    fireEvent.click(screen.getByTestId("subagent-manage-roles-btn"))
+    expect(onManageAgents).toHaveBeenCalledTimes(1)
+  })
+
+  it("defaults Subagent tab to Global scope and hides override dot when inheriting with no live session", async () => {
+    const onSelectSubagentModel = vi.fn().mockResolvedValue({ ok: true })
+
+    renderWithProviders(
+      <ModelEffortPopover
+        modelId="gpt-4o-mini"
+        modelLabel="GPT-4o Mini"
+        effort="medium"
+        models={TEST_MODELS}
+        onSelectModel={vi.fn()}
+        onSelectEffort={vi.fn()}
+        subagentModel={null}
+        globalSubagentModel={null}
+        canUseSessionSubagentScope={false}
+        onSelectSubagentModel={onSelectSubagentModel}
+        defaultOpen
+      />
+    )
+
+    expect(
+      screen.queryByTestId("model-subagent-override-dot")
+    ).not.toBeInTheDocument()
+    // 0-effort model still renders top Main | Subagent tabs
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"))
+    expect(screen.getByTestId("subagent-scope-session")).toBeDisabled()
+    expect(screen.getByTestId("subagent-scope-global")).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    )
+    expect(screen.queryByTestId("subagent-group-personas")).not.toBeInTheDocument()
+    expect(screen.getByTestId("subagent-option-default")).toHaveAttribute(
+      "aria-selected",
+      "true"
+    )
+
+    fireEvent.click(screen.getByRole("option", { name: /Claude Opus 4\.6/i }))
+    await waitFor(() => {
+      expect(onSelectSubagentModel).toHaveBeenCalledWith({
+        model: "anthropic:claude-opus-4-6",
+        scope: "global",
+      })
+    })
+  })
+
+  it("keeps inherit row searchable, disables unavailable non-locked models, and syncs scope when session availability resolves", () => {
+    const unavailableModel: ModelOption = {
+      id: "offline-model",
+      label: "Offline Model",
+      provider: "openai",
+      available: false,
+      unavailableReason: "Add OpenAI key",
+    }
+    const client = createQueryClient()
+
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider delayDuration={0}>
+          <ModelEffortPopover
+            modelId="claude-opus-4-6"
+            modelLabel="Claude Opus 4.6"
+            effort="medium"
+            models={[...TEST_MODELS, unavailableModel]}
+            onSelectModel={vi.fn()}
+            onSelectEffort={vi.fn()}
+            subagentModel={null}
+            globalSubagentModel={null}
+            canUseSessionSubagentScope={false}
+            onSelectSubagentModel={vi.fn()}
+            defaultOpen
+          />
+        </TooltipProvider>
+      </QueryClientProvider>
+    )
+
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"))
+    expect(screen.getByTestId("subagent-scope-global")).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    )
+    expect(
+      screen.getByRole("option", { name: /Offline Model/i })
+    ).toBeDisabled()
+
+    // Searching "inherit" still shows the Inherit main model option
+    fireEvent.change(screen.getByTestId("subagent-search-input"), {
+      target: { value: "inherit" },
+    })
+    expect(screen.getByTestId("subagent-option-default")).toBeInTheDocument()
+
+    // When live session resolves before user manually toggles scope, scope auto-syncs to "This chat"
+    rerender(
+      <QueryClientProvider client={client}>
+        <TooltipProvider delayDuration={0}>
+          <ModelEffortPopover
+            modelId="claude-opus-4-6"
+            modelLabel="Claude Opus 4.6"
+            effort="medium"
+            models={[...TEST_MODELS, unavailableModel]}
+            onSelectModel={vi.fn()}
+            onSelectEffort={vi.fn()}
+            subagentModel={null}
+            globalSubagentModel={null}
+            canUseSessionSubagentScope={true}
+            onSelectSubagentModel={vi.fn()}
+            defaultOpen
+          />
+        </TooltipProvider>
+      </QueryClientProvider>
+    )
+    expect(screen.getByTestId("subagent-scope-session")).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    )
+  })
 })

@@ -2757,6 +2757,7 @@ export const RpcContractSchemas = {
       cacheTtl: CacheTtlSchema,
       transport: ProviderTransportSchema,
       subagentModel: z.string().nullable().optional(),
+      globalSubagentModel: z.string().nullable().optional(),
       inheritModel: z.string().nullable().optional(),
       roleOverrides: z.array(AgentRoleOverrideViewSchema),
       effectiveRoleModels: z.record(z.string(), z.string().nullable()).optional(),

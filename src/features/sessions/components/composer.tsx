@@ -5,6 +5,10 @@ import {
   pathBasename,
 } from "@/lib/platform-paths"
 import {
+  useAgentsState,
+  useSetDefaultSubagentModel,
+} from "@/features/agents"
+import {
   sendAllQueuedMessagesNow,
   traceKeys,
 } from "@/features/execution-trace"
@@ -576,6 +580,9 @@ export function SessionComposer({
     useModelCatalog()
   const { modes } = usePermissionModes()
   const capabilitiesQuery = useCapabilities(activeSessionId)
+  const subagentSessionId = mode === "workspace" ? activeSessionId : null
+  const agentsStateQuery = useAgentsState(subagentSessionId)
+  const setSubagentModelMutation = useSetDefaultSubagentModel(subagentSessionId)
   const persisted = usePersistedInferenceSettings(models)
   const [commandFeedback, setCommandFeedback] =
     React.useState<CommandFeedbackState | null>(null)
@@ -921,6 +928,12 @@ export function SessionComposer({
       return persisted.setEffort(nextEffort)
     },
     [onEffortChange, persisted]
+  )
+
+  const handleSubagentModelSelect = React.useCallback(
+    (input: { model: string; scope: "session" | "global" }) =>
+      setSubagentModelMutation.mutateAsync(input),
+    [setSubagentModelMutation]
   )
 
   const handlePermissionSelect = React.useCallback(
@@ -3430,6 +3443,20 @@ export function SessionComposer({
                 onRefreshModels={refreshModels}
                 isRefreshing={isRefreshing}
                 deferredNotice={persisted.deferredNotice}
+                subagentModel={agentsStateQuery.data?.subagentModel ?? null}
+                globalSubagentModel={
+                  agentsStateQuery.data?.defaults.swarm ?? null
+                }
+                subagentProfiles={agentsStateQuery.data?.profiles ?? []}
+                canUseSessionSubagentScope={Boolean(
+                  mode === "workspace" && agentsStateQuery.data?.sessionId
+                )}
+                subagentPending={setSubagentModelMutation.isPending}
+                subagentDisabled={
+                  agentsStateQuery.data?.daemonConnected === false
+                }
+                onSelectSubagentModel={handleSubagentModelSelect}
+                onManageAgents={() => setActiveRoute("agents")}
                 disabled={disabled}
               />
 

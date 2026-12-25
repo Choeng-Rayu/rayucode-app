@@ -6,10 +6,21 @@ import {
   modelPickerProviderLabel,
   splitModelPickerDiscount,
 } from "../../../../../../electron/shared/model-presentation.js";
+import {
+  areSubagentSpecsEquivalent,
+  formatSubagentModelSpec,
+  isExplicitInheritValue,
+  matchesSubagentModel,
+  normalizeSubagentValue,
+  resolveEffectiveSubagentSummary,
+  type SubagentProfileChoice,
+  type SubagentScope,
+} from "../../../../../../electron/shared/subagent-model-selection.js";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   AlertTriangle,
+  ArrowUpRight,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -80,8 +91,19 @@ export interface ModelEffortPopoverProps {
   onRefreshModels?: () => void | Promise<unknown>;
   isRefreshing?: boolean;
   isStreaming?: boolean;
+  subagentModel?: string | null;
+  globalSubagentModel?: string | null;
+  subagentProfiles?: readonly SubagentProfileChoice[];
+  canUseSessionSubagentScope?: boolean;
+  subagentPending?: boolean;
+  subagentDisabled?: boolean;
+  onSelectSubagentModel?: (input: {
+    model: string;
+    scope: SubagentScope;
+  }) => void | Promise<{ ok?: boolean; message?: string; error?: string } | void>;
+  onManageAgents?: () => void;
   defaultOpen?: boolean;
-  openRequest?: { stage: "effort" | "list" };
+  openRequest?: { stage: "effort" | "list"; tab?: "main" | "subagent" };
   initialStage?: "effort" | "list";
   disabled?: boolean;
   className?: string;
@@ -198,14 +220,33 @@ export function ModelEffortPopover({
   onRefreshModels,
   isRefreshing = false,
   isStreaming = false,
+  subagentModel,
+  globalSubagentModel,
+  subagentProfiles = [],
+  canUseSessionSubagentScope,
+  subagentPending = false,
+  subagentDisabled = false,
+  onSelectSubagentModel,
+  onManageAgents,
   defaultOpen = false,
   openRequest,
   initialStage = "effort",
   disabled = false,
   className,
 }: ModelEffortPopoverProps) {
+  const effectiveCanUseSessionSubagentScope =
+    canUseSessionSubagentScope ?? Boolean(sessionId);
   const [open, setOpen] = React.useState(defaultOpen || Boolean(openRequest));
   const [triggerTipOpen, setTriggerTipOpen] = React.useState(false);
+  const [activeTab, setActiveTab] = React.useState<"main" | "subagent">(
+    openRequest?.tab ?? "main",
+  );
+  const [subagentScopeOverride, setSubagentScopeOverride] =
+    React.useState<SubagentScope | null>(null);
+  const [subagentSearch, setSubagentSearch] = React.useState("");
+  const [lockedOrigin, setLockedOrigin] = React.useState<"main" | "subagent">(
+    "main",
+  );
   const [isDragging, setIsDragging] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [localRefreshStale, setLocalRefreshStale] = React.useState(false);
@@ -330,6 +371,8 @@ export function ModelEffortPopover({
     setPreviousOpenRequest(openRequest);
     if (openRequest) {
       setLockedModel(null);
+      setActiveTab(openRequest.tab ?? "main");
+      setSubagentScopeOverride(null);
       setStage(openRequest.stage);
       setOpen(true);
     }
@@ -400,10 +443,14 @@ export function ModelEffortPopover({
     setOpen(nextOpen);
     if (nextOpen) {
       setLockedModel(null);
+      setActiveTab("main");
+      setSubagentScopeOverride(null);
+      setSubagentSearch("");
       setStage(hasEffortLadder ? initialStage : "list");
     } else {
       setIsDragging(false);
       setSearchQuery("");
+      setSubagentSearch("");
       setLockedModel(null);
     }
   };
@@ -710,6 +757,7 @@ export function ModelEffortPopover({
 
   const handleSelectModel = (model: ModelOption) => {
     if (isModelAccessLocked(model)) {
+      setLockedOrigin("main");
       setLockedModel(model);
       setStage("access");
       return;
@@ -862,6 +910,127 @@ export function ModelEffortPopover({
       : `Reset to ${resetTargetModel.label}`
     : "Reset to engine default";
 
+  const hasSubagentSupport = Boolean(onSelectSubagentModel);
+  const effectiveSubagentScope: SubagentScope =
+    !effectiveCanUseSessionSubagentScope
+      ? "global"
+      : (subagentScopeOverride ?? "session");
+
+  const subagentSummary = React.useMemo(
+    () =>
+      resolveEffectiveSubagentSummary({
+        sessionSubagentModel: subagentModel,
+        globalSubagentModel,
+        canUseSessionScope: effectiveCanUseSessionSubagentScope,
+        models: catalog,
+        profiles: subagentProfiles,
+      }),
+    [
+      catalog,
+      effectiveCanUseSessionSubagentScope,
+      globalSubagentModel,
+      subagentModel,
+      subagentProfiles,
+    ],
+  );
+
+  const hasGlobalSubagentOverride = subagentSummary.globalSelection.isOverride;
+  const isSessionExplicitInherit = isExplicitInheritValue(subagentModel);
+  const isSessionUsingGlobalDefault =
+    hasGlobalSubagentOverride &&
+    !isSessionExplicitInherit &&
+    (!normalizeSubagentValue(subagentModel) ||
+      areSubagentSpecsEquivalent(subagentModel, globalSubagentModel));
+
+  const activeScopeRawTarget =
+    effectiveSubagentScope === "global"
+      ? normalizeSubagentValue(globalSubagentModel)
+      : isSessionExplicitInherit || isSessionUsingGlobalDefault
+        ? null
+        : normalizeSubagentValue(subagentModel);
+
+  const subagentSearchLower = subagentSearch.trim().toLowerCase();
+  const showSubagentDefaultOption =
+    !subagentSearchLower ||
+    "inherit main model default global follow".includes(subagentSearchLower) ||
+    subagentSummary.globalSelection.label
+      .toLowerCase()
+      .includes(subagentSearchLower) ||
+    displayModelLabel.toLowerCase().includes(subagentSearchLower);
+  const filteredSubagentProfiles = React.useMemo(() => {
+    if (!subagentSearchLower) return subagentProfiles;
+    return subagentProfiles.filter(
+      (profile) =>
+        profile.name.toLowerCase().includes(subagentSearchLower) ||
+        profile.model.toLowerCase().includes(subagentSearchLower) ||
+        (profile.description ?? "").toLowerCase().includes(subagentSearchLower),
+    );
+  }, [subagentProfiles, subagentSearchLower]);
+
+  const filteredSubagentCatalog = React.useMemo(() => {
+    if (!subagentSearchLower) return catalog;
+    return catalog.filter(
+      (m) =>
+        m.label.toLowerCase().includes(subagentSearchLower) ||
+        m.id.toLowerCase().includes(subagentSearchLower) ||
+        (m.modelSpec ?? "").toLowerCase().includes(subagentSearchLower) ||
+        m.provider.toLowerCase().includes(subagentSearchLower) ||
+        formatProviderBadgeLabel(m.provider)
+          .toLowerCase()
+          .includes(subagentSearchLower) ||
+        (m.subtitle ?? "").toLowerCase().includes(subagentSearchLower),
+    );
+  }, [catalog, subagentSearchLower]);
+
+  const handleSelectSubagentValue = async (
+    value: string,
+    displayLabel: string,
+  ) => {
+    if (!onSelectSubagentModel || subagentPending || subagentDisabled) return;
+    const scopeText =
+      effectiveSubagentScope === "global" ? "Global" : "This chat";
+    try {
+      const res = await Promise.resolve(
+        onSelectSubagentModel({
+          model: value,
+          scope: effectiveSubagentScope,
+        }),
+      );
+      if (res && typeof res === "object" && res.ok === false) {
+        toast.error(
+          res.error || res.message || "Could not update subagent model.",
+        );
+        return;
+      }
+      setOpen(false);
+      toast.success(`Subagent (${scopeText}): ${displayLabel}`);
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : "Failed to update subagent model.",
+      );
+    }
+  };
+
+  const handleSelectSubagentModelOption = async (model: ModelOption) => {
+    if (isModelAccessLocked(model)) {
+      setLockedOrigin("subagent");
+      setLockedModel(model);
+      setStage("access");
+      return;
+    }
+    const spec =
+      model.modelSpec ||
+      formatHarnessModelSpec(model.id, model.provider, model.apiMethod) ||
+      formatSubagentModelSpec(model) ||
+      model.id;
+    await handleSelectSubagentValue(spec, model.label);
+  };
+
+  const showTopTabBar =
+    hasSubagentSupport && !(stage === "access" && Boolean(lockedModel));
+
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <Tooltip
@@ -906,6 +1075,13 @@ export function ModelEffortPopover({
                   Pending
                 </span>
               ) : null}
+              {hasSubagentSupport && subagentSummary.isOverride ? (
+                <span
+                  data-testid="model-subagent-override-dot"
+                  aria-hidden="true"
+                  className="size-1.5 shrink-0 rounded-full bg-brand"
+                />
+              ) : null}
               <ChevronDown
                 className={cn(
                   "size-3 shrink-0 text-muted-ink transition-transform duration-150 @max-[340px]/composer:hidden",
@@ -920,6 +1096,9 @@ export function ModelEffortPopover({
           {displayModelLabel}
           {hasEffortLadder ? ` · ${effortLabel}` : ""}
           {isFastTier ? ` · ${serviceTier}` : ""}
+          {hasSubagentSupport && subagentSummary.isOverride
+            ? ` · Subagent: ${subagentSummary.effectiveLabel}${subagentSummary.effectiveScopeLabel ? ` (${subagentSummary.effectiveScopeLabel})` : ""}`
+            : ""}
         </TooltipContent>
       </Tooltip>
 
@@ -930,7 +1109,647 @@ export function ModelEffortPopover({
         collisionPadding={8}
         className="rayu-card-bevel w-[min(318px,calc(100vw-24px))] rounded-[18px] border border-premium-hi bg-popover-solid p-0 shadow-rayu-2"
       >
-        {stage === "effort" ? (
+        {showTopTabBar ? (
+          <div className="border-b border-hairline-soft px-2.5 pt-2.5 pb-2">
+            <div
+              role="tablist"
+              aria-label="Model target"
+              className="grid grid-cols-2 gap-1 rounded-[11px] border border-hairline-soft bg-inset p-0.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "main"}
+                data-testid="model-popover-tab-main"
+                onClick={() => setActiveTab("main")}
+                className={cn(
+                  "cursor-pointer rounded-[9px] px-2.5 py-1 text-xs font-medium transition-colors",
+                  activeTab === "main"
+                    ? "bg-active text-ink shadow-bevel-surface"
+                    : "text-muted-ink hover:text-ink",
+                )}
+              >
+                Main
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "subagent"}
+                data-testid="model-popover-tab-subagent"
+                onClick={() => {
+                  setActiveTab("subagent");
+                }}
+                className={cn(
+                  "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-1 text-xs font-medium transition-colors",
+                  activeTab === "subagent"
+                    ? "bg-active text-ink shadow-bevel-surface"
+                    : "text-muted-ink hover:text-ink",
+                )}
+              >
+                <span>Subagent</span>
+                {subagentSummary.isOverride ? (
+                  <span
+                    aria-hidden="true"
+                    className="size-1.5 shrink-0 rounded-full bg-brand"
+                  />
+                ) : null}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {stage === "access" && lockedModel ? (
+          <div
+            data-testid="model-access-required-card"
+            className="w-full p-3"
+          >
+            <div className="mb-2.5 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  setLockedModel(null);
+                  if (lockedOrigin === "subagent") {
+                    setActiveTab("subagent");
+                    setStage(hasEffortLadder ? "effort" : "list");
+                  } else {
+                    setStage("list");
+                  }
+                }}
+                data-testid="model-access-back-btn"
+                aria-label="Back to model list"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-[12.5px] font-medium tracking-[-0.01em] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+              >
+                <ChevronLeft className="size-3.5" aria-hidden="true" />
+                <span>
+                  {lockedOrigin === "subagent"
+                    ? "Back to subagent models"
+                    : "Back to models"}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2.5 px-1">
+              <div className="flex items-start gap-2">
+                <span
+                  className={cn(
+                    "mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border",
+                    lockedModel.accessStatus === "policy_acceptance_required"
+                      ? "border-brand/30 bg-brand-soft text-brand-text"
+                      : "border-warn/30 bg-warn-soft text-warn",
+                  )}
+                >
+                  {lockedModel.accessStatus === "policy_acceptance_required" ? (
+                    <ShieldAlert className="size-4" aria-hidden="true" />
+                  ) : (
+                    <Lock className="size-4" aria-hidden="true" />
+                  )}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[13px] leading-snug font-semibold text-ink">
+                    {lockedModel.accessStatus === "policy_acceptance_required"
+                      ? "First-time Terms & Conditions required"
+                      : lockedModel.accessStatus === "request_pending"
+                        ? "Access request pending review"
+                        : lockedModel.accessStatus === "request_rejected"
+                          ? "Access request declined"
+                          : lockedModel.accessStatus === "denied"
+                            ? "Model access revoked"
+                            : "Permission required"}
+                  </div>
+                  <div className="truncate font-mono text-[11px] text-muted-ink">
+                    {lockedModel.label}
+                  </div>
+                </div>
+              </div>
+
+              <p className="text-xs leading-relaxed text-muted-ink">
+                {lockedModel.accessStatus === "policy_acceptance_required"
+                  ? "You have permission to use this model, but you must review and accept the active Terms & Conditions before your first use."
+                  : lockedModel.accessStatus === "request_pending"
+                    ? "Your request is pending review by the RayuCode team. Open the status page or manage it below."
+                    : lockedModel.accessStatus === "request_rejected"
+                      ? "Your previous request was declined. Review the RayuCode team feedback and submit a new request below."
+                      : lockedModel.accessStatus === "denied"
+                        ? "Your access to this model was revoked by an administrator. Contact the RayuCode team for assistance."
+                        : "You don't have permission to use this model. Please request access from the RayuCode team before using it."}
+              </p>
+
+              <div className="mt-1 flex flex-col gap-1.5">
+                {lockedModel.accessStatus === "policy_acceptance_required" ? (
+                  <button
+                    type="button"
+                    data-testid="model-access-review-terms-btn"
+                    onClick={() => {
+                      useAppStore.getState().openModelAccessPrompt({
+                        modelCode: lockedModel.id,
+                        modelLabel: lockedModel.label,
+                        accessStatus:
+                          lockedModel.accessStatus ||
+                          "policy_acceptance_required",
+                        requestUrl: resolveRequestUrl(lockedModel),
+                        policyTitle: lockedModel.policyTitle,
+                        policyVersion: lockedModel.policyVersion,
+                        ...(sessionId ? { sessionId } : {}),
+                      });
+                      setOpen(false);
+                    }}
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] bg-brand px-3 py-2 text-xs font-medium text-brand-ink transition-opacity hover:opacity-90"
+                  >
+                    <FileCheck2 className="size-3.5" aria-hidden="true" />
+                    <span>Review &amp; Accept Terms Here</span>
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  data-testid="model-access-open-form-btn"
+                  onClick={() => {
+                    const url = resolveRequestUrl(lockedModel);
+                    postToHost({
+                      type: "rayucode.editor.openExternal",
+                      url,
+                    });
+                  }}
+                  className={cn(
+                    "inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] px-3 py-2 text-xs font-medium transition-opacity hover:opacity-90",
+                    lockedModel.accessStatus === "policy_acceptance_required"
+                      ? "border border-hairline bg-raised text-ink hover:bg-hover"
+                      : "bg-brand text-brand-ink",
+                  )}
+                >
+                  <span>
+                    {lockedModel.accessStatus === "policy_acceptance_required"
+                      ? "Open Policy Acceptance Page"
+                      : "Request Access from RayuCode Team"}
+                  </span>
+                  <ExternalLink className="size-3.5" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="model-access-refresh-btn"
+                  disabled={isRefreshing}
+                  onClick={() => {
+                    void handleRefresh().finally(() => {
+                      setLockedModel(null);
+                      if (lockedOrigin === "subagent") {
+                        setActiveTab("subagent");
+                        setStage(hasEffortLadder ? "effort" : "list");
+                      } else {
+                        setStage("list");
+                      }
+                    });
+                  }}
+                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border border-hairline bg-raised px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-hover disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={cn("size-3.5", isRefreshing && "animate-spin")}
+                    aria-hidden="true"
+                  />
+                  <span>Refresh status</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : hasSubagentSupport && activeTab === "subagent" ? (
+          <div
+            role="tabpanel"
+            aria-label="Subagent model"
+            data-testid="subagent-model-card"
+            className="w-full p-2"
+          >
+            <div className="mb-2 flex items-center justify-between gap-2 px-1 pt-0.5">
+              <div
+                role="group"
+                aria-label="Subagent scope"
+                className="inline-flex items-center rounded-lg border border-hairline-soft bg-inset p-0.5"
+              >
+                <button
+                  type="button"
+                  disabled={!effectiveCanUseSessionSubagentScope}
+                  title={
+                    !effectiveCanUseSessionSubagentScope
+                      ? "Start or open a chat to set a session-only subagent model"
+                      : undefined
+                  }
+                  aria-pressed={effectiveSubagentScope === "session"}
+                  data-testid="subagent-scope-session"
+                  onClick={() => setSubagentScopeOverride("session")}
+                  className={cn(
+                    "cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-45",
+                    effectiveSubagentScope === "session"
+                      ? "bg-active text-ink shadow-bevel-surface"
+                      : "text-muted-ink hover:text-ink",
+                  )}
+                >
+                  This chat
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={effectiveSubagentScope === "global"}
+                  data-testid="subagent-scope-global"
+                  onClick={() => setSubagentScopeOverride("global")}
+                  className={cn(
+                    "cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
+                    effectiveSubagentScope === "global"
+                      ? "bg-active text-ink shadow-bevel-surface"
+                      : "text-muted-ink hover:text-ink",
+                  )}
+                >
+                  Global
+                </button>
+              </div>
+
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    type="button"
+                    onClick={() => void handleRefresh()}
+                    disabled={isRefreshing}
+                    aria-label="Refresh model catalog"
+                    className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={cn(
+                        "size-3.5",
+                        isRefreshing && "animate-spin",
+                      )}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="top">Refresh models</TooltipContent>
+              </Tooltip>
+            </div>
+
+            <div className="relative mb-2 px-1">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-ink"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={subagentSearch}
+                onChange={(e) => setSubagentSearch(e.target.value)}
+                placeholder="Filter models & personas..."
+                data-testid="subagent-search-input"
+                className="h-7 w-full rounded-lg border border-hairline bg-inset pr-2.5 pl-7 text-xs text-ink placeholder:text-muted-ink focus:border-premium-hi focus:outline-none"
+              />
+            </div>
+
+            {subagentDisabled ? (
+              <div
+                data-testid="subagent-offline-banner"
+                className="mx-1 mb-2 rounded-lg border border-hairline-soft bg-inset px-2.5 py-1.5 text-[11px] text-muted-ink"
+              >
+                Connect to the local Rayu engine to change subagent models.
+              </div>
+            ) : null}
+
+            <ScrollArea className="h-[252px]">
+              <div
+                role="listbox"
+                aria-label="Select subagent model"
+                className="flex flex-col gap-0.5 pr-1.5 pl-0.5"
+              >
+                {showSubagentDefaultOption ? (
+                  effectiveSubagentScope === "session" &&
+                  hasGlobalSubagentOverride ? (
+                    <>
+                      <button
+                        type="button"
+                        role="option"
+                        disabled={subagentPending || subagentDisabled}
+                        aria-selected={isSessionUsingGlobalDefault}
+                        data-testid="subagent-option-default"
+                        onClick={() => {
+                          void handleSelectSubagentValue(
+                            "default",
+                            `Global (${subagentSummary.globalSelection.label})`,
+                          );
+                        }}
+                        className={cn(
+                          "flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[10px] border border-transparent px-3 py-2 text-left transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50",
+                          isSessionUsingGlobalDefault &&
+                            "border-hairline bg-active",
+                        )}
+                      >
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="truncate text-sm leading-snug font-medium text-ink">
+                            Use global default
+                          </span>
+                          <span className="truncate text-xs leading-tight text-muted-ink">
+                            Global: {subagentSummary.globalSelection.label}
+                          </span>
+                        </span>
+                        <Check
+                          className={cn(
+                            "size-[15px] shrink-0 text-ink transition-opacity duration-150",
+                            isSessionUsingGlobalDefault
+                              ? "opacity-100"
+                              : "opacity-0",
+                          )}
+                          aria-hidden="true"
+                        />
+                      </button>
+                      <button
+                        type="button"
+                        role="option"
+                        disabled={subagentPending || subagentDisabled}
+                        aria-selected={isSessionExplicitInherit}
+                        data-testid="subagent-option-inherit"
+                        onClick={() => {
+                          void handleSelectSubagentValue(
+                            "inherit",
+                            "Inherit main model",
+                          );
+                        }}
+                        className={cn(
+                          "flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[10px] border border-transparent px-3 py-2 text-left transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50",
+                          isSessionExplicitInherit &&
+                            "border-hairline bg-active",
+                        )}
+                      >
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="truncate text-sm leading-snug font-medium text-ink">
+                            Inherit main model
+                          </span>
+                          <span className="truncate text-xs leading-tight text-muted-ink">
+                            Follows {displayModelLabel}
+                          </span>
+                        </span>
+                        <Check
+                          className={cn(
+                            "size-[15px] shrink-0 text-ink transition-opacity duration-150",
+                            isSessionExplicitInherit
+                              ? "opacity-100"
+                              : "opacity-0",
+                          )}
+                          aria-hidden="true"
+                        />
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      role="option"
+                      disabled={subagentPending || subagentDisabled}
+                      aria-selected={activeScopeRawTarget === null}
+                      data-testid="subagent-option-default"
+                      onClick={() => {
+                        void handleSelectSubagentValue(
+                          "default",
+                          "Inherit main model",
+                        );
+                      }}
+                      className={cn(
+                        "flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[10px] border border-transparent px-3 py-2 text-left transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50",
+                        activeScopeRawTarget === null &&
+                          "border-hairline bg-active",
+                      )}
+                    >
+                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                        <span className="truncate text-sm leading-snug font-medium text-ink">
+                          Inherit main model
+                        </span>
+                        <span className="truncate text-xs leading-tight text-muted-ink">
+                          {effectiveSubagentScope === "global"
+                            ? "Uses whichever main model is active in each chat"
+                            : `Follows ${displayModelLabel}`}
+                        </span>
+                      </span>
+                      <Check
+                        className={cn(
+                          "size-[15px] shrink-0 text-ink transition-opacity duration-150",
+                          activeScopeRawTarget === null
+                            ? "opacity-100"
+                            : "opacity-0",
+                        )}
+                        aria-hidden="true"
+                      />
+                    </button>
+                  )
+                ) : null}
+
+                {filteredSubagentProfiles.length > 0 ? (
+                  <>
+                    <div
+                      data-testid="subagent-group-personas"
+                      className="px-2.5 pt-2 pb-0.5 text-[10.5px] font-medium text-muted-ink"
+                    >
+                      Personas
+                    </div>
+                    {filteredSubagentProfiles.map((profile) => {
+                      const isSelected =
+                        activeScopeRawTarget !== null &&
+                        activeScopeRawTarget.toLowerCase() ===
+                          profile.name.toLowerCase();
+                      return (
+                        <button
+                          key={profile.name}
+                          type="button"
+                          role="option"
+                          disabled={subagentPending || subagentDisabled}
+                          aria-selected={isSelected}
+                          data-testid={`subagent-persona-${profile.name}`}
+                          onClick={() => {
+                            void handleSelectSubagentValue(
+                              profile.name,
+                              `Persona: ${profile.name}`,
+                            );
+                          }}
+                          className={cn(
+                            "flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[10px] border border-transparent px-3 py-2 text-left transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50",
+                            isSelected && "border-hairline bg-active",
+                          )}
+                        >
+                          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate text-sm leading-snug font-medium text-ink">
+                                {profile.name}
+                              </span>
+                              <span className="shrink-0 rounded border border-hairline-soft bg-inset px-1.5 py-px text-[10px] font-medium text-muted-ink">
+                                Persona
+                              </span>
+                              {profile.effort ? (
+                                <span className="shrink-0 font-mono text-[10px] text-muted-ink">
+                                  {profile.effort}
+                                </span>
+                              ) : null}
+                            </span>
+                            <span className="truncate text-xs leading-tight text-muted-ink">
+                              {profile.description?.trim()
+                                ? `${profile.model} · ${profile.description.trim()}`
+                                : profile.model}
+                            </span>
+                          </span>
+                          <Check
+                            className={cn(
+                              "size-[15px] shrink-0 text-ink transition-opacity duration-150",
+                              isSelected ? "opacity-100" : "opacity-0",
+                            )}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      );
+                    })}
+                  </>
+                ) : null}
+
+                {filteredSubagentCatalog.length > 0 ? (
+                  <div
+                    data-testid="subagent-group-models"
+                    className="px-2.5 pt-2 pb-0.5 text-[10.5px] font-medium text-muted-ink"
+                  >
+                    Models
+                  </div>
+                ) : null}
+
+                {!showSubagentDefaultOption &&
+                filteredSubagentCatalog.length === 0 &&
+                filteredSubagentProfiles.length === 0 ? (
+                  <div className="px-3 py-6 text-center text-xs text-muted-ink">
+                    {subagentSearchLower
+                      ? "No models or personas match your filter."
+                      : "No models available yet."}
+                  </div>
+                ) : (
+                  filteredSubagentCatalog.map((model) => {
+                    const key = getOptionKey(model);
+                    const isSelected =
+                      activeScopeRawTarget !== null &&
+                      matchesSubagentModel(activeScopeRawTarget, model);
+                    const isHosted = isHostedModelRoute(
+                      model.provider,
+                      model.apiMethod,
+                      model.id,
+                    );
+                    const subtitleSplit = isHosted
+                      ? splitModelPickerDiscount(model.subtitle)
+                      : { detail: model.subtitle?.trim() ?? "" };
+                    const ctxLabel = formatModelPickerContext(
+                      model.contextWindow,
+                      subtitleSplit.detail,
+                    );
+                    const locked = isModelAccessLocked(model);
+                    const statusBadge = accessStatusBadgeLabel(
+                      model.accessStatus,
+                    );
+                    return (
+                      <button
+                        key={`subagent-${key}`}
+                        type="button"
+                        role="option"
+                        disabled={
+                          subagentPending ||
+                          subagentDisabled ||
+                          (model.available === false && !locked)
+                        }
+                        aria-selected={isSelected}
+                        data-subagent-model-id={model.id}
+                        data-subagent-model-spec={model.modelSpec ?? model.id}
+                        data-access-status={model.accessStatus}
+                        onClick={() => {
+                          void handleSelectSubagentModelOption(model);
+                        }}
+                        className={cn(
+                          "flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-[10px] border border-transparent px-3 py-2 text-left transition-colors hover:bg-hover disabled:cursor-not-allowed disabled:opacity-50",
+                          isSelected && "border-hairline bg-active",
+                        )}
+                      >
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate text-sm leading-snug font-medium text-ink">
+                              {model.label}
+                            </span>
+                            <ModelProviderBadge model={model} />
+                            {ctxLabel ? (
+                              <span className="shrink-0 font-mono text-[10.5px] text-muted-ink tabular-nums">
+                                {ctxLabel}
+                              </span>
+                            ) : null}
+                            <ModelDiscountBadge label={subtitleSplit.discount} />
+                            {statusBadge ? (
+                              <span
+                                className={cn(
+                                  "inline-flex shrink-0 items-center gap-1 rounded-full border px-1.5 py-px text-[10px] font-medium",
+                                  model.accessStatus ===
+                                    "policy_acceptance_required"
+                                    ? "border-brand/30 bg-brand-soft text-brand-text"
+                                    : "border-warn/30 bg-warn-soft text-warn",
+                                )}
+                              >
+                                {statusBadge}
+                              </span>
+                            ) : null}
+                          </span>
+                          {locked ? (
+                            <span className="truncate text-xs leading-tight text-warn">
+                              {model.accessStatus ===
+                              "policy_acceptance_required"
+                                ? "Accept usage policy to enable"
+                                : model.accessStatus === "request_pending"
+                                  ? "Access request pending review"
+                                  : "Click to request admin access & accept policy"}
+                            </span>
+                          ) : model.available === false &&
+                            model.unavailableReason ? (
+                            <span className="truncate text-xs leading-tight text-warn">
+                              {model.unavailableReason}
+                            </span>
+                          ) : subtitleSplit.detail ? (
+                            <span className="truncate text-xs leading-tight text-muted-ink">
+                              {subtitleSplit.detail}
+                            </span>
+                          ) : null}
+                        </span>
+                        {locked ? (
+                          <Lock
+                            className="size-3.5 shrink-0 text-warn"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Check
+                            className={cn(
+                              "size-[15px] shrink-0 text-ink transition-opacity duration-150",
+                              isSelected ? "opacity-100" : "opacity-0",
+                            )}
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </ScrollArea>
+
+            <div className="mt-1.5 flex items-center justify-between gap-2 border-t border-hairline-soft px-1.5 pt-2">
+              <span
+                data-testid="subagent-effective-summary"
+                className="min-w-0 truncate text-[11px] text-muted-ink"
+              >
+                {subagentSummary.isOverride
+                  ? `Active: ${subagentSummary.effectiveLabel}${subagentSummary.effectiveScopeLabel ? ` · ${subagentSummary.effectiveScopeLabel}` : ""}`
+                  : "Following main model"}
+              </span>
+              {onManageAgents ? (
+                <button
+                  type="button"
+                  data-testid="subagent-manage-roles-btn"
+                  onClick={() => {
+                    setOpen(false);
+                    onManageAgents();
+                  }}
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-brand-text transition-colors hover:bg-hover"
+                >
+                  <span>Manage roles</span>
+                  <ArrowUpRight className="size-3" aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+          </div>
+        ) : stage === "effort" ? (
           <div
             role="dialog"
             aria-label="Reasoning effort"
@@ -1249,145 +2068,6 @@ export function ModelEffortPopover({
                 </div>
               </div>
               )}
-            </div>
-          </div>
-        ) : stage === "access" && lockedModel ? (
-          <div
-            data-testid="model-access-required-card"
-            className="w-full p-3"
-          >
-            <div className="mb-2.5 flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => {
-                  setLockedModel(null);
-                  setStage("list");
-                }}
-                data-testid="model-access-back-btn"
-                aria-label="Back to model list"
-                className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-[12.5px] font-medium tracking-[-0.01em] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-              >
-                <ChevronLeft className="size-3.5" aria-hidden="true" />
-                <span>Back to models</span>
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-2.5 px-1">
-              <div className="flex items-start gap-2">
-                <span
-                  className={cn(
-                    "mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border",
-                    lockedModel.accessStatus === "policy_acceptance_required"
-                      ? "border-brand/30 bg-brand-soft text-brand-text"
-                      : "border-warn/30 bg-warn-soft text-warn",
-                  )}
-                >
-                  {lockedModel.accessStatus === "policy_acceptance_required" ? (
-                    <ShieldAlert className="size-4" aria-hidden="true" />
-                  ) : (
-                    <Lock className="size-4" aria-hidden="true" />
-                  )}
-                </span>
-                <div className="min-w-0">
-                  <div className="text-[13px] leading-snug font-semibold text-ink">
-                    {lockedModel.accessStatus === "policy_acceptance_required"
-                      ? "First-time Terms & Conditions required"
-                      : lockedModel.accessStatus === "request_pending"
-                        ? "Access request pending review"
-                        : lockedModel.accessStatus === "request_rejected"
-                          ? "Access request declined"
-                          : lockedModel.accessStatus === "denied"
-                            ? "Model access revoked"
-                            : "Permission required"}
-                  </div>
-                  <div className="truncate font-mono text-[11px] text-muted-ink">
-                    {lockedModel.label}
-                  </div>
-                </div>
-              </div>
-
-              <p className="text-xs leading-relaxed text-muted-ink">
-                {lockedModel.accessStatus === "policy_acceptance_required"
-                  ? "You have permission to use this model, but you must review and accept the active Terms & Conditions before your first use."
-                  : lockedModel.accessStatus === "request_pending"
-                    ? "Your request is pending review by the RayuCode team. Open the status page or manage it below."
-                    : lockedModel.accessStatus === "request_rejected"
-                      ? "Your previous request was declined. Review the RayuCode team feedback and submit a new request below."
-                      : lockedModel.accessStatus === "denied"
-                        ? "Your access to this model was revoked by an administrator. Contact the RayuCode team for assistance."
-                        : "You don't have permission to use this model. Please request access from the RayuCode team before using it."}
-              </p>
-
-              <div className="mt-1 flex flex-col gap-1.5">
-                {lockedModel.accessStatus === "policy_acceptance_required" ? (
-                  <button
-                    type="button"
-                    data-testid="model-access-review-terms-btn"
-                    onClick={() => {
-                      useAppStore.getState().openModelAccessPrompt({
-                        modelCode: lockedModel.id,
-                        modelLabel: lockedModel.label,
-                        accessStatus:
-                          lockedModel.accessStatus ||
-                          "policy_acceptance_required",
-                        requestUrl: resolveRequestUrl(lockedModel),
-                        policyTitle: lockedModel.policyTitle,
-                        policyVersion: lockedModel.policyVersion,
-                        ...(sessionId ? { sessionId } : {}),
-                      });
-                      setOpen(false);
-                    }}
-                    className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] bg-brand px-3 py-2 text-xs font-medium text-brand-ink transition-opacity hover:opacity-90"
-                  >
-                    <FileCheck2 className="size-3.5" aria-hidden="true" />
-                    <span>Review &amp; Accept Terms Here</span>
-                  </button>
-                ) : null}
-
-                <button
-                  type="button"
-                  data-testid="model-access-open-form-btn"
-                  onClick={() => {
-                    const url = resolveRequestUrl(lockedModel);
-                    postToHost({
-                      type: "rayucode.editor.openExternal",
-                      url,
-                    });
-                  }}
-                  className={cn(
-                    "inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] px-3 py-2 text-xs font-medium transition-opacity hover:opacity-90",
-                    lockedModel.accessStatus === "policy_acceptance_required"
-                      ? "border border-hairline bg-raised text-ink hover:bg-hover"
-                      : "bg-brand text-brand-ink",
-                  )}
-                >
-                  <span>
-                    {lockedModel.accessStatus === "policy_acceptance_required"
-                      ? "Open Policy Acceptance Page"
-                      : "Request Access from RayuCode Team"}
-                  </span>
-                  <ExternalLink className="size-3.5" aria-hidden="true" />
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="model-access-refresh-btn"
-                  disabled={isRefreshing}
-                  onClick={() => {
-                    void handleRefresh().finally(() => {
-                      setLockedModel(null);
-                      setStage("list");
-                    });
-                  }}
-                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border border-hairline bg-raised px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-hover disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={cn("size-3.5", isRefreshing && "animate-spin")}
-                    aria-hidden="true"
-                  />
-                  <span>Refresh status</span>
-                </button>
-              </div>
             </div>
           </div>
         ) : (

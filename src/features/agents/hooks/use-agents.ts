@@ -48,6 +48,9 @@ export function useSetDefaultSubagentModel(sessionId?: string | null) {
         agentsQueryKeys.state(sessionId),
         result.data
       )
+      void queryClient.invalidateQueries({
+        queryKey: agentsQueryKeys.all,
+      })
     },
   })
 }
