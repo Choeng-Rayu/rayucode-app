@@ -392,6 +392,12 @@ function AuthQuerySync() {
         return
       }
       if (readCompactionFrame(frame)) {
+        const { pre_tokens: before, post_tokens: after } = frame
+        if (typeof before === "number" && typeof after === "number") {
+          useAppStore
+            .getState()
+            .freeSessionContext(String(frame.session_id), before - after)
+        }
         void queryClient.invalidateQueries({ queryKey: ["inspector"] })
         return
       }

@@ -365,9 +365,7 @@ function WorkbenchApp() {
       }
       if (msg.type === "rayucode.harness.frame") {
         if (readCompactionFrame(msg.frame)) {
-          void queryClient.invalidateQueries({
-            queryKey: ["composer", "context-snapshot"],
-          });
+          void queryClient.invalidateQueries({ queryKey: ["agent-map", "context"] });
         }
         return;
       }
