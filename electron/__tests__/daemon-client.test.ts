@@ -2978,6 +2978,69 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
     ).toBe(true)
   })
 
+  it.each([
+    { second: "upgrading", tools: ["set", "taken back"] },
+    { second: "busy", tools: ["set", "taken back", "set"] },
+  ])(
+    "takes its tools back when an older engine refuses an upgrade because of them ($second)",
+    async ({ second, tools }) => {
+      const store = path.join(tmpDir, "shared-builds")
+      const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+      const newBin = path.join(store, "versions", "3.0.128", binName)
+      fs.mkdirSync(path.dirname(newBin), { recursive: true })
+      fs.writeFileSync(newBin, "fake-rayu-binary", { mode: 0o700 })
+
+      const seen: string[] = []
+      const engine = (version: string, methods: object) =>
+        Object.assign(new EventEmitter(), {
+          server: `rayu-harness-api-bridge/${version}`,
+          capabilities: [SHARED_DAEMON_CAPABILITY, UPGRADE_RUNTIME_CAPABILITY, "product:desktop"],
+          close: vi.fn().mockResolvedValue(undefined),
+          ...methods,
+        })
+      const refused =
+        "Runtime upgrade deferred without interrupting work: session-local SDK tool restrictions/callbacks must be reconfigured before an automatic upgrade can proceed"
+      const oldEngine = engine("3.0.127", {
+        attachSession: vi.fn().mockResolvedValue({ session_id: "sess_open", status: "idle" }),
+        configureTools: vi.fn(async (_id: string, options: { custom?: unknown[] }) => {
+          seen.push(options.custom?.length ? "set" : "taken back")
+        }),
+        upgradeRuntime: vi
+          .fn()
+          .mockResolvedValueOnce({ status: "busy", message: refused })
+          .mockResolvedValue({ status: second, message: "", version: "3.0.128" }),
+      })
+      vi.spyOn(RayucodeClient, "connect")
+        .mockResolvedValueOnce(oldEngine as unknown as RayucodeClient)
+        .mockResolvedValue(engine("3.0.128", {}) as unknown as RayucodeClient)
+
+      const daemon = new RayuDaemonClient({
+        engineStorageDir: store,
+        autoUpdateEngine: false,
+        checkAndUpdateManagedBinaryImpl: vi.fn().mockResolvedValue({
+          checked: true,
+          updated: true,
+          currentVersion: "3.0.128",
+          latestVersion: "3.0.128",
+          binaryPath: newBin,
+        }),
+      })
+      try {
+        await daemon.connect()
+        await daemon.attachSession("sess_open")
+        const result = await daemon.checkAndUpdateEngine({ force: true })
+        expect(oldEngine.upgradeRuntime).toHaveBeenCalledTimes(2)
+        expect(seen).toEqual(tools)
+        expect(result.deferred).toBe(second === "busy")
+        expect(daemon.getStatus().version).toBe(
+          `rayu-harness-api-bridge/${second === "busy" ? "3.0.127" : "3.0.128"}`
+        )
+      } finally {
+        await daemon.shutdown()
+      }
+    }
+  )
+
   it("shared engine upgrade recovers cleanly when older bridge closes stream before flushing upgrade_runtime_result", async () => {
     const sharedStore = path.join(tmpDir, "shared-builds")
     const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
