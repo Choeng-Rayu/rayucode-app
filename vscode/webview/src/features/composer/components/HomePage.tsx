@@ -112,7 +112,10 @@ export function HomePage({
   const sessionsQuery = useQuery(recentSessionsQueryOptions());
 
   const recentSessions = React.useMemo(
-    () => (sessionsQuery.data?.sessions ?? []).slice(0, 3),
+    () =>
+      (sessionsQuery.data?.sessions ?? [])
+        .filter((session) => !session.parentSessionId)
+        .slice(0, 3),
     [sessionsQuery.data?.sessions],
   );
 

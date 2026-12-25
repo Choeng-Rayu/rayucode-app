@@ -590,8 +590,10 @@ export function TelegramView({ className }: TelegramViewProps) {
           }
         })
       : (sessionsQuery.data ?? [])
-          .filter((sess) =>
-            isValidTelegramSessionId(sess.id, import.meta.env.MODE === "test")
+          .filter(
+            (sess) =>
+              !sess.parentSessionId &&
+              isValidTelegramSessionId(sess.id, import.meta.env.MODE === "test")
           )
           .map((sess) => ({
             id: sess.id,

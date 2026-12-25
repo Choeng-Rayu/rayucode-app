@@ -8,8 +8,15 @@ import {
   type SidebarWorkspaceLike,
 } from "@rayu-dev/rayucode-session-core/client"
 import {
+  AgentChatList,
+  AgentChatMark,
+  AgentChatsToggle,
+  agentFailed,
+  AGENTS_SHOWN,
   filterSessionsByWords,
+  groupAgentChats,
   sidebarTreeQuery,
+  splitAgentTitle,
 } from "@rayu-dev/rayucode-message-ui"
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -141,6 +148,8 @@ interface ChatListItem {
   relativeTime: string
   updatedAtMs: number
   saved?: boolean
+  parentSessionId?: string
+  agentStatus?: string
   activeProducts?: ActiveProductId[]
   source?: string
   externalSessionId?: string
@@ -240,6 +249,8 @@ export function SidebarProjectsPane({
   >({})
   // How many chats each list shows; a missing list shows its first few.
   const [listLimits, setListLimits] = React.useState<Record<string, number>>({})
+  // Chats whose agents are listed or not, by list. A missing one decides itself.
+  const [agentsOpen, setAgentsOpen] = React.useState<Record<string, boolean>>({})
   const [recentsCollapsed, setRecentsCollapsed] = React.useState(() =>
     readSectionCollapsed("recents")
   )
@@ -417,6 +428,8 @@ export function SidebarProjectsPane({
 
   // Build deduplicated project list and derive strict disjoint grouping via deriveSidebarTree
   const {
+    agentsOf,
+    titleById,
     mergedProjects,
     filteredProjects,
     filteredRecentChats,
@@ -537,6 +550,8 @@ export function SidebarProjectsPane({
         ),
         updatedAtMs,
         saved: session.saved,
+        parentSessionId: session.parentSessionId,
+        agentStatus: session.agentStatus,
         ...(session.activeProducts && session.activeProducts.length > 0
           ? { activeProducts: session.activeProducts }
           : {}),
@@ -670,9 +685,12 @@ export function SidebarProjectsPane({
     )
 
     const allSessions = Array.from(chatMap.values())
+    const { chats, agentsOf } = groupAgentChats(allSessions, (session) =>
+      pinnedChatSet.has(session.id)
+    )
 
     const derivedAll = deriveSidebarTree({
-      sessions: allSessions,
+      sessions: chats,
       workspaces: workspaceInputs,
       pinnedSessionIds: sidebarState.pinnedChatIds,
       archivedSessionIds: sidebarState.archivedChatIds,
@@ -775,6 +793,8 @@ export function SidebarProjectsPane({
         : derivedFiltered.ungrouped
 
     return {
+      agentsOf,
+      titleById: new Map(allSessions.map((session) => [session.id, session.title])),
       mergedProjects: allMerged,
       filteredProjects: filteredMerged,
       filteredRecentChats: recentsList,
@@ -1317,10 +1337,46 @@ export function SidebarProjectsPane({
     }))
   }
 
+  /** The agents of a chat and whether this list shows them. */
+  const agentGroup = (chat: ChatListItem, inRecents: boolean) => {
+    const agents = normalizedSearch ? undefined : agentsOf.get(chat.id)
+    if (!agents) return null
+    const key = `${inRecents ? "recents" : "list"}:${chat.id}`
+    const open =
+      agentsOpen[key] ?? agents.some((agent) => agent.id === activeSessionId)
+    return {
+      agents,
+      open,
+      toggle: () => setAgentsOpen((prev) => ({ ...prev, [key]: !open })),
+    }
+  }
+
+  /** A chat, followed by its agents when they are shown. */
+  const renderChat = (chat: ChatListItem, indented: boolean, inRecents = false) => {
+    const group = agentGroup(chat, inRecents)
+    const listId = `agents-${chat.id}`
+    const agents = group?.open
+      ? windowChats(listId, group.agents, AGENTS_SHOWN)
+      : null
+    return (
+      <React.Fragment key={chat.id}>
+        {renderChatRow(chat, indented, inRecents)}
+        {agents ? (
+          <AgentChatList chat={chat.title}>
+            {agents.visible.map((agent) => renderChatRow(agent, true, inRecents))}
+            {renderListControls(listId, agents.hidden, AGENTS_SHOWN)}
+          </AgentChatList>
+        ) : null}
+      </React.Fragment>
+    )
+  }
+
   const renderChatRow = (chat: ChatListItem, indented: boolean, inRecents = false) => {
     const isActive = activeRoute === "workspace" && activeSessionId === chat.id
     const isPinned = pinnedChatSet.has(chat.id)
     const isRunning = runningSessionIds.has(chat.id)
+    const group = agentGroup(chat, inRecents)
+    const agentTitle = chat.parentSessionId ? splitAgentTitle(chat.title) : null
     const isOpening = openingChatId === chat.id
     const isUnimportedExternal =
       chat.imported === false || parseSyntheticExternalId(chat.id) !== null
@@ -1409,7 +1465,14 @@ export function SidebarProjectsPane({
             isActive && "font-medium"
           )}
         >
-          <AgentSourceBadge source={chat.source} />
+          {chat.parentSessionId ? (
+            <AgentChatMark
+              startedBy={titleById.get(chat.parentSessionId)}
+              failed={agentFailed(chat)}
+            />
+          ) : (
+            <AgentSourceBadge source={chat.source} />
+          )}
           <span
             className="min-w-0 flex-1 truncate"
             onPointerEnter={inRecents ? ({ currentTarget }) => {
@@ -1421,8 +1484,11 @@ export function SidebarProjectsPane({
               currentTarget.removeAttribute("title")
             } : undefined}
           >
-            {chat.title}
+            {agentTitle ? agentTitle.task : chat.title}
           </span>
+          {agentTitle?.name ? (
+            <span className="shrink-0 text-muted-ink">{agentTitle.name}</span>
+          ) : null}
           {chat.activeProducts && chat.activeProducts.length > 0 ? (
             <span
               data-testid={`sidebar-chat-products-${chat.id}`}
@@ -1464,6 +1530,19 @@ export function SidebarProjectsPane({
             />
           ) : null}
         </button>
+
+        {group ? (
+          <AgentChatsToggle
+            chat={chat.title}
+            count={group.agents.length}
+            working={
+              group.agents.filter((agent) => runningSessionIds.has(agent.id))
+                .length
+            }
+            open={group.open}
+            onToggle={group.toggle}
+          />
+        ) : null}
 
         {isPinned ? (
           <Pin
@@ -1526,14 +1605,26 @@ export function SidebarProjectsPane({
     )
   }
 
-  const windowChats = (listId: string, chats: ChatListItem[], initial: number) =>
+  const withAgents = (chat: ChatListItem) => [
+    chat,
+    ...(agentsOf.get(chat.id) ?? []),
+  ]
+
+  /** The chat is open or working, or one of its agents is. */
+  const isInUse = (chat: ChatListItem) =>
+    withAgents(chat).some(
+      ({ id }) => id === activeSessionId || runningSessionIds.has(id)
+    )
+
+  const windowChats = (
+    listId: string,
+    chats: readonly ChatListItem[],
+    initial: number
+  ) =>
     windowSessions(
       chats,
       normalizedSearch ? chats.length : (listLimits[listId] ?? initial),
-      (chat) =>
-        chat.id === activeSessionId ||
-        pinnedChatSet.has(chat.id) ||
-        runningSessionIds.has(chat.id)
+      (chat) => pinnedChatSet.has(chat.id) || isInUse(chat)
     )
 
   const renderListControls = (listId: string, hidden: number, initial: number) => {
@@ -1577,7 +1668,7 @@ export function SidebarProjectsPane({
   }
 
   const countRunning = (chats: readonly ChatListItem[]) =>
-    chats.reduce((n, chat) => n + (runningSessionIds.has(chat.id) ? 1 : 0), 0)
+    chats.flatMap(withAgents).filter(({ id }) => runningSessionIds.has(id)).length
 
   /** Shown on a closed folder or section, where the chats' own dots are hidden. */
   const renderRunningBadge = (count: number, testId: string, className?: string) => {
@@ -1825,7 +1916,7 @@ export function SidebarProjectsPane({
                   <span className="truncate">New chat</span>
                 </button>
               ) : null}
-              {visibleSessions.map((chat) => renderChatRow(chat, true))}
+              {visibleSessions.map((chat) => renderChat(chat, true))}
               {renderListControls(proj.id, hiddenCount, PROJECT_SESSIONS_SHOWN)}
             </div>
           ) : (
@@ -1848,9 +1939,7 @@ export function SidebarProjectsPane({
     (p) =>
       p.pinned ||
       p.hasDraft ||
-      p.sessions.some(
-        (chat) => chat.id === activeSessionId || runningSessionIds.has(chat.id)
-      )
+      p.sessions.some(isInUse)
   )
 
   const organizeMenu = (
@@ -2090,7 +2179,7 @@ export function SidebarProjectsPane({
             </div>
             {allFlatChats
               .filter((c) => c.connection === "local")
-              .map((c) => renderChatRow(c, false))}
+              .map((c) => renderChat(c, false))}
           </div>
           <div>
             <div className="flex items-center gap-1.5 px-2.5 py-1 text-[12.5px] font-medium text-muted-ink">
@@ -2099,7 +2188,7 @@ export function SidebarProjectsPane({
             </div>
             {allFlatChats
               .filter((c) => c.connection === "cloud")
-              .map((c) => renderChatRow(c, false))}
+              .map((c) => renderChat(c, false))}
           </div>
         </div>
       ) : sidebarState.organizeBy === "flat" ? (
@@ -2110,7 +2199,7 @@ export function SidebarProjectsPane({
             </div>
           ) : (
             <>
-              {flatChats.visible.map((c) => renderChatRow(c, false))}
+              {flatChats.visible.map((c) => renderChat(c, false))}
               {renderListControls("flat", flatChats.hidden, FLAT_CHATS_SHOWN)}
             </>
           )}
@@ -2142,7 +2231,7 @@ export function SidebarProjectsPane({
               <span className="truncate">New chat</span>
             </button>
           ) : null}
-          {recents.visible.map((c) => renderChatRow(c, false, true))}
+          {recents.visible.map((c) => renderChat(c, false, true))}
           {renderListControls("recents", recents.hidden, RECENT_SESSIONS_SHOWN)}
         </div>
       )}

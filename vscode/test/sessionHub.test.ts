@@ -1732,6 +1732,41 @@ test("SessionHubCore attaches unattached sessions on demand, resets pool on brid
   assert.equal(hub.getSocketPool().get("sess_processing"), undefined);
 });
 
+test("SessionHubCore tells which chat started an agent, and names the agent after its task", async (t) => {
+  const tmpDir = createTempDir("rayu-vscode-hub-agents-");
+  const registry = new WorkspaceRegistry({
+    filePath: path.join(tmpDir, "workspaces.json"),
+    enableWatch: false,
+  });
+  t.after(() => {
+    registry.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+  const shop: SessionInfo = { session_id: "shop", title: "Build the shop", status: "idle" };
+  const agent: SessionInfo = {
+    session_id: "snail",
+    title: "Write the page",
+    agent_label: "Write the page · snail",
+    parent_session_id: "shop",
+    swarm_status: "crashed",
+    status: "idle",
+  };
+  const sessionsById = new Map([shop, agent].map((info) => [info.session_id, info]));
+  const sharedClient = new FakeRayucodeClient({ sessionsById });
+  const hub = new SessionHubCore(
+    createHostAdapter({ folders: [] }).adapter,
+    new FakeBridgeManager({ sharedClient, sessionsById }),
+    { workspaceRegistry: registry },
+  );
+  const { sessions } = await hub.listSessions();
+  hub.dispose();
+  const byId = Object.fromEntries(sessions.map((session) => [session.sessionId, session]));
+  assert.equal(byId.shop?.parentSessionId, undefined);
+  assert.equal(byId.snail?.parentSessionId, "shop");
+  assert.equal(byId.snail?.agentStatus, "crashed");
+  assert.equal(byId.snail?.title, "Write the page · snail");
+});
+
 test("SessionHubCore requests opt-in antigravity sessions only when the daemon advertises the capability", async (t) => {
   const tmpDir = createTempDir("rayu-vscode-hub-agy-");
   const registry = new WorkspaceRegistry({

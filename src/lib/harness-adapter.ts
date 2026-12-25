@@ -64,6 +64,8 @@ export interface HarnessSessionInfoLike {
   status?: string
   active_products?: string[]
   agent_label?: string
+  parent_session_id?: string
+  swarm_status?: string
   edit_stats?: { added: number; removed: number; approximate: boolean }
   updated_at_ms?: number
   last_active_at_ms?: number
@@ -491,8 +493,11 @@ function describeActiveTool(
 export function mapSessionInfoToSummary(
   info: HarnessSessionInfoLike
 ): SessionSummary {
+  const parentSessionId = info.parent_session_id?.trim() || undefined
+  // Agents of one swarm can share a title. Their label tells them apart.
   const title =
     info.save_label?.trim() ||
+    (parentSessionId && info.agent_label?.trim()) ||
     info.title?.trim() ||
     info.agent_label?.trim() ||
     "Untitled chat"
@@ -517,6 +522,9 @@ export function mapSessionInfoToSummary(
         : formatRelativeTimestamp(updatedAtMs, fallbackLabel),
     updatedAtMs,
     status: info.status,
+    ...(parentSessionId
+      ? { parentSessionId, agentStatus: info.swarm_status }
+      : {}),
     ...(activeProducts.length > 0 ? { activeProducts } : {}),
     connection: "local",
     saved: Boolean(info.saved),

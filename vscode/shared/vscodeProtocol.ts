@@ -336,6 +336,10 @@ export const SessionSummaryViewSchema = z.object({
   workingDir: z.string().optional(),
   branch: z.string().optional(),
   status: z.enum(["idle", "running", "waiting", "error"]),
+  /** The chat that started this one for an agent. */
+  parentSessionId: z.string().optional(),
+  /** How the agent is doing, or how it ended. */
+  agentStatus: z.string().optional(),
   activeProducts: z.array(ActiveProductIdSchema).optional(),
   model: z.string().optional(),
   provider: z.string().optional(),

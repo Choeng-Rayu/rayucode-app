@@ -116,6 +116,20 @@ export * from "./helpers";
 export * from "./types";
 
 export {
+  AgentChatList,
+  AgentChatMark,
+  AgentChatsToggle,
+  type AgentChatsToggleProps,
+} from "./components/AgentChats";
+export {
+  agentFailed,
+  AGENTS_SHOWN,
+  groupAgentChats,
+  splitAgentTitle,
+  type AgentChatLike,
+  type GroupedChats,
+} from "./lib/agent-chats";
+export {
   filterSessionsByWords,
   sidebarTreeQuery,
   type SearchableSession,

@@ -224,6 +224,10 @@ export interface SessionSummary {
   updatedAt: string
   updatedAtMs?: number
   status?: string
+  /** The chat that started this one for an agent. */
+  parentSessionId?: string
+  /** How the agent is doing, or how it ended. */
+  agentStatus?: string
   activeProducts?: ("cli" | "desktop" | "vscode")[]
   connection?: "local" | "cloud"
   saved?: boolean
