@@ -368,15 +368,15 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
           provider: rawProvider,
           reasoningEffort: cleanEffort,
         })
-      }
-
-      if (rawModel) {
-        const matched = findModelOption(modelsRef.current, rawModel, rawProvider)
-        if (matched) {
-          setLocalModelId(matched.id)
+      } else {
+        if (rawModel) {
+          const matched = findModelOption(modelsRef.current, rawModel, rawProvider)
+          if (matched) {
+            setLocalModelId(matched.id)
+          }
         }
+        setLocalEffort(cleanEffort ?? "")
       }
-      setLocalEffort(cleanEffort ?? "")
       setDeferredNoticeState(null)
     })
   }, [])

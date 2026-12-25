@@ -1,5 +1,62 @@
 # Changelog
 
+## 3.0.28
+
+### Added
+
+- **Main / Subagent Composer Model Selector:** Added a tabbed `Main | Subagent` model selector in the composer popover so users can inspect and switch both the main agent model and the subagent model directly from the composer.
+
+### Fixed
+
+- **Multi-Session Model Stability:** Awaited `setModel` before fetching `getRuntimeInfo` during VS Code session creation (with fallback to the applied model if `getRuntimeInfo` fails) so launching multiple sessions cannot clobber the chosen model with the engine's initial default, and isolated Desktop session-scoped `model_info` updates from the global `localModelId` fallback.
+
+## 3.0.27
+
+### Changed
+
+- **Model Access Reconciliation:** Reconciled hosted model access against authoritative entitlements so newly allowed models unlock without reloading, hidden models appear, and stale cached locks or cloud snapshots can no longer override live engine state or independently disabled routes.
+- **Silent Model Refresh on Picker Open:** Revalidated the model catalog quietly when opening the model picker (throttled and coalesced, preserving existing notices), and discarded in-flight refresh responses when the account signs out or switches mid-flight.
+
+### Fixed
+
+- **AI Message File Tags:** Resolved file tags in AI messages that reference real workspace files — including bare filenames, partial paths, and editor file URLs — across Desktop and VS Code, while keeping prose like `node.js` and object accesses such as `console.log` unlinked.
+
+## 3.0.26
+
+### Added
+
+- **Hosted Model Discount Badges:** Shown hosted credit discount percentages as badges in the VS Code model picker (including approval-locked and unavailable hosted rows) while preserving engine-provided presentation details.
+
+### Changed
+
+- **Desktop-Parity Chat List:** Moved **Recents** to the top showing the newest chats across all projects, replaced the modal rename dialog with inline row rename/pin/archive actions, matched Desktop wording and headline, and gave chat names more room.
+- **Project Archive & Undo:** Added **Archive chats** to archive a whole project, added **Undo** feedback when archiving (leaving the chat if currently open), and updated copy to reflect engine-backed archiving.
+
+### Fixed
+
+- **Chat List Search, Dots & Visibility:** Closing search now restores the full chat list instead of keeping the active filter; status dots appear only on chats that need attention, queued messages are counted, running chats are never hidden behind **Show more**, and the **all projects** toggle is remembered.
+
+## 3.0.25
+
+### Added
+
+- **Agent Map:** Added an Agent map view showing the main agent, spawned agents, and tasks.
+- **Persistent Editor Tab & Group Locking:** Made the RayuCode editor tab stay put, display the active chat title, and lock its editor group, while removing redundant buttons that would open a second RayuCode instance from inside its own tab.
+- **Mid-Turn Composer Controls & Queue Actions:** Added a Steer/Queue mode menu, restyled queued messages with a **Send now** action, and kept the composer shape consistent while Rayu works.
+- **Slash Menu `/usage` Command:** Added `/usage` and improved slash command menu ergonomics and positioning.
+- **Attention Alerts:** Added attention alerts when the agent needs input or attention.
+
+### Changed
+
+- **Composer & Sidebar Polish:** Unified the composer around a single border that lights up on focus and matches the width of the task list above it; shortened long chat lists with collapsible sections and showed running chats on closed projects.
+- **Shared Engine Package Sync:** Includes the latest shared engine TypeScript updates (`TaskChecklistCard` and workspace registry improvements).
+
+### Fixed
+
+- **Shared Engine Reload & Session Recovery:** Recovered cleanly across shared Rust engine reloads and auto-updates, keeping chats visible and recoverable when the engine restarts.
+- **Chat Scrolling & Readability:** Fixed scrolling from anywhere in the chat without unexpectedly pulling readers down, aligned file names with text, rounded the Steer/Queue switch corners, and improved primary button contrast on limit notices.
+- **Localhost Preview Links:** Opened localhost links properly via the app browser handling.
+
 ## 3.0.23
 
 ### Fixed

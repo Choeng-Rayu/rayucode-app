@@ -358,4 +358,54 @@ describe("usePersistedInferenceSettings engine sync", () => {
       })
     )
   })
+
+  it("does not let session-scoped model_info clobber localModelId fallback for other unhydrated sessions", async () => {
+    let emittedListener: ((frame: Record<string, unknown>) => void) | null = null
+    vi.spyOn(ipcClient.harness, "onEvent").mockImplementation((cb) => {
+      emittedListener = cb
+      return () => {
+        emittedListener = null
+      }
+    })
+    vi.spyOn(ipcClient.harness, "setModel").mockResolvedValue({ ok: true })
+    vi.spyOn(ipcClient.harness, "setReasoningEffort").mockResolvedValue({
+      ok: true,
+    })
+
+    const wrapper = ({ children }: { children: React.ReactNode }) => (
+      <QueryClientProvider client={createQueryClient()}>
+        {children}
+      </QueryClientProvider>
+    )
+
+    const { result } = renderHook(
+      () => usePersistedInferenceSettings(TEST_CATALOG),
+      { wrapper }
+    )
+
+    // User explicitly selects Claude Opus 4.7 on session_live_1
+    await act(async () => {
+      await result.current.setModel(TEST_CATALOG[1])
+    })
+    expect(result.current.modelId).toBe("rayu:claude-opus-4-7")
+
+    // Switch to session_live_2 which reports a different model via model_info
+    act(() => {
+      useAppStore.setState({ activeSessionId: "session_live_2" })
+      emittedListener?.({
+        ev: "model_info",
+        session_id: "session_live_2",
+        provider: "anthropic",
+        model: "claude-haiku-4-5",
+      })
+    })
+    expect(result.current.modelId).toBe("claude-haiku-4-5")
+
+    // Switch to a brand-new unhydrated session_live_3: must keep user's persisted
+    // choice (rayu:claude-opus-4-7), NOT inherit session_live_2's claude-haiku-4-5
+    act(() => {
+      useAppStore.setState({ activeSessionId: "session_live_3" })
+    })
+    expect(result.current.modelId).toBe("rayu:claude-opus-4-7")
+  })
 })

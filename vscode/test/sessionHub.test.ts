@@ -3446,3 +3446,73 @@ test("ensureAttachedClient calls bridgeManager.ensureConnected() before dialing 
   assert.equal(activeClient.closed, false, "active turn socket must survive control blip");
   assert.equal(idleClient.closed, true, "idle pooled socket must be evicted on bridge disconnect");
 });
+
+test("createSession awaits setModel before getRuntimeInfo so stale initial runtime model cannot clobber requested model", async (t) => {
+  const tmpDir = createTempDir("rayu-vscode-hub-create-model-order-");
+  const wsDir = path.join(tmpDir, "ws");
+  fs.mkdirSync(wsDir, { recursive: true });
+
+  const registry = new WorkspaceRegistry({
+    filePath: path.join(tmpDir, "workspaces.json"),
+    enableWatch: false,
+  });
+  const bridge = new FakeBridgeManager({
+    capabilities: ["permissions", "runtime_commands"],
+  });
+  const origDial = bridge.dialClient.bind(bridge);
+  bridge.dialClient = async () => {
+    const client = (await origDial()) as unknown as FakeRayucodeClient;
+    let currentModel = "deepseek-v4.1-flash-unlimited";
+    const origSetModel = client.setModel.bind(client);
+    client.setModel = async (sessionId: string, model: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      currentModel = model.replace(/^rayu:/, "");
+      await origSetModel(sessionId, model);
+    };
+    const origGetRuntimeInfo = client.getRuntimeInfo.bind(client);
+    client.getRuntimeInfo = async (sessionId: string) => ({
+      ...(await origGetRuntimeInfo(sessionId)),
+      provider: "rayu",
+      model: currentModel,
+      routes: [],
+    });
+    return client as unknown as ReturnType<FakeBridgeManager["dialClient"]> extends Promise<infer T> ? T : never;
+  };
+  const { adapter } = createHostAdapter({
+    folders: [{ name: "ws", fsPath: wsDir }],
+  });
+  const hub = new SessionHubCore(adapter, bridge, {
+    workspaceRegistry: registry,
+  });
+  t.after(() => {
+    hub.dispose();
+    registry.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  await hub.createSession({
+    workingDir: wsDir,
+    model: "gemini-4-neon",
+    provider: "rayu",
+  });
+
+  assert.equal(hub.getActiveModel(), "gemini-4-neon");
+
+  // Also verify that if getRuntimeInfo fails after setModel succeeds, activeModel
+  // updates to the newly created session's requested model instead of leaking
+  // the previous session's model.
+  const prevDial = bridge.dialClient.bind(bridge);
+  bridge.dialClient = async () => {
+    const client = (await prevDial()) as unknown as FakeRayucodeClient;
+    client.getRuntimeInfo = async () => {
+      throw new Error("transient runtime_info timeout");
+    };
+    return client as unknown as ReturnType<FakeBridgeManager["dialClient"]> extends Promise<infer T> ? T : never;
+  };
+  await hub.createSession({
+    workingDir: wsDir,
+    model: "gemini-4-hydrogen",
+    provider: "rayu",
+  });
+  assert.equal(hub.getActiveModel(), "gemini-4-hydrogen");
+});
