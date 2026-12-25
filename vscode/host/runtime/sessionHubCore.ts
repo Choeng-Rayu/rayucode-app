@@ -2646,29 +2646,25 @@ export class SessionHubCore extends EventEmitter {
         this.host.workspaceState.update(ACTIVE_SESSION_KEY, info.session_id),
       ).catch(() => {});
 
-      const settingsTask = !options.deferSettings
-        ? this.applyNextTurnSettings(info.session_id, client, {
-            permissionMode:
-              options.permissionMode ?? this.getDefaultPermissionMode(),
-            model: options.model
-              ? formatHarnessModelSpec(
-                  options.model,
-                  options.provider,
-                  options.apiMethod,
-                )
-              : undefined,
-            provider: options.provider,
-            effort: normalizeStoredEffort(options.effort),
-            serviceTier: options.serviceTier,
-          })
-        : Promise.resolve();
-      const runtimeInfoTask = client
+      if (!options.deferSettings) {
+        await this.applyNextTurnSettings(info.session_id, client, {
+          permissionMode:
+            options.permissionMode ?? this.getDefaultPermissionMode(),
+          model: options.model
+            ? formatHarnessModelSpec(
+                options.model,
+                options.provider,
+                options.apiMethod,
+              )
+            : undefined,
+          provider: options.provider,
+          effort: normalizeStoredEffort(options.effort),
+          serviceTier: options.serviceTier,
+        });
+      }
+      const runtimeInfo = await client
         .getRuntimeInfo(info.session_id)
         .catch(() => null);
-      const [, runtimeInfo] = await Promise.all([
-        settingsTask,
-        runtimeInfoTask,
-      ]);
       if (runtimeInfo?.model) {
         const actualSpec = formatHarnessModelSpec(
           runtimeInfo.model,
@@ -2678,8 +2674,20 @@ export class SessionHubCore extends EventEmitter {
           this.appliedModelBySession.set(info.session_id, actualSpec);
         }
         this.activeModel = runtimeInfo.model;
+      } else if (
+        options.model &&
+        this.appliedModelBySession.has(info.session_id)
+      ) {
+        this.activeModel = options.model;
       }
-      if (runtimeInfo?.provider) this.activeProvider = runtimeInfo.provider;
+      if (runtimeInfo?.provider) {
+        this.activeProvider = runtimeInfo.provider;
+      } else if (
+        options.provider &&
+        this.appliedModelBySession.has(info.session_id)
+      ) {
+        this.activeProvider = options.provider;
+      }
 
       this.fileChangesBySession.set(
         info.session_id,
