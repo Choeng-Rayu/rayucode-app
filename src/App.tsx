@@ -1,6 +1,7 @@
 import * as React from "react"
 import {
   forgetRunningCompactions,
+  noteContextFrame,
   readCompactionFrame,
 } from "@rayu-dev/rayucode-message-ui"
 import { extractTodosFromHarnessFrame } from "@rayu-dev/rayucode-session-core/client"
@@ -369,6 +370,7 @@ function AuthQuerySync() {
     let creditsRefreshTimer: ReturnType<typeof setTimeout> | null = null
     const meteredSessions = new Set<string>()
     const unsub = ipcClient.harness.onEvent((frame) => {
+      noteContextFrame(frame)
       if (frame.ev === "config_changed") {
         void queryClient.invalidateQueries({ queryKey: ["settings"] })
         void queryClient.invalidateQueries({ queryKey: ["models"] })
@@ -392,12 +394,6 @@ function AuthQuerySync() {
         return
       }
       if (readCompactionFrame(frame)) {
-        const { pre_tokens: before, post_tokens: after } = frame
-        if (typeof before === "number" && typeof after === "number") {
-          useAppStore
-            .getState()
-            .freeSessionContext(String(frame.session_id), before - after)
-        }
         void queryClient.invalidateQueries({ queryKey: ["inspector"] })
         return
       }

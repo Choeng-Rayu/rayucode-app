@@ -123,6 +123,29 @@ export {
   AgentChatsToggle,
   type AgentChatsToggleProps,
 } from "./components/AgentChats";
+export { ContextCircle } from "./context/ContextCircle";
+export {
+  ContextPanel,
+  type ContextPanelProps,
+  type PlanUsageRow,
+} from "./context/ContextPanel";
+export {
+  contextPercent,
+  readContextUsage,
+  shortTokens,
+  type ContextUsage,
+} from "./context/context-usage";
+export {
+  SessionContextPanel,
+  useSessionContext,
+  type ContextHost,
+  type SessionContextPanelProps,
+} from "./context/SessionContext";
+export {
+  noteContextFrame,
+  showContextUsage,
+  type LiveContextUsage,
+} from "./context/use-context-usage";
 export {
   dismissCompactionNotice,
   forgetRunningCompactions,

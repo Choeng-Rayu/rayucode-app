@@ -2,7 +2,9 @@ import { formatSlashResult, inferencePickerStage, isBuiltinClaudeSetupInput, isS
 import {
   dismissCompactionNotice,
   normalizeTurnNotice,
+  readContextUsage,
   requestCompaction,
+  showContextUsage,
   showTurnNoticeToast,
   toModelAccessPromptPayload,
   useCompactionNotice,
@@ -101,6 +103,7 @@ import type {
 } from "../types";
 import { ActiveSelectionPill } from "./ActiveSelectionPill";
 import { MentionMenu } from "./MentionMenu";
+import { ContextPopover } from "./ContextPopover";
 import { ModelEffortPopover } from "./ModelEffortPopover";
 import { VoiceMicButton } from "./VoiceMicButton";
 import { MidTurnModeMenu } from "./MidTurnModeMenu";
@@ -445,6 +448,7 @@ export function SessionComposer({
     else if (effectiveSessionId) dismissCompactionNotice(effectiveSessionId);
   };
   const slashRequestPending = React.useRef(false);
+  const [contextOpen, setContextOpen] = React.useState(false);
   const [modelPickerRequest, setModelPickerRequest] = React.useState<{ stage: "effort" | "list" }>();
 
   React.useEffect(() => {
@@ -825,7 +829,10 @@ export function SessionComposer({
                 return true;
               }
               const res = await requestCompaction(effectiveSessionId, () =>
-                callRpc("workspace.compact", { sessionId: effectiveSessionId }),
+                callRpc("workspace.compact", {
+                  sessionId: effectiveSessionId,
+                  ...(parsed.rawArgs.trim() ? { instructions: parsed.rawArgs.trim() } : {}),
+                }),
               );
               if (!res) {
                 consumeCommandDraft();
@@ -1083,6 +1090,17 @@ export function SessionComposer({
         setCursorPos(0);
         return true;
       }
+      // The panel of the context circle shows both, and more.
+      if (
+        effectiveSessionId &&
+        (parsed.command === "context" ||
+          (parsed.command === "autocompact" && parsed.args.length === 0))
+      ) {
+        setContextOpen(true);
+        setTextValue("");
+        setCursorPos(0);
+        return true;
+      }
       if ((parsed.command === "mcp" || parsed.command === "skills") && parsed.args.length === 0) {
         setActiveRoute("plugins");
         setTextValue("");
@@ -1116,6 +1134,11 @@ export function SessionComposer({
           void queryClient.invalidateQueries({ queryKey: ["plugins"] });
         }
         consumeCommandDraft();
+        if (parsed.command === "autocompact" && effectiveSessionId) {
+          showContextUsage(effectiveSessionId, readContextUsage(res.data));
+          setCommandBanner({ tone: "success", message: res.message?.split("\n")[0] ?? "" });
+          return true;
+        }
         setCommandBanner({
           tone: "success",
           ...formatSlashResult(parsed.slashName, res.message, res.data),
@@ -2387,6 +2410,18 @@ export function SessionComposer({
                 >
                   Pending
                 </span>
+              ) : null}
+
+              {effectiveSessionId ? (
+                <ContextPopover
+                  sessionId={effectiveSessionId}
+                  modelLabel={activeModelLabel}
+                  open={contextOpen}
+                  onOpenChange={setContextOpen}
+                  onAnswer={({ ok, message }) =>
+                    setCommandBanner({ tone: ok ? "success" : "error", message })
+                  }
+                />
               ) : null}
 
               {!disabled && !isSubmitting && (

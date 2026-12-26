@@ -48,72 +48,40 @@ describe("Inspector feature (ContextPanel, CodeViewer, TerminalPanel, InspectorS
     })
   })
 
-  it("expands and collapses inline token breakdowns for all 5 dotted-underline rows", async () => {
+  it("shows the engine's own numbers for the context of the open chat", async () => {
+    const command = vi
+      .spyOn(ipcClient.harness, "runtimeCommand")
+      .mockResolvedValue({
+        command: "context",
+        message: "",
+        data: {
+          context_usage: {
+            model: "claude-opus-5.5",
+            window: 1_000_000,
+            used: 45_000,
+            measured: true,
+            auto_compact: { at: 400_000, automatic: 400_000, sizes: [] },
+            parts: [
+              {
+                id: "files",
+                label: "Files read",
+                tokens: 45_000,
+                items: [{ name: "src/session/lookup.rs", tokens: 45_000 }],
+              },
+            ],
+          },
+        },
+      })
+    useAppStore.setState({ activeSessionId: "sess_inspected" })
     renderWithProviders(<ContextPanel />)
 
-    await screen.findByText("3% used")
-    expect(screen.getByText("28K / 1M")).toBeInTheDocument()
-
-    const dottedRows: Array<{
-      label: string
-      breakdownTestId: string
-      expectedItem: string
-    }> = [
-      {
-        label: "MCP tools",
-        breakdownTestId: "ctx-breakdown-mcp-tools",
-        expectedItem: "rayu-core-mcp (18 tools)",
-      },
-      {
-        label: "Skills",
-        breakdownTestId: "ctx-breakdown-skills",
-        expectedItem: "superpowers:subagent-driven-development",
-      },
-      {
-        label: "Memory files",
-        breakdownTestId: "ctx-breakdown-memory-files",
-        expectedItem: "CLAUDE.md",
-      },
-      {
-        label: "MCP server instructions",
-        breakdownTestId: "ctx-breakdown-mcp-instructions",
-        expectedItem: "rayu-core-mcp",
-      },
-      {
-        label: "Custom agents",
-        breakdownTestId: "ctx-breakdown-custom-agents",
-        expectedItem: "coordinator · Claude Opus 5.5",
-      },
-    ]
-
-    for (const row of dottedRows) {
-      const trigger = screen.getByRole("button", { name: row.label })
-      expect(trigger).toHaveAttribute("aria-expanded", "false")
-      expect(
-        screen.queryByTestId(row.breakdownTestId)
-      ).not.toBeInTheDocument()
-
-      fireEvent.click(trigger)
-      expect(trigger).toHaveAttribute("aria-expanded", "true")
-      const breakdown = screen.getByTestId(row.breakdownTestId)
-      expect(breakdown).toBeInTheDocument()
-      expect(within(breakdown).getByText(row.expectedItem)).toBeInTheDocument()
-
-      fireEvent.click(trigger)
-      expect(trigger).toHaveAttribute("aria-expanded", "false")
-      expect(
-        screen.queryByTestId(row.breakdownTestId)
-      ).not.toBeInTheDocument()
-    }
-
-    // Bottom expandable disclosure rows
-    const mcpDisclosure = screen.getByRole("button", { name: /MCP tools \(18\)/i })
-    expect(mcpDisclosure).toHaveAttribute("aria-expanded", "false")
-    fireEvent.click(mcpDisclosure)
-    expect(mcpDisclosure).toHaveAttribute("aria-expanded", "true")
-    expect(screen.getByText("rayu-core-mcp · 18 tools")).toBeInTheDocument()
-    fireEvent.click(mcpDisclosure)
-    expect(mcpDisclosure).toHaveAttribute("aria-expanded", "false")
+    const context = within(
+      await screen.findByRole("region", { name: "Context" })
+    )
+    expect(await context.findByText("45k of 1M tokens")).toBeInTheDocument()
+    expect(command).toHaveBeenCalledWith("sess_inspected", "context", ["usage"])
+    fireEvent.click(context.getByRole("button", { name: /Files read/ }))
+    expect(context.getByText("src/session/lookup.rs")).toBeInTheDocument()
   })
 
   it("toggles Connectors Show more and Show less for secondary connectors", async () => {
@@ -235,7 +203,7 @@ describe("Inspector feature (ContextPanel, CodeViewer, TerminalPanel, InspectorS
       />
     )
 
-    await screen.findByText("3% used")
+    await screen.findByRole("region", { name: "Context" })
 
     await act(async () => {
       useAppStore.getState().openCodeFile("lookup.rs", 21)
@@ -264,34 +232,6 @@ describe("Inspector feature (ContextPanel, CodeViewer, TerminalPanel, InspectorS
       useAppStore.getState().openDocPreview("excel", "Q4-Token-Cost-Model.xlsx")
     })
     await screen.findByTestId("custom-preview-excel")
-  })
-
-  it("displays session-scoped live token usage in ContextPanel instead of hardcoded placeholder percentages", async () => {
-    const store = useAppStore.getState() as unknown as {
-      setSessionTokenUsage?: (
-        sessionId: string,
-        usage: {
-          input: number
-          output: number
-          cacheRead: number
-          cacheCreation: number
-          effectiveBudget: number | null
-        }
-      ) => void
-    }
-    expect(typeof store.setSessionTokenUsage).toBe("function")
-    store.setSessionTokenUsage!("ses_retire_cache", {
-      input: 20_000,
-      output: 5_000,
-      cacheRead: 25_000,
-      cacheCreation: 0,
-      effectiveBudget: 200_000,
-    })
-
-    renderWithProviders(<ContextPanel />)
-
-    await screen.findByText("23% used")
-    expect(screen.getByText("45K / 200K")).toBeInTheDocument()
   })
 
   it("allows editing and saving source files directly in FilesTabPanel and handles conflict recovery", async () => {

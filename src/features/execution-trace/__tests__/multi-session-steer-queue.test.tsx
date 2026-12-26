@@ -1083,7 +1083,7 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
     fireEvent.keyDown(textarea, { key: "Enter" })
 
     await waitFor(() => {
-      expect(compactSpy).toHaveBeenCalledWith("real_sess_a")
+      expect(compactSpy).toHaveBeenCalledWith("real_sess_a", "")
     })
     expect(softInterruptSpy).not.toHaveBeenCalled()
     expect(

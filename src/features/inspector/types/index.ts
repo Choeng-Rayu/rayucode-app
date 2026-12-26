@@ -23,43 +23,11 @@ export type PreviewDocumentTab =
   | "data"
   | "notebook"
 
-export interface ContextBreakdownSubItem {
-  key: string
-  tokens: string
-}
-
-export interface ContextBreakdownRow {
-  id: string
-  label: string
-  tokensLabel: string
-  pctLabel: string
-  barWidthPct: number
-  colorClass: string
-  dotted?: boolean
-  items?: ContextBreakdownSubItem[]
-}
-
-export interface ContextDisclosure {
-  id: string
-  label: string
-  count: number
-  items: string[]
-}
-
 export interface InspectorEnvironment {
   host: string
   project: string
   path: string
   branch: string
-}
-
-export interface InspectorContextSection {
-  usedPctLabel: string
-  tokensSummary: string
-  rows: ContextBreakdownRow[]
-  bufferRow: ContextBreakdownRow
-  freeRow: ContextBreakdownRow
-  disclosures: ContextDisclosure[]
 }
 
 export interface InspectorConnector {
@@ -125,7 +93,6 @@ export interface InspectorTaskItem {
 
 export interface InspectorViewModel {
   environment: InspectorEnvironment
-  context: InspectorContextSection
   connectors: InspectorConnector[]
   outputs: InspectorOutput[]
   changesSummary: InspectorChangesSummary

@@ -15,6 +15,7 @@ import {
   isLiveSubagentSessionId,
   useSubagentDraftStore,
 } from "../subagent-draft"
+import { ContextPopover } from "@/features/context"
 import {
   sendAllQueuedMessagesNow,
   traceKeys,
@@ -23,7 +24,9 @@ import * as React from "react"
 import { subagentSelectionHandlers } from "../../../../electron/shared/subagent-model-selection.js"
 import {
   dismissCompactionNotice,
+  readContextUsage,
   requestCompaction,
+  showContextUsage,
   useCompactionNotice,
 } from "@rayu-dev/rayucode-message-ui"
 import {
@@ -625,6 +628,7 @@ export function SessionComposer({
     else if (activeSessionId) dismissCompactionNotice(activeSessionId)
   }
   const slashRequestPending = React.useRef(false)
+  const [contextOpen, setContextOpen] = React.useState(false)
   const [modelPickerRequest, setModelPickerRequest] = React.useState<{ stage: "effort" | "list" }>()
   const liveCommands = React.useMemo<readonly CommandDescriptor[]>(
     () =>
@@ -1551,6 +1555,22 @@ export function SessionComposer({
       (c) => c.name.toLowerCase() === invocation.slashName.toLowerCase()
     )
     const sid = useAppStore.getState().activeSessionId
+
+    // The panel of the context circle shows both, and more.
+    if (
+      mode === "workspace" &&
+      isLiveSubagentSessionId(sid) &&
+      invocation.kind !== "api_request" &&
+      (invocation.command === "context" ||
+        (invocation.command === "autocompact" && invocation.args.length === 0))
+    ) {
+      setSlashOpen(false)
+      setTextValue("")
+      setCommandFeedback(null)
+      setContextOpen(true)
+      return true
+    }
+
     const allowsPreSession =
       invocation.kind === "api_request" &&
       invocation.req === "set_permission_mode"
@@ -1581,8 +1601,9 @@ export function SessionComposer({
       if (invocation.kind === "api_request") {
         const targetSid = sid ?? ""
         if (invocation.req === "compact") {
+          const keep = invocation.rawArgs.trim()
           const res = await requestCompaction(targetSid, () =>
-            ipcClient.harness.compact(targetSid)
+            ipcClient.harness.compact(targetSid, keep)
           )
           if (!res) {
             consumeCommandDraft()
@@ -1766,6 +1787,14 @@ export function SessionComposer({
         void queryClient.invalidateQueries({ queryKey: ["models"] })
       }
       consumeCommandDraft()
+      if (invocation.command === "autocompact" && sid) {
+        showContextUsage(sid, readContextUsage(res.data))
+        setCommandFeedback({
+          status: "success",
+          message: res.message.split("\n")[0],
+        })
+        return true
+      }
       setCommandFeedback({
         status: "success",
         ...formatSlashResult(invocation.slashName, res.message, res.data),
@@ -3548,6 +3577,23 @@ export function SessionComposer({
               ) : null}
 
               <span className="flex-1" />
+
+              {mode === "workspace" &&
+              activeSessionId &&
+              isLiveSubagentSessionId(activeSessionId) ? (
+                <ContextPopover
+                  sessionId={activeSessionId}
+                  modelLabel={activeModelLabel}
+                  open={contextOpen}
+                  onOpenChange={setContextOpen}
+                  onAnswer={({ ok, message }) =>
+                    setCommandFeedback({
+                      status: ok ? "success" : "error",
+                      message,
+                    })
+                  }
+                />
+              ) : null}
 
               {voiceInputEnabled && !disabled && !isSubmitting ? (
                 <VoiceInputButton

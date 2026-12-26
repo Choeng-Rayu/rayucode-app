@@ -93,6 +93,7 @@ import {
   resolveLegacyXdgConfigDir,
 } from "./shared/rayu-product-auth.js"
 import { inspectEngineCapabilities } from "./shared/engine-compat.js"
+import { compactSession } from "./shared/compact-request.js"
 import { GLOBAL_RUNTIME_COMMANDS } from "./shared/runtime-commands.js"
 import { ReconnectLoop, reconnectMessage, type ReconnectProgress } from "./shared/reconnect.js"
 import {
@@ -4044,7 +4045,8 @@ export class RayuDaemonClient extends EventEmitter {
     })
   }
 
-  async compact(sessionId: string): Promise<{
+  /** `instructions` is what the summary has to keep. */
+  async compact(sessionId: string, instructions?: string): Promise<{
     ok: boolean
     message?: string
     error?: string
@@ -4059,7 +4061,7 @@ export class RayuDaemonClient extends EventEmitter {
       try {
         let client = await this.connect()
         client = await this.ensureAttached(client, sessionId)
-        const message = await client.compact(sessionId)
+        const message = await compactSession(client, sessionId, instructions)
         const outcomeFollows =
           typeof client.supports === "function" &&
           client.supports("compaction_outcome_v1")
@@ -4572,7 +4574,10 @@ export class RayuDaemonClient extends EventEmitter {
           String(p.effort)
         )) as T
       case "sessions.compact":
-        return (await this.compact(String(p.sessionId))) as T
+        return (await this.compact(
+          String(p.sessionId),
+          typeof p.instructions === "string" ? p.instructions : undefined
+        )) as T
       case "capabilities.get":
         return (await this.getCapabilities(
           typeof p.sessionId === "string" ? p.sessionId : undefined

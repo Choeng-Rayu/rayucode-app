@@ -108,6 +108,7 @@ import {
   GitPushPayloadSchema,
   GitStageAllPayloadSchema,
   GitToggleStagePayloadSchema,
+  HarnessCompactSchema,
   HarnessCreateSessionSchema,
   HarnessForkSessionSchema,
   HarnessGetCapabilitiesSchema,
@@ -850,8 +851,8 @@ function registerIpcHandlers(): void {
   handleTrusted(
     "rayu:harness:compact",
     async (_event, rawPayload: unknown) => {
-      const parsed = HarnessSessionIdSchema.parse(rawPayload)
-      return daemonClient.compact(parsed.sessionId)
+      const parsed = HarnessCompactSchema.parse(rawPayload)
+      return daemonClient.compact(parsed.sessionId, parsed.instructions)
     }
   )
 

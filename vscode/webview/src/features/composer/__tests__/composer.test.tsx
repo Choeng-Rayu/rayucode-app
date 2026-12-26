@@ -97,6 +97,80 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  describe("the context of the chat", () => {
+    const open = (sessionId: string) => {
+      const original = rpcClient.callRpc;
+      const rpc = vi.spyOn(rpcClient, "callRpc").mockImplementation(async (method, params) => {
+        if (method === "capabilities.get") {
+          const command = (name: string) => ({
+            name,
+            description: name,
+            category: "session",
+            requires_session: true,
+            dispatch: { kind: "runtime_command", command: name },
+          });
+          return {
+            supported: true,
+            commands: [command("context"), command("autocompact")],
+            permission_modes: [],
+            features: [],
+          } as never;
+        }
+        return original(method, params);
+      });
+      useAppStore.setState({ activeSessionId: sessionId });
+      renderWithQuery(<SessionComposer mode="workspace" sessionId={sessionId} />);
+      const send = (text: string) => {
+        const textarea = screen.getByTestId("composer-textarea");
+        fireEvent.change(textarea, { target: { value: text } });
+        fireEvent.keyDown(textarea, { key: "Escape" });
+        fireEvent.keyDown(textarea, { key: "Enter" });
+      };
+      return { rpc, send };
+    };
+    const command = (sessionId: string, name: string, ...args: string[]) => [
+      "sessions.runtimeCommand",
+      { sessionId, command: name, args },
+    ];
+
+    it("is shown next to the input, with its details behind it", async () => {
+      const { rpc } = open("session_context_1");
+      const circle = await screen.findByRole("button", { name: "Context: 19% used" });
+      expect(rpc.mock.calls).toContainEqual(command("session_context_1", "context", "usage"));
+      expect(screen.queryByTestId("context-panel")).toBeNull();
+      fireEvent.click(circle);
+      expect(await screen.findByText("187k of 1M tokens")).toBeTruthy();
+      expect(screen.getByText("auto-compact at 400k")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /Summary of earlier chat/ }));
+      expect(await screen.findByText(/keep the API schema/)).toBeTruthy();
+      expect(rpc.mock.calls).toContainEqual(command("session_context_1", "context", "summary"));
+    });
+
+    it("opens with /context, and /autocompact saves a size", async () => {
+      const { rpc, send } = open("session_context_2");
+      await screen.findByRole("button", { name: "Context: 19% used" });
+      send("/context");
+      expect(await screen.findByTestId("context-panel")).toBeTruthy();
+      fireEvent.keyDown(screen.getByTestId("context-panel"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByTestId("context-panel")).toBeNull());
+
+      send("/autocompact 600000");
+      expect(await screen.findByText("Auto-compact at 600k of 1M tokens.")).toBeTruthy();
+      expect(rpc.mock.calls).toContainEqual(command("session_context_2", "autocompact", "600000"));
+    });
+
+    it("hands over what /compact has to keep", async () => {
+      const { rpc, send } = open("session_context_3");
+      send("/compact keep the API schema");
+      await waitFor(() =>
+        expect(rpc.mock.calls).toContainEqual([
+          "workspace.compact",
+          { sessionId: "session_context_3", instructions: "keep the API schema" },
+        ]),
+      );
+    });
+  });
+
   it("uses the typed rewind request and rejects a missing or invalid index", async () => {
     const original = rpcClient.callRpc;
     const rpc = vi.spyOn(rpcClient, "callRpc").mockImplementation(async (method, params) => {

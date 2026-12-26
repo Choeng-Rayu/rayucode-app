@@ -260,7 +260,7 @@ describe("SessionComposer v1.16 live slash commands & skills", () => {
     fireEvent.keyDown(input, { key: "Enter" })
 
     await waitFor(() => {
-      expect(compactSpy).toHaveBeenCalledWith("sess_live_42")
+      expect(compactSpy).toHaveBeenCalledWith("sess_live_42", "")
     })
     expect(onSubmit).not.toHaveBeenCalled()
     expect(
@@ -328,7 +328,8 @@ describe("SessionComposer v1.16 live slash commands & skills", () => {
     fireEvent.keyDown(input, { key: "Escape" })
     fireEvent.keyDown(input, { key: "Enter" })
     await waitFor(() => expect(route).toHaveBeenCalledWith("sess_live_42", { req, ...params }))
-    expect(runtime).not.toHaveBeenCalled()
+    // Only the context circle asks for its numbers.
+    expect(runtime.mock.calls.filter(([, command]) => command !== "context")).toEqual([])
     expect(onSubmit).not.toHaveBeenCalled()
   })
 

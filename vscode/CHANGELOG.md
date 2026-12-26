@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.0.32
+
+### Added
+
+- **Context Circle:** A circle next to the input shows how full the context of the chat is. Click it, or type `/context`, to see what fills it: messages, files, tools, skills and instructions.
+- **Readable Summary:** After a compaction, the same panel shows the summary that the AI works from.
+- **Auto-Compact per Model:** Choose for each model when long chats are compacted, in the panel or with `/autocompact 300k`. The automatic size stays below the point where a model gets more expensive.
+- **Compact With Instructions:** `/compact keep the API schema` tells the AI what its summary must not lose.
+
+These need Rayu engine 3.0.134 or newer, which the extension installs by itself. With an older engine, the circle shows estimates.
+
+## 3.0.31
+
+### Added
+
+- **Subagent Thinking:** Choose a supported reasoning level for this chat or set a global default without changing the main agent. Requires a compatible Rayu engine.
+
 ## 3.0.30
 
 ### Fixed

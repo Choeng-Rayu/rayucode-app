@@ -576,35 +576,12 @@ export interface ExecutionTurn {
   sourceEndMessageId?: string
 }
 
-export interface ContextDetailBreakdown {
-  id: string
-  label: string
-  tokensLabel: string
-  pctLabel: string
-  colorClass: string
-  dotted?: boolean
-  items?: Array<{ key: string; tokens: string }>
-}
-
 export interface InspectorState {
   environment: {
     host: string
     project: string
     path: string
     branch: string
-  }
-  context: {
-    usedPctLabel: string
-    tokensSummary: string
-    rows: ContextDetailBreakdown[]
-    bufferRow: ContextDetailBreakdown
-    freeRow: ContextDetailBreakdown
-    disclosures: Array<{
-      id: string
-      label: string
-      count: number
-      items: string[]
-    }>
   }
   connectors: Array<{
     id: string
@@ -2090,126 +2067,6 @@ const MOCK_INSPECTOR: InspectorState = {
     project: "rayucode-v2",
     path: "~/workspace/rayu",
     branch: "feat/retire-session-cache",
-  },
-  context: {
-    usedPctLabel: "6% used",
-    tokensSummary: "55.5K / 1M",
-    rows: [
-      {
-        id: "messages",
-        label: "Messages",
-        tokensLabel: "38.6K",
-        pctLabel: "3.9%",
-        colorClass: "bg-info",
-      },
-      {
-        id: "skills",
-        label: "Skills",
-        tokensLabel: "10K",
-        pctLabel: "1.0%",
-        colorClass: "bg-warn",
-        dotted: true,
-        items: [
-          { key: "impeccable", tokens: "4.2K" },
-          { key: "systematic-debugging", tokens: "2.6K" },
-          { key: "test-driven-development", tokens: "1.9K" },
-          { key: "verification-before-completion", tokens: "1.3K" },
-        ],
-      },
-      {
-        id: "system",
-        label: "System prompt",
-        tokensLabel: "6.7K",
-        pctLabel: "0.7%",
-        colorClass: "bg-brand",
-      },
-      {
-        id: "mcp",
-        label: "MCP server instructions",
-        tokensLabel: "700",
-        pctLabel: "0.1%",
-        colorClass: "bg-pill-done-fg",
-        dotted: true,
-        items: [
-          { key: "chrome-devtools", tokens: "280" },
-          { key: "context7", tokens: "240" },
-          { key: "github", tokens: "180" },
-        ],
-      },
-      {
-        id: "memory",
-        label: "Memory files",
-        tokensLabel: "353",
-        pctLabel: "0.0%",
-        colorClass: "bg-muted-ink",
-        dotted: true,
-        items: [
-          { key: "~/.rayu/memory/rayucode-v2.md", tokens: "214" },
-          { key: "~/.rayu/memory/shard-store.md", tokens: "139" },
-        ],
-      },
-      {
-        id: "agents",
-        label: "Custom agents",
-        tokensLabel: "132",
-        pctLabel: "0.0%",
-        colorClass: "bg-muted-ink",
-        dotted: true,
-        items: [
-          { key: "coordinator · Claude Opus 5.5", tokens: "42" },
-          { key: "worker-1 · Claude Sonnet 5", tokens: "34" },
-          { key: "reviewer · GPT-6.1 Sol", tokens: "30" },
-          { key: "verifier · DeepSeek V4 Flash", tokens: "26" },
-        ],
-      },
-    ],
-    bufferRow: {
-      id: "buffer",
-      label: "Autocompact buffer",
-      tokensLabel: "33K",
-      pctLabel: "3.3%",
-      colorClass: "bg-faint",
-    },
-    freeRow: {
-      id: "free",
-      label: "Free space",
-      tokensLabel: "910.5K",
-      pctLabel: "91.0%",
-      colorClass: "bg-active",
-    },
-    disclosures: [
-      {
-        id: "disc-mcp",
-        label: "MCP tools",
-        count: 190,
-        items: [
-          "chrome-devtools · 26",
-          "github · 48",
-          "rayu-gateway · 14",
-          "local-preview · 102",
-        ],
-      },
-      {
-        id: "disc-mem",
-        label: "Memory files",
-        count: 2,
-        items: [
-          "~/.rayu/memory/rayucode-v2.md",
-          "~/.rayu/memory/shard-store.md",
-        ],
-      },
-      {
-        id: "disc-agents",
-        label: "Custom agents",
-        count: 4,
-        items: [
-          "coordinator · Claude Opus 5.5",
-          "worker-1 · Claude Sonnet 5",
-          "reviewer · GPT-6.1 Sol",
-          "verifier · DeepSeek V4 Flash",
-        ],
-      },
-    ],
   },
   connectors: [
     { id: "exa", glyph: "E", name: "Exa", primary: true },
@@ -3876,7 +3733,10 @@ export interface RayuBridgeApi {
       sessionId: string,
       effort: string
     ) => Promise<{ ok: boolean; error?: string; code?: string }>
-    compact?: (sessionId: string) => Promise<CompactAnswer>
+    compact?: (
+      sessionId: string,
+      instructions?: string
+    ) => Promise<CompactAnswer>
     getCapabilities?: (sessionId?: string) => Promise<CapabilitiesPayload | null>
     getConfig?: (sections?: string[]) => Promise<ConfigStatePayload | null>
     patchConfig?: (patch: Record<string, unknown>) => Promise<{
@@ -6771,26 +6631,6 @@ export const ipcClient = {
               path: ".",
               branch: "main",
             },
-            context: {
-              usedPctLabel: "—",
-              tokensSummary: "Awaiting usage",
-              rows: [],
-              bufferRow: {
-                id: "ctx_buf",
-                label: "Autocompact buffer",
-                tokensLabel: "0",
-                pctLabel: "0%",
-                colorClass: "bg-muted-ink",
-              },
-              freeRow: {
-                id: "ctx_free",
-                label: "Available window",
-                tokensLabel: "200k",
-                pctLabel: "100%",
-                colorClass: "bg-active",
-              },
-              disclosures: [],
-            },
             connectors: [],
             outputs: [],
             changesSummary: {
@@ -6878,37 +6718,12 @@ export const ipcClient = {
               primary: status !== "Disabled",
             }
           })
-          if (ext.skills.length > 0 || ext.memories.length > 0) {
-            state.context.disclosures = [
-              ...(ext.skills.length > 0
-                ? [
-                    {
-                      id: "disc_skills",
-                      label: "Loaded skills",
-                      count: ext.skills.length,
-                      items: ext.skills.map((s) => s.name),
-                    },
-                  ]
-                : []),
-              ...(ext.memories.length > 0
-                ? [
-                    {
-                      id: "disc_memory",
-                      label: "Workspace memory files",
-                      count: ext.memories.length,
-                      items: ext.memories.map((m) => m.path),
-                    },
-                  ]
-                : []),
-            ]
-          }
         } catch {
           // ignore
         }
       }
       if (!IS_TEST_ENV) {
         const appState = useAppStore.getState()
-        const activeSessionId = appState.activeSessionId
 
         // Populate live outputs from active previews/artifacts and top workspace docs
         const liveOutputs: InspectorState["outputs"] = []
@@ -7012,164 +6827,6 @@ export const ipcClient = {
           }
         }
         state.outputs = liveOutputs
-
-        // Fetch live /context token breakdown from Rust daemon when attached to a live session
-        if (
-          activeSessionId &&
-          !activeSessionId.startsWith("ses_") &&
-          bridge?.harness?.runtimeCommand &&
-          (await isHarnessLive())
-        ) {
-          try {
-            const ctxRes = await bridge.harness.runtimeCommand(
-              activeSessionId,
-              "context",
-              []
-            )
-            const ctxObj =
-              ctxRes?.data && typeof ctxRes.data === "object"
-                ? (ctxRes.data as Record<string, unknown>)
-                : null
-            const breakdown =
-              ctxObj?.token_breakdown &&
-              typeof ctxObj.token_breakdown === "object"
-                ? (ctxObj.token_breakdown as Record<string, unknown>)
-                : null
-            if (breakdown) {
-              const num = (k: string) =>
-                typeof breakdown[k] === "number" &&
-                Number.isFinite(breakdown[k] as number)
-                  ? Math.max(0, breakdown[k] as number)
-                  : 0
-              const contextWindow = Math.max(
-                1,
-                num("context_window") ||
-                  (typeof ctxObj?.context_window === "number"
-                    ? (ctxObj.context_window as number)
-                    : 200_000)
-              )
-              const totalUsed = num("total_used")
-              const freeTokens =
-                typeof breakdown.free === "number"
-                  ? Math.max(0, breakdown.free)
-                  : Math.max(0, contextWindow - totalUsed)
-              const fmtTok = (n: number) =>
-                n >= 1_000_000
-                  ? `${(n / 1_000_000).toFixed(1)}M`
-                  : n >= 1_000
-                    ? `${(n / 1_000).toFixed(1)}K`
-                    : String(Math.round(n))
-              const fmtPct = (n: number) =>
-                `${((n / contextWindow) * 100).toFixed(1)}%`
-
-              const systemBase =
-                typeof breakdown.system_base === "number"
-                  ? num("system_base")
-                  : num("system")
-              const instructionFiles = num("instruction_files")
-              const skillsTokens = num("skills")
-              const builtinTools =
-                typeof breakdown.builtin_tools === "number"
-                  ? num("builtin_tools")
-                  : num("tools")
-              const mcpTools = num("mcp_tools")
-              const memoryTokens = num("memory")
-              const filesTokens = num("files")
-              const messagesTokens = num("messages")
-
-              const candidates: Array<{
-                id: string
-                label: string
-                tokens: number
-                colorClass: string
-              }> = [
-                {
-                  id: "system-prompt",
-                  label: "System prompt",
-                  tokens: systemBase,
-                  colorClass: "bg-pill-done-fg",
-                },
-                {
-                  id: "instruction-files",
-                  label: "Instruction files",
-                  tokens: instructionFiles,
-                  colorClass: "bg-muted-ink",
-                },
-                {
-                  id: "skills",
-                  label: "Skills",
-                  tokens: skillsTokens,
-                  colorClass: "bg-brand",
-                },
-                {
-                  id: "system-tools",
-                  label: "Built-in tools",
-                  tokens: builtinTools,
-                  colorClass: "bg-warn",
-                },
-                {
-                  id: "mcp-tools",
-                  label: "MCP tools",
-                  tokens: mcpTools,
-                  colorClass: "bg-info",
-                },
-                {
-                  id: "memory-files",
-                  label: "Memory",
-                  tokens: memoryTokens,
-                  colorClass: "bg-pill-read-fg",
-                },
-                {
-                  id: "files",
-                  label: "Files",
-                  tokens: filesTokens,
-                  colorClass: "bg-pill-grep-fg",
-                },
-                {
-                  id: "messages",
-                  label: "Messages",
-                  tokens: messagesTokens,
-                  colorClass: "bg-pill-edit-fg",
-                },
-              ]
-
-              const bufferTokens =
-                typeof breakdown.autocompact_buffer === "number"
-                  ? num("autocompact_buffer")
-                  : typeof breakdown.buffer === "number"
-                    ? num("buffer")
-                    : 0
-
-              state.context.usedPctLabel = `${Math.min(100, Math.round((totalUsed / contextWindow) * 100))}% used`
-              state.context.tokensSummary = `${fmtTok(totalUsed)} / ${fmtTok(contextWindow)}`
-              state.context.rows = candidates
-                .filter((c) => c.tokens > 0)
-                .map((c) => ({
-                  id: c.id,
-                  label: c.label,
-                  tokensLabel: fmtTok(c.tokens),
-                  pctLabel: fmtPct(c.tokens),
-                  colorClass: c.colorClass,
-                }))
-              state.context.bufferRow = {
-                id: "ctx_buffer",
-                label: "Autocompact buffer",
-                tokensLabel: fmtTok(bufferTokens),
-                pctLabel: fmtPct(bufferTokens),
-                colorClass: "bg-active",
-              }
-              state.context.freeRow = {
-                id: "ctx_free",
-                label: "Free space",
-                tokensLabel: fmtTok(freeTokens),
-                pctLabel: fmtPct(freeTokens),
-                colorClass: "bg-active",
-              }
-            }
-          } catch {
-            // Keep baseline telemetry when /context is unavailable
-          }
-        }
       }
       return state
     },
@@ -10173,10 +9830,13 @@ export const ipcClient = {
       }
       return IS_TEST_ENV ? { ok: true } : { ok: false, code: "disconnected", error: "Rayu daemon is not connected." }
     },
-    async compact(sessionId: string): Promise<CompactAnswer> {
+    /** `keep` is what the user wants the summary to keep. */
+    async compact(sessionId: string, keep = ""): Promise<CompactAnswer> {
       const bridge = getBridge()
       if (bridge?.harness?.compact && (await isHarnessLive())) {
-        return bridge.harness.compact(sessionId)
+        return keep
+          ? bridge.harness.compact(sessionId, keep)
+          : bridge.harness.compact(sessionId)
       }
       return { ok: false, code: "disconnected", error: "Rayu daemon is not connected." }
     },

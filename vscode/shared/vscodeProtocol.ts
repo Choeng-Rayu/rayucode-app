@@ -1768,7 +1768,11 @@ export const RpcContractSchemas = {
     result: OkResultSchema,
   },
   "workspace.compact": {
-    params: z.object({ sessionId: z.string() }),
+    params: z.object({
+      sessionId: z.string(),
+      /** What the summary has to keep. */
+      instructions: z.string().optional(),
+    }),
     result: OkResultSchema.extend({
       code: z.string().optional(),
       /** The engine will tell how the compaction ended (`compaction_ended`). */

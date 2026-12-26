@@ -113,8 +113,8 @@ const rayuApi = {
       ipcRenderer.invoke("rayu:harness:set-model", { sessionId, model }),
     setReasoningEffort: (sessionId, effort) =>
       ipcRenderer.invoke("rayu:harness:set-effort", { sessionId, effort }),
-    compact: (sessionId) =>
-      ipcRenderer.invoke("rayu:harness:compact", { sessionId }),
+    compact: (sessionId, instructions) =>
+      ipcRenderer.invoke("rayu:harness:compact", { sessionId, instructions }),
     getCapabilities: (sessionId) =>
       ipcRenderer.invoke(
         "rayu:harness:get-capabilities",

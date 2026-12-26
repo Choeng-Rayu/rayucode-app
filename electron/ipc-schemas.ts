@@ -242,6 +242,11 @@ export const HarnessSessionIdSchema = z.object({
   sessionId: z.string().min(1),
 })
 
+export const HarnessCompactSchema = HarnessSessionIdSchema.extend({
+  /** What the summary has to keep. */
+  instructions: z.string().optional(),
+})
+
 export const HarnessCreateSessionSchema = z.object({
   workingDir: z.string().min(1).optional(),
   title: z.string().trim().min(1).max(200).optional(),

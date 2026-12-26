@@ -10,8 +10,6 @@ import {
   terminalCommandInputSchema,
 } from "../schemas"
 import type {
-  ContextBreakdownRow,
-  ContextDisclosure,
   InspectorChangesState,
   InspectorCodeFile,
   InspectorConnector,
@@ -25,141 +23,6 @@ import type {
 interface ExtendedInspectorBridge {
   runTerminalCommand?: (cmd: string) => Promise<InspectorTerminalLine | null>
 }
-
-const DEFAULT_CONTEXT_ROWS: ContextBreakdownRow[] = [
-  {
-    id: "mcp-tools",
-    label: "MCP tools",
-    tokensLabel: "70.9K",
-    pctLabel: "7.1%",
-    barWidthPct: 11,
-    colorClass: "bg-info",
-    dotted: true,
-    items: [
-      { key: "rayu-core-mcp (18 tools)", tokens: "7.1K" },
-      { key: "local-preview (102 tools)", tokens: "31.4K" },
-      { key: "github (48 tools)", tokens: "19.8K" },
-      { key: "chrome-devtools (26 tools)", tokens: "12.6K" },
-    ],
-  },
-  {
-    id: "system-tools",
-    label: "System tools",
-    tokensLabel: "13.5K",
-    pctLabel: "1.4%",
-    barWidthPct: 6,
-    colorClass: "bg-warn",
-  },
-  {
-    id: "skills",
-    label: "Skills",
-    tokensLabel: "9.9K",
-    pctLabel: "1.0%",
-    barWidthPct: 5,
-    colorClass: "bg-brand",
-    dotted: true,
-    items: [
-      { key: "superpowers:subagent-driven-development", tokens: "4.2K" },
-      { key: "systematic-debugging", tokens: "2.6K" },
-      { key: "test-driven-development", tokens: "1.9K" },
-      { key: "verification-before-completion", tokens: "1.2K" },
-    ],
-  },
-  {
-    id: "system-prompt",
-    label: "System prompt",
-    tokensLabel: "4.6K",
-    pctLabel: "0.5%",
-    barWidthPct: 4,
-    colorClass: "bg-pill-done-fg",
-  },
-  {
-    id: "memory-files",
-    label: "Memory files",
-    tokensLabel: "3.7K",
-    pctLabel: "0.4%",
-    barWidthPct: 3,
-    colorClass: "bg-muted-ink",
-    dotted: true,
-    items: [
-      { key: "CLAUDE.md", tokens: "1.4K" },
-      { key: "~/.rayu/memory/rayucode-v2.md", tokens: "1.3K" },
-      { key: "~/.rayu/memory/shard-store.md", tokens: "1.0K" },
-    ],
-  },
-  {
-    id: "messages",
-    label: "Messages",
-    tokensLabel: "2.3K",
-    pctLabel: "0.2%",
-    barWidthPct: 3,
-    colorClass: "bg-pill-edit-fg",
-  },
-  {
-    id: "mcp-instructions",
-    label: "MCP server instructions",
-    tokensLabel: "1.1K",
-    pctLabel: "0.1%",
-    barWidthPct: 2.5,
-    colorClass: "bg-muted-ink",
-    dotted: true,
-    items: [
-      { key: "rayu-core-mcp", tokens: "460" },
-      { key: "context7", tokens: "380" },
-      { key: "github", tokens: "260" },
-    ],
-  },
-  {
-    id: "custom-agents",
-    label: "Custom agents",
-    tokensLabel: "212",
-    pctLabel: "0.0%",
-    barWidthPct: 2,
-    colorClass: "bg-muted-ink",
-    dotted: true,
-    items: [
-      { key: "coordinator · Claude Opus 5.5", tokens: "64" },
-      { key: "worker-1 · Claude Sonnet 5", tokens: "52" },
-      { key: "reviewer · GPT-6.1 Sol", tokens: "48" },
-      { key: "verifier · DeepSeek V4 Flash", tokens: "48" },
-    ],
-  },
-]
-
-const DEFAULT_DISCLOSURES: ContextDisclosure[] = [
-  {
-    id: "disc-mcp",
-    label: "MCP tools",
-    count: 18,
-    items: [
-      "rayu-core-mcp · 18 tools",
-      "chrome-devtools · 26 tools",
-      "github · 48 tools",
-      "local-preview · 102 tools",
-    ],
-  },
-  {
-    id: "disc-mem",
-    label: "Memory files",
-    count: 3,
-    items: [
-      "CLAUDE.md",
-      "~/.rayu/memory/rayucode-v2.md",
-      "~/.rayu/memory/shard-store.md",
-    ],
-  },
-  {
-    id: "disc-agents",
-    label: "Custom agents",
-    count: 4,
-    items: [
-      "coordinator · Claude Opus 5.5",
-      "worker-1 · Claude Sonnet 5",
-      "reviewer · GPT-6.1 Sol",
-      "verifier · DeepSeek V4 Flash",
-    ],
-  },
-]
 
 const DEFAULT_CONNECTORS: InspectorConnector[] = [
   { id: "github", glyph: "G", name: "GitHub", status: "Linked", primary: true },
@@ -286,27 +149,7 @@ function normalizeCodeFiles(
 const IS_TEST_ENV = import.meta.env.MODE === "test"
 
 function normalizeInspectorState(raw: InspectorState): InspectorViewModel {
-  const hasFullDottedBreakdown = raw.context.rows.some(
-    (r) => r.label.toLowerCase() === "mcp tools" && r.dotted
-  )
-
-  const usePrototypeDefaults = IS_TEST_ENV && !hasFullDottedBreakdown
-
-  const rows: ContextBreakdownRow[] = usePrototypeDefaults
-    ? DEFAULT_CONTEXT_ROWS
-    : raw.context.rows.map((r, index) => {
-        const parsedPct = Number.parseFloat(r.pctLabel.replace("%", ""))
-        const barWidthPct =
-          r.tokensLabel === "0"
-            ? 0
-            : Number.isFinite(parsedPct) && parsedPct > 0
-              ? Math.max(1.5, Math.min(100, parsedPct))
-              : Math.max(2, 12 - index * 1.5)
-        return {
-          ...r,
-          barWidthPct,
-        }
-      })
+  const usePrototypeDefaults = IS_TEST_ENV
 
   const normalized: InspectorViewModel = {
     environment: {
@@ -320,42 +163,6 @@ function normalizeInspectorState(raw: InspectorState): InspectorViewModel {
           ? "~/workspace/rayu/rayucode-v2"
           : raw.environment.path,
       branch: raw.environment.branch,
-    },
-    context: {
-      usedPctLabel: usePrototypeDefaults ? "3% used" : raw.context.usedPctLabel,
-      tokensSummary: usePrototypeDefaults
-        ? "28K / 1M"
-        : raw.context.tokensSummary,
-      rows,
-      bufferRow: {
-        ...raw.context.bufferRow,
-        barWidthPct: usePrototypeDefaults
-          ? 8
-          : (() => {
-              const parsed = Number.parseFloat(
-                raw.context.bufferRow.pctLabel.replace("%", "")
-              )
-              if (
-                raw.context.bufferRow.tokensLabel === "0" ||
-                !Number.isFinite(parsed) ||
-                parsed <= 0
-              ) {
-                return 0
-              }
-              return Math.max(1.5, Math.min(100, parsed))
-            })(),
-      },
-      freeRow: {
-        ...raw.context.freeRow,
-        tokensLabel: usePrototypeDefaults
-          ? "860.7K"
-          : raw.context.freeRow.tokensLabel,
-        pctLabel: usePrototypeDefaults ? "86.1%" : raw.context.freeRow.pctLabel,
-        barWidthPct: 0,
-      },
-      disclosures: usePrototypeDefaults
-        ? DEFAULT_DISCLOSURES
-        : raw.context.disclosures,
     },
     connectors: usePrototypeDefaults ? DEFAULT_CONNECTORS : raw.connectors,
     outputs: usePrototypeDefaults ? DEFAULT_OUTPUTS : raw.outputs,

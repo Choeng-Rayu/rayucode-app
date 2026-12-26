@@ -1257,6 +1257,54 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     expect(fc.files).toEqual([])
   })
 
+  it("hands over what the summary of a compaction has to keep", async () => {
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ ev: "compacted", message: "Compacting context" })
+      .mockResolvedValueOnce({
+        ev: "error",
+        code: "busy",
+        message: "Turn in progress",
+      })
+    const compact = vi.fn().mockResolvedValue("Compacting context")
+    const client = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-v1",
+      capabilities: ["compaction_outcome_v1"],
+      supports: (capability: string) => capability === "compaction_outcome_v1",
+      ping: vi.fn().mockResolvedValue(undefined),
+      attachSession: vi.fn().mockResolvedValue({
+        session_id: "sess_keep",
+        working_dir: "/repo",
+        status: "idle",
+      }),
+      compact,
+      request,
+      close: vi.fn(),
+    }) as unknown as RayucodeClient
+    vi.spyOn(RayucodeClient, "connect").mockResolvedValue(client)
+
+    const daemon = new RayuDaemonClient("/tmp/keep-test-rayu.sock")
+    expect(await daemon.compact("sess_keep", "the API schema")).toEqual({
+      ok: true,
+      message: "Compacting context",
+      outcomeFollows: true,
+    })
+    expect(request).toHaveBeenCalledWith({
+      req: "compact",
+      session_id: "sess_keep",
+      instructions: "the API schema",
+    })
+    expect(await daemon.compact("sess_keep", "the tests")).toMatchObject({
+      ok: false,
+      code: "busy",
+      error: "busy: Turn in progress",
+    })
+    expect(compact).not.toHaveBeenCalled()
+    expect(await daemon.compact("sess_keep", " ")).toMatchObject({ ok: true })
+    expect(compact).toHaveBeenCalledWith("sess_keep")
+    expect(await daemon.compact("ses_draft")).toMatchObject({ ok: false })
+  })
+
   it("routes softInterrupt and cancelSoftInterrupts to owning session socket without disrupting other sessions", async () => {
     const client1 = Object.assign(new EventEmitter(), {
       server: "rayu-harness-v1",

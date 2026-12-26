@@ -13,93 +13,17 @@ import {
   saveCodeFile,
 } from "../api/inspector-api"
 import type {
-  ContextBreakdownRow,
   InspectorChangesState,
-  InspectorViewModel,
   SaveCodeFileResult,
 } from "../types"
 
-function formatCompactTokens(tokens: number): string {
-  if (tokens >= 1_000_000) {
-    const m = tokens / 1_000_000
-    return `${m % 1 === 0 ? m.toFixed(0) : m.toFixed(1)}M`
-  }
-  if (tokens >= 1_000) {
-    const k = tokens / 1_000
-    return `${k % 1 === 0 ? k.toFixed(0) : k.toFixed(1)}K`
-  }
-  return String(tokens)
-}
-
-export interface ContextBarSegment {
-  id: string
-  label: string
-  widthPct: number
-  colorClass: string
-}
-
 export function useInspectorState() {
   const activeSessionId = useAppStore((s) => s.activeSessionId)
-  const query = useQuery(inspectorStateQueryOptions(activeSessionId))
-  const sessionUsage = useAppStore((s) =>
-    activeSessionId ? s.sessionTokenUsageBySession[activeSessionId] : undefined
-  )
-
-  const data = React.useMemo<InspectorViewModel | undefined>(() => {
-    if (!query.data || !sessionUsage) {
-      return query.data
-    }
-    const usedTokens =
-      sessionUsage.contextTokens ??
-      sessionUsage.input + sessionUsage.cacheRead + sessionUsage.cacheCreation
-    if (usedTokens <= 0) {
-      return query.data
-    }
-    // Prefer authoritative Rust /context breakdown when already populated unless
-    // we have an explicit effectiveBudget from the session stream (or baseline is 0 / 0).
-    const hasAuthoritativeBreakdown =
-      query.data.context.rows.length > 0 &&
-      query.data.context.tokensSummary !== "0 / 0" &&
-      !query.data.context.tokensSummary.startsWith("0 ")
-    if (hasAuthoritativeBreakdown && !sessionUsage.effectiveBudget) {
-      return query.data
-    }
-    const budget = sessionUsage.effectiveBudget ?? 200_000
-    const pct = Math.min(100, Math.round((usedTokens / budget) * 100))
-    return {
-      ...query.data,
-      context: {
-        ...query.data.context,
-        usedPctLabel: `${pct}% used`,
-        tokensSummary: `${formatCompactTokens(usedTokens)} / ${formatCompactTokens(budget)}`,
-      },
-    }
-  }, [query.data, sessionUsage])
-
-  return {
-    ...query,
-    data,
-  }
+  return useQuery(inspectorStateQueryOptions(activeSessionId))
 }
 
 export function useContextStats() {
   const query = useInspectorState()
-
-  const segments = React.useMemo<ContextBarSegment[]>(() => {
-    if (!query.data) return []
-    const usedRows: ContextBreakdownRow[] = [
-      ...query.data.context.rows,
-      query.data.context.bufferRow,
-    ]
-    return usedRows
-      .filter((row) => row.barWidthPct > 0)
-      .map((row) => ({
-        id: row.id,
-        label: row.label,
-        widthPct: row.barWidthPct,
-        colorClass: row.colorClass,
-      }))
-  }, [query.data])
 
   const primaryConnectors = React.useMemo(
     () => query.data?.connectors.filter((c) => c.primary) ?? [],
@@ -113,7 +37,6 @@ export function useContextStats() {
 
   return {
     ...query,
-    segments,
     primaryConnectors,
     secondaryConnectors,
   }

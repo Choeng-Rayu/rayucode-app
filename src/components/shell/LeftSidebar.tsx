@@ -53,6 +53,7 @@ import { telegramQueryOptions } from "@/features/telegram"
 import { useAnimatedPresence } from "@/hooks/use-animated-presence"
 import { useAppStore, type AppRoute } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
+import { planUsageWindows } from "@/lib/plan-usage"
 import { cn } from "@/lib/utils"
 
 import { AboutDialog } from "./AboutDialog"
@@ -177,51 +178,6 @@ function NavGlyph({ icon }: { icon: PrimaryNavItem["icon"] }) {
   }
 }
 
-function formatResetCountdown(
-  resetSeconds?: number,
-  fetchedAt?: number,
-  nowMs?: number
-): string | null {
-  if (!resetSeconds || resetSeconds <= 0) return null
-  const elapsedSec =
-    fetchedAt && nowMs ? Math.max(0, Math.floor((nowMs - fetchedAt) / 1000)) : 0
-  const remaining = Math.max(0, Math.round(resetSeconds - elapsedSec))
-  if (remaining <= 0) return "Resets soon"
-  const days = Math.floor(remaining / 86400)
-  const hours = Math.floor((remaining % 86400) / 3600)
-  const mins = Math.floor((remaining % 3600) / 60)
-  if (days > 0) return `Resets in ${days}d ${hours}h`
-  if (hours > 0) return `Resets in ${hours}h ${mins}m`
-  return `Resets in ${Math.max(1, mins)}m`
-}
-
-function computeWindowPctLeft(
-  cap?: number | null,
-  used?: number,
-  limitMode?: "gated" | "full_credits" | "unlimited" | null,
-  isPacingWindow = false
-): number | null {
-  if (limitMode === "unlimited" || (isPacingWindow && limitMode === "full_credits")) {
-    return 100
-  }
-  if (!cap || cap <= 0) return null
-  const left = Math.max(0, cap - (used ?? 0))
-  return Math.max(0, Math.min(100, Math.round((left / cap) * 1000) / 10))
-}
-
-function formatWindowPctLeft(
-  cap?: number | null,
-  used?: number,
-  limitMode?: "gated" | "full_credits" | "unlimited" | null,
-  isPacingWindow = false
-): string {
-  if (limitMode === "unlimited") return "Unlimited"
-  if (isPacingWindow && limitMode === "full_credits") return "Bypassed"
-  const pct = computeWindowPctLeft(cap, used, limitMode, isPacingWindow)
-  if (pct == null) return "—"
-  return `${pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(1)}% left`
-}
-
 function usageBarFillClass(pct: number | null): string {
   if (pct == null) return "bg-hairline-strong"
   if (pct <= 10) return "bg-danger"
@@ -274,108 +230,7 @@ export function IconRail() {
   }, [isSignedIn, usageOpen])
 
   const credits = authState?.credits ?? null
-  const fiveHourPct = isSignedIn
-    ? computeWindowPctLeft(
-        credits?.creditsPer5h,
-        credits?.windowUsedCredits,
-        credits?.limitMode,
-        true
-      )
-    : null
-  const fiveHourLabel = isSignedIn
-    ? formatWindowPctLeft(
-        credits?.creditsPer5h,
-        credits?.windowUsedCredits,
-        credits?.limitMode,
-        true
-      )
-    : "—"
-  const fiveHourResetLabel =
-    isSignedIn &&
-    credits?.limitMode !== "unlimited" &&
-    credits?.limitMode !== "full_credits"
-      ? formatResetCountdown(
-          credits?.windowResetSeconds,
-          credits?.fetchedAt,
-          usageNowMs
-        )
-      : null
-  const weeklyPct = isSignedIn
-    ? computeWindowPctLeft(
-        credits?.creditsPerWeek,
-        credits?.weekUsedCredits,
-        credits?.limitMode,
-        true
-      )
-    : null
-  const weeklyLabel = isSignedIn
-    ? formatWindowPctLeft(
-        credits?.creditsPerWeek,
-        credits?.weekUsedCredits,
-        credits?.limitMode,
-        true
-      )
-    : "—"
-  const weeklyResetLabel =
-    isSignedIn &&
-    credits?.limitMode !== "unlimited" &&
-    credits?.limitMode !== "full_credits"
-      ? formatResetCountdown(
-          credits?.weekResetSeconds,
-          credits?.fetchedAt,
-          usageNowMs
-        )
-      : null
-  const monthlyPct = isSignedIn
-    ? computeWindowPctLeft(
-        credits?.creditsPerPeriod,
-        credits?.usedCredits,
-        credits?.limitMode
-      )
-    : null
-  const monthlyLabel = isSignedIn
-    ? formatWindowPctLeft(
-        credits?.creditsPerPeriod,
-        credits?.usedCredits,
-        credits?.limitMode
-      )
-    : "—"
-  const monthlyResetLabel =
-    isSignedIn && credits?.limitMode !== "unlimited"
-      ? formatResetCountdown(
-          credits?.resetSeconds,
-          credits?.fetchedAt,
-          usageNowMs
-        )
-      : null
-
-  const usageWindows = [
-    {
-      id: "5h",
-      label: "5h session window",
-      pct: fiveHourPct,
-      valueLabel: fiveHourLabel,
-      resetLabel: fiveHourResetLabel,
-    },
-    {
-      id: "weekly",
-      label: "Weekly limit",
-      pct: weeklyPct,
-      valueLabel: weeklyLabel,
-      resetLabel: weeklyResetLabel,
-    },
-    ...(credits?.creditsPerPeriod && credits.creditsPerPeriod > 0
-      ? [
-          {
-            id: "monthly",
-            label: "Monthly allowance",
-            pct: monthlyPct,
-            valueLabel: monthlyLabel,
-            resetLabel: monthlyResetLabel,
-          },
-        ]
-      : []),
-  ]
+  const usageWindows = planUsageWindows(authState, usageNowMs)
   const avatarUrl =
     isSignedIn &&
     authState?.user?.avatarUrl &&
@@ -611,7 +466,7 @@ export function IconRail() {
                 <div
                   role="progressbar"
                   aria-label={win.label}
-                  aria-valuenow={win.pct != null ? Math.round(win.pct) : 0}
+                  aria-valuenow={win.pctLeft != null ? Math.round(win.pctLeft) : 0}
                   aria-valuemin={0}
                   aria-valuemax={100}
                   className="h-1.5 w-full overflow-hidden rounded-full bg-active"
@@ -619,9 +474,9 @@ export function IconRail() {
                   <div
                     className={cn(
                       "h-full rounded-full transition-all duration-300",
-                      usageBarFillClass(win.pct)
+                      usageBarFillClass(win.pctLeft)
                     )}
-                    style={{ width: `${win.pct ?? 0}%` }}
+                    style={{ width: `${win.pctLeft ?? 0}%` }}
                   />
                 </div>
               </div>
