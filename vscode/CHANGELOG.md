@@ -1,5 +1,17 @@
 # Changelog
 
+## 3.0.29
+
+### Added
+
+- **Agents Under Their Chat:** A chat that started agents is one row in the chat list and shows how many it has. Open it to see each agent with its own name. A search finds agents too and says which chat started them.
+- **Compaction Progress:** The line above the input shows that `/compact` is running, and then the tokens before and after, or the reason why it failed. Automatic compactions report their result the same way.
+
+### Fixed
+
+- **`rayu` Command Next to the Extension:** Engine updates no longer break the `rayu` command on macOS and Linux, and installing or updating the CLI no longer breaks the engine of the extension.
+- **Agent Map After a Compaction:** The agent map shows the smaller context right after a compaction.
+
 ## 3.0.28
 
 ### Added
