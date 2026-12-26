@@ -51,7 +51,7 @@ export interface ModelEffortPopoverProps {
   models?: readonly ModelOption[]
   onSelectModel: (
     model: ModelOption
-  ) => void | Promise<{ ok?: boolean } | void>
+  ) => void | Promise<{ ok?: boolean; effort?: string } | void>
   onSelectEffort: (
     effort: ReasoningEffort
   ) => void | Promise<{ ok?: boolean } | void>
@@ -455,7 +455,7 @@ export function ModelEffortPopover({
           ? (configOpenaiEffort ?? configAnthropicEffort)
           : providerKey.includes("anthropic") || providerKey.includes("claude")
             ? (configAnthropicEffort ?? configOpenaiEffort)
-            : (configAnthropicEffort ?? configOpenaiEffort)
+            : null
       const matchedConfigEffort = configEffort
         ? defaultModelLadder.stops.find(
             (s) => s.toLowerCase() === configEffort.toLowerCase()
@@ -493,9 +493,11 @@ export function ModelEffortPopover({
     }
     if (nextLadder.supported && nextLadder.defaultStop) {
       const nextEffortLabel = formatEffortLabel(
-        nextLadder.stops.find(
-          (s) => s.toLowerCase() === activeStop.toLowerCase()
-        ) ?? nextLadder.defaultStop,
+        (res && typeof res === "object" ? res.effort : undefined) ??
+          nextLadder.stops.find(
+            (s) => s.toLowerCase() === activeStop.toLowerCase()
+          ) ??
+          nextLadder.defaultStop,
         "header"
       )
       toast(`Model: ${model.label} · ${nextEffortLabel}`)
