@@ -147,6 +147,8 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
       fireEvent.click(circle);
       expect(await screen.findByText("187k of 1M tokens")).toBeTruthy();
       expect(screen.getByText("auto-compact at 400k")).toBeTruthy();
+      // The engine says "claude-sonnet-4-5".
+      expect(await screen.findByText("for Claude Sonnet 4.5")).toBeTruthy();
       fireEvent.click(screen.getByRole("button", { name: /Summary of earlier chat/ }));
       expect(await screen.findByText(/keep the API schema/)).toBeTruthy();
       expect(rpc.mock.calls).toContainEqual(command("session_context_1", "context", "summary"));

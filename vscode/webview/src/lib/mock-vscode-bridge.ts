@@ -3322,7 +3322,7 @@ function mockContextAnswer(command: string, args: string[]) {
     data: {
       context_window: 1_000_000,
       context_usage: {
-        model: "claude-opus-5.5",
+        model: "claude-sonnet-4-5",
         window: 1_000_000,
         used: 187_000,
         measured: true,
