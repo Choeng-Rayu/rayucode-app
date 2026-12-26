@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.0.30
+
+### Fixed
+
+- **`rayu` Command Next to the Extension:** Engine updates no longer break the `rayu` command on macOS and Linux, and installing or updating the CLI no longer breaks the engine of the extension.
+
 ## 3.0.29
 
 ### Added
@@ -7,9 +13,14 @@
 - **Agents Under Their Chat:** A chat that started agents is one row in the chat list and shows how many it has. Open it to see each agent with its own name. A search finds agents too and says which chat started them.
 - **Compaction Progress:** The line above the input shows that `/compact` is running, and then the tokens before and after, or the reason why it failed. Automatic compactions report their result the same way.
 
+### Changed
+
+- The Subagent picker defaults to **This chat**. You can choose a model before the first message, and changing the global default requires an explicit save.
+
 ### Fixed
 
-- **`rayu` Command Next to the Extension:** Engine updates no longer break the `rayu` command on macOS and Linux, and installing or updating the CLI no longer breaks the engine of the extension.
+- Chat-only changes no longer fall back to another chat or Global when the session ID is missing. Agents settings now show the global default separately from the current chat’s choice.
+- If applying a draft’s subagent model fails, you can retry without losing the prompt or creating another session.
 - **Agent Map After a Compaction:** The agent map shows the smaller context right after a compaction.
 
 ## 3.0.28
