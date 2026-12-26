@@ -204,6 +204,7 @@ export interface AppStoreState {
   pendingUserTurn: OptimisticUserTurn | null;
   composerDrafts: Record<string, string>;
   draftSubagentModels: Record<string, string>;
+  draftSubagentEfforts: Record<string, string>;
   sessionPrefsBySession: Record<string, SessionComposerPrefs>;
   pendingSessionPrefsBySession: Record<string, SessionComposerPrefs>;
   midTurnSendMode: MidTurnSendMode;
@@ -258,6 +259,8 @@ export interface AppStoreState {
   setComposerDraft: (key: string, value: string) => void;
   setDraftSubagentModel: (key: string, model: string) => void;
   clearDraftSubagentModel: (key: string) => void;
+  setDraftSubagentEffort: (key: string, effort: string) => void;
+  clearDraftSubagentEffort: (key: string) => void;
   setSessionPrefs: (
     sessionId: string,
     patch: Partial<SessionComposerPrefs>,
@@ -655,6 +658,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   pendingUserTurn: null,
   composerDrafts: {},
   draftSubagentModels: {},
+  draftSubagentEfforts: {},
   sessionPrefsBySession: readInitialSessionPrefs(),
   pendingSessionPrefsBySession: {},
   midTurnSendMode: "steer",
@@ -948,7 +952,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       };
     }),
 
-  clearActiveDraft: () => set({ activeDraft: null, draftSubagentModels: {} }),
+  clearActiveDraft: () =>
+    set({
+      activeDraft: null,
+      draftSubagentModels: {},
+      draftSubagentEfforts: {},
+    }),
 
   setEditorSelection: (editorSelection) => set({ editorSelection }),
 
@@ -989,6 +998,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const next = { ...state.draftSubagentModels };
       delete next[key];
       return { draftSubagentModels: next };
+    }),
+
+  setDraftSubagentEffort: (key, effort) =>
+    set((state) => {
+      const nextEffort = effort.trim();
+      if (!key || !nextEffort || /\s/.test(nextEffort)) return state;
+      return {
+        draftSubagentEfforts: {
+          ...state.draftSubagentEfforts,
+          [key]: nextEffort,
+        },
+      };
+    }),
+
+  clearDraftSubagentEffort: (key) =>
+    set((state) => {
+      if (!(key in state.draftSubagentEfforts)) return state;
+      const next = { ...state.draftSubagentEfforts };
+      delete next[key];
+      return { draftSubagentEfforts: next };
     }),
 
   setSessionPrefs: (sessionId, patch) => {

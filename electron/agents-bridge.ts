@@ -1,45 +1,9 @@
 import type { RuntimeCommand } from "@rayu-dev/rayucode-sdk"
-import { isLiveDesktopSessionId as isLiveDaemonSessionId } from "./shared/subagent-model-selection.js"
+import { isLiveDesktopSessionId as isLiveDaemonSessionId, readSubagentEffort, SUBAGENT_EFFORT_TOKEN } from "./shared/subagent-model-selection.js"
 import { presentModelRoute } from "./shared/model-presentation.js"
 
-export type AgentRoleId = "swarm" | "review" | "judge" | "memory" | "ambient"
-
-export interface AgentProfileItem {
-  name: string
-  model: string
-  description: string
-  effort: string | null
-  scope: "global" | "session"
-}
-
-export interface AgentsRouteOption {
-  id: string
-  label: string
-  provider: string
-  model: string
-  modelSpec: string
-  available: boolean
-}
-
-export interface AgentsState {
-  sessionId: string | null
-  subagentModel: string | null
-  subagentSessionOverride?: string | null
-  providerDefaultSubagentModel?: string | null
-  inheritModel: string | null
-  defaults: Record<AgentRoleId, string | null>
-  overrides: Record<AgentRoleId, string | null>
-  effective: Record<AgentRoleId, string | null>
-  profiles: AgentProfileItem[]
-  globalProfiles: AgentProfileItem[]
-  sessionProfiles: AgentProfileItem[]
-  swarmAllowlist: string[]
-  models: string[]
-  routes: AgentsRouteOption[]
-  configPath: string
-  daemonConnected: boolean
-  daemonError: string | null
-}
+import type { AgentProfileItem, AgentRoleId, AgentsRouteOption, AgentsState } from "./shared/agents-state.js"
+export type { AgentProfileItem, AgentRoleId, AgentsRouteOption, AgentsState } from "./shared/agents-state.js"
 
 export interface AgentsDaemonAdapter {
   runtimeCommand(
@@ -358,12 +322,18 @@ export class RayuAgentsManager {
           : rawProviderDefault === null
             ? null
             : undefined
+      const subagentEffort = readSubagentEffort(subData.session_effort)
+      const globalSubagentEffort = readSubagentEffort(subData.configured_effort)
+      const supportsSubagentEffort = subData.supports_effort_override === true
 
       return {
         sessionId: targetSessionId,
         subagentModel,
         subagentSessionOverride,
         providerDefaultSubagentModel,
+        subagentEffort: targetSessionId ? subagentEffort : undefined,
+        globalSubagentEffort,
+        supportsSubagentEffort,
         inheritModel,
         defaults,
         overrides,
@@ -389,6 +359,9 @@ export class RayuAgentsManager {
         subagentModel: null,
         subagentSessionOverride: undefined,
         providerDefaultSubagentModel: undefined,
+        subagentEffort: undefined,
+        globalSubagentEffort: undefined,
+        supportsSubagentEffort: false,
         inheritModel: null,
         defaults: emptyRoleRecord(),
         overrides: emptyRoleRecord(),
@@ -435,6 +408,43 @@ export class RayuAgentsManager {
       effectiveScope === "global"
         ? ["global", input.model.trim()]
         : [input.model.trim()]
+    await this.runCommand("subagent_model", args, input.sessionId, {
+      requireSession: effectiveScope === "session",
+    })
+    return this.getState(input.sessionId)
+  }
+
+  async setSubagentEffort(input: {
+    effort: string
+    scope?: "global" | "session"
+    sessionId?: string | null
+  }): Promise<AgentsState> {
+    const effectiveScope = input.scope ?? "session"
+    const effort = input.effort.trim()
+    if (!SUBAGENT_EFFORT_TOKEN.test(effort)) {
+      throw new Error("Invalid subagent thinking effort selection.")
+    }
+    if (effectiveScope === "session" && !isLiveDaemonSessionId(input.sessionId)) {
+      throw new Error(
+        "Select an active Rust session before editing session-scoped agent settings.",
+      )
+    }
+    // Probe capability before writing: older engines reject the two-argument
+    // effort form, and probing avoids dispatching unsupported effort commands.
+    const status = await this.runCommand(
+      "subagent_model",
+      ["status"],
+      input.sessionId,
+    )
+    if (asRecord(status.data).supports_effort_override !== true) {
+      throw new Error(
+        "Subagent thinking effort override is not supported by this Rayu engine.",
+      )
+    }
+    const args =
+      effectiveScope === "global"
+        ? ["global", "effort", effort]
+        : ["effort", effort]
     await this.runCommand("subagent_model", args, input.sessionId, {
       requireSession: effectiveScope === "session",
     })

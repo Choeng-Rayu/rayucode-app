@@ -168,6 +168,7 @@ import {
   AgentsGetStateSchema,
   AgentsSetRoleModelSchema,
   AgentsSetSubagentModelSchema,
+  AgentsSetSubagentEffortSchema,
   AgentsUpsertProfileSchema,
   TerminalPtyCreatePayloadSchema,
   TerminalPtyKillPayloadSchema,
@@ -2024,6 +2025,14 @@ function registerIpcHandlers(): void {
     async (_event, rawPayload: unknown) => {
       const parsed = AgentsSetSubagentModelSchema.parse(rawPayload)
       return agentsManager.setSubagentModel(parsed)
+    }
+  )
+
+  handleTrusted(
+    "rayu:agents:set-subagent-effort",
+    async (_event, rawPayload: unknown) => {
+      const parsed = AgentsSetSubagentEffortSchema.parse(rawPayload)
+      return agentsManager.setSubagentEffort(parsed)
     }
   )
 

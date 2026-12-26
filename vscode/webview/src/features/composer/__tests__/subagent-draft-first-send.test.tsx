@@ -167,6 +167,7 @@ describe("VS Code subagent draft staging and first-send pipeline", () => {
     expect(
       screen.getByTestId("subagent-scope-session").getAttribute("aria-pressed"),
     ).toBe("true");
+    fireEvent.click(await screen.findByTestId("subagent-choose-model"));
     fireEvent.click(await screen.findByTestId("subagent-persona-reviewer"));
 
     await waitFor(() => {
@@ -381,6 +382,7 @@ describe("VS Code subagent draft staging and first-send pipeline", () => {
     );
     fireEvent.click(await screen.findByTestId("model-effort-trigger"));
     fireEvent.click(screen.getByTestId("model-popover-tab-subagent"));
+    fireEvent.click(await screen.findByTestId("subagent-choose-model"));
     fireEvent.click(await screen.findByTestId("subagent-persona-reviewer"));
 
     await waitFor(() => {

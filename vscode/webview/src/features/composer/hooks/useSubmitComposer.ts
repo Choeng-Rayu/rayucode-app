@@ -1,6 +1,6 @@
 import * as React from "react";
 import { isBuiltinClaudeSetupInput } from "../../../../../../electron/shared/session-slash-requests.js";
-import { matchesSavedRule, matchesSubagentModel, isSubagentRouteUnavailable, subagentDraftKey } from "../../../../../../electron/shared/subagent-model-selection.js";
+import { matchesSavedRule, matchesSubagentModel, isSubagentRouteUnavailable, matchesSavedSubagentEffort, subagentDraftKey } from "../../../../../../electron/shared/subagent-model-selection.js";
 import { useQueryClient } from "@tanstack/react-query";
 import type { RpcResult, SessionSummaryView } from "@shared/vscodeProtocol";
 import {
@@ -30,36 +30,76 @@ function readSessionSubagentRule(settings: RpcResult<"settings.models.get">) {
   return settings.roleOverrides?.find(r => r.role === "swarm" && r.scope === "session")?.model;
 }
 
-async function applyStagedSubagentModel(
+type ModelSettingsResult = RpcResult<"settings.models.get">;
+
+async function applyStagedSubagentSetting(
   sessionId: string,
-  desired: string,
+  options: {
+    fallbackMessage: string;
+    isSaved: (settings: ModelSettingsResult) => boolean;
+    beforeWrite?: (settings: ModelSettingsResult) => void;
+    write: () => Promise<{ ok: boolean; message?: string }>;
+  },
 ): Promise<void> {
-  if (!sessionId.trim()) throw new Error("Cannot apply subagent model without a session ID.");
+  if (!sessionId.trim()) throw new Error("Cannot apply staged subagent settings without a session ID.");
   const preSettings = await callRpc("settings.models.get", { sessionId });
-  const route = preSettings.routes?.find(r => matchesSubagentModel(desired, r));
-  if (route && isSubagentRouteUnavailable(route)) {
-    throw new Error("The chosen subagent model is no longer available. Choose another model or use the global default.");
-  }
-  if (matchesSavedRule(readSessionSubagentRule(preSettings), desired)) {
+  options.beforeWrite?.(preSettings);
+  if (options.isSaved(preSettings)) {
     return;
   }
   try {
-    const res = await callRpc("settings.agents.setSubagentModel", {
-      model: desired,
-      scope: "session",
-      sessionId,
-    });
+    const res = await options.write();
     if (!res.ok) {
-      throw new Error(res.message || "Could not apply the staged subagent model to this chat.");
+      throw new Error(res.message || options.fallbackMessage);
     }
   } catch (error) {
     // Ambiguous transport/timeout failure: confirm via readback before failing so retry never duplicates.
     const readback = await callRpc("settings.models.get", { sessionId }).catch(() => null);
-    if (readback && matchesSavedRule(readSessionSubagentRule(readback), desired)) {
+    if (readback && options.isSaved(readback)) {
       return;
     }
     throw error;
   }
+}
+
+async function applyStagedSubagentModel(
+  sessionId: string,
+  desired: string,
+): Promise<void> {
+  return applyStagedSubagentSetting(sessionId, {
+    fallbackMessage: "Could not apply the staged subagent model to this chat.",
+    isSaved: (settings) =>
+      matchesSavedRule(readSessionSubagentRule(settings), desired),
+    beforeWrite: (preSettings) => {
+      const route = preSettings.routes?.find(r => matchesSubagentModel(desired, r));
+      if (route && isSubagentRouteUnavailable(route)) {
+        throw new Error("The chosen subagent model is no longer available. Choose another model or use the global default.");
+      }
+    },
+    write: () =>
+      callRpc("settings.agents.setSubagentModel", {
+        model: desired,
+        scope: "session",
+        sessionId,
+      }),
+  });
+}
+
+async function applyStagedSubagentEffort(
+  sessionId: string,
+  desired: string,
+): Promise<void> {
+  return applyStagedSubagentSetting(sessionId, {
+    fallbackMessage: "Could not apply the staged subagent effort to this chat.",
+    isSaved: (settings) =>
+      matchesSavedSubagentEffort(settings.subagentEffort, desired),
+    write: () =>
+      callRpc("settings.agents.setSubagentEffort", {
+        effort: desired,
+        scope: "session",
+        sessionId,
+      }),
+  });
 }
 
 export function useSubmitComposer() {
@@ -114,22 +154,44 @@ export function useSubmitComposer() {
 
       ensureDraftTarget();
       const stagedSubagentKey = created ? payload.subagentDraftKey : undefined;
-      const stagedSubagentModel = stagedSubagentKey
-        ? useAppStore.getState().draftSubagentModels[stagedSubagentKey]
-        : undefined;
-      if (stagedSubagentKey && stagedSubagentModel) {
-        await applyStagedSubagentModel(sessionId, stagedSubagentModel);
+      const stagedSubagentJobs = stagedSubagentKey
+        ? [
+            {
+              value: useAppStore.getState().draftSubagentModels[stagedSubagentKey],
+              apply: applyStagedSubagentModel,
+              readCurrent: () =>
+                useAppStore.getState().draftSubagentModels[stagedSubagentKey],
+              clear: () =>
+                useAppStore.getState().clearDraftSubagentModel(stagedSubagentKey),
+            },
+            {
+              value: useAppStore.getState().draftSubagentEfforts[stagedSubagentKey],
+              apply: applyStagedSubagentEffort,
+              readCurrent: () =>
+                useAppStore.getState().draftSubagentEfforts[stagedSubagentKey],
+              clear: () =>
+                useAppStore.getState().clearDraftSubagentEffort(stagedSubagentKey),
+            },
+          ]
+        : [];
+      let appliedSubagentJob = false;
+      for (const job of stagedSubagentJobs) {
+        if (!job.value) continue;
+        await job.apply(sessionId, job.value);
+        appliedSubagentJob = true;
         ensureDraftTarget();
-        if (useAppStore.getState().draftSubagentModels[stagedSubagentKey] !== stagedSubagentModel) {
+        if (job.readCurrent() !== job.value) {
           throw new Error("The draft choice changed. Review it before sending.");
         }
+        if (target?.shouldContinue?.() === false) return;
+      }
+      if (appliedSubagentJob) {
         void queryClient.invalidateQueries({
           queryKey: ["composer", "model-settings"],
         });
         void queryClient.invalidateQueries({
           queryKey: ["settings", "models"],
         });
-        if (target?.shouldContinue?.() === false) return;
       }
 
       const currentAckPrefs = useAppStore.getState().sessionPrefsBySession[sessionId] ?? {};
@@ -199,9 +261,10 @@ export function useSubmitComposer() {
         serviceTier: payload.serviceTier,
       });
       state.clearPendingSessionPrefs(sessionId);
-      if (stagedSubagentKey && stagedSubagentModel &&
-          useAppStore.getState().draftSubagentModels[stagedSubagentKey] === stagedSubagentModel) {
-        useAppStore.getState().clearDraftSubagentModel(stagedSubagentKey);
+      for (const job of stagedSubagentJobs) {
+        if (job.value && job.readCurrent() === job.value) {
+          job.clear();
+        }
       }
       if (created) {
         retryDraft.current = undefined;

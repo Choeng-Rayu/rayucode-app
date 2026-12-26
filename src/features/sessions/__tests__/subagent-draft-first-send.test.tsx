@@ -39,6 +39,13 @@ vi.mock("../components/model-effort-popover", () => ({
     subagentLoading?: boolean
     subagentTargetKey?: string
     subagentModel?: string | null
+    subagentEffort?: string | null
+    globalSubagentEffort?: string | null
+    supportsSubagentEffort?: boolean
+    onSelectSubagentEffort?: (input: {
+      effort: string
+      scope: "session" | "global"
+    }) => unknown
     subagentSessionOverride?: string | null
     providerDefaultSubagentModel?: string | null
     canUseSessionSubagentScope?: boolean
@@ -54,9 +61,42 @@ vi.mock("../components/model-effort-popover", () => ({
       data-target-key={props.subagentTargetKey ?? ""}
       data-can-session={String(Boolean(props.canUseSessionSubagentScope))}
       data-model={props.subagentModel ?? ""}
+      data-effort={props.subagentEffort ?? ""}
+      data-global-effort={props.globalSubagentEffort ?? ""}
+      data-supports-effort={String(Boolean(props.supportsSubagentEffort))}
       data-session-override={props.subagentSessionOverride ?? ""}
       data-provider-default={props.providerDefaultSubagentModel ?? ""}
     >
+      <button
+        type="button"
+        data-testid="stub-pick-effort-session"
+        onClick={() =>
+          void props.onSelectSubagentEffort?.({
+            scope: "session",
+            effort: "xhigh",
+          })
+        }
+      />
+      <button
+        type="button"
+        data-testid="stub-pick-effort-global"
+        onClick={() =>
+          void props.onSelectSubagentEffort?.({
+            scope: "global",
+            effort: "low",
+          })
+        }
+      />
+      <button
+        type="button"
+        data-testid="stub-pick-effort-default"
+        onClick={() =>
+          void props.onSelectSubagentEffort?.({
+            scope: "session",
+            effort: "default",
+          })
+        }
+      />
       <button
         type="button"
         data-testid="stub-pick-session-b"
@@ -171,7 +211,7 @@ function renderWithProviders(
 describe("Desktop subagent draft and first-send pipeline", () => {
   beforeEach(() => {
     window.localStorage.clear()
-    useSubagentDraftStore.setState({ stagedByTarget: {} })
+    useSubagentDraftStore.setState({ stagedByTarget: {}, stagedEffortByTarget: {} })
     useAppStore.setState({
       activeSessionId: null,
       activeRoute: "home",
@@ -537,5 +577,120 @@ describe("Desktop subagent draft and first-send pipeline", () => {
     expect(getWorkspaceSubagentTargetKey("chat-live")).not.toBe(
       getWorkspaceSubagentTargetKey(null, "/tmp/rayucode-app"),
     )
+  })
+
+  it("stages session subagent effort independently of model on Home, and routes Global effort only on explicit intent", async () => {
+    vi.spyOn(ipcClient.agents, "getState").mockResolvedValue(
+      makeAgentsState(null, null, { supportsSubagentEffort: true }),
+    )
+    const setEffortSpy = vi
+      .spyOn(ipcClient.agents, "setSubagentEffort")
+      .mockResolvedValue(makeAgentsState(null, null, { globalSubagentEffort: "low", supportsSubagentEffort: true }))
+    const setModelSpy = vi.spyOn(ipcClient.agents, "setSubagentModel")
+
+    renderWithProviders(<SessionComposer mode="home" />)
+    const popover = screen.getByTestId("stub-subagent-popover")
+    await waitFor(() => expect(popover).toHaveAttribute("data-supports-effort", "true"))
+
+    fireEvent.click(screen.getByTestId("stub-pick-effort-session"))
+    await waitFor(() => expect(popover).toHaveAttribute("data-effort", "xhigh"))
+    expect(setEffortSpy).not.toHaveBeenCalled()
+    expect(setModelSpy).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId("stub-pick-session-b"))
+    await waitFor(() => expect(popover).toHaveAttribute("data-model", "openai:gpt-b"))
+    expect(popover).toHaveAttribute("data-effort", "xhigh")
+
+    fireEvent.click(screen.getByTestId("stub-pick-effort-global"))
+    await waitFor(() => expect(setEffortSpy).toHaveBeenCalledTimes(1))
+    expect(setEffortSpy.mock.calls[0]?.[0]).toEqual({
+      effort: "low",
+      scope: "global",
+      sessionId: undefined,
+    })
+    expect(popover).toHaveAttribute("data-effort", "xhigh")
+  })
+
+  it("applies staged effort to the new session before first send, retains effort on failure, and retries once", async () => {
+    const targetKey = getHomeSubagentTargetKey(useAppStore.getState())
+    vi.spyOn(ipcClient.agents, "getState").mockResolvedValue(
+      makeAgentsState(null, null, { supportsSubagentEffort: true }),
+    )
+    const createSpy = vi
+      .spyOn(ipcClient.sessions, "createSession")
+      .mockResolvedValue(makeSessionSummary("sess-effort-1") as never)
+    let failEffort = true
+    const setEffortSpy = vi
+      .spyOn(ipcClient.agents, "setSubagentEffort")
+      .mockImplementation(async (input) => {
+        if (failEffort) throw new Error("engine busy")
+        return makeAgentsState(input.sessionId ?? null, null, {
+          subagentEffort: input.effort === "default" ? null : input.effort,
+          supportsSubagentEffort: true,
+        })
+      })
+    const setModelSpy = vi
+      .spyOn(ipcClient.agents, "setSubagentModel")
+      .mockImplementation(async (input) =>
+        makeAgentsState(input.sessionId ?? null, input.model),
+      )
+
+    useSubagentDraftStore.getState().setStaged(targetKey, "openai:gpt-b")
+    useSubagentDraftStore.getState().setStagedEffort(targetKey, "high")
+    renderWithProviders(<HomeView />)
+    const input = screen.getByRole("textbox")
+    fireEvent.change(input, { target: { value: "Effort first send" } })
+    fireEvent.click(screen.getByTestId("composer-send-btn"))
+
+    await waitFor(() => expect(setEffortSpy).toHaveBeenCalledTimes(1))
+    expect(useSubagentDraftStore.getState().stagedEffortByTarget[targetKey]).toBe("high")
+    expect(useAppStore.getState().pendingStreamPrompt).toBeNull()
+
+    failEffort = false
+    fireEvent.click(screen.getByTestId("composer-send-btn"))
+    await waitFor(() =>
+      expect(useAppStore.getState().pendingStreamPrompt?.sessionId).toBe("sess-effort-1"),
+    )
+    expect(createSpy).toHaveBeenCalledTimes(1)
+    expect(setEffortSpy).toHaveBeenCalledTimes(2)
+    expect(setEffortSpy.mock.calls[1]?.[0]).toMatchObject({
+      effort: "high",
+      scope: "session",
+      sessionId: "sess-effort-1",
+    })
+    expect(setModelSpy).toHaveBeenCalledTimes(1)
+    expect(setModelSpy.mock.calls[0]?.[0]).toMatchObject({
+      model: "openai:gpt-b",
+      scope: "session",
+      sessionId: "sess-effort-1",
+    })
+    expect(useSubagentDraftStore.getState().stagedByTarget[targetKey]).toBeUndefined()
+    expect(useSubagentDraftStore.getState().stagedEffortByTarget[targetKey]).toBeUndefined()
+  })
+
+  it("accepts a timed-out effort write only after scoped readback and default clears only effort in fallback transport", async () => {
+    const targetKey = getHomeSubagentTargetKey(useAppStore.getState())
+    useSubagentDraftStore.getState().setStagedEffort(targetKey, "medium")
+    vi.spyOn(ipcClient.agents, "setSubagentEffort").mockRejectedValueOnce(new Error("timeout"))
+    const getStateSpy = vi
+      .spyOn(ipcClient.agents, "getState")
+      .mockResolvedValueOnce(makeAgentsState("other-chat", null, { subagentEffort: "medium" }))
+      .mockResolvedValueOnce(makeAgentsState("chat-a", null, { subagentEffort: "medium" }))
+
+    const submit = () =>
+      applyStagedSubagentDraft({ sessionId: "chat-a", targetKey }, createQueryClient())
+    expect((await submit()).ok).toBe(false)
+    expect(await submit()).toEqual({ ok: true, applied: true })
+    expect(getStateSpy).toHaveBeenLastCalledWith("chat-a")
+
+    vi.restoreAllMocks()
+    await ipcClient.agents.setSubagentModel({ sessionId: "effort-fallback-chat", model: "inherit", scope: "session" })
+    const pinned = await ipcClient.agents.setSubagentEffort({ sessionId: "effort-fallback-chat", effort: "low", scope: "session" })
+    expect(pinned.subagentEffort).toBe("low")
+    expect(pinned.subagentModel).toBe("inherit")
+    expect((await ipcClient.agents.getState("effort-fallback-other")).subagentEffort).toBeNull()
+    const cleared = await ipcClient.agents.setSubagentEffort({ sessionId: "effort-fallback-chat", effort: "default", scope: "session" })
+    expect(cleared.subagentEffort).toBeNull()
+    expect(cleared.subagentModel).toBe("inherit")
   })
 })

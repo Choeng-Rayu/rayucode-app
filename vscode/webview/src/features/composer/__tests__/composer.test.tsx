@@ -2602,6 +2602,79 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
     });
   });
 
+  it("previews and cancels global Thinking before saving it independently of this chat", async () => {
+    const onModel = vi.fn();
+    const onMain = vi.fn();
+    const onThinking = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, message: "Save rejected" })
+      .mockResolvedValue({ ok: true });
+    renderWithQuery(
+      <ModelEffortPopover
+        modelId="rayu:main"
+        modelLabel="Main"
+        effort="low"
+        defaultOpen
+        sessionId="chat-a"
+        models={[
+          {
+            id: "main",
+            label: "Main",
+            provider: "rayu",
+            supportedEfforts: ["low", "medium"],
+            defaultEffort: "medium",
+          },
+          {
+            id: "worker",
+            label: "Worker",
+            provider: "rayu",
+            supportedEfforts: ["none", "high", "max"],
+            defaultEffort: "high",
+          },
+        ]}
+        supportsSubagentEffort
+        subagentSessionOverride="inherit"
+        subagentEffort="low"
+        globalSubagentModel="rayu:worker"
+        globalSubagentEffort="high"
+        onSelectSubagentEffort={onThinking}
+        onSelectSubagentModel={onModel}
+        onSelectModel={onModel}
+        onSelectEffort={onMain}
+      />,
+    );
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"));
+    const slider = () =>
+      screen.getByRole("slider", { name: "Subagent thinking" });
+    expect(slider().getAttribute("aria-valuetext")).toBe("Low");
+    fireEvent.click(screen.getByTestId("subagent-scope-global"));
+    expect(slider().getAttribute("aria-valuetext")).toBe("High");
+    fireEvent.click(screen.getByRole("button", { name: "Max" }));
+    expect(onThinking).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(slider().getAttribute("aria-valuetext")).toBe("High");
+    fireEvent.click(screen.getByRole("button", { name: "Off" }));
+    const save = () =>
+      fireEvent.click(
+        screen.getByRole("button", { name: "Save global default" }),
+      );
+    save();
+    expect((await screen.findByRole("alert")).textContent).toContain(
+      "Save rejected",
+    );
+    expect(onThinking).toHaveBeenCalledWith({
+      scope: "global",
+      effort: "none",
+    });
+    save();
+    await waitFor(() =>
+      expect(screen.queryByTestId("subagent-model-card")).toBeNull(),
+    );
+    expect(onThinking).toHaveBeenCalledTimes(2);
+    expect(onModel).not.toHaveBeenCalled();
+    expect(onMain).not.toHaveBeenCalled();
+  });
+
   it("lets users switch to Subagent tab in ModelEffortPopover, toggle session/global scope, pick models or personas, and call settings.agents.setSubagentModel", async () => {
     const rpcSpy = vi
       .spyOn(rpcClient, "callRpc")

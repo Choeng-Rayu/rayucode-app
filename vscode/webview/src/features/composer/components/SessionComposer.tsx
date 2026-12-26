@@ -21,7 +21,7 @@ import {
   readComposerImage,
   readFileDataUrl,
 } from "../../../../../../src/lib/composer-drop.js";
-import { subagentDraftKey } from "../../../../../../electron/shared/subagent-model-selection.js";
+import { subagentDraftKey, subagentSelectionHandlers } from "../../../../../../electron/shared/subagent-model-selection.js";
 import { activeMention, formatWorkspaceMention, matchWorkspaceMentions, type WorkspaceMention } from "../../../../../../electron/shared/composer-context.js";
 import * as React from "react";
 import { toast } from "sonner";
@@ -294,6 +294,15 @@ export function SessionComposer({
         : undefined,
   );
   const setDraftSubagentModel = useAppStore((s) => s.setDraftSubagentModel);
+  const stagedSubagentEffort = useAppStore(
+    (s) =>
+      isDraftSubagentScope
+        ? s.draftSubagentEfforts[draftStagingKey]
+        : undefined,
+  );
+  const setDraftSubagentEffort = useAppStore(
+    (s) => s.setDraftSubagentEffort,
+  );
   const draftKey = effectiveSessionId ?? "__home__";
   const storedDraft = useAppStore((s) => s.composerDrafts[draftKey] ?? "");
   const setComposerDraft = useAppStore((s) => s.setComposerDraft);
@@ -319,29 +328,14 @@ export function SessionComposer({
       : storeIsStreamActive;
 
   const catalog = useComposerModelCatalog(effectiveSessionId);
-  const catalogSetSubagentModel = catalog.setSubagentModel;
-  const handleSelectSubagentModel = React.useCallback(
-    async (input: { model: string; scope: "session" | "global" }) => {
-      if (input.scope === "session" && isDraftSubagentScope) {
-        setDraftSubagentModel(draftStagingKey, input.model);
-        return { ok: true };
-      }
-      if (input.scope === "session" && !effectiveSessionId?.trim()) {
-        return {
-          ok: false as const,
-          error: "Connecting to this chat — try again once it is ready.",
-        };
-      }
-      return catalogSetSubagentModel(input);
-    },
-    [
-      catalogSetSubagentModel,
-      draftStagingKey,
-      effectiveSessionId,
-      isDraftSubagentScope,
-      setDraftSubagentModel,
-    ],
-  );
+  const subagentHandlers = subagentSelectionHandlers({
+    draft: isDraftSubagentScope,
+    ready: Boolean(effectiveSessionId?.trim()),
+    stageModel: (model) => setDraftSubagentModel(draftStagingKey, model),
+    stageEffort: (effort) => setDraftSubagentEffort(draftStagingKey, effort),
+    saveModel: catalog.setSubagentModel,
+    saveEffort: catalog.setSubagentEffort,
+  });
   const modelSettingsQuery = useQuery(
     modelSettingsQueryOptions(effectiveSessionId),
   );
@@ -2342,6 +2336,14 @@ export function SessionComposer({
                     : catalog.subagentModel
                 }
                 globalSubagentModel={catalog.globalSubagentModel}
+                subagentEffort={
+                  isDraftSubagentScope
+                    ? (stagedSubagentEffort ?? null)
+                    : catalog.subagentEffort
+                }
+                globalSubagentEffort={catalog.globalSubagentEffort}
+                supportsSubagentEffort={catalog.supportsSubagentEffort}
+                onSelectSubagentEffort={subagentHandlers.effort}
                 subagentProfiles={catalog.agentProfiles}
                 canUseSessionSubagentScope={
                   isDraftSubagentScope || Boolean(effectiveSessionId)
@@ -2355,9 +2357,12 @@ export function SessionComposer({
                     ? undefined
                     : catalog.subagentSessionOverride
                 }
-                subagentPending={catalog.isSettingSubagentModel}
+                subagentPending={
+                  catalog.isSettingSubagentModel ||
+                  catalog.isSettingSubagentEffort
+                }
                 subagentDisabled={modelSettingsQuery.isError && !isDraftSubagentScope}
-                onSelectSubagentModel={handleSelectSubagentModel}
+                onSelectSubagentModel={subagentHandlers.model}
                 onManageAgents={() => setActiveRoute("agents")}
                 disabled={disabled || (isDraftSubagentScope && isSubmitting)}
               />

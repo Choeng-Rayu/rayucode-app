@@ -15,6 +15,7 @@ export {
 } from "./adapter/MessageHostContext";
 
 export { SubagentPicker, navigatePickerGroup } from "./components/SubagentPicker";
+export { subagentTrigger, type SubagentThinkingProps } from "./components/SubagentThinking";
 export { ApprovalCard, type ApprovalCardProps } from "./components/ApprovalCard";
 export { ChatTaskChecklist } from "./components/ChatTaskChecklist";
 export { CiteLink, type CiteLinkProps } from "./components/CiteLink";

@@ -1,6 +1,8 @@
 import * as React from "react"
 import {
   SubagentPicker,
+  type SubagentThinkingProps,
+  subagentTrigger,
   navigatePickerGroup,
 } from "@rayu-dev/rayucode-message-ui"
 import {
@@ -56,7 +58,7 @@ import { cn } from "@/lib/utils"
 import { FALLBACK_MODELS, getEffortDescription } from "../constants/models"
 import type { ModelOption, ReasoningEffort } from "../types"
 
-export interface ModelEffortPopoverProps {
+export interface ModelEffortPopoverProps extends SubagentThinkingProps {
   modelId: string
   modelLabel: string
   effort: ReasoningEffort
@@ -169,6 +171,10 @@ export function ModelEffortPopover({
   canUseSessionSubagentScope = false,
   subagentPending = false,
   subagentDisabled = false,
+  subagentEffort,
+  globalSubagentEffort,
+  supportsSubagentEffort,
+  onSelectSubagentEffort,
   onSelectSubagentModel,
   onManageAgents,
   defaultOpen = false,
@@ -586,15 +592,13 @@ export function ModelEffortPopover({
     models: catalog,
     profiles: subagentProfiles,
   })
-  const hasSubagentIndicator =
-    hasSubagentSupport &&
-    !subagentLoading &&
-    Boolean(
-      subagentSummary.sessionRule && subagentSummary.sessionRule !== "default",
-    )
-  const subagentDescription = hasSubagentIndicator
-    ? `Subagent: ${subagentSummary.effectiveLabel} · ${subagentDraft ? "Pending" : "This chat"}`
-    : undefined
+  const inheritedModel = activeModel ?? models.find((m) => matchesSubagentModel(modelId, m))
+  const { hasSubagentIndicator, subagentDescription } = subagentTrigger(
+    subagentSummary, inheritedModel, models, matchesSubagentModel,
+    hasSubagentSupport && !subagentLoading, subagentDraft,
+    Boolean(supportsSubagentEffort && onSelectSubagentEffort),
+    subagentEffort, globalSubagentEffort,
+  )
 
   const baseTooltipLabel =
     supportsEffort && activeEffortHeaderLabel
@@ -892,6 +896,13 @@ export function ModelEffortPopover({
               )}
               profiles={subagentProfiles}
               summary={subagentSummary}
+              mainModel={inheritedModel}
+              stale={Boolean(stale)}
+              supportsSubagentEffort={supportsSubagentEffort}
+              subagentEffort={subagentEffort}
+              globalSubagentEffort={globalSubagentEffort}
+              onSelectSubagentEffort={onSelectSubagentEffort}
+              describeEffort={getEffortDescription}
               mainLabel={displayModelLabel}
               draft={subagentDraft}
               loading={subagentLoading || !canUseSessionSubagentScope}

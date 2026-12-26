@@ -1,5 +1,6 @@
 import { queryOptions, type QueryClient } from "@tanstack/react-query"
 
+import { matchesSavedSubagentEffort, SUBAGENT_EFFORT_TOKEN } from "../../../../electron/shared/subagent-model-selection.js"
 import { err, ok, type ActionResult } from "@/lib/action-result"
 import { ipcClient } from "@/lib/ipc-client"
 
@@ -107,6 +108,48 @@ export async function setDefaultSubagentModel(input: {
       error instanceof Error
         ? error.message
         : "Failed to update subagent default model"
+    )
+  }
+}
+
+export async function setDefaultSubagentEffort(input: {
+  effort: string
+  scope?: AgentScope
+  sessionId?: string | null
+}): Promise<ActionResult<AgentsState>> {
+  const effort = input.effort.trim()
+  if (!SUBAGENT_EFFORT_TOKEN.test(effort)) {
+    return err("Select a valid subagent thinking effort")
+  }
+  if (input.scope === "session" && !input.sessionId?.trim()) {
+    return err("Select a chat before changing its subagent thinking effort")
+  }
+  try {
+    const raw = await ipcClient.agents.setSubagentEffort({
+      effort,
+      scope: input.scope,
+      sessionId: input.sessionId ?? undefined,
+    })
+    const state = agentsStateSchema.parse(raw)
+    if (
+      input.scope !== "global" &&
+      (!input.sessionId?.trim() || state.sessionId !== input.sessionId.trim())
+    ) {
+      return err("The engine did not confirm the selected chat. Retry before sending.")
+    }
+    if (state.supportsSubagentEffort !== true) {
+      return err("This Rayu engine does not support subagent thinking effort overrides.")
+    }
+    const saved = input.scope === "global" ? state.globalSubagentEffort : state.subagentEffort
+    if (!matchesSavedSubagentEffort(saved, effort)) {
+      return err("The engine did not confirm the selected thinking level.")
+    }
+    return ok(state)
+  } catch (error) {
+    return err(
+      error instanceof Error
+        ? error.message
+        : "Failed to update subagent thinking effort"
     )
   }
 }

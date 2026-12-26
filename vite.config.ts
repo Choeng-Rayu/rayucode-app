@@ -16,6 +16,7 @@ import {
   AgentsDeleteProfileSchema,
   AgentsSetRoleModelSchema,
   AgentsSetSubagentModelSchema,
+  AgentsSetSubagentEffortSchema,
   AgentsUpsertProfileSchema,
   TelegramConnectBotTokenSchema,
   TelegramDisconnectSchema,
@@ -413,6 +414,16 @@ function rayuDevAuthPlugin(): Plugin {
             const raw = await readJsonBody<unknown>(req)
             const parsed = AgentsSetSubagentModelSchema.parse(raw)
             sendJson(res, 200, await agentsManager.setSubagentModel(parsed))
+            return
+          }
+
+          if (
+            req.method === "POST" &&
+            urlPath === "/__rayu_dev/agents/set-subagent-effort"
+          ) {
+            const raw = await readJsonBody<unknown>(req)
+            const parsed = AgentsSetSubagentEffortSchema.parse(raw)
+            sendJson(res, 200, await agentsManager.setSubagentEffort(parsed))
             return
           }
 

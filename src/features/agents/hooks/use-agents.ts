@@ -5,6 +5,7 @@ import {
   agentsQueryOptions,
   deleteAgentProfile,
   setAgentRoleModel,
+  setDefaultSubagentEffort,
   setDefaultSubagentModel,
   upsertAgentProfile,
 } from "../api/agents-api"
@@ -37,22 +38,28 @@ export function useSetAgentRoleModel(sessionId?: string | null) {
   })
 }
 
-export function useSetDefaultSubagentModel(sessionId?: string | null) {
+function useSubagentMutation<T>(mutationFn: (input: T) => ReturnType<typeof setDefaultSubagentModel>) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (input: { model: string; scope?: AgentScope }) =>
-      setDefaultSubagentModel({ ...input, sessionId }),
+    mutationFn,
     onSuccess: (result) => {
       if (!result.ok) return
-      queryClient.setQueryData<AgentsState>(
-        agentsQueryKeys.state(result.data.sessionId),
-        result.data
-      )
-      void queryClient.invalidateQueries({
-        queryKey: agentsQueryKeys.all,
-      })
+      queryClient.setQueryData(agentsQueryKeys.state(result.data.sessionId), result.data)
+      void queryClient.invalidateQueries({ queryKey: agentsQueryKeys.all })
     },
   })
+}
+
+export function useSetDefaultSubagentModel(sessionId?: string | null) {
+  return useSubagentMutation((input: { model: string; scope?: AgentScope }) =>
+    setDefaultSubagentModel({ ...input, sessionId })
+  )
+}
+
+export function useSetDefaultSubagentEffort(sessionId?: string | null) {
+  return useSubagentMutation((input: { effort: string; scope?: AgentScope }) =>
+    setDefaultSubagentEffort({ ...input, sessionId })
+  )
 }
 
 export function useUpsertAgentProfile(sessionId?: string | null) {
