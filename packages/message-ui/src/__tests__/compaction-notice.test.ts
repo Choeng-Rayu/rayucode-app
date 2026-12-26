@@ -1,6 +1,8 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { readContextUsage } from "../context/context-usage";
+import { showContextUsage } from "../context/use-context-usage";
 import {
   dismissCompactionNotice,
   forgetRunningCompactions,
@@ -97,6 +99,50 @@ describe("compaction notice", () => {
       expect(await requestCompaction("a", async () => refused)).toBe(refused);
     });
     expect(chat.result.current?.status).toBe("running");
+  });
+
+  it("tells that it starts after the turn, and when it has started", async () => {
+    const chat = shown("a");
+    const usage = { context_usage: { window: 1_000_000, used: 80_000, compactable: 60_000 } };
+    showContextUsage("a", readContextUsage(usage));
+    await act(async () => {
+      expect(await requestCompaction("a", accepted, { turnRunning: true })).toBeNull();
+    });
+    expect(chat.result.current?.message).toMatch(/as soon as the AI has finished/);
+    act(() => void readCompactionFrame({ ev: "turn_done", session_id: "b" }));
+    expect(chat.result.current?.message).toMatch(/as soon as the AI has finished/);
+
+    act(() => void readCompactionFrame({ ev: "turn_done", session_id: "a" }));
+    expect(chat.result.current?.status).toBe("running");
+    expect(chat.result.current?.message).toMatch(/^Compacting/);
+    act(() => void readCompactionFrame(ended("a")));
+    expect(chat.result.current?.status).toBe("success");
+  });
+
+  it("clears up when it is refused just as the turn has ended", async () => {
+    const chat = shown("a");
+    const refused = { ok: false, error: "There is nothing to compact." };
+    await act(async () => {
+      const request = async () => {
+        readCompactionFrame({ ev: "turn_done", session_id: "a" });
+        return refused;
+      };
+      expect(await requestCompaction("a", request, { turnRunning: true })).toBe(refused);
+    });
+    expect(chat.result.current).toBeNull();
+  });
+
+  it("asks an older engine only between two turns, because it would not answer", async () => {
+    const chat = shown("b");
+    const request = vi.fn(accepted);
+    await act(async () => {
+      const refusal = await requestCompaction("b", request, { turnRunning: true });
+      expect(refusal).toMatchObject({ ok: false, code: "busy" });
+    });
+    expect(request).not.toHaveBeenCalled();
+    expect(chat.result.current).toBeNull();
+    await act(async () => void (await requestCompaction("b", request)));
+    expect(request).toHaveBeenCalledOnce();
   });
 
   it("clears up after a request that failed", async () => {

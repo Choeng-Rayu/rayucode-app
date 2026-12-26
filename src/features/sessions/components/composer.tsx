@@ -15,6 +15,7 @@ import {
   isLiveSubagentSessionId,
   useSubagentDraftStore,
 } from "../subagent-draft"
+import { ContextPopover } from "@/features/context"
 import {
   sendAllQueuedMessagesNow,
   traceKeys,
@@ -23,7 +24,10 @@ import * as React from "react"
 import { subagentSelectionHandlers } from "../../../../electron/shared/subagent-model-selection.js"
 import {
   dismissCompactionNotice,
+  readContextUsage,
+  refreshContextUsage,
   requestCompaction,
+  showContextUsage,
   useCompactionNotice,
 } from "@rayu-dev/rayucode-message-ui"
 import {
@@ -132,6 +136,7 @@ import {
 import {
   useCapabilities,
   useModelCatalog,
+  useModelLabel,
   usePermissionModes,
   usePersistedInferenceSettings,
 } from "../hooks/use-sessions"
@@ -592,6 +597,7 @@ export function SessionComposer({
   const isWorkspaceMidTurn = mode === "workspace" && isSubmitting
   const { models, stale: modelsStale, refreshModels, isRefreshing } =
     useModelCatalog()
+  const labelOfModel = useModelLabel()
   const { modes } = usePermissionModes()
   const capabilitiesQuery = useCapabilities(activeSessionId)
   const subagentSessionId = mode === "workspace" ? activeSessionId : null
@@ -625,6 +631,7 @@ export function SessionComposer({
     else if (activeSessionId) dismissCompactionNotice(activeSessionId)
   }
   const slashRequestPending = React.useRef(false)
+  const [contextOpen, setContextOpen] = React.useState(false)
   const [modelPickerRequest, setModelPickerRequest] = React.useState<{ stage: "effort" | "list" }>()
   const liveCommands = React.useMemo<readonly CommandDescriptor[]>(
     () =>
@@ -1551,6 +1558,22 @@ export function SessionComposer({
       (c) => c.name.toLowerCase() === invocation.slashName.toLowerCase()
     )
     const sid = useAppStore.getState().activeSessionId
+
+    // The panel of the context circle shows both, and more.
+    if (
+      mode === "workspace" &&
+      isLiveSubagentSessionId(sid) &&
+      invocation.kind !== "api_request" &&
+      (invocation.command === "context" ||
+        (invocation.command === "autocompact" && invocation.args.length === 0))
+    ) {
+      setSlashOpen(false)
+      setTextValue("")
+      setCommandFeedback(null)
+      setContextOpen(true)
+      return true
+    }
+
     const allowsPreSession =
       invocation.kind === "api_request" &&
       invocation.req === "set_permission_mode"
@@ -1581,8 +1604,11 @@ export function SessionComposer({
       if (invocation.kind === "api_request") {
         const targetSid = sid ?? ""
         if (invocation.req === "compact") {
-          const res = await requestCompaction(targetSid, () =>
-            ipcClient.harness.compact(targetSid)
+          const keep = invocation.rawArgs.trim()
+          const res = await requestCompaction(
+            targetSid,
+            () => ipcClient.harness.compact(targetSid, keep),
+            { turnRunning: isWorkspaceMidTurn }
           )
           if (!res) {
             consumeCommandDraft()
@@ -1745,6 +1771,7 @@ export function SessionComposer({
           useAppStore.getState().setActiveSession(session.id, session.title)
         }
         if (request.req === "rewind") {
+          refreshContextUsage(sid)
           void queryClient.invalidateQueries({ queryKey: traceKeys.turns(sid) })
         }
         if (request.req === "rename_session" || (request.req === "set_session_saved" && request.label)) {
@@ -1766,6 +1793,14 @@ export function SessionComposer({
         void queryClient.invalidateQueries({ queryKey: ["models"] })
       }
       consumeCommandDraft()
+      if (invocation.command === "autocompact" && sid) {
+        showContextUsage(sid, readContextUsage(res.data))
+        setCommandFeedback({
+          status: "success",
+          message: res.message.split("\n")[0],
+        })
+        return true
+      }
       setCommandFeedback({
         status: "success",
         ...formatSlashResult(invocation.slashName, res.message, res.data),
@@ -3548,6 +3583,25 @@ export function SessionComposer({
               ) : null}
 
               <span className="flex-1" />
+
+              {mode === "workspace" &&
+              activeSessionId &&
+              isLiveSubagentSessionId(activeSessionId) ? (
+                <ContextPopover
+                  sessionId={activeSessionId}
+                  labelOf={labelOfModel}
+                  turnRunning={isWorkspaceMidTurn}
+                  open={contextOpen}
+                  onOpenChange={setContextOpen}
+                  focusInput={() => localTextareaRef.current?.focus()}
+                  onAnswer={({ ok, message }) =>
+                    setCommandFeedback({
+                      status: ok ? "success" : "error",
+                      message,
+                    })
+                  }
+                />
+              ) : null}
 
               {voiceInputEnabled && !disabled && !isSubmitting ? (
                 <VoiceInputButton

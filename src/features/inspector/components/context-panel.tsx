@@ -1,7 +1,6 @@
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
-  ChevronRight,
   FileDiff,
   FileSpreadsheet,
   FileText,
@@ -24,6 +23,8 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { changesStateQueryOptions } from "@/features/changes"
+import { ChatContext } from "@/features/context"
+import { useModelLabel } from "@/features/sessions"
 import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
@@ -87,7 +88,6 @@ export function ContextPanel({ className }: ContextPanelProps) {
     isError,
     error,
     refetch,
-    segments,
     primaryConnectors,
     secondaryConnectors,
   } = useContextStats()
@@ -98,18 +98,15 @@ export function ContextPanel({ className }: ContextPanelProps) {
       (inspector?.changesSummary.changedFilesCount ?? 0) > 0
   )
 
-  const [expandedRowIds, setExpandedRowIds] = React.useState<
-    Record<string, boolean>
-  >({})
-  const [expandedDiscIds, setExpandedDiscIds] = React.useState<
-    Record<string, boolean>
-  >({})
   const [showMoreConnectors, setShowMoreConnectors] = React.useState(false)
 
   const queryClient = useQueryClient()
   const openCodeFile = useAppStore((s) => s.openCodeFile)
   const setActiveWorkspacePath = useAppStore((s) => s.setActiveWorkspacePath)
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
+  const activeSessionId = useAppStore((s) => s.activeSessionId)
+  const turnRunning = useAppStore((s) => s.isStreamActive)
+  const labelOfModel = useModelLabel()
 
   if (isLoading) {
     return <ContextSkeleton />
@@ -132,14 +129,6 @@ export function ContextPanel({ className }: ContextPanelProps) {
         />
       </div>
     )
-  }
-
-  const toggleRow = (id: string) => {
-    setExpandedRowIds((prev) => ({ ...prev, [id]: !prev[id] }))
-  }
-
-  const toggleDisc = (id: string) => {
-    setExpandedDiscIds((prev) => ({ ...prev, [id]: !prev[id] }))
   }
 
   const visibleConnectors = showMoreConnectors
@@ -235,167 +224,14 @@ export function ContextPanel({ className }: ContextPanelProps) {
             Context
           </h2>
 
-          <div className="mb-2 flex items-baseline justify-between text-[13px]">
-            <span className="font-medium text-ink">
-              {inspector.context.usedPctLabel}
-            </span>
-            <span className="font-mono text-xs text-muted-ink tabular-nums">
-              {inspector.context.tokensSummary}
-            </span>
-          </div>
-
-          {/* Multi-segment progress bar */}
-          <div
-            role="img"
-            aria-label={`Context window breakdown: ${inspector.context.usedPctLabel} (${inspector.context.tokensSummary})`}
-            className="mb-4 flex h-[4px] items-center gap-[2px] overflow-hidden rounded-full bg-active"
-          >
-            {segments.map((seg) => (
-              <span
-                key={seg.id}
-                title={seg.label}
-                style={{ width: `${seg.widthPct}%` }}
-                className={cn("h-full min-w-[3px] rounded-full", seg.colorClass)}
-              />
-            ))}
-          </div>
-
-          {/* Primary breakdown rows (interactive dotted-underline triggers) */}
-          <div className="flex flex-col gap-2">
-            {inspector.context.rows.map((row) => {
-              const isExpanded = Boolean(expandedRowIds[row.id])
-              const panelId = `ctx-detail-${row.id}`
-              return (
-                <React.Fragment key={row.id}>
-                  <div className="grid grid-cols-[10px_minmax(0,1fr)_auto_44px] items-center gap-2.5 text-[12.5px] text-body">
-                    <span
-                      className={cn(
-                        "size-[8px] shrink-0 rounded-[2px]",
-                        row.colorClass
-                      )}
-                      aria-hidden="true"
-                    />
-                    {row.dotted ? (
-                      <button
-                        type="button"
-                        aria-expanded={isExpanded}
-                        aria-controls={panelId}
-                        onClick={() => toggleRow(row.id)}
-                        className={cn(
-                          "cursor-pointer justify-self-start truncate border-b border-dotted pb-px text-left transition-colors",
-                          isExpanded
-                            ? "border-brand-text text-ink"
-                            : "border-faint text-body hover:border-muted-ink hover:text-ink"
-                        )}
-                      >
-                        {row.label}
-                      </button>
-                    ) : (
-                      <span className="truncate text-body">{row.label}</span>
-                    )}
-                    <span className="text-right font-mono text-xs text-muted-ink tabular-nums">
-                      {row.tokensLabel}
-                    </span>
-                    <span className="text-right font-mono text-xs text-ink tabular-nums">
-                      {row.pctLabel}
-                    </span>
-                  </div>
-
-                  {row.dotted && isExpanded && row.items && (
-                    <div
-                      id={panelId}
-                      data-testid={`ctx-breakdown-${row.id}`}
-                      className="my-1 ml-[19px] flex flex-col gap-1.5 rounded-lg border border-hairline bg-inset px-2.5 py-2 text-[11.5px]"
-                    >
-                      {row.items.map((sub) => (
-                        <div
-                          key={sub.key}
-                          className="flex items-center justify-between gap-2 text-body"
-                        >
-                          <span className="truncate">{sub.key}</span>
-                          <span className="shrink-0 font-mono text-[11px] text-muted-ink tabular-nums">
-                            {sub.tokens}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </React.Fragment>
-              )
-            })}
-          </div>
-
-          {/* Buffer & Free space */}
-          <div className="mt-4 flex flex-col gap-2">
-            {[inspector.context.bufferRow, inspector.context.freeRow].map(
-              (row) => (
-                <div
-                  key={row.id}
-                  className="grid grid-cols-[10px_minmax(0,1fr)_auto_44px] items-center gap-2.5 text-[12.5px] text-muted-ink"
-                >
-                  <span
-                    className={cn(
-                      "size-[8px] shrink-0 rounded-[2px]",
-                      row.colorClass
-                    )}
-                    aria-hidden="true"
-                  />
-                  <span className="truncate">{row.label}</span>
-                  <span className="text-right font-mono text-xs text-muted-ink tabular-nums">
-                    {row.tokensLabel}
-                  </span>
-                  <span className="text-right font-mono text-xs text-body tabular-nums">
-                    {row.pctLabel}
-                  </span>
-                </div>
-              )
-            )}
-          </div>
-
-          {/* Bottom disclosures */}
-          <div className="mt-4 flex flex-col gap-0.5">
-            {inspector.context.disclosures.map((disc) => {
-              const isOpen = Boolean(expandedDiscIds[disc.id])
-              const bodyId = `ctx-disc-body-${disc.id}`
-              return (
-                <div key={disc.id}>
-                  <button
-                    type="button"
-                    aria-expanded={isOpen}
-                    aria-controls={bodyId}
-                    aria-label={`${disc.label} (${disc.count})`}
-                    onClick={() => toggleDisc(disc.id)}
-                    className="-mx-1.5 flex w-[calc(100%+12px)] cursor-pointer items-center gap-2 rounded-md px-1.5 py-1.5 text-left text-[12.5px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-                  >
-                    <ChevronRight
-                      className={cn(
-                        "size-3 shrink-0 text-faint transition-transform duration-150",
-                        isOpen && "rotate-90"
-                      )}
-                      strokeWidth={1.75}
-                      aria-hidden="true"
-                    />
-                    <span>{disc.label}</span>
-                    <span className="ml-auto font-mono text-xs text-muted-ink tabular-nums">
-                      {disc.count}
-                    </span>
-                  </button>
-                  {isOpen && (
-                    <div
-                      id={bodyId}
-                      className="flex flex-col gap-1 py-1 pl-[22px] font-mono text-[11px] text-muted-ink"
-                    >
-                      {disc.items.map((item) => (
-                        <span key={item} className="truncate">
-                          {item}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-          </div>
+          <ChatContext
+            sessionId={activeSessionId}
+            labelOf={labelOfModel}
+            turnRunning={turnRunning}
+            onAnswer={({ ok, message }) =>
+              ok ? toast(message) : toast.error(message)
+            }
+          />
         </section>
 
         {/* Connectors */}

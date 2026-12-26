@@ -26,7 +26,6 @@ export {
   useInspectorState,
   usePrefetchCodeFile,
   useSaveCodeFile,
-  type ContextBarSegment,
 } from "./hooks/use-context-stats"
 
 export {
@@ -50,9 +49,6 @@ export {
 } from "./api/inspector-api"
 
 export {
-  contextBreakdownRowSchema,
-  contextBreakdownSubItemSchema,
-  contextDisclosureSchema,
   inspectorChangesSummarySchema,
   inspectorCodeFileSchema,
   inspectorConnectorSchema,
@@ -66,16 +62,12 @@ export {
 } from "./schemas"
 
 export type {
-  ContextBreakdownRow,
-  ContextBreakdownSubItem,
-  ContextDisclosure,
   InspectorChangedFile,
   InspectorChangesState,
   InspectorChangesSummary,
   InspectorCodeFile,
   InspectorConnector,
   InspectorConnectorStatus,
-  InspectorContextSection,
   InspectorEnvironment,
   InspectorOutput,
   InspectorOutputKind,

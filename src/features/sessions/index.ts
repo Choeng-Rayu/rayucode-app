@@ -17,6 +17,7 @@ export {
   useCapabilities,
   useCreateSession,
   useModelCatalog,
+  useModelLabel,
   usePermissionModes,
   usePersistedInferenceSettings,
   useSessions,

@@ -147,7 +147,9 @@ function createTestFeatureRouter(options: TestRouterOptions = {}) {
           }),
           request: async (req: Record<string, unknown>) => {
             rawRequestsCalled.push(req);
-            return { v: 1, ev: "ok" };
+            return req.req === "compact"
+              ? { v: 1, ev: "compacted", message: "Compacting" }
+              : { v: 1, ev: "ok" };
           },
           rewind: async () => {},
           rewindUndo: async () => {},
@@ -3232,7 +3234,7 @@ test("featureRouters forwards overnight.start without 'start' prefix, question_r
   });
   assert.deepEqual(declinedWire.response, { kind: "declined" });
 
-  // 3. workspace.contextSnapshot returns honest zero usage rather than fabricated breakdown numbers
+  // 3. workspace.contextSnapshot asks only for the sizes, and returns honest zero usage rather than fabricated breakdown numbers
   const snap = await router.call("workspace.contextSnapshot", {
     sessionId: "sess_1",
   });
@@ -3243,6 +3245,38 @@ test("featureRouters forwards overnight.start without 'start' prefix, question_r
     snap.categories.map((c) => c.tokens),
     [0, 0, 0, 0, 0],
   );
+  assert.deepEqual(runtimeCommandsCalled.at(-1), {
+    command: "context",
+    args: ["usage"],
+    sessionId: "sess_1",
+  });
+});
+
+test("context sizes also come from an engine that cannot answer `context usage` yet", async () => {
+  const { router } = createTestFeatureRouter({
+    runtimeHandler: (_command, args) => {
+      if (args.length > 0) throw new HarnessError("invalid_request", "This command accepts only status, show, or stats");
+      return { data: { token_breakdown: { total_used: 50_000, context_window: 200_000, messages: 50_000 } } };
+    },
+  });
+  const snap = await router.call("workspace.contextSnapshot", { sessionId: "sess_1" });
+  assert.equal(snap.usedTokens, 50_000);
+  assert.equal(snap.usedPercent, 25);
+});
+
+test("workspace.compact hands over what the summary has to keep", async () => {
+  const { router, rawRequestsCalled } = createTestFeatureRouter();
+  const kept = await router.call("workspace.compact", {
+    sessionId: "sess_1",
+    instructions: "the API schema",
+  });
+  assert.equal(kept.message, "Compacting");
+  assert.deepEqual(rawRequestsCalled, [
+    { req: "compact", session_id: "sess_1", instructions: "the API schema" },
+  ]);
+  const plain = await router.call("workspace.compact", { sessionId: "sess_1" });
+  assert.equal(plain.message, "Compacted transcript");
+  assert.equal(rawRequestsCalled.length, 1);
 });
 
 test("featureRouters handles settings.permission.getDefault and settings.permission.setDefault with optional active-session apply", async () => {

@@ -72,7 +72,7 @@ This matrix catalogs **every** Desktop screen/surface, **all 207** `ipcClient` f
 ### A.7 Right Inspector: Context, Files, Code Viewer, Diff Tab & Terminal (`context-panel.tsx`, `files-tab-panel.tsx`, `code-viewer.tsx`, `diff-tab-panel.tsx`, `terminal-panel.tsx`, `xterm-viewport.tsx`)
 | Control / Flow | Source Location | Backend / Engine Binding | Acceptance Oracle |
 |---|---|---|---|
-| Context Panel: Environment settings, Pick folder, Context token breakdown & disclosures (Tools/Skills/Memory/MCP), Connectors link, Outputs open preview, Changes summary -> Changes view | `context-panel.tsx:138-506`, `use-context-stats.ts` | `inspector.getState`, `workspace.pickFolder`, `todos.get`, `fileChanges.get` | Live context percentage reflects daemon `TokenUsage`; outputs open corresponding preview tab; empty session shows zero phantom metrics. |
+| Context Panel: Environment settings, Pick folder, Context (`ChatContext`: what fills it, readable summary, auto-compact size, compact now), Connectors link, Outputs open preview, Changes summary -> Changes view | `context-panel.tsx`, `use-context-stats.ts`, `features/context/*` | `inspector.getState`, `harness.runtimeCommand` (`context usage`, `context summary`, `autocompact`), `harness.compact`, `workspace.pickFolder`, `todos.get`, `fileChanges.get` | The context circle in the composer and the inspector show the engine's own numbers, with one request for both; outputs open corresponding preview tab; empty session shows zero phantom metrics. |
 | Files Tab: Directory tree expand/collapse, Search filter, Collapse all, Toggle tree, Toggle word wrap, Copy path, Open in VS Code, Ask about line (`SideChat` / Composer cite), Binary/Truncation handling | `files-tab-panel.tsx:213-730` | `workspace.listFiles`, `workspace.read` (via `inspector.getCodeFile`), `native.openInVSCode` | Symlink escape outside workspace fails closed; binary files render binary notice instead of garbled UTF-8; >256KB files show explicit truncation banner. |
 | Code Viewer: Referenced code files list, Click line to jump, Copy path, Open in VS Code, Shiki syntax highlighting (dark/light/green/blue) | `code-viewer.tsx:174-265`, `shiki-highlighter.ts` | `inspector.getCodeFile`, `native.openInVSCode` | Shiki highlighter lazy-loads cleanly with dark/light theme sync and exact line highlight. |
 | Diff Tab Panel: Session `fileChanges` vs Git changes, Split/Unified toggle, Mark viewed, Comment on line (sends to Composer/SideChat), Stage/Unstage toggle, Stage all, Commit staged, Discard, Open in VS Code | `diff-tab-panel.tsx:262-1225` | `changes.getState`, `changes.toggleStage`, `changes.stageAll`, `changes.commitStaged`, `changes.rejectFile` / `discardGitFile`, `fileChanges.diff`, `fileChanges.action` | Handles >40 changed files and special ` -> ` / Unicode filenames; `discard` preserves staged index when unstaged, or explicitly reverts; commit invalidates diff/commits cache. |
@@ -215,7 +215,7 @@ Legend for **Caller Surface**: `[UI]` = direct production React caller; `[Adp]` 
 | 79 | 9802 | `harness.stagePromptEffort` | `harness-adapter` store | `[UI]` | `home-view:158`, `App.tsx:129` |
 | 80 | 9811 | `harness.setModel` | `rayu:harness:set-model` | `[UI]` | `composer`, `model-effort-popover.test` |
 | 81 | 9826 | `harness.setReasoningEffort` | `rayu:harness:set-effort` | `[UI]` | `composer`, `model-effort-popover.test` |
-| 82 | 9843 | `harness.compact` | `rayu:harness:compact` | `[UI]` | `composer` `/compact` |
+| 82 | 9843 | `harness.compact` | `rayu:harness:compact` | `[UI]` | `composer` `/compact [what to keep]`, `chat-context.test` |
 | 83 | 9868 | `harness.runtimeCommand` | `rayu:harness:runtime-command` (routes global cmds cleanly!) | `[UI]` | `composer`, `settings-view` daemon reload (`D9`) |
 | 83a | 9879 | `harness.globalRuntimeCommand` | `rayu:harness:global-runtime-command` | `[UI][Adp]` | `settings-view` `server_reload`, `telegram`, `agents`, 0 phantom chats (`D1`, `D19`) |
 | 83b | 9892 | `harness.respondToQuestion` | `rayu:harness:question-response` | `[UI][Adp]` | `chat-stream` live `AskUserQuestion` card (`D15`, `wave3-engine-parity.test`) |
@@ -471,7 +471,8 @@ Legend for **Caller Surface**: `[UI]` = direct production React caller; `[Adp]` 
 | Command (Exact Variant) | Global Scope? | Disposition | Desktop Surface / Oracle |
 |---|---|---|---|
 | `Skills` | Yes | `Used` | Composer `/skills` & Plugins skill list (`0 phantom sessions`) |
-| `Context` | Session | `Used` | Composer `/context` & Inspector Context |
+| `Context` | Session | `Used` | Context circle, composer `/context` & Inspector Context (`usage`, `summary`) |
+| `Autocompact` | Session | `Used` | Composer `/autocompact` & the context panel (Harness API v1.25) |
 | `Info` | Session | `Used` | Composer `/info` |
 | `Cache` | Session | `Used` | Composer `/cache` |
 | `Memory` | Yes | `Used` | Composer `/memory` (`0 phantom sessions` when global) |

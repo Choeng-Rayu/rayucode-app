@@ -1,5 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 
+import { compactsDuringTurn } from "../context/use-context-usage";
+
 /** What a chat says about its compaction. */
 export interface CompactionNotice {
   status: "running" | "success" | "error";
@@ -10,6 +12,13 @@ const RUNNING: CompactionNotice = {
   status: "running",
   message: "Compacting the context. You can keep working or switch chats.",
 };
+/** Asked for while the AI is working. */
+const AFTER_TURN: CompactionNotice = {
+  status: "running",
+  message: "This chat is compacted as soon as the AI has finished. You can switch chats.",
+};
+const TURN_ENDS = new Set(["turn_done", "turn_stopped"]);
+const NOT_NOW = "The AI is working. You can compact when it has finished.";
 const SUCCESS_SHOWN_MS = 4_000;
 
 // Kept outside of React: the result can arrive while another chat is open.
@@ -27,6 +36,14 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+/** Why nothing was asked of the engine. */
+export interface CompactionRefusal {
+  ok: false;
+  code: "busy";
+  message: string;
+  error: string;
+}
+
 /**
  * Asks for a compaction. From here on the notice of the chat shows that it is
  * running and how it ended, and the result is `null`.
@@ -36,12 +53,22 @@ function subscribe(listener: () => void): () => void {
  */
 export async function requestCompaction<
   T extends { ok: boolean; outcomeFollows?: boolean },
->(sessionId: string, request: () => Promise<T>): Promise<T | null> {
+>(
+  sessionId: string,
+  request: () => Promise<T>,
+  /** Whether the AI is working in this chat. */
+  { turnRunning = false }: { turnRunning?: boolean } = {},
+): Promise<T | CompactionRefusal | null> {
+  if (turnRunning && !compactsDuringTurn(sessionId)) {
+    return { ok: false, code: "busy", message: NOT_NOW, error: NOT_NOW };
+  }
   const before = notices.get(sessionId);
+  const first = before?.status !== "running";
   // Before the request: a short chat can be done before its answer is here.
-  if (before?.status !== "running") setNotice(sessionId, RUNNING);
+  if (first) setNotice(sessionId, turnRunning ? AFTER_TURN : RUNNING);
   const undo = () => {
-    if (notices.get(sessionId) === RUNNING) setNotice(sessionId, before);
+    // Not if it has ended in the meantime.
+    if (first && notices.get(sessionId)?.status === "running") setNotice(sessionId, before);
   };
   try {
     const answer = await request();
@@ -59,9 +86,11 @@ export async function requestCompaction<
  * Returns whether the frame was one.
  */
 export function readCompactionFrame(frame: Readonly<Record<string, unknown>>): boolean {
-  if (frame.ev !== "compaction_ended" || typeof frame.session_id !== "string") {
-    return false;
+  if (typeof frame.session_id !== "string") return false;
+  if (TURN_ENDS.has(String(frame.ev)) && notices.get(frame.session_id) === AFTER_TURN) {
+    setNotice(frame.session_id, RUNNING);
   }
+  if (frame.ev !== "compaction_ended") return false;
   const succeeded = frame.succeeded === true;
   const message = typeof frame.message === "string" ? frame.message.trim() : "";
   setNotice(frame.session_id, {

@@ -15,12 +15,28 @@ beforeAll(() => {
 })
 
 describe("compaction in the app", () => {
-  it("tells in the open chat how a compaction ended, and frees the context meter", async () => {
+  it("tells in the open chat how a compaction ended, and shows the new size", async () => {
     const listeners = new Set<(frame: Record<string, unknown>) => void>()
     vi.spyOn(ipcClient.harness, "onEvent").mockImplementation((listener) => {
       listeners.add(listener)
       return () => listeners.delete(listener)
     })
+    let used = 180_000
+    vi.spyOn(ipcClient.harness, "runtimeCommand").mockImplementation(
+      async (_sessionId, command) => ({
+        command,
+        message: "",
+        data: {
+          context_usage: {
+            model: "claude-opus-5.5",
+            window: 1_000_000,
+            used,
+            measured: true,
+            parts: [{ id: "messages", label: "Messages", tokens: used }],
+          },
+        },
+      })
+    )
     useAppStore.setState({
       activeRoute: "workspace",
       activeSessionId: "sess_long",
@@ -38,10 +54,14 @@ describe("compaction in the app", () => {
           listener({ session_id: "sess_long", ...frame })
         }
       })
-    emit({ ev: "token_usage", input: 180_000, effective_budget: 200_000 })
-    expect(await screen.findByText("180K / 200K")).toBeInTheDocument()
+    // Next to the input and in the panel on the right.
+    expect(await screen.findByText("180k of 1M tokens")).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "Context: 18% used" })
+    ).toBeInTheDocument()
 
     const message = "Context compacted: about 180,000 → 20,500 tokens."
+    used = 20_500
     emit({
       ev: "compaction_ended",
       succeeded: true,
@@ -51,11 +71,9 @@ describe("compaction in the app", () => {
       message,
     })
     expect(await screen.findByText(message)).toBeInTheDocument()
-    expect(screen.getByText("20.5K / 200K")).toBeInTheDocument()
-    expect(screen.getByText("10% used")).toBeInTheDocument()
-
-    // The next message tells the exact size.
-    emit({ ev: "token_usage", input: 24_000, effective_budget: 200_000 })
-    expect(screen.getByText("24K / 200K")).toBeInTheDocument()
+    expect(await screen.findByText("20.5k of 1M tokens")).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "Context: 2% used" })
+    ).toBeInTheDocument()
   })
 })

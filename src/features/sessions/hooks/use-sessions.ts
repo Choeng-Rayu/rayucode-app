@@ -201,6 +201,15 @@ export function useModelCatalog() {
   }
 }
 
+/** How the catalog calls a model, e.g. "Opus 5.5". */
+export function useModelLabel(): (model: string) => string | undefined {
+  const { models } = useModelCatalog()
+  return React.useCallback(
+    (model) => findModelOption(models, model)?.label,
+    [models]
+  )
+}
+
 export function useCapabilities(sessionId?: string | null) {
   return useQuery(capabilitiesQueryOptions(sessionId ?? undefined))
 }

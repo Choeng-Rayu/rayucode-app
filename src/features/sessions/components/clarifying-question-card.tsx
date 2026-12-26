@@ -33,6 +33,8 @@ export function ClarifyingQuestionCard({
 
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      // This key has closed something else, such as a menu in front of the card.
+      if (event.defaultPrevented) return
       if (event.key === "Escape") {
         event.preventDefault()
         onClose()

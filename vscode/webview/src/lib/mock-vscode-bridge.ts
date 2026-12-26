@@ -3268,6 +3268,9 @@ export async function handleMockRpcCall<M extends RpcMethod>(
           message: "Turn in progress; queued until active turn finishes.",
         } as RpcResult<M>;
       }
+      if (p?.command === "context" || p?.command === "autocompact") {
+        return mockContextAnswer(p.command, p.args ?? []) as RpcResult<M>;
+      }
       return {
         ok: true,
         command: p?.command ?? "",
@@ -3301,6 +3304,66 @@ export async function handleMockRpcCall<M extends RpcMethod>(
       throw new Error(`Unhandled mock RPC method: ${String(exhaustive)}`);
     }
   }
+}
+
+/** What an engine (v1.25) answers to `context` and `autocompact`. */
+function mockContextAnswer(command: string, args: string[]) {
+  if (command === "context" && args[0] === "summary") {
+    const summary =
+      "1. **Goal:** Move the session store to shards and keep the API schema.\n2. **Files:** `src/session/lookup.rs`, `src/shard/store.rs`\n3. **Open:** Run the tests again.";
+    return { ok: true, command, message: summary, data: { summary, summarized_messages: 42 } };
+  }
+  const chosen = command === "autocompact" && args[0] !== "auto" ? Number(args[0]) : NaN;
+  const at = Number.isFinite(chosen) ? chosen : 400_000;
+  return {
+    ok: true,
+    command,
+    message: `Auto-compact at ${at / 1_000}k of 1M tokens.`,
+    data: {
+      context_window: 1_000_000,
+      context_usage: {
+        model: "claude-sonnet-4-5",
+        window: 1_000_000,
+        used: 187_000,
+        measured: true,
+        auto_compact: {
+          at,
+          automatic: 400_000,
+          chosen: at !== 400_000,
+          sizes: [200_000, 600_000, 900_000],
+        },
+        parts: [
+          { id: "summary", label: "Summary of earlier chat", tokens: 3_900 },
+          {
+            id: "messages",
+            label: "Messages",
+            tokens: 71_900,
+            items: [
+              { name: "bash results", tokens: 48_300 },
+              { name: "AI answers", tokens: 18_200 },
+              { name: "Your messages", tokens: 5_400 },
+            ],
+          },
+          {
+            id: "files",
+            label: "Files read",
+            tokens: 79_300,
+            items: [
+              { name: "src/session/lookup.rs", tokens: 31_000 },
+              { name: "src/shard/store.rs", tokens: 27_800 },
+              { name: "README.md", tokens: 20_500 },
+            ],
+          },
+          { id: "built_in_tools", label: "Built-in tools", tokens: 12_900 },
+          { id: "mcp_tools", label: "MCP tools", tokens: 9_400 },
+          { id: "skills", label: "Skills", tokens: 2_600 },
+          { id: "system_prompt", label: "System prompt", tokens: 3_500 },
+          { id: "instruction_files", label: "Instruction files", tokens: 3_500 },
+        ],
+        compactable: 118_000,
+      },
+    },
+  };
 }
 
 export function handleMockHostMessage(

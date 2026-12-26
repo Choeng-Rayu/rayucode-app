@@ -1,6 +1,7 @@
 import * as React from "react";
 import {
   forgetRunningCompactions,
+  noteContextFrame,
   readCompactionFrame,
 } from "@rayu-dev/rayucode-message-ui";
 import { toast } from "sonner";
@@ -364,6 +365,7 @@ function WorkbenchApp() {
         return;
       }
       if (msg.type === "rayucode.harness.frame") {
+        noteContextFrame(msg.frame);
         if (readCompactionFrame(msg.frame)) {
           void queryClient.invalidateQueries({ queryKey: ["agent-map", "context"] });
         }

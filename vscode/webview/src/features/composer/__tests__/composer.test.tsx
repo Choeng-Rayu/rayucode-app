@@ -85,6 +85,7 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
     useAppStore.setState({ activeSessionId: sessionId, midTurnSendMode });
     const onSubmit = vi.fn();
     renderWithQuery(<SessionComposer mode="workspace" sessionId={sessionId} isSubmitting onSubmit={onSubmit} />);
+    await screen.findByRole("button", { name: "Context: 19% used" });
     const textarea = screen.getByTestId("composer-textarea");
     fireEvent.change(textarea, { target: { value: "/compact" } });
     fireEvent.keyDown(textarea, { key: "Escape" });
@@ -95,6 +96,106 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
     expect(useAppStore.getState().midTurnMessagesBySession[sessionId] ?? []).toHaveLength(0);
     expect((textarea as HTMLTextAreaElement).value).toBe("/compact");
     expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  describe("the context of the chat", () => {
+    const open = (sessionId: string) => {
+      const original = rpcClient.callRpc;
+      const rpc = vi.spyOn(rpcClient, "callRpc").mockImplementation(async (method, params) => {
+        if (method === "capabilities.get") {
+          const command = (name: string, dispatch: object) => ({
+            name,
+            description: name,
+            category: "session",
+            requires_session: true,
+            dispatch,
+          });
+          return {
+            supported: true,
+            commands: [
+              command("compact", { kind: "api_request", req: "compact" }),
+              command("context", { kind: "runtime_command", command: "context" }),
+              command("autocompact", { kind: "runtime_command", command: "autocompact" }),
+            ],
+            permission_modes: [],
+            features: [],
+          } as never;
+        }
+        if (method === "workspace.compact") return { ok: true, outcomeFollows: true } as never;
+        return original(method, params);
+      });
+      useAppStore.setState({ activeSessionId: sessionId });
+      renderWithQuery(<SessionComposer mode="workspace" sessionId={sessionId} />);
+      const send = (text: string) => {
+        const textarea = screen.getByTestId("composer-textarea");
+        fireEvent.change(textarea, { target: { value: text } });
+        fireEvent.keyDown(textarea, { key: "Escape" });
+        fireEvent.keyDown(textarea, { key: "Enter" });
+      };
+      return { rpc, send };
+    };
+    const command = (sessionId: string, name: string, ...args: string[]) => [
+      "sessions.runtimeCommand",
+      { sessionId, command: name, args },
+    ];
+
+    it("is shown next to the input, with its details behind it", async () => {
+      const { rpc } = open("session_context_1");
+      const circle = await screen.findByRole("button", { name: "Context: 19% used" });
+      expect(rpc.mock.calls).toContainEqual(command("session_context_1", "context", "usage"));
+      expect(screen.queryByTestId("context-panel")).toBeNull();
+      fireEvent.click(circle);
+      expect(await screen.findByText("187k of 1M tokens")).toBeTruthy();
+      expect(screen.getByText("auto-compact at 400k")).toBeTruthy();
+      // The engine says "claude-sonnet-4-5".
+      expect(await screen.findByText("for Claude Sonnet 4.5")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: /Summary of earlier chat/ }));
+      expect(await screen.findByText(/keep the API schema/)).toBeTruthy();
+      expect(rpc.mock.calls).toContainEqual(command("session_context_1", "context", "summary"));
+    });
+
+    it("opens with /context, and /autocompact saves a size", async () => {
+      const { rpc, send } = open("session_context_2");
+      await screen.findByRole("button", { name: "Context: 19% used" });
+      send("/context");
+      expect(await screen.findByTestId("context-panel")).toBeTruthy();
+      fireEvent.keyDown(screen.getByTestId("context-panel"), { key: "Escape" });
+      await waitFor(() => expect(screen.queryByTestId("context-panel")).toBeNull());
+      await waitFor(() =>
+        expect(document.activeElement).toBe(screen.getByTestId("composer-textarea")),
+      );
+
+      send("/autocompact 600000");
+      expect(await screen.findByText("Auto-compact at 600k of 1M tokens.")).toBeTruthy();
+      expect(rpc.mock.calls).toContainEqual(command("session_context_2", "autocompact", "600000"));
+    });
+
+    it("compacts after the turn if the AI is working", async () => {
+      useAppStore.setState({ isStreamActive: true });
+      try {
+        const { rpc, send } = open("session_context_4");
+        await screen.findByRole("button", { name: "Context: 19% used" });
+        send("/compact");
+        expect(await screen.findByText(/compacted as soon as the AI has finished/)).toBeTruthy();
+        expect(rpc.mock.calls).toContainEqual([
+          "workspace.compact",
+          { sessionId: "session_context_4" },
+        ]);
+      } finally {
+        useAppStore.setState({ isStreamActive: false });
+      }
+    });
+
+    it("hands over what /compact has to keep", async () => {
+      const { rpc, send } = open("session_context_3");
+      send("/compact keep the API schema");
+      await waitFor(() =>
+        expect(rpc.mock.calls).toContainEqual([
+          "workspace.compact",
+          { sessionId: "session_context_3", instructions: "keep the API schema" },
+        ]),
+      );
+    });
   });
 
   it("uses the typed rewind request and rejects a missing or invalid index", async () => {

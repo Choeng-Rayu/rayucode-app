@@ -1056,6 +1056,18 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
       permission_modes: [],
       features: [],
     })
+    // Only an engine that answers during a turn is asked.
+    vi.spyOn(ipcClient.harness, "runtimeCommand").mockResolvedValue({
+      command: "context",
+      message: "",
+      data: {
+        context_usage: {
+          window: 1_000_000,
+          used: 187_000,
+          compactable: 120_000,
+        },
+      },
+    })
     const compactSpy = vi
       .spyOn(ipcClient.harness, "compact")
       .mockResolvedValue({ ok: false, code: "busy" })
@@ -1077,13 +1089,14 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
     await waitFor(() => {
       expect(screen.getByTestId("midturn-mode-trigger")).toBeInTheDocument()
     })
+    await screen.findByRole("button", { name: "Context: 19% used" })
 
     const textarea = screen.getByLabelText("Reply to RayuCode") as HTMLTextAreaElement
     fireEvent.change(textarea, { target: { value: "/compact" } })
     fireEvent.keyDown(textarea, { key: "Enter" })
 
     await waitFor(() => {
-      expect(compactSpy).toHaveBeenCalledWith("real_sess_a")
+      expect(compactSpy).toHaveBeenCalledWith("real_sess_a", "")
     })
     expect(softInterruptSpy).not.toHaveBeenCalled()
     expect(

@@ -1,28 +1,5 @@
 import { z } from "zod"
 
-export const contextBreakdownSubItemSchema = z.object({
-  key: z.string().min(1),
-  tokens: z.string().min(1),
-})
-
-export const contextBreakdownRowSchema = z.object({
-  id: z.string().min(1),
-  label: z.string().min(1),
-  tokensLabel: z.string().min(1),
-  pctLabel: z.string().min(1),
-  barWidthPct: z.number().min(0).max(100),
-  colorClass: z.string().min(1),
-  dotted: z.boolean().optional(),
-  items: z.array(contextBreakdownSubItemSchema).optional(),
-})
-
-export const contextDisclosureSchema = z.object({
-  id: z.string().min(1),
-  label: z.string().min(1),
-  count: z.number().int().nonnegative(),
-  items: z.array(z.string()),
-})
-
 export const inspectorEnvironmentSchema = z.object({
   host: z.string().min(1),
   project: z.string().min(1),
@@ -85,14 +62,6 @@ export const inspectorTaskItemSchema = z.object({
 
 export const inspectorViewModelSchema = z.object({
   environment: inspectorEnvironmentSchema,
-  context: z.object({
-    usedPctLabel: z.string().min(1),
-    tokensSummary: z.string().min(1),
-    rows: z.array(contextBreakdownRowSchema),
-    bufferRow: contextBreakdownRowSchema,
-    freeRow: contextBreakdownRowSchema,
-    disclosures: z.array(contextDisclosureSchema),
-  }),
   connectors: z.array(inspectorConnectorSchema),
   outputs: z.array(inspectorOutputSchema),
   changesSummary: inspectorChangesSummarySchema,

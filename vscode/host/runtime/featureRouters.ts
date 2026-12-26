@@ -1,3 +1,4 @@
+import { compactSession } from "../../../electron/shared/compact-request.js";
 import { deriveTelegramHealthWarning } from "../../../electron/shared/telegram-constants.js";
 import { matchesSavedSubagentEffort, readSubagentEffort } from "../../../electron/shared/subagent-model-selection.js";
 import {
@@ -3811,7 +3812,10 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       };
     },
     "workspace.contextSnapshot": async (params) => {
-      const { data } = await requireRuntimeCmd("context", [], params.sessionId);
+      // Only the sizes. Engines before v1.25 always send the whole chat along.
+      const { data } = await requireRuntimeCmd("context", ["usage"], params.sessionId).catch(() =>
+        requireRuntimeCmd("context", [], params.sessionId),
+      );
       const breakdown = asRecord(data.token_breakdown ?? data);
       const system = Number(breakdown.system ?? 0);
       const systemBase = Number(breakdown.system_base ?? 0);
@@ -3906,7 +3910,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     "workspace.compact": async (params) => {
       try {
         const client = await getSessionClient(params.sessionId);
-        const message = await client.compact(params.sessionId);
+        const message = await compactSession(client, params.sessionId, params.instructions);
         const outcomeFollows =
           typeof client.supports === "function" &&
           client.supports("compaction_outcome_v1");
