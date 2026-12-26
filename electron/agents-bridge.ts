@@ -1,4 +1,5 @@
 import type { RuntimeCommand } from "@rayu-dev/rayucode-sdk"
+import { isLiveDesktopSessionId as isLiveDaemonSessionId } from "./shared/subagent-model-selection.js"
 import { presentModelRoute } from "./shared/model-presentation.js"
 
 export type AgentRoleId = "swarm" | "review" | "judge" | "memory" | "ambient"
@@ -23,6 +24,8 @@ export interface AgentsRouteOption {
 export interface AgentsState {
   sessionId: string | null
   subagentModel: string | null
+  subagentSessionOverride?: string | null
+  providerDefaultSubagentModel?: string | null
   inheritModel: string | null
   defaults: Record<AgentRoleId, string | null>
   overrides: Record<AgentRoleId, string | null>
@@ -158,14 +161,6 @@ function formatModelSpec(model: string, provider: string): string {
   return `${normalizedProvider}:${model}`
 }
 
-function isLiveDaemonSessionId(sessionId?: string | null): sessionId is string {
-  return Boolean(
-    sessionId &&
-      sessionId.trim().length > 0 &&
-      !sessionId.trim().startsWith("ses_")
-  )
-}
-
 export class RayuAgentsManager {
   constructor(
     private readonly daemonClient: AgentsDaemonAdapter,
@@ -225,6 +220,9 @@ export class RayuAgentsManager {
       const subData = asRecord(subagentRes.data)
 
       const defaults = parseRoleRecord(data.defaults)
+      if ("configured_default" in subData) {
+        defaults.swarm = typeof subData.configured_default === "string" ? subData.configured_default.trim() || null : null
+      }
       const overrides = parseRoleRecord(data.overrides)
       const effectiveRaw = parseRoleRecord(data.effective)
       const effective = emptyRoleRecord()
@@ -337,9 +335,35 @@ export class RayuAgentsManager {
             ? data.inherit_model.trim()
             : runtimeInfo?.model?.trim() || null
 
+      const subagentOverrideSource =
+        subData.overrides &&
+        typeof subData.overrides === "object" &&
+        !Array.isArray(subData.overrides)
+          ? (subData.overrides as Record<string, unknown>).swarm ?? subData.model
+          : subData.model
+      const subagentSessionOverride = !targetSessionId
+        ? undefined
+        : typeof subagentOverrideSource === "string" && subagentOverrideSource.trim()
+          ? subagentOverrideSource.trim()
+          : "model" in subData || "overrides" in subData
+            ? null
+            : undefined
+      const rawProviderDefault =
+        "rayu_default_subagent_model" in subData
+          ? subData.rayu_default_subagent_model
+          : data.rayu_default_subagent_model
+      const providerDefaultSubagentModel =
+        typeof rawProviderDefault === "string"
+          ? rawProviderDefault.trim() || null
+          : rawProviderDefault === null
+            ? null
+            : undefined
+
       return {
         sessionId: targetSessionId,
         subagentModel,
+        subagentSessionOverride,
+        providerDefaultSubagentModel,
         inheritModel,
         defaults,
         overrides,
@@ -363,6 +387,8 @@ export class RayuAgentsManager {
       return {
         sessionId: sessionId ?? null,
         subagentModel: null,
+        subagentSessionOverride: undefined,
+        providerDefaultSubagentModel: undefined,
         inheritModel: null,
         defaults: emptyRoleRecord(),
         overrides: emptyRoleRecord(),
@@ -402,6 +428,9 @@ export class RayuAgentsManager {
     sessionId?: string | null
   }): Promise<AgentsState> {
     const effectiveScope = input.scope ?? "session"
+    if (!input.model.trim()) {
+      throw new Error("Subagent model selection cannot be empty.")
+    }
     const args =
       effectiveScope === "global"
         ? ["global", input.model.trim()]

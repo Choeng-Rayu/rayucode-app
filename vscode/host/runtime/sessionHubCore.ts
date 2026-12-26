@@ -3075,11 +3075,32 @@ export class SessionHubCore extends EventEmitter {
     data: unknown;
     message: string;
   }> {
+    let dispatchSessionId = sessionId;
+    if (command === "subagent_model") {
+      const firstArg = args[0]?.trim().toLowerCase();
+      const isStatusRead =
+        args.length === 0 ||
+        (args.length === 1 && (firstArg === "status" || firstArg === "show"));
+      if (!isStatusRead) {
+        if (firstArg === "global") {
+          dispatchSessionId = undefined;
+        } else {
+          const targetSessionId = sessionId?.trim();
+          if (!targetSessionId) {
+            throw new Error(
+              "Session-scoped subagent_model writes require a nonblank sessionId.",
+            );
+          }
+          const client = await this.ensureAttachedClient(targetSessionId);
+          return client.runtimeCommand(targetSessionId, command, args);
+        }
+      }
+    }
     const control = await this.bridgeManager.ensureConnected();
     const supportsGlobal =
       typeof control.globalRuntimeCommand === "function" &&
-      (shouldUseGlobalRuntimeCommand(command, control.capabilities, sessionId) ||
-        (!sessionId &&
+      (shouldUseGlobalRuntimeCommand(command, control.capabilities, dispatchSessionId) ||
+        (!dispatchSessionId &&
           isGlobalRuntimeCommand(command) &&
           (!Array.isArray(control.capabilities) ||
             control.capabilities.length === 0)));
@@ -3102,7 +3123,7 @@ export class SessionHubCore extends EventEmitter {
       }
     }
 
-    let targetSessionId = sessionId ?? this.activeSessionId;
+    let targetSessionId = dispatchSessionId ?? this.activeSessionId;
     if (!targetSessionId) {
       const listed = await control.listSessions({ limit: 1 }).catch(() => []);
       if (listed[0]) {

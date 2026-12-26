@@ -2765,6 +2765,9 @@ export const RpcContractSchemas = {
       cacheTtl: CacheTtlSchema,
       transport: ProviderTransportSchema,
       subagentModel: z.string().nullable().optional(),
+      globalSubagentModel: z.string().nullable().optional(),
+      subagentSessionOverride: z.string().nullable().optional(),
+      providerDefaultSubagentModel: z.string().nullable().optional(),
       inheritModel: z.string().nullable().optional(),
       roleOverrides: z.array(AgentRoleOverrideViewSchema),
       effectiveRoleModels: z.record(z.string(), z.string().nullable()).optional(),
@@ -2821,11 +2824,22 @@ export const RpcContractSchemas = {
     result: OkResultSchema,
   },
   "settings.agents.setSubagentModel": {
-    params: z.object({
-      model: z.string().min(1),
-      scope: z.enum(["session", "global"]).optional(),
-      sessionId: z.string().optional(),
-    }),
+    params: z
+      .object({
+        model: z.string().trim().min(1),
+        scope: z.enum(["session", "global"]).optional(),
+        sessionId: z.string().optional(),
+      })
+      .superRefine((value, ctx) => {
+        if (value.scope !== "global" && !value.sessionId?.trim()) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["sessionId"],
+            message:
+              "A nonblank sessionId is required for session-scoped subagent model writes.",
+          });
+        }
+      }),
     result: z.object({
       ok: z.boolean(),
       model: z.string().nullable().optional(),

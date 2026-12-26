@@ -79,7 +79,7 @@ function renderWithProviders(ui: React.ReactElement) {
   return render(
     <QueryClientProvider client={client}>
       <TooltipProvider delayDuration={0}>{ui}</TooltipProvider>
-    </QueryClientProvider>
+    </QueryClientProvider>,
   )
 }
 
@@ -118,7 +118,10 @@ function ControlledModelEffortHarness({
 describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () => {
   beforeEach(() => {
     window.localStorage.clear()
-    useAppStore.setState({ activeSessionId: null, sessionModelInfoBySession: {} })
+    useAppStore.setState({
+      activeSessionId: null,
+      sessionModelInfoBySession: {},
+    })
   })
 
   afterEach(() => {
@@ -129,7 +132,7 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
   it("renders dynamic N-stop ladder from resolveEffortLadder including xhigh and never fabricates Auto", () => {
     const onEffortChange = vi.fn()
     renderWithProviders(
-      <ControlledModelEffortHarness onEffortChange={onEffortChange} />
+      <ControlledModelEffortHarness onEffortChange={onEffortChange} />,
     )
 
     const trigger = screen.getByTestId("model-effort-trigger")
@@ -140,13 +143,15 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
     expect(screen.getByTestId("effort-stage-card")).toBeInTheDocument()
 
     // Never fabricates "Auto"
-    expect(screen.queryByRole("button", { name: "Auto" })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Auto" }),
+    ).not.toBeInTheDocument()
     // Renders "Extra High" stop (with compact "X-High" tick)
     const xhighBtn = screen.getByRole("button", { name: "Extra High" })
     fireEvent.click(xhighBtn)
     expect(onEffortChange).toHaveBeenCalledWith("xhigh")
     expect(screen.getByTestId("effort-level-value")).toHaveTextContent(
-      "Extra High"
+      "Extra High",
     )
     expect(screen.getByText("X-High")).toBeInTheDocument()
 
@@ -161,24 +166,22 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
       <ControlledModelEffortHarness
         initialModel={TEST_MODELS[1]}
         initialEffort=""
-      />
+      />,
     )
 
     const trigger = screen.getByTestId("model-effort-trigger")
     expect(trigger).toHaveTextContent("GPT-4o Mini")
     expect(
-      screen.queryByTestId("model-effort-trigger-effort")
+      screen.queryByTestId("model-effort-trigger-effort"),
     ).not.toBeInTheDocument()
 
     // Opens straight into Stage 2 model list without a back button
     fireEvent.click(trigger)
     expect(screen.getByTestId("model-list-card")).toBeInTheDocument()
     expect(screen.queryByTestId("effort-stage-card")).not.toBeInTheDocument()
-    expect(
-      screen.queryByTestId("model-list-back-btn")
-    ).not.toBeInTheDocument()
+    expect(screen.queryByTestId("model-list-back-btn")).not.toBeInTheDocument()
     expect(screen.getByTestId("model-list-heading")).toHaveTextContent(
-      "Select model"
+      "Select model",
     )
     // Context window formatting in Stage 2 rows
     expect(screen.getByText("200k ctx")).toBeInTheDocument()
@@ -190,14 +193,14 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
       <ControlledModelEffortHarness
         initialModel={TEST_MODELS[2]}
         initialEffort="minimal"
-      />
+      />,
     )
     fireEvent.click(screen.getByTestId("model-effort-trigger"))
     expect(screen.getByRole("button", { name: "Off" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Minimal" })).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "High" })).toBeInTheDocument()
     expect(
-      screen.queryByRole("button", { name: /swarm/i })
+      screen.queryByRole("button", { name: /swarm/i }),
     ).not.toBeInTheDocument()
   })
 
@@ -227,10 +230,10 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
     })
 
     expect(
-      await screen.findByTestId("effort-deferred-badge")
+      await screen.findByTestId("effort-deferred-badge"),
     ).toHaveTextContent("Applies on next turn")
     expect(screen.getByTestId("composer-deferred-badge")).toHaveTextContent(
-      "Applies on next turn"
+      "Applies on next turn",
     )
   })
 
@@ -247,7 +250,7 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
     }
     renderWithProviders(<PermissionHarness />)
     expect(screen.getByTestId("permission-mode-trigger")).toHaveTextContent(
-      "Ask"
+      "Ask",
     )
   })
 
@@ -266,7 +269,7 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
     renderWithProviders(<SessionComposer mode="workspace" isSubmitting />)
 
     expect(
-      screen.queryByTestId("composer-approve-for-me-btn")
+      screen.queryByTestId("composer-approve-for-me-btn"),
     ).not.toBeInTheDocument()
     expect(screen.queryByText(/approve for me/i)).not.toBeInTheDocument()
 
@@ -288,9 +291,13 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
 
     fireEvent.click(trigger)
     expect(screen.getByTestId("effort-stage-card")).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Auto" })).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole("button", { name: "Auto" }),
+    ).not.toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Off" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Extra High" })).toBeInTheDocument()
+    expect(
+      screen.getByRole("button", { name: "Extra High" }),
+    ).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Max" })).toBeInTheDocument()
 
     // Switch to Haiku (no engine effort support) via Stage 2
@@ -304,7 +311,7 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
       expect(trigger).toHaveTextContent("Claude Haiku 4.5")
     })
     expect(
-      screen.queryByTestId("model-effort-trigger-effort")
+      screen.queryByTestId("model-effort-trigger-effort"),
     ).not.toBeInTheDocument()
 
     // Reopening on Haiku goes straight to Stage 2 Select model
@@ -332,12 +339,12 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
         models={rayuCatalog}
         onSelectModel={vi.fn()}
         onSelectEffort={vi.fn()}
-      />
+      />,
     )
 
     const trigger = screen.getByTestId("model-effort-trigger")
     expect(screen.getByTestId("model-effort-trigger-effort")).toHaveTextContent(
-      "High"
+      "High",
     )
 
     fireEvent.click(trigger)
@@ -389,13 +396,15 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
         onSelectEffort={vi.fn()}
         defaultOpen
         initialStage="list"
-      />
+      />,
     )
 
     fireEvent.click(screen.getByRole("option", { name: /Uncensored Pro/i }))
     expect(onSelectModel).not.toHaveBeenCalled()
     expect(screen.getByTestId("model-access-required-card")).toBeInTheDocument()
-    expect(screen.queryByTestId("model-recorded-indicator")).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId("model-recorded-indicator"),
+    ).not.toBeInTheDocument()
 
     fireEvent.click(screen.getByTestId("model-access-open-form-btn"))
     expect(openExternalSpy).toHaveBeenCalledWith(requestUrl)
@@ -436,13 +445,13 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
         onRefreshModels={onRefreshModels}
         defaultOpen
         initialStage="list"
-      />
+      />,
     )
 
     fireEvent.click(screen.getByRole("option", { name: /Uncensored Pro/i }))
     fireEvent.click(screen.getByTestId("model-access-open-form-btn"))
     expect(openExternalSpy).toHaveBeenCalledWith(
-      "https://rayucode.com/dashboard/models/request/uncensored-pro"
+      "https://rayucode.com/dashboard/models/request/uncensored-pro",
     )
 
     fireEvent.click(screen.getByTestId("model-access-refresh-btn"))
@@ -462,13 +471,13 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
         models={[]}
         onSelectModel={onSelectModel}
         onSelectEffort={onSelectEffort}
-      />
+      />,
     )
 
     const trigger = screen.getByTestId("model-effort-trigger")
     expect(trigger).toHaveTextContent("Claude Opus 5.5")
     expect(screen.getByTestId("model-effort-trigger-effort")).toHaveTextContent(
-      "Medium"
+      "Medium",
     )
 
     fireEvent.click(trigger)
@@ -478,10 +487,10 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
     fireEvent.click(screen.getByTestId("open-model-list-btn"))
     expect(screen.getByTestId("model-list-card")).toBeInTheDocument()
     expect(
-      screen.getByTestId("offline-preview-catalog-banner")
+      screen.getByTestId("offline-preview-catalog-banner"),
     ).toHaveTextContent("Offline preview catalog")
     expect(
-      screen.getByRole("option", { name: /Claude Opus 5\.5/i })
+      screen.getByRole("option", { name: /Claude Opus 5\.5/i }),
     ).toBeInTheDocument()
   })
 
@@ -535,7 +544,7 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
         models={discountedModels}
         onSelectModel={vi.fn()}
         onSelectEffort={vi.fn()}
-      />
+      />,
     )
 
     const opt20 = screen.getByRole("option", { name: /Discounted Model/i })
@@ -550,12 +559,16 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
     expect(opt100.textContent?.match(/100% off/g)).toHaveLength(1)
     expect(opt100).toHaveTextContent("Credits x0 · 1M ctx")
 
-    const optLocked = screen.getByRole("option", { name: /Locked Discount Model/i })
+    const optLocked = screen.getByRole("option", {
+      name: /Locked Discount Model/i,
+    })
     expect(optLocked.textContent?.match(/25% off/g)).toHaveLength(1)
     expect(optLocked).toHaveTextContent("Request access")
 
     const optByok = screen.getByRole("option", { name: /BYOK Claude/i })
-    expect(optByok.querySelector('[data-testid="model-discount-badge"]')).toBeNull()
+    expect(
+      optByok.querySelector('[data-testid="model-discount-badge"]'),
+    ).toBeNull()
     expect(optByok).toHaveTextContent("20% off")
   })
 
@@ -595,7 +608,8 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
     ]
 
     function RevalidateHarness() {
-      const [models, setModels] = React.useState<readonly ModelOption[]>(lockedCatalog)
+      const [models, setModels] =
+        React.useState<readonly ModelOption[]>(lockedCatalog)
       const [calls, setCalls] = React.useState(0)
       const onRefresh = React.useCallback(async () => {
         setCalls((c) => c + 1)
@@ -627,9 +641,13 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
       expect(screen.getByTestId("refresh-calls")).toHaveTextContent("1")
     })
 
-    const unlockedOption = await screen.findByRole("option", { name: /Addon Model/i })
+    const unlockedOption = await screen.findByRole("option", {
+      name: /Addon Model/i,
+    })
     expect(unlockedOption).toHaveAttribute("data-access-status", "allowed")
-    const deniedOption = await screen.findByRole("option", { name: /Revoked Model/i })
+    const deniedOption = await screen.findByRole("option", {
+      name: /Revoked Model/i,
+    })
     expect(deniedOption).toHaveAttribute("data-access-status", "denied")
 
     // Clicking denied model still opens access-required card and does NOT select it
@@ -645,7 +663,7 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
     // Newly allowed model is selectable
     fireEvent.click(screen.getByRole("option", { name: /Addon Model/i }))
     expect(onSelectModel).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "addon-model", accessStatus: "allowed" })
+      expect.objectContaining({ id: "addon-model", accessStatus: "allowed" }),
     )
   })
 
@@ -675,7 +693,7 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
         onSelectEffort={vi.fn()}
         defaultOpen
         initialStage="list"
-      />
+      />,
     )
 
     fireEvent.click(screen.getByRole("option", { name: /Retired Locked/i }))
@@ -697,9 +715,11 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
             initialStage="list"
           />
         </TooltipProvider>
-      </QueryClientProvider>
+      </QueryClientProvider>,
     )
-    expect(screen.queryByTestId("model-access-required-card")).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId("model-access-required-card"),
+    ).not.toBeInTheDocument()
     expect(screen.getByTestId("model-list-card")).toBeInTheDocument()
 
     // Reappearing later does not resurrect the dismissed access card
@@ -717,9 +737,285 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
             initialStage="list"
           />
         </TooltipProvider>
-      </QueryClientProvider>
+      </QueryClientProvider>,
     )
-    expect(screen.queryByTestId("model-access-required-card")).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId("model-access-required-card"),
+    ).not.toBeInTheDocument()
     expect(screen.getByTestId("model-list-card")).toBeInTheDocument()
+  })
+
+  it("supports Main | Subagent tabs, session/global scope toggle, personas, locked-model back navigation, override dot, and Manage roles", async () => {
+    const onSelectSubagentModel = vi.fn().mockResolvedValue({ ok: true })
+    const onManageAgents = vi.fn()
+    const lockedSubModel: ModelOption = {
+      id: "enterprise-sub",
+      label: "Enterprise Sub",
+      provider: "rayu",
+      available: false,
+      accessStatus: "request_required",
+    }
+
+    renderWithProviders(
+      <ModelEffortPopover
+        modelId="claude-opus-4-6"
+        modelLabel="Claude Opus 4.6"
+        effort="medium"
+        models={[...TEST_MODELS, lockedSubModel]}
+        onSelectModel={vi.fn()}
+        onSelectEffort={vi.fn()}
+        subagentModel="openai:gpt-4o-mini"
+        globalSubagentModel="anthropic:claude-opus-4-6"
+        subagentProfiles={[
+          {
+            name: "coder",
+            model: "rayu:claude-haiku-4-5",
+            effort: "low",
+            description: "Fast implementation worker",
+          },
+        ]}
+        canUseSessionSubagentScope
+        onSelectSubagentModel={onSelectSubagentModel}
+        onManageAgents={onManageAgents}
+        defaultOpen
+      />,
+    )
+
+    // Closed trigger shows subtle override dot because session subagent model is overridden
+    expect(
+      screen.getByTestId("model-subagent-override-dot"),
+    ).toBeInTheDocument()
+
+    // Top Main | Subagent tab bar is visible
+    expect(screen.getByTestId("model-popover-tab-main")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    )
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"))
+    expect(screen.getByTestId("subagent-model-card")).toBeInTheDocument()
+
+    // Defaults to "This chat" scope when session scope is available
+    expect(screen.getByTestId("subagent-scope-session")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    expect(screen.getByTestId("subagent-option-default")).toHaveTextContent(
+      /Use global default/i,
+    )
+    expect(screen.getByTestId("subagent-option-inherit")).toHaveTextContent(
+      /Follow main model/i,
+    )
+    expect(screen.getByTestId("subagent-group-personas")).toBeInTheDocument()
+
+    // Clicking locked model in Subagent tab opens access card, and Back returns to Subagent tab
+    fireEvent.click(screen.getByRole("option", { name: /Enterprise Sub/i }))
+    expect(screen.getByTestId("model-access-required-card")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("model-access-back-btn"))
+    expect(screen.getByTestId("subagent-model-card")).toBeInTheDocument()
+
+    // Selecting a persona in session scope forwards persona name + scope="session"
+    fireEvent.click(screen.getByTestId("subagent-persona-coder"))
+    await waitFor(() => {
+      expect(onSelectSubagentModel).toHaveBeenCalledWith({
+        model: "coder",
+        scope: "session",
+      })
+    })
+
+    // Re-open, switch to Global scope, filter, and pick a model
+    fireEvent.click(screen.getByTestId("model-effort-trigger"))
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"))
+    fireEvent.click(screen.getByTestId("subagent-scope-global"))
+    expect(screen.getByTestId("subagent-scope-global")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    fireEvent.change(screen.getByTestId("subagent-search-input"), {
+      target: { value: "gpt-4o" },
+    })
+    fireEvent.click(screen.getByRole("option", { name: /GPT-4o Mini/i }))
+    expect(onSelectSubagentModel).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }))
+    expect(onSelectSubagentModel).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole("option", { name: /GPT-4o Mini/i }))
+    fireEvent.click(screen.getByRole("button", { name: "Save global default" }))
+    await waitFor(() => {
+      expect(onSelectSubagentModel).toHaveBeenCalledWith({
+        model: "openai:gpt-4o-mini",
+        scope: "global",
+      })
+    })
+
+    // Re-open and click Manage roles
+    fireEvent.click(screen.getByTestId("model-effort-trigger"))
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"))
+    fireEvent.click(screen.getByTestId("subagent-manage-roles-btn"))
+    expect(onManageAgents).toHaveBeenCalledTimes(1)
+  })
+
+  it("keeps an unresolved chat selected and requires explicit confirmation for a global change", async () => {
+    const onSelectSubagentModel = vi.fn().mockResolvedValue({ ok: true })
+
+    renderWithProviders(
+      <ModelEffortPopover
+        modelId="gpt-4o-mini"
+        modelLabel="GPT-4o Mini"
+        effort="medium"
+        models={TEST_MODELS}
+        onSelectModel={vi.fn()}
+        onSelectEffort={vi.fn()}
+        subagentModel={null}
+        globalSubagentModel={null}
+        canUseSessionSubagentScope={false}
+        onSelectSubagentModel={onSelectSubagentModel}
+        defaultOpen
+      />,
+    )
+
+    expect(
+      screen.queryByTestId("model-subagent-override-dot"),
+    ).not.toBeInTheDocument()
+    // 0-effort model still renders top Main | Subagent tabs
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"))
+    expect(screen.getByTestId("subagent-scope-session")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    expect(screen.getByText(/Connecting to this chat/)).toBeInTheDocument()
+    expect(
+      screen.getByRole("option", { name: /Claude Opus 4\.6/i }),
+    ).toBeDisabled()
+    expect(onSelectSubagentModel).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId("subagent-scope-global"))
+    expect(screen.getByTestId("subagent-scope-global")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    expect(
+      screen.queryByTestId("subagent-group-personas"),
+    ).not.toBeInTheDocument()
+    expect(screen.getByTestId("subagent-option-default")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    )
+
+    fireEvent.click(screen.getByRole("option", { name: /Claude Opus 4\.6/i }))
+    expect(onSelectSubagentModel).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Save global default" }))
+    await waitFor(() => {
+      expect(onSelectSubagentModel).toHaveBeenCalledWith({
+        model: "anthropic:claude-opus-4-6",
+        scope: "global",
+      })
+    })
+  })
+
+  it("keeps inherit row searchable, disables unavailable non-locked models, and syncs scope when session availability resolves", () => {
+    const unavailableModel: ModelOption = {
+      id: "offline-model",
+      label: "Offline Model",
+      provider: "openai",
+      available: false,
+      unavailableReason: "Add OpenAI key",
+    }
+    const client = createQueryClient()
+
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider delayDuration={0}>
+          <ModelEffortPopover
+            modelId="claude-opus-4-6"
+            modelLabel="Claude Opus 4.6"
+            effort="medium"
+            models={[...TEST_MODELS, unavailableModel]}
+            onSelectModel={vi.fn()}
+            onSelectEffort={vi.fn()}
+            subagentModel={null}
+            globalSubagentModel={null}
+            canUseSessionSubagentScope={false}
+            onSelectSubagentModel={vi.fn()}
+            defaultOpen
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"))
+    expect(screen.getByTestId("subagent-scope-session")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+    expect(
+      screen.getByRole("option", { name: /Offline Model/i }),
+    ).toBeDisabled()
+
+    // The rule remains searchable while the chat reconnects.
+    fireEvent.change(screen.getByTestId("subagent-search-input"), {
+      target: { value: "inherit" },
+    })
+    expect(screen.getByTestId("subagent-option-inherit")).toBeInTheDocument()
+
+    // The same chat selection becomes usable without reopening.
+    rerender(
+      <QueryClientProvider client={client}>
+        <TooltipProvider delayDuration={0}>
+          <ModelEffortPopover
+            modelId="claude-opus-4-6"
+            modelLabel="Claude Opus 4.6"
+            effort="medium"
+            models={[...TEST_MODELS, unavailableModel]}
+            onSelectModel={vi.fn()}
+            onSelectEffort={vi.fn()}
+            subagentModel={null}
+            globalSubagentModel={null}
+            canUseSessionSubagentScope={true}
+            onSelectSubagentModel={vi.fn()}
+            defaultOpen
+          />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+    expect(screen.getByTestId("subagent-scope-session")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
+  })
+  it("keeps a draft local, supports keyboard navigation and shows save failures inline", async () => {
+    const select = vi.fn().mockRejectedValueOnce(new Error("Draft not saved"))
+    renderWithProviders(
+      <ModelEffortPopover
+        modelId="gpt-4o-mini"
+        modelLabel="GPT-4o Mini"
+        effort="medium"
+        models={TEST_MODELS}
+        onSelectModel={vi.fn()}
+        onSelectEffort={vi.fn()}
+        subagentDraft
+        canUseSessionSubagentScope
+        subagentModel="inherit"
+        globalSubagentModel="openai:gpt-4o-mini"
+        onSelectSubagentModel={select}
+        defaultOpen
+      />,
+    )
+    fireEvent.keyDown(screen.getByTestId("model-popover-tab-main"), {
+      key: "ArrowRight",
+    })
+    expect(screen.getByTestId("subagent-effective-summary")).toHaveTextContent(
+      "Pending",
+    )
+    expect(screen.getByTestId("subagent-option-inherit")).toHaveAttribute(
+      "aria-selected",
+      "true",
+    )
+    fireEvent.click(screen.getByTestId("subagent-option-default"))
+    expect(select).toHaveBeenCalledWith({ scope: "session", model: "default" })
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Draft not saved",
+    )
+    expect(screen.getByTestId("subagent-scope-session")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    )
   })
 })

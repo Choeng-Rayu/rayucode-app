@@ -1401,6 +1401,8 @@ export interface AgentsRouteOption {
 export interface AgentsState {
   sessionId: string | null
   subagentModel: string | null
+  subagentSessionOverride?: string | null
+  providerDefaultSubagentModel?: string | null
   inheritModel: string | null
   defaults: Record<AgentRoleId, string | null>
   overrides: Record<AgentRoleId, string | null>
@@ -5431,6 +5433,19 @@ let mockAgents: AgentsState = {
 }
 
 let runtimeAgents: AgentsState = structuredClone(mockAgents)
+const fallbackSubagentRules = new Map<string, string>()
+
+function fallbackAgentsState(sessionId?: string): AgentsState {
+  const state = structuredClone(IS_TEST_ENV ? mockAgents : runtimeAgents)
+  const id = sessionId?.trim() || null
+  const rule = id ? fallbackSubagentRules.get(id) ?? null : null
+  state.sessionId = id
+  state.subagentModel = rule
+  state.subagentSessionOverride = id ? rule : undefined
+  state.overrides.swarm = rule
+  state.effective.swarm = rule ?? state.defaults.swarm
+  return state
+}
 
 export function isPhantomLiveDaemonTurn(turn: ExecutionTurn): boolean {
   if (turn.isLive) return false
@@ -11636,7 +11651,7 @@ export const ipcClient = {
           : "agents/state"
         return devAuthFetch<AgentsState>(query)
       }
-      return structuredClone(IS_TEST_ENV ? mockAgents : runtimeAgents)
+      return fallbackAgentsState(sessionId)
     },
     async setRoleModel(input: {
       role: AgentRoleId
@@ -11654,6 +11669,7 @@ export const ipcClient = {
           body: input,
         })
       }
+      if (input.role === "swarm") return ipcClient.agents.setSubagentModel(input)
       const target = IS_TEST_ENV ? mockAgents : runtimeAgents
       const nextVal = input.model === "default" ? null : input.model
       const updated: AgentsState = structuredClone(target)
@@ -11691,15 +11707,15 @@ export const ipcClient = {
       }
       const target = IS_TEST_ENV ? mockAgents : runtimeAgents
       const nextVal = input.model === "default" ? null : input.model
-      const updated: AgentsState = structuredClone(target)
       if (input.scope === "global") {
-        updated.defaults.swarm = nextVal
+        target.defaults.swarm = nextVal
       } else {
-        updated.subagentModel = nextVal
+        const id = input.sessionId?.trim()
+        if (!id) throw new Error("Select a chat before changing the subagent model.")
+        if (nextVal === null) fallbackSubagentRules.delete(id)
+        else fallbackSubagentRules.set(id, nextVal)
       }
-      if (IS_TEST_ENV) mockAgents = updated
-      else runtimeAgents = updated
-      return structuredClone(updated)
+      return fallbackAgentsState(input.sessionId)
     },
     async upsertProfile(input: {
       name: string
