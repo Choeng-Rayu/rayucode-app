@@ -5,6 +5,16 @@ import {
   pathBasename,
 } from "@/lib/platform-paths"
 import {
+  useAgentsState,
+  useSetDefaultSubagentModel,
+} from "@/features/agents"
+import {
+  getHomeSubagentTargetKey,
+  getWorkspaceSubagentTargetKey,
+  isLiveSubagentSessionId,
+  useSubagentDraftStore,
+} from "../subagent-draft"
+import {
   sendAllQueuedMessagesNow,
   traceKeys,
 } from "@/features/execution-trace"
@@ -566,6 +576,7 @@ export function SessionComposer({
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
   const openRightTab = useAppStore((s) => s.openRightTab)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
+  const activeDraft = useAppStore((s) => s.activeDraft)
   const midTurnSendMode = useAppStore((s) => s.midTurnSendMode)
   const hasQueuedMessages = useAppStore((s) =>
     activeSessionId
@@ -581,6 +592,23 @@ export function SessionComposer({
     useModelCatalog()
   const { modes } = usePermissionModes()
   const capabilitiesQuery = useCapabilities(activeSessionId)
+  const subagentSessionId = mode === "workspace" ? activeSessionId : null
+  const agentsStateQuery = useAgentsState(subagentSessionId)
+  const setSubagentModelMutation = useSetDefaultSubagentModel(subagentSessionId)
+  const isDraftComposer = mode === "home"
+  const isMatchedLiveSession = Boolean(
+    mode === "workspace" &&
+      isLiveSubagentSessionId(activeSessionId) &&
+      agentsStateQuery.data?.sessionId === activeSessionId &&
+      agentsStateQuery.data?.daemonConnected !== false
+  )
+  const canUseSessionSubagentScope = isDraftComposer || isMatchedLiveSession
+  const subagentTargetKey = isDraftComposer
+    ? getHomeSubagentTargetKey({ activeDraft, activeWorkspacePath })
+    : getWorkspaceSubagentTargetKey(activeSessionId, activeWorkspacePath)
+  const stagedSubagentModel = useSubagentDraftStore(
+    (s) => s.stagedByTarget[subagentTargetKey]
+  )
   const persisted = usePersistedInferenceSettings(models)
   const [commandFeedback, setCommandFeedback] =
     React.useState<CommandFeedbackState | null>(null)
@@ -932,6 +960,46 @@ export function SessionComposer({
       return persisted.setEffort(nextEffort)
     },
     [onEffortChange, persisted]
+  )
+
+  const handleSubagentModelSelect = React.useCallback(
+    (input: { model: string; scope: "session" | "global" }) => {
+      if (input.scope === "global") {
+        return setSubagentModelMutation.mutateAsync(input)
+      }
+      if (isDraftComposer) {
+        if (!input.model.trim()) {
+          return Promise.resolve({
+            ok: false as const,
+            error: "Select a subagent model route",
+          })
+        }
+        useSubagentDraftStore
+          .getState()
+          .setStaged(subagentTargetKey, input.model)
+        return Promise.resolve({ ok: true as const })
+      }
+      const targetSessionId = activeSessionId
+      if (
+        !isLiveSubagentSessionId(targetSessionId) ||
+        agentsStateQuery.data?.sessionId !== targetSessionId ||
+        agentsStateQuery.data?.daemonConnected === false
+      ) {
+        return Promise.resolve({
+          ok: false as const,
+          error: "Connecting to this chat… Try again once it is ready.",
+        })
+      }
+      return setSubagentModelMutation.mutateAsync(input)
+    },
+    [
+      activeSessionId,
+      agentsStateQuery.data?.daemonConnected,
+      agentsStateQuery.data?.sessionId,
+      isDraftComposer,
+      setSubagentModelMutation,
+      subagentTargetKey,
+    ]
   )
 
   const handlePermissionSelect = React.useCallback(
@@ -3448,7 +3516,37 @@ export function SessionComposer({
                 onRefreshModels={refreshModels}
                 isRefreshing={isRefreshing}
                 deferredNotice={persisted.deferredNotice}
-                disabled={disabled}
+                subagentDraft={isDraftComposer}
+                subagentLoading={
+                  mode === "workspace" && !isMatchedLiveSession
+                }
+                subagentTargetKey={subagentTargetKey}
+                subagentModel={
+                  isDraftComposer
+                    ? (stagedSubagentModel ?? null)
+                    : (agentsStateQuery.data?.subagentModel ?? null)
+                }
+                subagentSessionOverride={
+                  isMatchedLiveSession
+                    ? agentsStateQuery.data?.subagentSessionOverride
+                    : undefined
+                }
+                providerDefaultSubagentModel={
+                  agentsStateQuery.data?.providerDefaultSubagentModel
+                }
+                globalSubagentModel={
+                  agentsStateQuery.data?.defaults.swarm ?? null
+                }
+                subagentProfiles={agentsStateQuery.data?.profiles ?? []}
+                canUseSessionSubagentScope={canUseSessionSubagentScope}
+                subagentPending={setSubagentModelMutation.isPending}
+                subagentDisabled={
+                  !isDraftComposer &&
+                  agentsStateQuery.data?.daemonConnected === false
+                }
+                onSelectSubagentModel={handleSubagentModelSelect}
+                onManageAgents={() => setActiveRoute("agents")}
+                disabled={disabled || (isDraftComposer && isSubmitting)}
               />
 
               {persisted.deferredNotice ? (

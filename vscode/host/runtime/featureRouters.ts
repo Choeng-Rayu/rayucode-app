@@ -7511,6 +7511,43 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
               ? data.subagent_model.trim()
               : null
           : undefined;
+      const globalSubagentModel =
+        subagentRes.ok || agentsRes.ok
+          ? typeof subagentData.configured_default === "string" &&
+            subagentData.configured_default.trim()
+            ? subagentData.configured_default.trim()
+            : typeof defaultsObj.swarm === "string" && defaultsObj.swarm.trim()
+              ? defaultsObj.swarm.trim()
+              : null
+          : undefined;
+      const subagentOverridesObj = asRecord(subagentData.overrides);
+      let subagentSessionOverride: string | null | undefined;
+      if (subagentRes.ok && subagentData.scope !== "global") {
+        const rawSessionRule =
+          typeof subagentOverridesObj.swarm === "string" &&
+          subagentOverridesObj.swarm.trim()
+            ? subagentOverridesObj.swarm
+            : subagentData.model;
+        subagentSessionOverride =
+          typeof rawSessionRule === "string" && rawSessionRule.trim()
+            ? rawSessionRule.trim()
+            : null;
+      } else if (agentsRes.ok && data.scope !== "global") {
+        subagentSessionOverride =
+          typeof data.subagent_model === "string" && data.subagent_model.trim()
+            ? data.subagent_model.trim()
+            : null;
+      }
+      const rawProviderDefault =
+        subagentRes.ok && subagentData.rayu_default_subagent_model !== undefined
+          ? subagentData.rayu_default_subagent_model
+          : data.rayu_default_subagent_model;
+      const providerDefaultSubagentModel =
+        subagentRes.ok || agentsRes.ok
+          ? typeof rawProviderDefault === "string" && rawProviderDefault.trim()
+            ? rawProviderDefault.trim()
+            : null
+          : undefined;
       const inheritModel =
         subagentRes.ok || agentsRes.ok
           ? typeof subagentData.inherit_model === "string" &&
@@ -7559,6 +7596,13 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           "auto",
         ),
         ...(subagentModel !== undefined ? { subagentModel } : {}),
+        ...(globalSubagentModel !== undefined ? { globalSubagentModel } : {}),
+        ...(subagentSessionOverride !== undefined
+          ? { subagentSessionOverride }
+          : {}),
+        ...(providerDefaultSubagentModel !== undefined
+          ? { providerDefaultSubagentModel }
+          : {}),
         ...(inheritModel !== undefined ? { inheritModel } : {}),
         roleOverrides,
         ...(effectiveRoleModels !== undefined ? { effectiveRoleModels } : {}),
@@ -7782,14 +7826,28 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       return { ok: true, message: message || undefined };
     },
     "settings.agents.setSubagentModel": async (params) => {
-      const args =
-        params.scope === "global"
-          ? ["global", params.model.trim()]
-          : [params.model.trim()];
+      const model = params.model.trim();
+      if (!model) {
+        throw new Error("Subagent model must not be empty.");
+      }
+      let targetSessionId: string | undefined;
+      let args: string[];
+      if (params.scope === "global") {
+        args = ["global", model];
+      } else {
+        const requestedSessionId = params.sessionId?.trim();
+        if (!requestedSessionId) {
+          throw new Error(
+            "A nonblank sessionId is required for session-scoped subagent model writes.",
+          );
+        }
+        targetSessionId = requestedSessionId;
+        args = [model];
+      }
       const { data, message } = await requireRuntimeCmd(
         "subagent_model",
         args,
-        params.sessionId,
+        targetSessionId,
       );
       return {
         ok: true,

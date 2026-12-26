@@ -16,6 +16,10 @@ import type {
   PromptImageAttachment,
   SessionSummary,
 } from "../types"
+import {
+  applyStagedSubagentDraft,
+  getHomeSubagentTargetKey,
+} from "../subagent-draft"
 import { SessionComposer } from "./composer"
 
 export interface HomeViewProps {
@@ -64,6 +68,10 @@ export function HomeView({
   } | null>(null)
   const [pendingElapsedSec, setPendingElapsedSec] = React.useState(0)
   const submitAttemptRef = React.useRef(0)
+  const createdSessionForRetryRef = React.useRef<{
+    key: string
+    session: SessionSummary
+  } | null>(null)
   const textareaRef = React.useRef<HTMLTextAreaElement>(null)
   const queryClient = useQueryClient()
 
@@ -89,7 +97,7 @@ export function HomeView({
   }, [pendingSubmit])
 
   const handleSubmit = React.useCallback(
-    async (payload: ComposerSubmitPayload) => {
+    async (payload: ComposerSubmitPayload): Promise<boolean> => {
       const attemptId = ++submitAttemptRef.current
       const submitStartedAtMs = Date.now()
       setPendingSubmit({
@@ -107,62 +115,99 @@ export function HomeView({
           : "")
 
       const storeState = useAppStore.getState()
-      const result = await createSessionMutation.mutateAsync({
-        prompt: sessionTitlePrompt,
-        project: payload.project,
-        workingDir:
-          storeState.activeDraft?.workingDir ??
-          storeState.activeWorkspacePath ??
-          undefined,
-        checkout: payload.checkout,
-        modelId: payload.modelId,
-        modelLabel: payload.modelLabel,
-        effort: payload.effort,
-        permissionMode: payload.permissionMode,
-      })
-
-      if (submitAttemptRef.current !== attemptId) {
-        return
+      const draftTargetKey = getHomeSubagentTargetKey(storeState)
+      const isCurrentDraft = () => {
+        if (submitAttemptRef.current !== attemptId) return false
+        if (getHomeSubagentTargetKey(useAppStore.getState()) === draftTargetKey) return true
+        setPendingSubmit(null)
+        return false
       }
-
-      if (!result.ok) {
+      const restoreDraftAfterFailure = (message: string) => {
+        if (!isCurrentDraft()) return
         setPendingSubmit(null)
         setPendingElapsedSec(0)
         setComposerValue(payload.prompt)
-        toast.error(result.error)
-        return
+        toast.error(message)
       }
 
-      setPendingSubmit(null)
-      setPendingElapsedSec(0)
+      let session =
+        createdSessionForRetryRef.current?.key === draftTargetKey
+          ? createdSessionForRetryRef.current.session
+          : null
+
+      if (!session) {
+        try {
+          const result = await createSessionMutation.mutateAsync({
+            prompt: sessionTitlePrompt,
+            project: payload.project,
+            workingDir:
+              storeState.activeDraft?.workingDir ??
+              storeState.activeWorkspacePath ??
+              undefined,
+            checkout: payload.checkout,
+            modelId: payload.modelId,
+            modelLabel: payload.modelLabel,
+            effort: payload.effort,
+            permissionMode: payload.permissionMode,
+          })
+          if (!isCurrentDraft()) return false
+          if (!result.ok) {
+            restoreDraftAfterFailure(result.error)
+            return false
+          }
+          session = result.data
+          createdSessionForRetryRef.current = {
+            key: draftTargetKey,
+            session: result.data,
+          }
+        } catch (error) {
+          if (submitAttemptRef.current === attemptId) {
+            restoreDraftAfterFailure(
+              error instanceof Error
+                ? error.message
+                : "Failed to create session in Rayu daemon"
+            )
+          }
+          return false
+        }
+      }
+
       void queryClient.invalidateQueries({ queryKey: ["sessions"] })
       void queryClient.invalidateQueries({ queryKey: ["models"] })
 
       // Sync the chosen Local Permissions mode to the Rust core before the first turn runs
       try {
         const permRes = await ipcClient.harness.setPermissionMode(
-          result.data.id,
+          session.id,
           payload.permissionMode
         )
         if (!permRes.ok) {
-          toast.error(
-            permRes.error ?? "RayuCode core rejected the permission mode"
-          )
-          setComposerValue(payload.prompt)
-          return
+          restoreDraftAfterFailure(permRes.error ?? "RayuCode core rejected the permission mode")
+          return false
         }
       } catch (error: unknown) {
-        toast.error(
-          error instanceof Error
-            ? error.message
-            : "Failed to set permission mode for the new session"
-        )
-        setComposerValue(payload.prompt)
-        return
+        restoreDraftAfterFailure(error instanceof Error ? error.message : "Failed to set permission mode for the new session")
+        return false
       }
-      ipcClient.harness.stagePromptEffort(result.data.id, payload.effort)
+      if (!isCurrentDraft()) return false
+
+      // Apply the staged draft rule before the first turn can be dispatched.
+      const stagedApply = await applyStagedSubagentDraft(
+        { sessionId: session.id, targetKey: draftTargetKey },
+        queryClient
+      )
+      if (!isCurrentDraft()) return false
+      if (!stagedApply.ok) {
+        restoreDraftAfterFailure(stagedApply.error)
+        return false
+      }
+
+      setPendingSubmit(null)
+      setPendingElapsedSec(0)
+      createdSessionForRetryRef.current = null
+      ipcClient.harness.stagePromptEffort(session.id, payload.effort)
       useAppStore.getState().setPendingStreamPrompt({
-        sessionId: result.data.id,
+        sessionId: session.id,
         prompt: payload.prompt,
         images: payload.images,
         modelId: payload.modelId,
@@ -172,8 +217,9 @@ export function HomeView({
       })
       useAppStore
         .getState()
-        .setActiveSession(result.data.id, result.data.title)
-      onSessionCreated?.(result.data)
+        .setActiveSession(session.id, session.title)
+      onSessionCreated?.(session)
+      return true
     },
     [createSessionMutation, onSessionCreated, queryClient]
   )

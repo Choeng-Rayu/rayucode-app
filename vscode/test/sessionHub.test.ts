@@ -3551,3 +3551,101 @@ test("createSession awaits setModel before getRuntimeInfo so stale initial runti
   });
   assert.equal(hub.getActiveModel(), "gemini-4-hydrogen");
 });
+
+test("subagent_model session writes reject missing/malformed targets before dispatch and never fall back to global, active, or listed chats", async (t) => {
+  for (const mode of ["global-supported", "legacy-with-active", "legacy-listed-only"] as const) {
+    const capabilities = mode === "global-supported" ? ["global_runtime_commands"] : [];
+    const sessionsById = new Map<string, SessionInfo>();
+    if (mode !== "legacy-listed-only") {
+      sessionsById.set("chat-b", {
+        session_id: "chat-b",
+        title: "Chat B",
+        working_dir: "/workspace",
+        status: "idle",
+      });
+    } else {
+      sessionsById.set("listed-only", {
+        session_id: "listed-only",
+        title: "Listed",
+        working_dir: "/workspace",
+        status: "idle",
+      });
+    }
+    const bridge = new FakeBridgeManager({ sessionsById, capabilities });
+    const control = bridge.controlClient as unknown as {
+      globalRuntimeCommand?: (
+        command: string,
+        args?: string[],
+      ) => Promise<{ session_id: string; command: string; data: unknown; message: string }>;
+      listSessionsCalls: unknown[];
+    };
+    const globalCalls: Array<{ command: string; args?: string[] }> = [];
+    if (mode !== "legacy-with-active" && mode !== "legacy-listed-only") {
+      control.globalRuntimeCommand = async (command, args) => {
+        globalCalls.push({ command, args });
+        return { session_id: "", command: command as RuntimeCommand, data: {}, message: "global ok" };
+      };
+    }
+
+    const { adapter } = createHostAdapter({ folders: [] });
+    const hub = new SessionHubCore(adapter, bridge, {});
+    t.after(() => hub.dispose());
+
+    const sessionWrites: Array<{ sessionId: string; args: string[] }> = [];
+    const attachedTargets: string[] = [];
+    (hub as unknown as { activeSessionId: string }).activeSessionId =
+      mode === "legacy-listed-only" ? "" : "chat-b";
+    hub.ensureAttachedClient = async (targetId?: string) => {
+      const id = targetId ?? "chat-b";
+      attachedTargets.push(id);
+      if (id === "stale-session") throw new Error("session not found");
+      return {
+        runtimeCommand: async (sessionId: string, _command: RuntimeCommand, args: string[]) => {
+          sessionWrites.push({ sessionId, args });
+          return { session_id: sessionId, command: _command, data: {}, message: "ok" };
+        },
+      } as unknown as RayucodeClient;
+    };
+
+    const listCallsBefore = control.listSessionsCalls.length;
+    for (const badId of [undefined, "", "   "]) {
+      await assert.rejects(
+        () => hub.runtimeCommand("subagent_model", ["model-b"], badId),
+        /nonblank sessionId/i,
+      );
+    }
+    assert.equal(globalCalls.length, 0);
+    assert.equal(sessionWrites.length, 0);
+    assert.equal(attachedTargets.length, 0);
+    assert.equal(control.listSessionsCalls.length, listCallsBefore);
+    assert.equal(bridge.controlClient.createdSessions.length, 0);
+
+    await assert.rejects(
+      () => hub.runtimeCommand("subagent_model", ["model-b"], "stale-session"),
+      /session not found/,
+    );
+    assert.equal(sessionWrites.length, 0);
+    assert.equal(globalCalls.length, 0);
+
+    const okRes = await hub.runtimeCommand("subagent_model", ["model-b"], " chat-a ");
+    assert.equal(okRes.session_id, "chat-a");
+    assert.deepEqual(sessionWrites, [{ sessionId: "chat-a", args: ["model-b"] }]);
+    assert.equal(globalCalls.length, 0);
+
+    const globalRes = await hub.runtimeCommand("subagent_model", ["global", "model-b"], "chat-a");
+    assert.equal(globalRes.message, mode === "global-supported" ? "global ok" : "ok");
+    if (mode === "global-supported") {
+      assert.equal(globalCalls.length, 1);
+      assert.equal(sessionWrites.length, 1);
+    } else {
+      assert.deepEqual(sessionWrites.at(-1), {
+        sessionId: mode === "legacy-listed-only" ? "listed-only" : "chat-b",
+        args: ["global", "model-b"],
+      });
+    }
+
+    const statusRes = await hub.runtimeCommand("subagent_model", ["status"], "chat-a");
+    assert.ok(statusRes);
+    assert.deepEqual(sessionWrites.at(-1), { sessionId: "chat-a", args: ["status"] });
+  }
+});

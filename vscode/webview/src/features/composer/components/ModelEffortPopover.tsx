@@ -1,11 +1,20 @@
 import { requireOperation } from "@/lib/operation-result";
 import * as React from "react";
+import { SubagentPicker, navigatePickerGroup } from "@rayu-dev/rayucode-message-ui";
 import {
   formatModelPickerContext,
   isHostedModelRoute,
   modelPickerProviderLabel,
   splitModelPickerDiscount,
 } from "../../../../../../electron/shared/model-presentation.js";
+import {
+  subagentCatalogRows,
+  formatSubagentModelSpec,
+  matchesSubagentModel,
+  resolveEffectiveSubagentSummary,
+  type SubagentProfileChoice,
+  type SubagentScope,
+} from "../../../../../../electron/shared/subagent-model-selection.js";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
@@ -80,8 +89,24 @@ export interface ModelEffortPopoverProps {
   onRefreshModels?: (options?: { silent?: boolean }) => void | Promise<unknown>;
   isRefreshing?: boolean;
   isStreaming?: boolean;
+  subagentDraft?: boolean;
+  subagentLoading?: boolean;
+  subagentTargetKey?: string;
+  providerDefaultSubagentModel?: string | null;
+  subagentSessionOverride?: string | null;
+  subagentModel?: string | null;
+  globalSubagentModel?: string | null;
+  subagentProfiles?: readonly SubagentProfileChoice[];
+  canUseSessionSubagentScope?: boolean;
+  subagentPending?: boolean;
+  subagentDisabled?: boolean;
+  onSelectSubagentModel?: (input: {
+    model: string;
+    scope: SubagentScope;
+  }) => void | Promise<{ ok?: boolean; message?: string; error?: string } | void>;
+  onManageAgents?: () => void;
   defaultOpen?: boolean;
-  openRequest?: { stage: "effort" | "list" };
+  openRequest?: { stage: "effort" | "list"; tab?: "main" | "subagent" };
   initialStage?: "effort" | "list";
   disabled?: boolean;
   className?: string;
@@ -200,14 +225,36 @@ export function ModelEffortPopover({
   onRefreshModels,
   isRefreshing = false,
   isStreaming = false,
+  subagentDraft = false,
+  subagentLoading = false,
+  subagentTargetKey,
+  providerDefaultSubagentModel,
+  subagentSessionOverride,
+  subagentModel,
+  globalSubagentModel,
+  subagentProfiles = [],
+  canUseSessionSubagentScope,
+  subagentPending = false,
+  subagentDisabled = false,
+  onSelectSubagentModel,
+  onManageAgents,
   defaultOpen = false,
   openRequest,
   initialStage = "effort",
   disabled = false,
   className,
 }: ModelEffortPopoverProps) {
+  const effectiveCanUseSessionSubagentScope =
+    canUseSessionSubagentScope ?? Boolean(sessionId);
   const [open, setOpen] = React.useState(defaultOpen || Boolean(openRequest));
   const [triggerTipOpen, setTriggerTipOpen] = React.useState(false);
+  const [activeTab, setActiveTab] = React.useState<"main" | "subagent">(
+    openRequest?.tab ?? "main",
+  );
+  const [subagentSearch, setSubagentSearch] = React.useState("");
+  const [lockedOrigin, setLockedOrigin] = React.useState<"main" | "subagent">(
+    "main",
+  );
   const [isDragging, setIsDragging] = React.useState(false);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [localRefreshStale, setLocalRefreshStale] = React.useState(false);
@@ -343,6 +390,7 @@ export function ModelEffortPopover({
     setPreviousOpenRequest(openRequest);
     if (openRequest) {
       setLockedModel(null);
+      setActiveTab(openRequest.tab ?? "main");
       setStage(openRequest.stage);
       setOpen(true);
     }
@@ -413,10 +461,13 @@ export function ModelEffortPopover({
     setOpen(nextOpen);
     if (nextOpen) {
       setLockedModel(null);
+      setActiveTab("main");
+      setSubagentSearch("");
       setStage(hasEffortLadder ? initialStage : "list");
     } else {
       setIsDragging(false);
       setSearchQuery("");
+      setSubagentSearch("");
       setLockedModel(null);
     }
   };
@@ -723,6 +774,7 @@ export function ModelEffortPopover({
 
   const handleSelectModel = (model: ModelOption) => {
     if (isModelAccessLocked(model)) {
+      setLockedOrigin("main");
       setLockedModel(model);
       setStage("access");
       return;
@@ -924,6 +976,26 @@ export function ModelEffortPopover({
       : `Reset to ${resetTargetModel.label}`
     : "Reset to engine default";
 
+  const hasSubagentSupport = Boolean(onSelectSubagentModel);
+  const subagentSummary = resolveEffectiveSubagentSummary({
+    sessionSubagentModel: subagentModel,
+    globalSubagentModel,
+    providerDefaultSubagentModel,
+    subagentSessionOverride,
+    draft: subagentDraft,
+    canUseSessionScope: effectiveCanUseSessionSubagentScope,
+    models: catalog,
+    profiles: subagentProfiles,
+  });
+  const hasSubagentIndicator = hasSubagentSupport && !subagentLoading &&
+    Boolean(subagentSummary.sessionRule && subagentSummary.sessionRule !== "default");
+  const subagentDescription = hasSubagentIndicator
+    ? `Subagent: ${subagentSummary.effectiveLabel} · ${subagentDraft ? "Pending" : "This chat"}`
+    : undefined;
+
+  const showTopTabBar =
+    hasSubagentSupport && !(stage === "access" && Boolean(lockedModel));
+
   return (
     <Popover open={open} onOpenChange={handleOpenChange}>
       <Tooltip
@@ -936,6 +1008,7 @@ export function ModelEffortPopover({
               type="button"
               disabled={disabled}
               data-testid="model-effort-trigger"
+              aria-description={subagentDescription}
               aria-haspopup="dialog"
               aria-expanded={open}
               className={cn(
@@ -968,6 +1041,13 @@ export function ModelEffortPopover({
                   Pending
                 </span>
               ) : null}
+              {hasSubagentIndicator ? (
+                <span
+                  data-testid="model-subagent-override-dot"
+                  aria-hidden="true"
+                  className="size-1.5 shrink-0 rounded-full bg-brand"
+                />
+              ) : null}
               <ChevronDown
                 className={cn(
                   "size-3 shrink-0 text-muted-ink transition-transform duration-150 @max-[340px]/composer:hidden",
@@ -982,6 +1062,7 @@ export function ModelEffortPopover({
           {displayModelLabel}
           {hasEffortLadder ? ` · ${effortLabel}` : ""}
           {isFastTier ? ` · ${serviceTier}` : ""}
+          {subagentDescription ? ` · ${subagentDescription}` : ""}
         </TooltipContent>
       </Tooltip>
 
@@ -990,9 +1071,240 @@ export function ModelEffortPopover({
         align="start"
         sideOffset={12}
         collisionPadding={8}
-        className="rayu-card-bevel w-[min(318px,calc(100vw-24px))] rounded-[18px] border border-premium-hi bg-popover-solid p-0 shadow-rayu-2"
+        className="rayu-card-bevel max-h-[var(--radix-popover-content-available-height)] w-[min(376px,calc(100vw-16px))] overflow-y-auto rounded-[18px] border border-premium-hi bg-popover-solid p-0 shadow-rayu-2"
       >
-        {stage === "effort" ? (
+        {showTopTabBar ? (
+          <div className="border-b border-hairline-soft px-2.5 pt-2.5 pb-2">
+            <div
+              role="tablist"
+              aria-label="Model target"
+                onKeyDown={navigatePickerGroup}
+              className="grid grid-cols-2 gap-1 rounded-[11px] border border-hairline-soft bg-inset p-0.5"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "main"}
+                  tabIndex={activeTab === "main" ? 0 : -1}
+                data-testid="model-popover-tab-main"
+                onClick={() => setActiveTab("main")}
+                className={cn(
+                  "cursor-pointer rounded-[9px] px-2.5 py-1 text-xs font-medium transition-colors",
+                  activeTab === "main"
+                    ? "bg-active text-ink shadow-bevel-surface"
+                    : "text-muted-ink hover:text-ink",
+                )}
+              >
+                Main
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={activeTab === "subagent"}
+                  tabIndex={activeTab === "subagent" ? 0 : -1}
+                data-testid="model-popover-tab-subagent"
+                onClick={() => {
+                  setActiveTab("subagent");
+                  revalidateOnOpen();
+                }}
+                className={cn(
+                  "inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-[9px] px-2.5 py-1 text-xs font-medium transition-colors",
+                  activeTab === "subagent"
+                    ? "bg-active text-ink shadow-bevel-surface"
+                    : "text-muted-ink hover:text-ink",
+                )}
+              >
+                <span>Subagent</span>
+                {hasSubagentIndicator ? (
+                  <span
+                    aria-hidden="true"
+                    className="size-1.5 shrink-0 rounded-full bg-brand"
+                  />
+                ) : null}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {stage === "access" && lockedModel ? (
+          <div
+            data-testid="model-access-required-card"
+            className="w-full p-3"
+          >
+            <div className="mb-2.5 flex items-center justify-between">
+              <button
+                type="button"
+                onClick={() => {
+                  setLockedModel(null);
+                  if (lockedOrigin === "subagent") {
+                    setActiveTab("subagent");
+                    setStage(hasEffortLadder ? "effort" : "list");
+                  } else {
+                    setStage("list");
+                  }
+                }}
+                data-testid="model-access-back-btn"
+                aria-label="Back to model list"
+                className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-[12.5px] font-medium tracking-[-0.01em] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+              >
+                <ChevronLeft className="size-3.5" aria-hidden="true" />
+                <span>
+                  {lockedOrigin === "subagent"
+                    ? "Back to subagent models"
+                    : "Back to models"}
+                </span>
+              </button>
+            </div>
+
+            <div className="flex flex-col gap-2.5 px-1">
+              <div className="flex items-start gap-2">
+                <span
+                  className={cn(
+                    "mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border",
+                    lockedModel.accessStatus === "policy_acceptance_required"
+                      ? "border-brand/30 bg-brand-soft text-brand-text"
+                      : "border-warn/30 bg-warn-soft text-warn",
+                  )}
+                >
+                  {lockedModel.accessStatus === "policy_acceptance_required" ? (
+                    <ShieldAlert className="size-4" aria-hidden="true" />
+                  ) : (
+                    <Lock className="size-4" aria-hidden="true" />
+                  )}
+                </span>
+                <div className="min-w-0">
+                  <div className="text-[13px] leading-snug font-semibold text-ink">
+                    {lockedModel.accessStatus === "policy_acceptance_required"
+                      ? "First-time Terms & Conditions required"
+                      : lockedModel.accessStatus === "request_pending"
+                        ? "Access request pending review"
+                        : lockedModel.accessStatus === "request_rejected"
+                          ? "Access request declined"
+                          : lockedModel.accessStatus === "denied"
+                            ? "Model access revoked"
+                            : "Permission required"}
+                  </div>
+                  <div className="truncate font-mono text-[11px] text-muted-ink">
+                    {lockedModel.label}
+                  </div>
+                </div>
+              </div>
+
+              <p className="text-xs leading-relaxed text-muted-ink">
+                {lockedModel.accessStatus === "policy_acceptance_required"
+                  ? "You have permission to use this model, but you must review and accept the active Terms & Conditions before your first use."
+                  : lockedModel.accessStatus === "request_pending"
+                    ? "Your request is pending review by the RayuCode team. Open the status page or manage it below."
+                    : lockedModel.accessStatus === "request_rejected"
+                      ? "Your previous request was declined. Review the RayuCode team feedback and submit a new request below."
+                      : lockedModel.accessStatus === "denied"
+                        ? "Your access to this model was revoked by an administrator. Contact the RayuCode team for assistance."
+                        : "You don't have permission to use this model. Please request access from the RayuCode team before using it."}
+              </p>
+
+              <div className="mt-1 flex flex-col gap-1.5">
+                {lockedModel.accessStatus === "policy_acceptance_required" ? (
+                  <button
+                    type="button"
+                    data-testid="model-access-review-terms-btn"
+                    onClick={() => {
+                      useAppStore.getState().openModelAccessPrompt({
+                        modelCode: lockedModel.id,
+                        modelLabel: lockedModel.label,
+                        accessStatus:
+                          lockedModel.accessStatus ||
+                          "policy_acceptance_required",
+                        requestUrl: resolveRequestUrl(lockedModel),
+                        policyTitle: lockedModel.policyTitle,
+                        policyVersion: lockedModel.policyVersion,
+                        ...(sessionId ? { sessionId } : {}),
+                      });
+                      setOpen(false);
+                    }}
+                    className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] bg-brand px-3 py-2 text-xs font-medium text-brand-ink transition-opacity hover:opacity-90"
+                  >
+                    <FileCheck2 className="size-3.5" aria-hidden="true" />
+                    <span>Review &amp; Accept Terms Here</span>
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  data-testid="model-access-open-form-btn"
+                  onClick={() => {
+                    const url = resolveRequestUrl(lockedModel);
+                    postToHost({
+                      type: "rayucode.editor.openExternal",
+                      url,
+                    });
+                  }}
+                  className={cn(
+                    "inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] px-3 py-2 text-xs font-medium transition-opacity hover:opacity-90",
+                    lockedModel.accessStatus === "policy_acceptance_required"
+                      ? "border border-hairline bg-raised text-ink hover:bg-hover"
+                      : "bg-brand text-brand-ink",
+                  )}
+                >
+                  <span>
+                    {lockedModel.accessStatus === "policy_acceptance_required"
+                      ? "Open Policy Acceptance Page"
+                      : "Request Access from RayuCode Team"}
+                  </span>
+                  <ExternalLink className="size-3.5" aria-hidden="true" />
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="model-access-refresh-btn"
+                  disabled={isRefreshing}
+                  onClick={() => {
+                    void handleRefresh().finally(() => {
+                      setLockedModel(null);
+                      if (lockedOrigin === "subagent") {
+                        setActiveTab("subagent");
+                        setStage(hasEffortLadder ? "effort" : "list");
+                      } else {
+                        setStage("list");
+                      }
+                    });
+                  }}
+                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border border-hairline bg-raised px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-hover disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={cn("size-3.5", isRefreshing && "animate-spin")}
+                    aria-hidden="true"
+                  />
+                  <span>Refresh status</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : onSelectSubagentModel && activeTab === "subagent" ? (
+            <SubagentPicker
+              key={subagentTargetKey ?? sessionId ?? (subagentDraft ? 'draft' : 'session')}
+              rows={subagentCatalogRows(catalog, isModelAccessLocked, accessStatusBadgeLabel, model => model.modelSpec || formatHarnessModelSpec(model.id, model.provider, model.apiMethod) || formatSubagentModelSpec(model), formatProviderBadgeLabel)}
+              profiles={subagentProfiles}
+              summary={subagentSummary}
+              mainLabel={displayModelLabel}
+              draft={subagentDraft}
+              loading={subagentLoading || !effectiveCanUseSessionSubagentScope}
+              disabled={subagentDisabled}
+              pending={subagentPending}
+              refreshing={isRefreshing}
+              search={subagentSearch}
+              onSearch={setSubagentSearch}
+              onRefresh={handleRefresh}
+              onAccess={model => {
+                setLockedOrigin('subagent')
+                setLockedModel(model)
+                setStage('access')
+              }}
+              onManage={onManageAgents ? () => {setOpen(false); onManageAgents()} : undefined}
+              onSelect={onSelectSubagentModel}
+              onSaved={message => {setOpen(false); toast.success(message)}}
+              matches={matchesSubagentModel}
+            />
+          ) : stage === "effort" ? (
           <div
             role="dialog"
             aria-label="Reasoning effort"
@@ -1311,145 +1623,6 @@ export function ModelEffortPopover({
                 </div>
               </div>
               )}
-            </div>
-          </div>
-        ) : stage === "access" && lockedModel ? (
-          <div
-            data-testid="model-access-required-card"
-            className="w-full p-3"
-          >
-            <div className="mb-2.5 flex items-center justify-between">
-              <button
-                type="button"
-                onClick={() => {
-                  setLockedModel(null);
-                  setStage("list");
-                }}
-                data-testid="model-access-back-btn"
-                aria-label="Back to model list"
-                className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-1 text-[12.5px] font-medium tracking-[-0.01em] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-              >
-                <ChevronLeft className="size-3.5" aria-hidden="true" />
-                <span>Back to models</span>
-              </button>
-            </div>
-
-            <div className="flex flex-col gap-2.5 px-1">
-              <div className="flex items-start gap-2">
-                <span
-                  className={cn(
-                    "mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg border",
-                    lockedModel.accessStatus === "policy_acceptance_required"
-                      ? "border-brand/30 bg-brand-soft text-brand-text"
-                      : "border-warn/30 bg-warn-soft text-warn",
-                  )}
-                >
-                  {lockedModel.accessStatus === "policy_acceptance_required" ? (
-                    <ShieldAlert className="size-4" aria-hidden="true" />
-                  ) : (
-                    <Lock className="size-4" aria-hidden="true" />
-                  )}
-                </span>
-                <div className="min-w-0">
-                  <div className="text-[13px] leading-snug font-semibold text-ink">
-                    {lockedModel.accessStatus === "policy_acceptance_required"
-                      ? "First-time Terms & Conditions required"
-                      : lockedModel.accessStatus === "request_pending"
-                        ? "Access request pending review"
-                        : lockedModel.accessStatus === "request_rejected"
-                          ? "Access request declined"
-                          : lockedModel.accessStatus === "denied"
-                            ? "Model access revoked"
-                            : "Permission required"}
-                  </div>
-                  <div className="truncate font-mono text-[11px] text-muted-ink">
-                    {lockedModel.label}
-                  </div>
-                </div>
-              </div>
-
-              <p className="text-xs leading-relaxed text-muted-ink">
-                {lockedModel.accessStatus === "policy_acceptance_required"
-                  ? "You have permission to use this model, but you must review and accept the active Terms & Conditions before your first use."
-                  : lockedModel.accessStatus === "request_pending"
-                    ? "Your request is pending review by the RayuCode team. Open the status page or manage it below."
-                    : lockedModel.accessStatus === "request_rejected"
-                      ? "Your previous request was declined. Review the RayuCode team feedback and submit a new request below."
-                      : lockedModel.accessStatus === "denied"
-                        ? "Your access to this model was revoked by an administrator. Contact the RayuCode team for assistance."
-                        : "You don't have permission to use this model. Please request access from the RayuCode team before using it."}
-              </p>
-
-              <div className="mt-1 flex flex-col gap-1.5">
-                {lockedModel.accessStatus === "policy_acceptance_required" ? (
-                  <button
-                    type="button"
-                    data-testid="model-access-review-terms-btn"
-                    onClick={() => {
-                      useAppStore.getState().openModelAccessPrompt({
-                        modelCode: lockedModel.id,
-                        modelLabel: lockedModel.label,
-                        accessStatus:
-                          lockedModel.accessStatus ||
-                          "policy_acceptance_required",
-                        requestUrl: resolveRequestUrl(lockedModel),
-                        policyTitle: lockedModel.policyTitle,
-                        policyVersion: lockedModel.policyVersion,
-                        ...(sessionId ? { sessionId } : {}),
-                      });
-                      setOpen(false);
-                    }}
-                    className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] bg-brand px-3 py-2 text-xs font-medium text-brand-ink transition-opacity hover:opacity-90"
-                  >
-                    <FileCheck2 className="size-3.5" aria-hidden="true" />
-                    <span>Review &amp; Accept Terms Here</span>
-                  </button>
-                ) : null}
-
-                <button
-                  type="button"
-                  data-testid="model-access-open-form-btn"
-                  onClick={() => {
-                    const url = resolveRequestUrl(lockedModel);
-                    postToHost({
-                      type: "rayucode.editor.openExternal",
-                      url,
-                    });
-                  }}
-                  className={cn(
-                    "inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] px-3 py-2 text-xs font-medium transition-opacity hover:opacity-90",
-                    lockedModel.accessStatus === "policy_acceptance_required"
-                      ? "border border-hairline bg-raised text-ink hover:bg-hover"
-                      : "bg-brand text-brand-ink",
-                  )}
-                >
-                  <span>
-                    {lockedModel.accessStatus === "policy_acceptance_required"
-                      ? "Open Policy Acceptance Page"
-                      : "Request Access from RayuCode Team"}
-                  </span>
-                  <ExternalLink className="size-3.5" aria-hidden="true" />
-                </button>
-
-                <button
-                  type="button"
-                  data-testid="model-access-refresh-btn"
-                  disabled={isRefreshing}
-                  onClick={() => {
-                    void handleRefresh().finally(() => {
-                      setLockedModel(null);
-                      setStage("list");
-                    });
-                  }}
-                  className="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-[10px] border border-hairline bg-raised px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:bg-hover disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className={cn("size-3.5", isRefreshing && "animate-spin")}
-                    aria-hidden="true"
-                  />
-                  <span>Refresh status</span>
-                </button>
-              </div>
             </div>
           </div>
         ) : (
