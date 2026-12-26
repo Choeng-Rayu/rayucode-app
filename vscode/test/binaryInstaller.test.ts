@@ -1183,6 +1183,78 @@ test("SEC-5: cleanupOldVersions preserves CLI pins, self-dev dirs, and refuses s
   });
 });
 
+/** What `rayu update` and install.sh do after they installed a version. */
+function publishLikeCli(store: string, version: string): void {
+  fs.mkdirSync(path.join(store, "stable"), { recursive: true });
+  const link = path.join(store, "stable", "rayu");
+  fs.rmSync(link, { force: true });
+  fs.symlinkSync(path.join(store, "versions", version, "rayu"), link);
+}
+
+async function installFromApp(dir: string, store: string, version: string): Promise<string> {
+  const bundled = path.join(dir, `bundled-${version}`);
+  fs.writeFileSync(bundled, `engine ${version}`, { mode: 0o755 });
+  const { binaryPath } = await seedBundledBinaryToSharedStore(bundled, version, store, {
+    platform: "darwin",
+    arch: "arm64",
+  });
+  return binaryPath;
+}
+
+test("the app publishes a channel like the CLI: a folder with a link to the program inside", { skip: process.platform === "win32" }, async () => {
+  await withTempDir(async (dir) => {
+    const store = path.join(dir, "builds");
+    const program = await installFromApp(dir, store, "3.1.0");
+    for (const channel of ["stable", "shared-server"]) {
+      assert.equal(fs.lstatSync(path.join(store, channel)).isDirectory(), true, `${channel} is a folder`);
+      assert.equal(fs.readlinkSync(path.join(store, channel, "rayu")), program);
+    }
+
+    publishLikeCli(store, "3.1.0");
+    assert.equal(fs.lstatSync(program).isFile(), true, "the CLI must not overwrite the program with a link");
+    assert.equal(fs.readFileSync(path.join(store, "stable", "rayu"), "utf8"), "engine 3.1.0");
+  });
+});
+
+test("a channel that an older app made a link becomes a folder again and its version stays", { skip: process.platform === "win32" }, async () => {
+  await withTempDir(async (dir) => {
+    const store = path.join(dir, "builds");
+    const old = await installFromApp(dir, store, "3.1.0");
+    for (const channel of ["stable", "shared-server"]) {
+      fs.rmSync(path.join(store, channel), { recursive: true });
+      fs.symlinkSync(path.join("versions", "3.1.0"), path.join(store, channel));
+    }
+
+    const program = await installFromApp(dir, store, "3.2.0");
+    for (const channel of ["stable", "shared-server"]) {
+      assert.equal(fs.lstatSync(path.join(store, channel)).isDirectory(), true, `${channel} is a folder`);
+      assert.equal(fs.readlinkSync(path.join(store, channel, "rayu")), program);
+    }
+    assert.equal(fs.readFileSync(old, "utf8"), "engine 3.1.0");
+    assert.equal(fs.lstatSync(old).isFile(), true);
+  });
+});
+
+test("the rayu command follows the app's updates, so a cleanup cannot delete what it starts", { skip: process.platform === "win32" }, async () => {
+  await withTempDir(async (dir) => {
+    const store = path.join(dir, "builds");
+    await installFromApp(dir, store, "3.1.0");
+    fs.rmSync(path.join(store, "stable"), { recursive: true });
+    publishLikeCli(store, "3.1.0");
+    // install.sh links ~/.local/bin/rayu to stable/rayu.
+    const command = path.join(dir, "rayu");
+    fs.symlinkSync(path.join(store, "stable", "rayu"), command);
+
+    await installFromApp(dir, store, "3.2.0");
+    cleanupOldVersions(store, ["3.2.0", "3.1.0"]);
+    await installFromApp(dir, store, "3.3.0");
+    cleanupOldVersions(store, ["3.3.0", "3.2.0"]);
+
+    assert.equal(fs.existsSync(path.join(store, "versions", "3.1.0")), false, "the old version is cleaned up");
+    assert.equal(fs.readFileSync(command, "utf8"), "engine 3.3.0");
+  });
+});
+
 test("N-2: seedBundledBinaryToSharedStore verifies expected digest before writing to shared store", async () => {
   await withTempDir(async (dir) => {
     const bundledDir = path.join(dir, "bundled");

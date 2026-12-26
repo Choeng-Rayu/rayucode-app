@@ -1119,7 +1119,7 @@ function updateChannelMarkersForRelease(
 
     atomicWriteTextSync(path.join(storageDir, "stable-version"), `${bareVersion}\n`, 0o600);
     if (platform !== "win32") {
-      updateRelativeChannelSymlink(storageDir, "stable", bareVersion);
+      updateChannelLink(storageDir, "stable", bareVersion, platform);
     }
 
     if (sharedTracksStable) {
@@ -1129,7 +1129,7 @@ function updateChannelMarkersForRelease(
         0o600,
       );
       if (platform !== "win32") {
-        updateRelativeChannelSymlink(storageDir, "shared-server", bareVersion);
+        updateChannelLink(storageDir, "shared-server", bareVersion, platform);
       }
     }
   } catch {
@@ -1137,20 +1137,29 @@ function updateChannelMarkersForRelease(
   }
 }
 
-function updateRelativeChannelSymlink(
+/**
+ * Point `<channel>/rayu` at a version, in the layout that the CLI and install.sh
+ * use: the channel is a folder with a link inside. It must never be a link itself.
+ * They publish `<channel>/rayu`, and through such a link that replaces the program
+ * in `versions/` with a link to itself, so nothing can start it any more.
+ */
+function updateChannelLink(
   storageDir: string,
   channelName: string,
   bareVersion: string,
+  platform: NodeJS.Platform,
 ): void {
-  const linkPath = path.join(storageDir, channelName);
-  const tmpLink = path.join(
-    storageDir,
-    `.${channelName}.tmp.${process.pid}.${Date.now()}`,
-  );
-  const targetRel = path.join("versions", bareVersion);
+  const channelDir = path.join(storageDir, channelName);
+  const binaryName = canonicalEngineBinaryName(platform);
+  const tmpLink = path.join(channelDir, `.${binaryName}.tmp.${process.pid}.${Date.now()}`);
   try {
-    fs.symlinkSync(targetRel, tmpLink);
-    fs.renameSync(tmpLink, linkPath);
+    // Older app versions made the channel a link. Remove the link, not its target.
+    if (fs.lstatSync(channelDir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      fs.unlinkSync(channelDir);
+    }
+    fs.mkdirSync(channelDir, { recursive: true, mode: 0o700 });
+    fs.symlinkSync(path.join(storageDir, "versions", bareVersion, binaryName), tmpLink);
+    fs.renameSync(tmpLink, path.join(channelDir, binaryName));
   } catch {
     try {
       fs.rmSync(tmpLink, { force: true });
