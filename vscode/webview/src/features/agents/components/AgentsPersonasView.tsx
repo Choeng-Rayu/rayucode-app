@@ -198,6 +198,7 @@ interface PersonaDraft {
 function buildConfigPreview(
   roleOverrides: ReadonlyArray<{ role: AgentRoleId; model: string; scope: string }>,
   profiles: ReadonlyArray<AgentProfileView>,
+  globalSubagentModel: string | null,
 ): string {
   const lines: string[] = ["[agents]"];
   const findGlobal = (role: AgentRoleId) => {
@@ -205,7 +206,7 @@ function buildConfigPreview(
     if (!row || row.model === "inherit" || row.model === "default") return null;
     return row.model;
   };
-  const swarm = findGlobal("swarm");
+  const swarm = globalSubagentModel;
   const memory = findGlobal("memory");
   const review = findGlobal("review");
   const judge = findGlobal("judge");
@@ -538,9 +539,11 @@ export function AgentsPersonasView({ className }: AgentsPersonasViewProps) {
         out.push({ value: row.model, label: row.model });
       }
     }
-    if (data?.subagentModel && !seen.has(data.subagentModel)) {
-      seen.add(data.subagentModel);
-      out.push({ value: data.subagentModel, label: data.subagentModel });
+    for (const model of [data?.subagentSessionOverride, data?.globalSubagentModel, data?.subagentModel]) {
+      if (model && !seen.has(model)) {
+        seen.add(model);
+        out.push({ value: model, label: model });
+      }
     }
     return out;
   }, [data, modelChoices, profiles, roleOverrides]);
@@ -639,12 +642,18 @@ export function AgentsPersonasView({ className }: AgentsPersonasViewProps) {
   }
 
   const swarmRow = roleOverrides.find((r) => r.role === "swarm");
-  const currentSubagentValue =
-    scope === "global"
-      ? (swarmRow?.model ?? "inherit")
-      : (data.subagentModel ?? swarmRow?.model ?? "inherit");
+  const globalRule = data.globalSubagentModel !== undefined
+    ? data.globalSubagentModel
+    : swarmRow?.scope === "global" ? swarmRow.model : null;
+  const sessionRule = data.subagentSessionOverride !== undefined
+    ? data.subagentSessionOverride
+    : swarmRow?.scope === "session" ? swarmRow.model : data.subagentModel;
+  const currentSubagentValue = (scope === "global" ? globalRule : sessionRule) ?? "default";
+  const subagentChoices = scope === "global"
+    ? roleSelectChoices.map(choice => choice.value === "default" ? { ...choice, label: "Use provider default" } : choice)
+    : roleSelectChoices;
   const isDaemonConnected = daemonStatus.state === "connected";
-  const configPreview = buildConfigPreview(roleOverrides, profiles);
+  const configPreview = buildConfigPreview(roleOverrides, profiles, globalRule);
 
   return (
     <SectionErrorBoundary title="Agents & Personas Error">
@@ -845,7 +854,7 @@ export function AgentsPersonasView({ className }: AgentsPersonasViewProps) {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent align="end">
-                    {roleSelectChoices.map((choice) => (
+                    {subagentChoices.map((choice) => (
                       <SelectItem key={choice.value} value={choice.value}>
                         {choice.label}
                       </SelectItem>
@@ -858,9 +867,10 @@ export function AgentsPersonasView({ className }: AgentsPersonasViewProps) {
               {ROLE_DEFS.map((roleDef) => {
                 const row = roleOverrides.find((r) => r.role === roleDef.id);
                 const effective = data.effectiveRoleModels?.[roleDef.id];
-                const currentVal = row?.model ?? "inherit";
+                const currentVal = roleDef.id === "swarm" ? currentSubagentValue : row?.model ?? "inherit";
                 const resolvedFromPersona =
                   effective &&
+                  (roleDef.id !== "swarm" || scope === row?.scope) &&
                   currentVal !== "inherit" &&
                   currentVal !== "default" &&
                   effective !== currentVal;
@@ -912,7 +922,7 @@ export function AgentsPersonasView({ className }: AgentsPersonasViewProps) {
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent align="end">
-                        {roleSelectChoices.map((choice) => (
+                        {(roleDef.id === "swarm" ? subagentChoices : roleSelectChoices).map((choice) => (
                           <SelectItem key={choice.value} value={choice.value}>
                             {choice.label}
                           </SelectItem>

@@ -45,9 +45,12 @@ export function useSetDefaultSubagentModel(sessionId?: string | null) {
     onSuccess: (result) => {
       if (!result.ok) return
       queryClient.setQueryData<AgentsState>(
-        agentsQueryKeys.state(sessionId),
+        agentsQueryKeys.state(result.data.sessionId),
         result.data
       )
+      void queryClient.invalidateQueries({
+        queryKey: agentsQueryKeys.all,
+      })
     },
   })
 }

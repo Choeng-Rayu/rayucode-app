@@ -52,7 +52,11 @@ interface TestRouterOptions {
 
 function createTestFeatureRouter(options: TestRouterOptions = {}) {
   const globalStore = new Map<string, unknown>();
-  const runtimeCommandsCalled: Array<{ command: string; args: string[] }> = [];
+  const runtimeCommandsCalled: Array<{
+    command: string;
+    args: string[];
+    sessionId?: string;
+  }> = [];
   const rawRequestsCalled: Array<Record<string, unknown>> = [];
   const externalUrlsOpened: string[] = [];
   const apiKeyCalls: Array<{ action: "set" | "clear" | "notify"; provider: string; key?: string }> = [];
@@ -234,7 +238,11 @@ function createTestFeatureRouter(options: TestRouterOptions = {}) {
       },
       respondPermission: async () => {},
       runtimeCommand: async (command, args = [], sessionId) => {
-        runtimeCommandsCalled.push({ command, args });
+        runtimeCommandsCalled.push({
+          command,
+          args,
+          ...(sessionId !== undefined ? { sessionId } : {}),
+        });
         if (options.runtimeHandler) {
           const res = await options.runtimeHandler(command, args, sessionId);
           return {
@@ -1100,6 +1108,7 @@ test("featureRouters matches Rust v1.14 RuntimeCommand wire contracts 1:1", asyn
   const subModel = await router.call("settings.agents.setSubagentModel", {
     model: "coder",
     scope: "session",
+    sessionId: "sess_1",
   });
   assert.equal(subModel.ok, true);
   assert.equal(subModel.model, "coder");
@@ -6274,4 +6283,131 @@ test("remote.telegram.status preserves pending QR across transient daemon discon
   assert.equal(recovered.pairingUrl, "https://t.me/rayu_clawbot?start=vscpair1");
   assert.equal(recovered.lastError, "Telegram connection failed: dns error");
   assert.match(recovered.bridgeWarning ?? "", /dns error/);
+});
+
+test("settings.agents.setSubagentModel enforces session targets, preserves explicit global routing, and settings.models.get maps real engine subagent status", async () => {
+  let subagentStatusData: Record<string, unknown> = {
+    scope: "session",
+    model: "inherit",
+    configured_default: "rayu:model-a",
+    inherit_model: "rayu:main-c",
+    effective_model: "rayu:main-c",
+    source: "session_override",
+    source_label: "inherit main model",
+    rayu_default_subagent_model: "rayu:hosted-b",
+    overrides: { swarm: "inherit" },
+  };
+  let agentsStatusData: Record<string, unknown> = {
+    scope: "session",
+    subagent_model: "inherit",
+    inherit_model: "rayu:main-c",
+    defaults: { swarm: "rayu:model-a" },
+    overrides: {},
+    rayu_default_subagent_model: "rayu:hosted-b",
+  };
+  let failSubagentReads = false;
+
+  const { router, runtimeCommandsCalled } = createTestFeatureRouter({
+    runtimeHandler: (command) => {
+      if (command === "subagent_model") {
+        if (failSubagentReads) throw new Error("subagent status unavailable");
+        return { data: subagentStatusData, message: "ok" };
+      }
+      if (command === "agents") {
+        if (failSubagentReads) throw new Error("agents status unavailable");
+        return { data: agentsStatusData, message: "ok" };
+      }
+      return { data: {}, message: "ok" };
+    },
+  });
+
+  const subagentWrites = () =>
+    runtimeCommandsCalled.filter(
+      (c) =>
+        c.command === "subagent_model" &&
+        c.args[0] !== "status" &&
+        c.args[0] !== "show",
+    );
+
+  for (const badParams of [
+    { model: "model-b", scope: "session" as const },
+    { model: "model-b", scope: "session" as const, sessionId: "" },
+    { model: "model-b", scope: "session" as const, sessionId: "   " },
+    { model: "model-b", sessionId: "   " },
+    { model: "   ", scope: "global" as const },
+  ]) {
+    await assert.rejects(
+      () => router.call("settings.agents.setSubagentModel", badParams),
+      (err: unknown) => err instanceof HarnessError && err.code === "invalid_request",
+    );
+    const dispatchRes = await router.dispatch(99, "settings.agents.setSubagentModel", badParams);
+    assert.equal(dispatchRes.ok, false);
+    if (!dispatchRes.ok) assert.equal(dispatchRes.code, "VALIDATION_ERROR");
+  }
+  assert.equal(subagentWrites().length, 0);
+
+  const sessionSet = await router.call("settings.agents.setSubagentModel", {
+    model: " model-b ",
+    scope: "session",
+    sessionId: " chat-a ",
+  });
+  assert.equal(sessionSet.ok, true);
+  const sessionCall = subagentWrites().at(-1);
+  assert.deepEqual(sessionCall?.args, ["model-b"]);
+  assert.equal(sessionCall?.sessionId, "chat-a");
+
+  const omittedScopeSet = await router.call("settings.agents.setSubagentModel", {
+    model: "inherit",
+    sessionId: "chat-a",
+  });
+  assert.equal(omittedScopeSet.ok, true);
+  assert.deepEqual(subagentWrites().at(-1)?.args, ["inherit"]);
+  assert.equal(subagentWrites().at(-1)?.sessionId, "chat-a");
+
+  const beforeGlobal = subagentWrites().length;
+  const globalSet = await router.call("settings.agents.setSubagentModel", {
+    model: "model-b",
+    scope: "global",
+    sessionId: "chat-a",
+  });
+  assert.equal(globalSet.ok, true);
+  assert.equal(subagentWrites().length, beforeGlobal + 1);
+  assert.deepEqual(subagentWrites().at(-1)?.args, ["global", "model-b"]);
+  assert.equal(subagentWrites().at(-1)?.sessionId, undefined);
+
+  const explicitInherit = await router.call("settings.models.get", { sessionId: "chat-a" });
+  assert.equal(explicitInherit.subagentSessionOverride, "inherit");
+  assert.equal(explicitInherit.subagentModel, "inherit");
+  assert.equal(explicitInherit.globalSubagentModel, "rayu:model-a");
+  assert.equal(explicitInherit.providerDefaultSubagentModel, "rayu:hosted-b");
+
+  subagentStatusData = {
+    scope: "session",
+    model: null,
+    configured_default: "rayu:model-a",
+    inherit_model: "rayu:main-c",
+    effective_model: "rayu:model-a",
+    source: "global_config",
+    rayu_default_subagent_model: null,
+    overrides: {},
+  };
+  agentsStatusData = { ...agentsStatusData, subagent_model: null };
+  const noPin = await router.call("settings.models.get", { sessionId: "chat-a" });
+  assert.equal(noPin.subagentSessionOverride, null);
+  assert.equal(noPin.globalSubagentModel, "rayu:model-a");
+  assert.equal(noPin.providerDefaultSubagentModel, null);
+
+  subagentStatusData = {
+    ...subagentStatusData,
+    model: "rayu:model-a",
+    source: "session_override",
+    overrides: { swarm: "rayu:model-a" },
+  };
+  const pinEqualToGlobal = await router.call("settings.models.get", { sessionId: "chat-a" });
+  assert.equal(pinEqualToGlobal.subagentSessionOverride, "rayu:model-a");
+
+  failSubagentReads = true;
+  const unknownStatus = await router.call("settings.models.get", { sessionId: "chat-a" });
+  assert.equal(unknownStatus.subagentSessionOverride, undefined);
+  assert.equal(unknownStatus.providerDefaultSubagentModel, undefined);
 });

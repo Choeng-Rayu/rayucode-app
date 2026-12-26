@@ -61,6 +61,8 @@ const roleRecordSchema = z.object({
 export const agentsStateSchema = z.object({
   sessionId: z.string().nullable(),
   subagentModel: z.string().nullable(),
+  subagentSessionOverride: z.string().nullable().optional(),
+  providerDefaultSubagentModel: z.string().nullable().optional(),
   inheritModel: z.string().nullable(),
   defaults: roleRecordSchema,
   overrides: roleRecordSchema,

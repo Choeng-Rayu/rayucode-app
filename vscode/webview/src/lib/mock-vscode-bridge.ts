@@ -90,6 +90,7 @@ interface MockBridgeState {
     cacheTtl: CacheTtl;
     transport: ProviderTransport;
     subagentModel?: string | null;
+    globalSubagentModel?: string | null;
     inheritModel?: string | null;
     roleOverrides: AgentRoleOverrideView[];
     effectiveRoleModels?: Record<string, string | null>;
@@ -332,7 +333,10 @@ export function __setMockV116StateForTest(
 
 export function __resetMockV116StateForTest(): void {
   mockV116State = createDefaultMockV116State();
+  mockSubagentBySession.clear();
 }
+
+const mockSubagentBySession = new Map<string, string>();
 
 const mockState: MockBridgeState = {
   daemon: {
@@ -1094,6 +1098,7 @@ const mockState: MockBridgeState = {
     cacheTtl: "5m",
     transport: "auto",
     subagentModel: null,
+    globalSubagentModel: "rayu:claude-sonnet-4-5",
     inheritModel: "rayu:claude-sonnet-4-5",
     roleOverrides: [
       { role: "swarm", label: "Swarm Workers", model: "rayu:claude-sonnet-4-5", scope: "global" },
@@ -2835,6 +2840,11 @@ export async function handleMockRpcCall<M extends RpcMethod>(
       const role = String(params.role ?? "");
       const model = String(params.model ?? "inherit");
       const scope = params.scope === "session" ? "session" : "global";
+      if (role === "swarm") {
+        return await handleMockRpcCall("settings.agents.setSubagentModel", {
+          scope, model, sessionId: typeof params.sessionId === "string" ? params.sessionId : undefined,
+        }) as RpcResult<M>;
+      }
       mockState.modelSettings.roleOverrides =
         mockState.modelSettings.roleOverrides.map((r) =>
           r.role === role ? { ...r, model, scope } : r,
@@ -2843,11 +2853,26 @@ export async function handleMockRpcCall<M extends RpcMethod>(
     }
     case "settings.agents.setSubagentModel": {
       const model = String(params.model ?? "inherit");
-      mockState.modelSettings.subagentModel = model === "default" ? null : model;
+      const scope = params.scope === "global" ? "global" : "session";
+      const nextVal = model === "default" ? null : model;
+      if (scope === "global") {
+        mockState.modelSettings.globalSubagentModel = nextVal;
+        mockState.modelSettings.roleOverrides =
+          mockState.modelSettings.roleOverrides.map((r) =>
+            r.role === "swarm" && r.scope === "global"
+              ? { ...r, model: nextVal ?? "inherit" }
+              : r,
+          );
+      } else {
+        const sessionId = String(params.sessionId ?? "").trim();
+        if (!sessionId) throw new Error("A session ID is required for This chat.");
+        if (nextVal === null) mockSubagentBySession.delete(sessionId);
+        else mockSubagentBySession.set(sessionId, nextVal);
+      }
       return {
         ok: true,
-        model: mockState.modelSettings.subagentModel,
-        configuredDefault: mockState.modelSettings.subagentModel,
+        model: nextVal,
+        configuredDefault: mockState.modelSettings.globalSubagentModel ?? null,
       } as RpcResult<M>;
     }
     case "settings.agents.upsertProfile": {
@@ -2919,10 +2944,16 @@ export async function handleMockRpcCall<M extends RpcMethod>(
         ranAtMs: Date.now(),
       } as RpcResult<M>;
     }
-    case "settings.models.get":
+    case "settings.models.get": {
+      const sessionId = String(params.sessionId ?? "").trim();
+      const rule = mockSubagentBySession.get(sessionId) ?? null;
       return {
         ...mockState.modelSettings,
-        roleOverrides: mockState.modelSettings.roleOverrides.map((r) => ({ ...r })),
+        subagentModel: rule,
+        subagentSessionOverride: sessionId ? rule : undefined,
+        roleOverrides: mockState.modelSettings.roleOverrides.map((r) =>
+          r.role === "swarm" && rule ? { ...r, scope: "session", model: rule } : { ...r },
+        ),
         profiles: mockState.modelSettings.profiles.map((p) => ({ ...p })),
         globalProfiles: mockState.modelSettings.profiles
           .filter((p) => p.scope === "global")
@@ -2932,6 +2963,7 @@ export async function handleMockRpcCall<M extends RpcMethod>(
           .map((p) => ({ ...p })),
         routes: mockState.modelSettings.routes.map((r) => ({ ...r })),
       } as RpcResult<M>;
+    }
     case "settings.models.refresh":
       return {
         ok: true,

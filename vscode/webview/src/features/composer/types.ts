@@ -112,5 +112,6 @@ export const ComposerSubmitPayloadSchema = z.object({
   permissionMode: PermissionModeIdSchema,
   editorSelection: EditorSelectionViewSchema.nullable().optional(),
   selectionIncluded: z.boolean().optional(),
+  subagentDraftKey: z.string().optional(),
 });
 export type ComposerSubmitPayload = z.infer<typeof ComposerSubmitPayloadSchema>;

@@ -2601,4 +2601,260 @@ describe("RayuCode VS Code Home & Composer Feature (Wave 3A, Spec 01)", () => {
       );
     });
   });
+
+  it("lets users switch to Subagent tab in ModelEffortPopover, toggle session/global scope, pick models or personas, and call settings.agents.setSubagentModel", async () => {
+    const rpcSpy = vi
+      .spyOn(rpcClient, "callRpc")
+      .mockImplementation(async (method, params) => {
+        if (method === "settings.models.get") {
+          return {
+            defaultModel: "rayu:claude-sonnet-4-6",
+            defaultEffort: "medium",
+            serviceTier: "auto",
+            cacheTtl: "5m",
+            transport: "auto",
+            subagentModel: "rayu:claude-haiku-4-5",
+            subagentSessionOverride: "rayu:claude-haiku-4-5",
+            inheritModel: "rayu:claude-sonnet-4-6",
+            roleOverrides: [
+              {
+                role: "swarm",
+                label: "Swarm Workers",
+                model: "rayu:claude-haiku-4-5",
+                scope: "global",
+              },
+            ],
+            profiles: [
+              {
+                name: "reviewer",
+                model: "rayu:claude-haiku-4-5",
+                effort: "low",
+                description: "Code review worker",
+                scope: "global",
+              },
+            ],
+            routes: [
+              {
+                id: "claude-sonnet-4-6",
+                model: "claude-sonnet-4-6",
+                modelSpec: "rayu:claude-sonnet-4-6",
+                provider: "rayu",
+                label: "Claude Sonnet 4.6",
+                available: true,
+                supportedEfforts: ["low", "medium", "high"],
+                defaultEffort: "medium",
+              },
+              {
+                id: "claude-haiku-4-5",
+                model: "claude-haiku-4-5",
+                modelSpec: "rayu:claude-haiku-4-5",
+                provider: "rayu",
+                label: "Claude Haiku 4.5",
+                available: true,
+                supportedEfforts: ["low", "medium"],
+                defaultEffort: "low",
+              },
+            ],
+          } as never;
+        }
+        if (method === "settings.agents.setSubagentModel") {
+          return {
+            ok: true,
+            model: (params as { model?: string })?.model ?? null,
+            configuredDefault: null,
+          } as never;
+        }
+        if (method === "capabilities.get") {
+          return { commands: [], permissionModes: [] } as never;
+        }
+        if (method === "settings.providers.list") {
+          return { providers: [] } as never;
+        }
+        if (method === "plugins.skills.list") {
+          return { skills: [] } as never;
+        }
+        if (method === "settings.features.get") {
+          return { voiceInput: false } as never;
+        }
+        if (method === "settings.models.refresh") {
+          return { ok: true, routes: [] } as never;
+        }
+        return { ok: true } as never;
+      });
+
+    useAppStore.setState({
+      activeSessionId: "ses_subagent_vsc",
+      activeRoute: "workspace",
+      accountStatus: {
+        signedIn: true,
+        authMethod: "oauth",
+        email: "dev@example.com",
+        windows: [],
+      },
+    });
+
+    renderWithQuery(
+      <SessionComposer
+        mode="workspace"
+        sessionId="ses_subagent_vsc"
+        onSubmit={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("model-subagent-override-dot"),
+      ).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId("model-effort-trigger"));
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"));
+
+    expect(screen.getByTestId("subagent-model-card")).toBeTruthy();
+    expect(
+      screen.getByTestId("subagent-scope-session").getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(screen.getByTestId("subagent-option-default").textContent).toMatch(
+      /Use global default/i,
+    );
+    expect(screen.getByTestId("subagent-group-personas")).toBeTruthy();
+
+    // Selecting persona in This chat scope passes sessionId + scope="session"
+    fireEvent.click(screen.getByTestId("subagent-persona-reviewer"));
+    await waitFor(() => {
+      expect(rpcSpy).toHaveBeenCalledWith("settings.agents.setSubagentModel", {
+        model: "reviewer",
+        scope: "session",
+        sessionId: "ses_subagent_vsc",
+      });
+    });
+
+    // Re-open, toggle Global scope, and preview a provider reset before explicitly saving
+    fireEvent.click(screen.getByTestId("model-effort-trigger"));
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"));
+    fireEvent.click(screen.getByTestId("subagent-scope-global"));
+    fireEvent.click(screen.getByTestId("subagent-option-default"));
+    expect(rpcSpy).not.toHaveBeenCalledWith("settings.agents.setSubagentModel", {model: "default", scope: "global"});
+    fireEvent.click(screen.getByRole("button", { name: "Save global default" }));
+    await waitFor(() => {
+      expect(rpcSpy).toHaveBeenCalledWith("settings.agents.setSubagentModel", {
+        model: "default",
+        scope: "global",
+      });
+    });
+
+    // Re-open and click Manage roles -> navigates to Settings -> agents section
+    fireEvent.click(screen.getByTestId("model-effort-trigger"));
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"));
+    fireEvent.click(screen.getByTestId("subagent-manage-roles-btn"));
+    expect(useAppStore.getState().activeRoute).toBe("settings");
+    expect(useAppStore.getState().activeSettingsSection).toBe("agents");
+  });
+
+  it("keeps session-only subagent overrides separate from Global scope in VS Code", async () => {
+    vi.spyOn(rpcClient, "callRpc").mockImplementation(async (method) => {
+      if (method === "settings.models.get") {
+        return {
+          defaultModel: "rayu:claude-sonnet-4-6",
+          defaultEffort: "medium",
+          serviceTier: "auto",
+          cacheTtl: "5m",
+          transport: "auto",
+          subagentModel: "rayu:claude-haiku-4-5",
+          globalSubagentModel: null,
+          inheritModel: "rayu:claude-sonnet-4-6",
+          roleOverrides: [
+            {
+              role: "swarm",
+              label: "Swarm Workers",
+              model: "rayu:claude-haiku-4-5",
+              scope: "session",
+            },
+          ],
+          profiles: [],
+          routes: [
+            {
+              id: "claude-sonnet-4-6",
+              model: "claude-sonnet-4-6",
+              modelSpec: "rayu:claude-sonnet-4-6",
+              provider: "rayu",
+              label: "Claude Sonnet 4.6",
+              available: true,
+              supportedEfforts: ["low", "medium", "high"],
+              defaultEffort: "medium",
+            },
+            {
+              id: "claude-haiku-4-5",
+              model: "claude-haiku-4-5",
+              modelSpec: "rayu:claude-haiku-4-5",
+              provider: "rayu",
+              label: "Claude Haiku 4.5",
+              available: true,
+              supportedEfforts: ["low", "medium"],
+              defaultEffort: "low",
+            },
+          ],
+        } as never;
+      }
+      if (method === "capabilities.get") {
+        return { commands: [], permissionModes: [] } as never;
+      }
+      if (method === "settings.providers.list") {
+        return { providers: [] } as never;
+      }
+      if (method === "plugins.skills.list") {
+        return { skills: [] } as never;
+      }
+      if (method === "settings.features.get") {
+        return { voiceInput: false } as never;
+      }
+      if (method === "settings.models.refresh") {
+        return { ok: true, routes: [] } as never;
+      }
+      return { ok: true } as never;
+    });
+
+    useAppStore.setState({
+      activeSessionId: "ses_session_only_sub",
+      activeRoute: "workspace",
+      accountStatus: {
+        signedIn: true,
+        authMethod: "oauth",
+        email: "dev@example.com",
+        windows: [],
+      },
+    });
+
+    renderWithQuery(
+      <SessionComposer
+        mode="workspace"
+        sessionId="ses_session_only_sub"
+        onSubmit={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId("model-subagent-override-dot")).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByTestId("model-effort-trigger"));
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"));
+
+    // Following main is a distinct rule even when no global override exists.
+    expect(
+      screen.getByTestId("subagent-effective-summary").textContent,
+    ).toContain("Claude Haiku 4.5 · This chat");
+    expect(screen.getByTestId("subagent-option-default").textContent).toMatch(
+      /Use global default/i,
+    );
+    expect(screen.getByTestId("subagent-option-inherit").textContent).toMatch(/Follow main model/i);
+
+    // Switching to Global tab must show provider default selected (not falsely checked on Haiku)
+    fireEvent.click(screen.getByTestId("subagent-scope-global"));
+    expect(
+      screen
+        .getByTestId("subagent-option-default")
+        .getAttribute("aria-selected"),
+    ).toBe("true");
+  });
 });

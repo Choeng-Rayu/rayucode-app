@@ -21,6 +21,7 @@ import {
   readComposerImage,
   readFileDataUrl,
 } from "../../../../../../src/lib/composer-drop.js";
+import { subagentDraftKey } from "../../../../../../electron/shared/subagent-model-selection.js";
 import { activeMention, formatWorkspaceMention, matchWorkspaceMentions, type WorkspaceMention } from "../../../../../../electron/shared/composer-context.js";
 import * as React from "react";
 import { toast } from "sonner";
@@ -273,7 +274,26 @@ export function SessionComposer({
   );
 
   const effectiveSessionId =
-    controlledSessionId !== undefined ? controlledSessionId : storeSessionId;
+    mode === "home"
+      ? (controlledSessionId ?? null)
+      : controlledSessionId !== undefined
+        ? controlledSessionId
+        : storeSessionId;
+  const isDraftSubagentScope = !effectiveSessionId && mode !== "workspace";
+  const subagentLoading = !effectiveSessionId && mode === "workspace";
+  const draftStagingKey = subagentDraftKey(activeDraft, storeProjectPath);
+  const subagentTargetKey = effectiveSessionId
+    ? `session:${effectiveSessionId}`
+    : isDraftSubagentScope
+      ? draftStagingKey
+      : `session-loading:${storeProjectPath ?? "pending"}`;
+  const stagedSubagentModel = useAppStore(
+    (s) =>
+      isDraftSubagentScope
+        ? s.draftSubagentModels[draftStagingKey]
+        : undefined,
+  );
+  const setDraftSubagentModel = useAppStore((s) => s.setDraftSubagentModel);
   const draftKey = effectiveSessionId ?? "__home__";
   const storedDraft = useAppStore((s) => s.composerDrafts[draftKey] ?? "");
   const setComposerDraft = useAppStore((s) => s.setComposerDraft);
@@ -299,6 +319,29 @@ export function SessionComposer({
       : storeIsStreamActive;
 
   const catalog = useComposerModelCatalog(effectiveSessionId);
+  const catalogSetSubagentModel = catalog.setSubagentModel;
+  const handleSelectSubagentModel = React.useCallback(
+    async (input: { model: string; scope: "session" | "global" }) => {
+      if (input.scope === "session" && isDraftSubagentScope) {
+        setDraftSubagentModel(draftStagingKey, input.model);
+        return { ok: true };
+      }
+      if (input.scope === "session" && !effectiveSessionId?.trim()) {
+        return {
+          ok: false as const,
+          error: "Connecting to this chat — try again once it is ready.",
+        };
+      }
+      return catalogSetSubagentModel(input);
+    },
+    [
+      catalogSetSubagentModel,
+      draftStagingKey,
+      effectiveSessionId,
+      isDraftSubagentScope,
+      setDraftSubagentModel,
+    ],
+  );
   const modelSettingsQuery = useQuery(
     modelSettingsQueryOptions(effectiveSessionId),
   );
@@ -1579,6 +1622,7 @@ export function SessionComposer({
         serviceTier: activeServiceTier,
         cacheTtl: activeCacheTtl,
         permissionMode: resolvedPermissionMode,
+        subagentDraftKey: isDraftSubagentScope ? draftStagingKey : undefined,
         editorSelection:
           resolvedSelection && resolvedSelectionIncluded
             ? resolvedSelection
@@ -1629,6 +1673,8 @@ export function SessionComposer({
       catalog.models,
       disabled,
       effectiveSessionId,
+      isDraftSubagentScope,
+      draftStagingKey,
       executeSlashCommand,
       images,
       isAttaching,
@@ -2290,7 +2336,30 @@ export function SessionComposer({
                 onRefreshModels={catalog.refreshModels}
                 isRefreshing={catalog.isRefreshing}
                 isStreaming={isSubmitting}
-                disabled={disabled}
+                subagentModel={
+                  isDraftSubagentScope
+                    ? (stagedSubagentModel ?? null)
+                    : catalog.subagentModel
+                }
+                globalSubagentModel={catalog.globalSubagentModel}
+                subagentProfiles={catalog.agentProfiles}
+                canUseSessionSubagentScope={
+                  isDraftSubagentScope || Boolean(effectiveSessionId)
+                }
+                subagentDraft={isDraftSubagentScope}
+                subagentLoading={subagentLoading}
+                subagentTargetKey={subagentTargetKey}
+                providerDefaultSubagentModel={catalog.providerDefaultSubagentModel}
+                subagentSessionOverride={
+                  isDraftSubagentScope
+                    ? undefined
+                    : catalog.subagentSessionOverride
+                }
+                subagentPending={catalog.isSettingSubagentModel}
+                subagentDisabled={modelSettingsQuery.isError && !isDraftSubagentScope}
+                onSelectSubagentModel={handleSelectSubagentModel}
+                onManageAgents={() => setActiveRoute("agents")}
+                disabled={disabled || (isDraftSubagentScope && isSubmitting)}
               />
 
               {deferredNotice ? (

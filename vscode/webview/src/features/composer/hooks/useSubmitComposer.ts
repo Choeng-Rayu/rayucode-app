@@ -1,7 +1,8 @@
 import * as React from "react";
 import { isBuiltinClaudeSetupInput } from "../../../../../../electron/shared/session-slash-requests.js";
+import { matchesSavedRule, matchesSubagentModel, isSubagentRouteUnavailable, subagentDraftKey } from "../../../../../../electron/shared/subagent-model-selection.js";
 import { useQueryClient } from "@tanstack/react-query";
-import type { SessionSummaryView } from "@shared/vscodeProtocol";
+import type { RpcResult, SessionSummaryView } from "@shared/vscodeProtocol";
 import {
   acknowledgeSessionTurn,
   chatHistoryQueryKey,
@@ -24,9 +25,48 @@ interface SubmitTarget {
   shouldContinue?: () => boolean;
 }
 
+function readSessionSubagentRule(settings: RpcResult<"settings.models.get">) {
+  if (settings.subagentSessionOverride !== undefined) return settings.subagentSessionOverride;
+  return settings.roleOverrides?.find(r => r.role === "swarm" && r.scope === "session")?.model;
+}
+
+async function applyStagedSubagentModel(
+  sessionId: string,
+  desired: string,
+): Promise<void> {
+  if (!sessionId.trim()) throw new Error("Cannot apply subagent model without a session ID.");
+  const preSettings = await callRpc("settings.models.get", { sessionId });
+  const route = preSettings.routes?.find(r => matchesSubagentModel(desired, r));
+  if (route && isSubagentRouteUnavailable(route)) {
+    throw new Error("The chosen subagent model is no longer available. Choose another model or use the global default.");
+  }
+  if (matchesSavedRule(readSessionSubagentRule(preSettings), desired)) {
+    return;
+  }
+  try {
+    const res = await callRpc("settings.agents.setSubagentModel", {
+      model: desired,
+      scope: "session",
+      sessionId,
+    });
+    if (!res.ok) {
+      throw new Error(res.message || "Could not apply the staged subagent model to this chat.");
+    }
+  } catch (error) {
+    // Ambiguous transport/timeout failure: confirm via readback before failing so retry never duplicates.
+    const readback = await callRpc("settings.models.get", { sessionId }).catch(() => null);
+    if (readback && matchesSavedRule(readSessionSubagentRule(readback), desired)) {
+      return;
+    }
+    throw error;
+  }
+}
+
 export function useSubmitComposer() {
   const queryClient = useQueryClient();
-  const retryDraft = React.useRef<SessionSummaryView | undefined>(undefined);
+  const retryDraft = React.useRef<
+    { session: SessionSummaryView; draftKey?: string } | undefined
+  >(undefined);
   const inFlight = React.useRef(new Set<string>());
   return React.useCallback(async (payload: ComposerSubmitPayload, target?: SubmitTarget) => {
     const state = useAppStore.getState();
@@ -40,10 +80,22 @@ export function useSubmitComposer() {
     const model = payload.modelSpec || payload.modelId || undefined;
     let created: SessionSummaryView | undefined;
     let submittedTurnId: string | undefined;
+    const draftIdentityKey = payload.subagentDraftKey ?? (draft ? subagentDraftKey(draft, state.activeProjectPath) : undefined);
+    const ensureDraftTarget = () => {
+      if (!target?.fromDraft || !payload.subagentDraftKey) return;
+      const now = useAppStore.getState();
+      if (subagentDraftKey(now.activeDraft, now.activeProjectPath) !== payload.subagentDraftKey) {
+        throw new Error("The draft changed. Review the chat before sending.");
+      }
+    };
     try {
       if (!sessionId) {
-        if (retryDraft.current && (!workingDir || retryDraft.current.workingDir === workingDir)) {
-          created = retryDraft.current;
+        if (
+          retryDraft.current &&
+          retryDraft.current.draftKey === draftIdentityKey &&
+          (!workingDir || retryDraft.current.session.workingDir === workingDir)
+        ) {
+          created = retryDraft.current.session;
         } else {
           const result = await callRpc("sessions.create", {
             workingDir,
@@ -54,11 +106,31 @@ export function useSubmitComposer() {
             deferSettings: true,
           });
           created = result.session;
-          retryDraft.current = created;
+          retryDraft.current = { session: created, draftKey: draftIdentityKey };
         }
         sessionId = created.sessionId;
       }
       if (target?.shouldContinue?.() === false) return;
+
+      ensureDraftTarget();
+      const stagedSubagentKey = created ? payload.subagentDraftKey : undefined;
+      const stagedSubagentModel = stagedSubagentKey
+        ? useAppStore.getState().draftSubagentModels[stagedSubagentKey]
+        : undefined;
+      if (stagedSubagentKey && stagedSubagentModel) {
+        await applyStagedSubagentModel(sessionId, stagedSubagentModel);
+        ensureDraftTarget();
+        if (useAppStore.getState().draftSubagentModels[stagedSubagentKey] !== stagedSubagentModel) {
+          throw new Error("The draft choice changed. Review it before sending.");
+        }
+        void queryClient.invalidateQueries({
+          queryKey: ["composer", "model-settings"],
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ["settings", "models"],
+        });
+        if (target?.shouldContinue?.() === false) return;
+      }
 
       const currentAckPrefs = useAppStore.getState().sessionPrefsBySession[sessionId] ?? {};
       const pendingPatch: Partial<SessionComposerPrefs> = {};
@@ -127,6 +199,10 @@ export function useSubmitComposer() {
         serviceTier: payload.serviceTier,
       });
       state.clearPendingSessionPrefs(sessionId);
+      if (stagedSubagentKey && stagedSubagentModel &&
+          useAppStore.getState().draftSubagentModels[stagedSubagentKey] === stagedSubagentModel) {
+        useAppStore.getState().clearDraftSubagentModel(stagedSubagentKey);
+      }
       if (created) {
         retryDraft.current = undefined;
         if (target?.shouldContinue?.() !== false && useAppStore.getState().activeRoute === "home") {

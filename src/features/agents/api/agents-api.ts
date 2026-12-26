@@ -97,7 +97,11 @@ export async function setDefaultSubagentModel(input: {
       scope: input.scope,
       sessionId: input.sessionId ?? undefined,
     })
-    return ok(agentsStateSchema.parse(raw))
+    const state = agentsStateSchema.parse(raw)
+    if (input.scope !== "global" && (!input.sessionId?.trim() || state.sessionId !== input.sessionId.trim())) {
+      return err("The engine did not confirm the selected chat. Retry before sending.")
+    }
+    return ok(state)
   } catch (error) {
     return err(
       error instanceof Error

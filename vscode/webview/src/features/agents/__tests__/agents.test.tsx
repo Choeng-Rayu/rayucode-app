@@ -67,6 +67,26 @@ describe("Agents & Personas Studio (VS Code)", () => {
     });
   });
 
+  it("shows the configured Global model instead of the current chat's pin", async () => {
+    const client = createQueryClient();
+    const settings = await rpcClient.callRpc("settings.models.get", { sessionId: "ses_vscode_shell" });
+    client.setQueryData(["settings", "models", "ses_vscode_shell"], {
+      ...settings,
+      globalSubagentModel: "provider:global-only",
+      subagentSessionOverride: "provider:chat-only",
+      subagentModel: "provider:chat-only",
+      roleOverrides: [{ role: "swarm", scope: "session", model: "provider:chat-only", label: "Swarm" }],
+    });
+    renderWithQuery(<AgentsPersonasView />, client);
+    for (const scope of ["global", "session", "global"]) {
+      fireEvent.click(screen.getByTestId("agents-scope-" + scope));
+      const expected = scope === "session" ? "provider:chat-only" : "provider:global-only";
+      for (const id of ["agents-subagent-model-select", "agents-role-select-swarm"]) {
+        await waitFor(() => expect(screen.getByTestId(id).textContent).toContain(expected));
+      }
+    }
+  });
+
   it("shows visible errors on { ok: false } and rejected Agents RPC mutations without publishing success, mutating cache, or clearing persona form inputs", async () => {
     const origCallRpc = rpcClient.callRpc;
     const rpcSpy = vi.spyOn(rpcClient, "callRpc");

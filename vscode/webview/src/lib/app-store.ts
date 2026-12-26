@@ -203,6 +203,7 @@ export interface AppStoreState {
   unreadNotifications: number;
   pendingUserTurn: OptimisticUserTurn | null;
   composerDrafts: Record<string, string>;
+  draftSubagentModels: Record<string, string>;
   sessionPrefsBySession: Record<string, SessionComposerPrefs>;
   pendingSessionPrefsBySession: Record<string, SessionComposerPrefs>;
   midTurnSendMode: MidTurnSendMode;
@@ -255,6 +256,8 @@ export interface AppStoreState {
   queueComposerInjection: (injection: ComposerInjectionPayload) => void;
   consumeComposerInjection: (id: string) => void;
   setComposerDraft: (key: string, value: string) => void;
+  setDraftSubagentModel: (key: string, model: string) => void;
+  clearDraftSubagentModel: (key: string) => void;
   setSessionPrefs: (
     sessionId: string,
     patch: Partial<SessionComposerPrefs>,
@@ -651,6 +654,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   unreadNotifications: 0,
   pendingUserTurn: null,
   composerDrafts: {},
+  draftSubagentModels: {},
   sessionPrefsBySession: readInitialSessionPrefs(),
   pendingSessionPrefsBySession: {},
   midTurnSendMode: "steer",
@@ -944,7 +948,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       };
     }),
 
-  clearActiveDraft: () => set({ activeDraft: null }),
+  clearActiveDraft: () => set({ activeDraft: null, draftSubagentModels: {} }),
 
   setEditorSelection: (editorSelection) => set({ editorSelection }),
 
@@ -969,6 +973,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         next[key] = value;
       }
       return { composerDrafts: next };
+    }),
+
+  setDraftSubagentModel: (key, model) =>
+    set((state) => {
+      if (!key || !model.trim()) return state;
+      return {
+        draftSubagentModels: { ...state.draftSubagentModels, [key]: model.trim() },
+      };
+    }),
+
+  clearDraftSubagentModel: (key) =>
+    set((state) => {
+      if (!(key in state.draftSubagentModels)) return state;
+      const next = { ...state.draftSubagentModels };
+      delete next[key];
+      return { draftSubagentModels: next };
     }),
 
   setSessionPrefs: (sessionId, patch) => {
