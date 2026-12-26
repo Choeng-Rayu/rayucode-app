@@ -1,3 +1,4 @@
+import type { EffortRouteLike } from "@rayu-dev/rayucode-session-core/client";
 import {
   isHostedModelRoute,
   splitModelPickerDiscount,
@@ -6,6 +7,43 @@ import {
 } from "./model-presentation.js";
 
 export type SubagentScope = "session" | "global";
+
+export const SUBAGENT_EFFORT_TOKEN = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+
+export function readSubagentEffort(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  return typeof value === "string" ? value.trim() || undefined : undefined;
+}
+
+type SubagentWrite = Promise<{ ok?: boolean; error?: string; message?: string } | void>;
+
+export function subagentSelectionHandlers(options: {
+  draft: boolean;
+  ready: boolean;
+  stageModel: (model: string) => void;
+  stageEffort: (effort: string) => void;
+  saveModel: (input: { model: string; scope: SubagentScope }) => SubagentWrite;
+  saveEffort: (input: { effort: string; scope: SubagentScope }) => SubagentWrite;
+}) {
+  async function select(scope: SubagentScope, value: string, stage: (value: string) => void, save: () => SubagentWrite) {
+    if (!value.trim()) return { ok: false, error: "Choose a subagent model or thinking level." };
+    if (scope === "global") return save();
+    if (options.draft) {
+      stage(value.trim());
+      return { ok: true };
+    }
+    if (!options.ready) {
+      return { ok: false, error: "Connecting to this chat… Try again once it is ready." };
+    }
+    return save();
+  }
+  return {
+    model: (input: { model: string; scope: SubagentScope }) =>
+      select(input.scope, input.model, options.stageModel, () => options.saveModel(input)),
+    effort: (input: { effort: string; scope: SubagentScope }) =>
+      select(input.scope, input.effort, options.stageEffort, () => options.saveEffort(input)),
+  };
+}
 
 // A provisional draft can be retargeted to another workspace without changing its ID.
 export function subagentDraftKey(
@@ -29,6 +67,10 @@ export function subagentDraftKey(
 export function isLiveDesktopSessionId(id?: string | null): id is string {
   const value = id?.trim();
   return Boolean(value && !value.startsWith("ses_") && !value.startsWith("draft_"));
+}
+
+export function matchesSavedSubagentEffort(saved: string | null | undefined, desired: string): boolean {
+  return saved === (desired === "default" ? null : desired);
 }
 
 export function matchesSavedRule(
@@ -61,12 +103,13 @@ export function isSubagentRouteUnavailable(route: {
   );
 }
 
-export interface SubagentModelChoice {
+export interface SubagentModelChoice extends EffortRouteLike {
   id: string;
   label: string;
   provider?: string;
   modelSpec?: string;
   apiMethod?: string;
+  available?: boolean;
 }
 
 export interface SubagentProfileChoice {
@@ -93,6 +136,7 @@ export interface EffectiveSubagentSummary {
   sessionRule: string | null;
   globalRule: string;
   providerLabel: string;
+  providerSelection: ResolvedSubagentSelection;
   effectiveRaw: string | null;
   sessionExplicitInherit: boolean;
   globalSelection: ResolvedSubagentSelection;
@@ -238,8 +282,9 @@ export function resolveSubagentSelection(
     };
   }
 
+  const profileName = normalized.replace(/^profile:/, "").trim().toLowerCase();
   const matchedProfile = profiles.find(
-    (p) => p.name.trim().toLowerCase() === normalized.toLowerCase(),
+    (p) => p.name.trim().toLowerCase() === profileName,
   );
   if (matchedProfile) {
     return {
@@ -338,6 +383,7 @@ export function resolveEffectiveSubagentSummary(input: {
     sessionRule: ambiguous ? null : sessionRule,
     globalRule,
     providerLabel: provider.label,
+    providerSelection: provider,
   };
 }
 

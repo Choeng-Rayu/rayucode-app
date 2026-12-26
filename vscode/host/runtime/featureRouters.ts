@@ -1,4 +1,5 @@
 import { deriveTelegramHealthWarning } from "../../../electron/shared/telegram-constants.js";
+import { matchesSavedSubagentEffort, readSubagentEffort } from "../../../electron/shared/subagent-model-selection.js";
 import {
   deriveWorkspaceFoldersFromFiles,
   matchWorkspaceMentions,
@@ -7520,6 +7521,24 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
               ? defaultsObj.swarm.trim()
               : null
           : undefined;
+      const statusSessionId =
+        typeof subagentData.session_id === "string" &&
+        subagentData.session_id.trim()
+          ? subagentData.session_id.trim()
+          : undefined;
+      const matchesTargetSession =
+        Boolean(targetSessionId?.trim()) &&
+        (statusSessionId === undefined ||
+          statusSessionId === targetSessionId?.trim());
+      const subagentEffort = subagentRes.ok && matchesTargetSession
+        ? readSubagentEffort(subagentData.session_effort)
+        : undefined;
+      const globalSubagentEffort = subagentRes.ok
+        ? readSubagentEffort(subagentData.configured_effort)
+        : undefined;
+      const supportsSubagentEffort = subagentRes.ok
+        ? subagentData.supports_effort_override === true
+        : undefined;
       const subagentOverridesObj = asRecord(subagentData.overrides);
       let subagentSessionOverride: string | null | undefined;
       if (subagentRes.ok && subagentData.scope !== "global") {
@@ -7597,6 +7616,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         ),
         ...(subagentModel !== undefined ? { subagentModel } : {}),
         ...(globalSubagentModel !== undefined ? { globalSubagentModel } : {}),
+        ...(subagentEffort !== undefined ? { subagentEffort } : {}),
+        ...(globalSubagentEffort !== undefined ? { globalSubagentEffort } : {}),
+        ...(supportsSubagentEffort !== undefined
+          ? { supportsSubagentEffort }
+          : {}),
         ...(subagentSessionOverride !== undefined
           ? { subagentSessionOverride }
           : {}),
@@ -7856,6 +7880,74 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           typeof data.configured_default === "string"
             ? data.configured_default
             : null,
+        message: message || undefined,
+      };
+    },
+    "settings.agents.setSubagentEffort": async (params) => {
+      const effort = params.effort.trim();
+      if (!effort || /\s/.test(effort)) {
+        throw new Error("Subagent effort must be a nonblank single token.");
+      }
+      const isGlobal = params.scope === "global";
+      const requestedSessionId = params.sessionId?.trim();
+      if (!isGlobal && !requestedSessionId) {
+        throw new Error(
+          "A nonblank sessionId is required for session-scoped subagent effort writes.",
+        );
+      }
+      const targetSessionId = isGlobal ? undefined : requestedSessionId;
+      const status = await requireRuntimeCmd(
+        "subagent_model",
+        ["status"],
+        targetSessionId,
+      );
+      if (
+        !isGlobal &&
+        status.data.session_id !== undefined &&
+        String(status.data.session_id).trim() !== targetSessionId
+      ) {
+        throw new Error(
+          "Subagent effort status did not match the target chat; refusing to write.",
+        );
+      }
+      if (status.data.supports_effort_override !== true) {
+        throw new Error(
+          "This Rayu engine does not support subagent Thinking effort overrides. Update the engine to use this setting.",
+        );
+      }
+      const args = isGlobal
+        ? ["global", "effort", effort]
+        : ["effort", effort];
+      const { data, message } = await requireRuntimeCmd(
+        "subagent_model",
+        args,
+        targetSessionId,
+      );
+      const readEffort = (rec: Record<string, unknown>) => {
+        return readSubagentEffort(isGlobal ? rec.configured_effort : rec.session_effort);
+      };
+      let confirmedEffort = readEffort(data);
+      if (!matchesSavedSubagentEffort(confirmedEffort, effort)) {
+        const statusAfter = await requireRuntimeCmd(
+          "subagent_model",
+          ["status"],
+          targetSessionId,
+        ).catch(() => null);
+        const readbackEffort = statusAfter
+          ? readEffort(statusAfter.data)
+          : undefined;
+        if (!matchesSavedSubagentEffort(readbackEffort, effort)) {
+          throw new Error(
+            message ||
+              "The engine did not confirm the requested subagent Thinking effort.",
+          );
+        }
+        confirmedEffort = readbackEffort;
+      }
+      return {
+        ok: true,
+        ...(confirmedEffort !== undefined ? { effort: confirmedEffort } : {}),
+        configuredEffort: readSubagentEffort(data.configured_effort),
         message: message || undefined,
       };
     },

@@ -745,6 +745,138 @@ describe("ModelEffortPopover (v1.16 engine-driven adaptive effort ladder)", () =
     expect(screen.getByTestId("model-list-card")).toBeInTheDocument()
   })
 
+  it("uses role effort before global, honors chat pins, and falls back to the route default on unsupported pins", () => {
+    const worker = {
+      id: "worker",
+      label: "Worker",
+      provider: "rayu",
+      supportedEfforts: ["low", "high", "medium"],
+      defaultEffort: "medium",
+    };
+    const picker = (
+      effort?: string,
+      levels = worker.supportedEfforts,
+      stale = false,
+    ) => (
+      <ModelEffortPopover
+        defaultOpen
+        modelId="worker"
+        modelLabel="Worker"
+        effort="medium"
+        models={[{ ...worker, supportedEfforts: levels }]}
+        stale={stale}
+        canUseSessionSubagentScope
+        supportsSubagentEffort
+        subagentSessionOverride="reviewer"
+        subagentProfiles={[
+          { name: "reviewer", model: "rayu:worker", effort: "high" },
+        ]}
+        globalSubagentEffort="low"
+        subagentEffort={effort}
+        onSelectModel={vi.fn()}
+        onSelectEffort={vi.fn()}
+        onSelectSubagentModel={vi.fn()}
+        onSelectSubagentEffort={vi.fn()}
+      />
+    );
+    const client = createQueryClient();
+    const view = (...args: Parameters<typeof picker>) => (
+      <QueryClientProvider client={client}>
+        <TooltipProvider>{picker(...args)}</TooltipProvider>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(view());
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"));
+    const slider = () => screen.getByTestId("subagent-thinking-slider");
+    expect(slider()).toHaveAttribute("aria-valuetext", "High");
+    rerender(view("low"));
+    expect(slider()).toHaveAttribute("aria-valuetext", "Low");
+    rerender(view("max"));
+    expect(slider()).toHaveAttribute("aria-valuetext", "Medium");
+    expect(screen.getByTestId("subagent-thinking")).toHaveTextContent(
+      "Max isn’t supported",
+    );
+    rerender(view(undefined, ["high"]));
+    expect(screen.queryByRole("slider")).toBeNull();
+    expect(screen.getByTestId("subagent-thinking")).toHaveTextContent(
+      "Fixed by this model",
+    );
+    rerender(view(undefined, worker.supportedEfforts, true));
+    expect(slider()).toBeDisabled();
+  });
+
+  it("uses the subagent's actual effort ladder, keeps main untouched and resets only chat thinking", async () => {
+    const onMain = vi.fn();
+    const onModel = vi.fn();
+    const onThinking = vi.fn().mockResolvedValue({ ok: true });
+    function Picker() {
+      const [thinking, setThinking] = React.useState<string | null>(null);
+      const [model, setModel] = React.useState("rayu:future-reasoner-1");
+      return (
+        <ModelEffortPopover
+          modelId="claude-opus-4-6"
+          modelLabel="Claude Opus 4.6"
+          effort="max"
+          models={TEST_MODELS}
+          defaultOpen
+          canUseSessionSubagentScope
+          supportsSubagentEffort
+          subagentDraft
+          subagentModel={model}
+          subagentEffort={thinking}
+          onSelectEffort={onMain}
+          onSelectModel={onModel}
+          onSelectSubagentModel={({ model }) => setModel(model)}
+          onSelectSubagentEffort={async (input) => {
+            await onThinking(input);
+            setThinking(input.effort === "default" ? null : input.effort);
+          }}
+        />
+      );
+    }
+    renderWithProviders(<Picker />);
+    fireEvent.click(screen.getByTestId("model-popover-tab-subagent"));
+    const slider = () =>
+      screen.getByRole("slider", { name: "Subagent thinking" });
+    expect(slider()).toHaveAttribute("aria-valuetext", "Minimal");
+    expect(slider()).toHaveAttribute("max", "2");
+    expect(
+      screen.queryByRole("button", { name: "Max" }),
+    ).not.toBeInTheDocument();
+    fireEvent.change(slider(), { target: { value: "2" } });
+    await waitFor(() =>
+      expect(slider()).toHaveAttribute("aria-valuetext", "High"),
+    );
+    expect(onThinking).toHaveBeenCalledWith({
+      effort: "high",
+      scope: "session",
+    });
+    expect(screen.getByTestId("model-effort-trigger")).toHaveAttribute(
+      "aria-description",
+      expect.stringContaining("High"),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Reset subagent thinking" }),
+    );
+    await waitFor(() =>
+      expect(slider()).toHaveAttribute("aria-valuetext", "Minimal"),
+    );
+    expect(onThinking).toHaveBeenLastCalledWith({
+      effort: "default",
+      scope: "session",
+    });
+    fireEvent.click(screen.getByTestId("subagent-choose-model"));
+    fireEvent.click(screen.getByRole("option", { name: /GPT-4o Mini/ }));
+    await waitFor(() =>
+      expect(screen.getByTestId("subagent-choose-model")).toHaveTextContent(
+        "GPT-4o Mini",
+      ),
+    );
+    expect(screen.queryByTestId("subagent-thinking")).not.toBeInTheDocument();
+    expect(onModel).not.toHaveBeenCalled();
+    expect(onMain).not.toHaveBeenCalled();
+  });
+
   it("supports Main | Subagent tabs, session/global scope toggle, personas, locked-model back navigation, override dot, and Manage roles", async () => {
     const onSelectSubagentModel = vi.fn().mockResolvedValue({ ok: true })
     const onManageAgents = vi.fn()

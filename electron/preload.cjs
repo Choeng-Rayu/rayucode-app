@@ -497,6 +497,8 @@ const rayuApi = {
       ipcRenderer.invoke("rayu:agents:set-role-model", input),
     setSubagentModel: (input) =>
       ipcRenderer.invoke("rayu:agents:set-subagent-model", input),
+    setSubagentEffort: (input) =>
+      ipcRenderer.invoke("rayu:agents:set-subagent-effort", input),
     upsertProfile: (input) =>
       ipcRenderer.invoke("rayu:agents:upsert-profile", input),
     deleteProfile: (input) =>

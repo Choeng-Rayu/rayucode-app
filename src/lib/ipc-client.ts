@@ -1,3 +1,4 @@
+import type { AgentProfileItem, AgentRoleId, AgentsState } from "../../electron/shared/agents-state.js"
 import type { SessionSlashRequest } from "../../electron/shared/session-slash-requests.js"
 import type { ReconnectProgress } from "../../electron/shared/reconnect.js"
 import {
@@ -1379,44 +1380,7 @@ export interface TelegramState {
   eligibleSessions?: TelegramEligibleSession[]
 }
 
-export type AgentRoleId = "swarm" | "review" | "judge" | "memory" | "ambient"
-
-export interface AgentProfileItem {
-  name: string
-  model: string
-  description: string
-  effort: string | null
-  scope: "global" | "session"
-}
-
-export interface AgentsRouteOption {
-  id: string
-  label: string
-  provider: string
-  model: string
-  modelSpec: string
-  available: boolean
-}
-
-export interface AgentsState {
-  sessionId: string | null
-  subagentModel: string | null
-  subagentSessionOverride?: string | null
-  providerDefaultSubagentModel?: string | null
-  inheritModel: string | null
-  defaults: Record<AgentRoleId, string | null>
-  overrides: Record<AgentRoleId, string | null>
-  effective: Record<AgentRoleId, string | null>
-  profiles: AgentProfileItem[]
-  globalProfiles: AgentProfileItem[]
-  sessionProfiles: AgentProfileItem[]
-  swarmAllowlist: string[]
-  models: string[]
-  routes: AgentsRouteOption[]
-  configPath: string
-  daemonConnected: boolean
-  daemonError: string | null
-}
+export type { AgentProfileItem, AgentRoleId, AgentsRouteOption, AgentsState } from "../../electron/shared/agents-state.js"
 
 export interface SettingsState {
   account: {
@@ -4422,6 +4386,11 @@ export interface RayuBridgeApi {
       scope?: "global" | "session"
       sessionId?: string
     }) => Promise<AgentsState>
+    setSubagentEffort?: (input: {
+      effort: string
+      scope?: "global" | "session"
+      sessionId?: string
+    }) => Promise<AgentsState>
     upsertProfile?: (input: {
       name: string
       model: string
@@ -5344,6 +5313,9 @@ let runtimeTelegram: TelegramState = {
 let mockAgents: AgentsState = {
   sessionId: null,
   subagentModel: null,
+  subagentEffort: null,
+  globalSubagentEffort: null,
+  supportsSubagentEffort: true,
   inheritModel: "rayu:claude-sonnet-4-5",
   defaults: {
     swarm: "rayu:claude-sonnet-4-5",
@@ -5434,6 +5406,8 @@ let mockAgents: AgentsState = {
 
 let runtimeAgents: AgentsState = structuredClone(mockAgents)
 const fallbackSubagentRules = new Map<string, string>()
+const fallbackSubagentEfforts = new Map<string, string>()
+let fallbackGlobalSubagentEffort: string | null = null
 
 function fallbackAgentsState(sessionId?: string): AgentsState {
   const state = structuredClone(IS_TEST_ENV ? mockAgents : runtimeAgents)
@@ -5442,6 +5416,9 @@ function fallbackAgentsState(sessionId?: string): AgentsState {
   state.sessionId = id
   state.subagentModel = rule
   state.subagentSessionOverride = id ? rule : undefined
+  state.subagentEffort = id ? fallbackSubagentEfforts.get(id) ?? null : undefined
+  state.globalSubagentEffort = fallbackGlobalSubagentEffort
+  state.supportsSubagentEffort = true
   state.overrides.swarm = rule
   state.effective.swarm = rule ?? state.defaults.swarm
   return state
@@ -11714,6 +11691,34 @@ export const ipcClient = {
         if (!id) throw new Error("Select a chat before changing the subagent model.")
         if (nextVal === null) fallbackSubagentRules.delete(id)
         else fallbackSubagentRules.set(id, nextVal)
+      }
+      return fallbackAgentsState(input.sessionId)
+    },
+    async setSubagentEffort(input: {
+      effort: string
+      scope?: "global" | "session"
+      sessionId?: string
+    }): Promise<AgentsState> {
+      const bridge = getBridge()
+      if (bridge?.agents?.setSubagentEffort && !IS_TEST_ENV) {
+        return bridge.agents.setSubagentEffort(input)
+      }
+      if (IS_DEV_SERVER) {
+        return devAuthFetch<AgentsState>("agents/set-subagent-effort", {
+          method: "POST",
+          body: input,
+        })
+      }
+      const effort = input.effort.trim()
+      if (!effort) throw new Error("Select a subagent thinking effort.")
+      const nextVal = effort === "default" ? null : effort
+      if (input.scope === "global") {
+        fallbackGlobalSubagentEffort = nextVal
+      } else {
+        const id = input.sessionId?.trim()
+        if (!id) throw new Error("Select a chat before changing subagent effort.")
+        if (nextVal === null) fallbackSubagentEfforts.delete(id)
+        else fallbackSubagentEfforts.set(id, nextVal)
       }
       return fallbackAgentsState(input.sessionId)
     },

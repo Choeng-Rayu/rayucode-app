@@ -6,6 +6,7 @@ import {
 } from "@/lib/platform-paths"
 import {
   useAgentsState,
+  useSetDefaultSubagentEffort,
   useSetDefaultSubagentModel,
 } from "@/features/agents"
 import {
@@ -19,6 +20,7 @@ import {
   traceKeys,
 } from "@/features/execution-trace"
 import * as React from "react"
+import { subagentSelectionHandlers } from "../../../../electron/shared/subagent-model-selection.js"
 import {
   dismissCompactionNotice,
   requestCompaction,
@@ -595,6 +597,7 @@ export function SessionComposer({
   const subagentSessionId = mode === "workspace" ? activeSessionId : null
   const agentsStateQuery = useAgentsState(subagentSessionId)
   const setSubagentModelMutation = useSetDefaultSubagentModel(subagentSessionId)
+  const setSubagentEffortMutation = useSetDefaultSubagentEffort(subagentSessionId)
   const isDraftComposer = mode === "home"
   const isMatchedLiveSession = Boolean(
     mode === "workspace" &&
@@ -608,6 +611,9 @@ export function SessionComposer({
     : getWorkspaceSubagentTargetKey(activeSessionId, activeWorkspacePath)
   const stagedSubagentModel = useSubagentDraftStore(
     (s) => s.stagedByTarget[subagentTargetKey]
+  )
+  const stagedSubagentEffort = useSubagentDraftStore(
+    (s) => s.stagedEffortByTarget[subagentTargetKey]
   )
   const persisted = usePersistedInferenceSettings(models)
   const [commandFeedback, setCommandFeedback] =
@@ -962,45 +968,14 @@ export function SessionComposer({
     [onEffortChange, persisted]
   )
 
-  const handleSubagentModelSelect = React.useCallback(
-    (input: { model: string; scope: "session" | "global" }) => {
-      if (input.scope === "global") {
-        return setSubagentModelMutation.mutateAsync(input)
-      }
-      if (isDraftComposer) {
-        if (!input.model.trim()) {
-          return Promise.resolve({
-            ok: false as const,
-            error: "Select a subagent model route",
-          })
-        }
-        useSubagentDraftStore
-          .getState()
-          .setStaged(subagentTargetKey, input.model)
-        return Promise.resolve({ ok: true as const })
-      }
-      const targetSessionId = activeSessionId
-      if (
-        !isLiveSubagentSessionId(targetSessionId) ||
-        agentsStateQuery.data?.sessionId !== targetSessionId ||
-        agentsStateQuery.data?.daemonConnected === false
-      ) {
-        return Promise.resolve({
-          ok: false as const,
-          error: "Connecting to this chat… Try again once it is ready.",
-        })
-      }
-      return setSubagentModelMutation.mutateAsync(input)
-    },
-    [
-      activeSessionId,
-      agentsStateQuery.data?.daemonConnected,
-      agentsStateQuery.data?.sessionId,
-      isDraftComposer,
-      setSubagentModelMutation,
-      subagentTargetKey,
-    ]
-  )
+  const subagentHandlers = subagentSelectionHandlers({
+    draft: isDraftComposer,
+    ready: isMatchedLiveSession,
+    stageModel: (model) => useSubagentDraftStore.getState().setStaged(subagentTargetKey, model),
+    stageEffort: (effort) => useSubagentDraftStore.getState().setStagedEffort(subagentTargetKey, effort),
+    saveModel: setSubagentModelMutation.mutateAsync,
+    saveEffort: setSubagentEffortMutation.mutateAsync,
+  })
 
   const handlePermissionSelect = React.useCallback(
     (nextMode: PermissionModeId) => {
@@ -1071,7 +1046,7 @@ export function SessionComposer({
       }
       return next
     })
-  }, [])
+  }, [setAttachments])
 
   const attachDroppedOrPastedFiles = React.useCallback((files: File[]) => runAttachmentTask(async (isCurrent) => {
     const entries = await Promise.all(files.map(async (file): Promise<ComposerAttachment | null> => {
@@ -3539,12 +3514,24 @@ export function SessionComposer({
                 }
                 subagentProfiles={agentsStateQuery.data?.profiles ?? []}
                 canUseSessionSubagentScope={canUseSessionSubagentScope}
-                subagentPending={setSubagentModelMutation.isPending}
+                subagentPending={setSubagentModelMutation.isPending || setSubagentEffortMutation.isPending}
                 subagentDisabled={
                   !isDraftComposer &&
                   agentsStateQuery.data?.daemonConnected === false
                 }
-                onSelectSubagentModel={handleSubagentModelSelect}
+                onSelectSubagentModel={subagentHandlers.model}
+                subagentEffort={
+                  isDraftComposer
+                    ? (stagedSubagentEffort ?? null)
+                    : (agentsStateQuery.data?.subagentEffort ?? null)
+                }
+                globalSubagentEffort={
+                  agentsStateQuery.data?.globalSubagentEffort ?? null
+                }
+                supportsSubagentEffort={
+                  agentsStateQuery.data?.supportsSubagentEffort === true
+                }
+                onSelectSubagentEffort={subagentHandlers.effort}
                 onManageAgents={() => setActiveRoute("agents")}
                 disabled={disabled || (isDraftComposer && isSubmitting)}
               />

@@ -6411,3 +6411,154 @@ test("settings.agents.setSubagentModel enforces session targets, preserves expli
   assert.equal(unknownStatus.subagentSessionOverride, undefined);
   assert.equal(unknownStatus.providerDefaultSubagentModel, undefined);
 });
+
+test("settings.agents.setSubagentEffort gates on engine capability, routes session/global effort args, and never mutates models on old engines", async () => {
+  let supportsEffort: boolean | undefined;
+  let sessionEffort: string | null = null;
+  let configuredEffort: string | null = "medium";
+  const model = "rayu:model-a";
+  const configuredModel = "rayu:global-a";
+
+  const { router, runtimeCommandsCalled } = createTestFeatureRouter({
+    runtimeHandler: (command, args) => {
+      if (command === "subagent_model") {
+        if (args[0] === "effort") {
+          const val = args[1];
+          sessionEffort = val === "default" ? null : val;
+          return {
+            data: {
+              model,
+              session_effort: sessionEffort,
+              configured_effort: configuredEffort,
+              supports_effort_override: true,
+            },
+            message: "ok",
+          };
+        }
+        if (args[0] === "global" && args[1] === "effort") {
+          configuredEffort = args[2] === "default" ? null : args[2];
+          return {
+            data: {
+              model,
+              configured_default: configuredModel,
+              session_effort: sessionEffort,
+              configured_effort: configuredEffort,
+              supports_effort_override: true,
+            },
+            message: "ok",
+          };
+        }
+        return {
+          data: {
+            model,
+            configured_default: configuredModel,
+            session_effort: sessionEffort,
+            configured_effort: configuredEffort,
+            ...(supportsEffort !== undefined
+              ? { supports_effort_override: supportsEffort }
+              : {}),
+          },
+          message: "ok",
+        };
+      }
+      if (command === "agents") {
+        return { data: { subagent_model: model, defaults: {} }, message: "ok" };
+      }
+      return { data: {}, message: "ok" };
+    },
+  });
+
+  const writes = () =>
+    runtimeCommandsCalled.filter(
+      (c) =>
+        c.command === "subagent_model" &&
+        c.args[0] !== "status" &&
+        c.args[0] !== "show",
+    );
+
+  for (const bad of [
+    { effort: "high", scope: "session" as const },
+    { effort: "high", scope: "session" as const, sessionId: "  " },
+    { effort: "   ", scope: "global" as const },
+    { effort: "high xhigh", scope: "global" as const },
+  ]) {
+    await assert.rejects(() => router.call("settings.agents.setSubagentEffort", bad));
+  }
+  assert.equal(writes().length, 0);
+
+  // Old engine: absent capability flag -> reject with zero model-mutating writes.
+  supportsEffort = undefined;
+  await assert.rejects(
+    () =>
+      router.call("settings.agents.setSubagentEffort", {
+        effort: "high",
+        scope: "session",
+        sessionId: "chat-a",
+      }),
+    /does not support subagent Thinking effort/,
+  );
+  assert.equal(writes().length, 0);
+
+  supportsEffort = false;
+  await assert.rejects(
+    () =>
+      router.call("settings.agents.setSubagentEffort", {
+        effort: "high",
+        scope: "global",
+      }),
+    /does not support subagent Thinking effort/,
+  );
+  assert.equal(writes().length, 0);
+
+  const oldGet = await router.call("settings.models.get", { sessionId: "chat-a" });
+  assert.equal(oldGet.supportsSubagentEffort, false);
+  assert.equal(oldGet.subagentEffort, null);
+
+  supportsEffort = true;
+  const sessionSet = await router.call("settings.agents.setSubagentEffort", {
+    effort: " low ",
+    scope: "session",
+    sessionId: " chat-a ",
+  });
+  assert.equal(sessionSet.ok, true);
+  assert.equal(sessionSet.effort, "low");
+  assert.deepEqual(writes().at(-1)?.args, ["effort", "low"]);
+  assert.equal(writes().at(-1)?.sessionId, "chat-a");
+  assert.equal(model, "rayu:model-a");
+
+  // Session effort write must not leak into configured global effort or model.
+  const afterSession = await router.call("settings.models.get", { sessionId: "chat-a" });
+  assert.equal(afterSession.subagentEffort, "low");
+  assert.equal(afterSession.globalSubagentEffort, "medium");
+  assert.equal(afterSession.supportsSubagentEffort, true);
+  assert.equal(afterSession.subagentModel, "rayu:model-a");
+
+  // Global effort set is separate from session override.
+  const globalSet = await router.call("settings.agents.setSubagentEffort", {
+    effort: "xhigh",
+    scope: "global",
+    sessionId: "chat-a",
+  });
+  assert.equal(globalSet.ok, true);
+  assert.deepEqual(writes().at(-1)?.args, ["global", "effort", "xhigh"]);
+  assert.equal(writes().at(-1)?.sessionId, undefined);
+  assert.equal(sessionEffort, "low");
+
+  // "default" clears only the targeted effort, never the model.
+  const clearSession = await router.call("settings.agents.setSubagentEffort", {
+    effort: "default",
+    scope: "session",
+    sessionId: "chat-a",
+  });
+  assert.equal(clearSession.effort, null);
+  assert.deepEqual(writes().at(-1)?.args, ["effort", "default"]);
+  assert.equal(configuredEffort, "xhigh");
+
+  await router.call("settings.agents.setSubagentEffort", {
+    effort: "default",
+    scope: "global",
+  });
+  assert.deepEqual(writes().at(-1)?.args, ["global", "effort", "default"]);
+  assert.equal(configuredEffort, null);
+  assert.equal(model, "rayu:model-a");
+});

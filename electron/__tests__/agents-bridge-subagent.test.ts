@@ -153,3 +153,138 @@ describe("RayuAgentsManager subagent model safety and override reporting", () =>
     expect(unknownState.subagentSessionOverride).toBeUndefined()
   })
 })
+
+describe("RayuAgentsManager subagent thinking effort protocol", () => {
+  it("parses session_effort, configured_effort and explicit supports_effort_override capability", async () => {
+    const { adapter } = createAdapter({
+      subagentStatusData: {
+        model: "openai:pin-b",
+        session_effort: "high",
+        configured_effort: "low",
+        supports_effort_override: true,
+      },
+    })
+    const manager = new RayuAgentsManager(adapter, () => "/tmp/work")
+    const state = await manager.getState("chat-a")
+    expect(state.subagentEffort).toBe("high")
+    expect(state.globalSubagentEffort).toBe("low")
+    expect(state.supportsSubagentEffort).toBe(true)
+    expect(state.subagentModel).toBe("openai:pin-b")
+
+    const legacy = createAdapter({
+      subagentStatusData: { model: "openai:pin-b", overrides: {} },
+    })
+    const legacyState = await new RayuAgentsManager(
+      legacy.adapter,
+      () => "/tmp/work",
+    ).getState("chat-a")
+    expect(legacyState.supportsSubagentEffort).toBe(false)
+    expect(legacyState.subagentEffort).toBeUndefined()
+    expect(legacyState.globalSubagentEffort).toBeUndefined()
+  })
+
+  it("sends ['effort', value] for session and ['global','effort', value] for explicit global, and default clears only effort", async () => {
+    let sessionEffort: string | null = null
+    let globalEffort: string | null = "medium"
+    const calls: Array<{ kind: string; sessionId?: string; args?: string[] }> = []
+    const adapter: AgentsDaemonAdapter = {
+      runtimeCommand: vi.fn(async (sessionId, command, args) => {
+        calls.push({ kind: "session", sessionId, args })
+        if (command === "subagent_model" && args?.[0] === "effort") {
+          sessionEffort = args[1] === "default" ? null : args[1]
+        }
+        return {
+          command,
+          data:
+            args?.[0] === "status"
+              ? {
+                  model: "openai:model-a",
+                  session_effort: sessionEffort,
+                  configured_effort: globalEffort,
+                  supports_effort_override: true,
+                }
+              : {},
+          message: "ok",
+        }
+      }),
+      runGlobalRuntimeCommand: vi.fn(async (command, args) => {
+        calls.push({ kind: "global", args })
+        if (command === "subagent_model" && args?.[0] === "global" && args[1] === "effort") {
+          globalEffort = args[2] === "default" ? null : args[2]
+        }
+        return {
+          command,
+          data: {
+            model: null,
+            session_effort: null,
+            configured_effort: globalEffort,
+            supports_effort_override: true,
+          },
+          message: "ok",
+        }
+      }),
+      runRuntimeCommandOnAnySession: vi.fn(),
+    }
+    const manager = new RayuAgentsManager(adapter, () => "/tmp/work")
+
+    const sessionState = await manager.setSubagentEffort({
+      effort: "xhigh",
+      scope: "session",
+      sessionId: "chat-a",
+    })
+    expect(sessionState.subagentEffort).toBe("xhigh")
+    expect(sessionState.globalSubagentEffort).toBe("medium")
+    expect(sessionState.subagentModel).toBe("openai:model-a")
+    expect(calls).toContainEqual({
+      kind: "session",
+      sessionId: "chat-a",
+      args: ["effort", "xhigh"],
+    })
+
+    calls.length = 0
+    const globalState = await manager.setSubagentEffort({
+      effort: "low",
+      scope: "global",
+      sessionId: "chat-a",
+    })
+    expect(globalState.globalSubagentEffort).toBe("low")
+    expect(calls[1]).toMatchObject({
+      kind: "global",
+      args: ["global", "effort", "low"],
+    })
+
+    await manager.setSubagentEffort({
+      effort: "default",
+      scope: "session",
+      sessionId: "chat-a",
+    })
+    expect(sessionEffort).toBeNull()
+    expect(globalEffort).toBe("low")
+    const afterClear = await manager.getState("chat-a")
+    expect(afterClear.subagentModel).toBe("openai:model-a")
+  })
+
+  it("rejects without dispatching writes on old engines or invalid/draft session targets so model never mutates", async () => {
+    const { adapter, calls } = createAdapter({
+      subagentStatusData: { model: "openai:keep-model", overrides: {} },
+    })
+    const manager = new RayuAgentsManager(adapter, () => "/tmp/work")
+
+    await expect(
+      manager.setSubagentEffort({ effort: "high", scope: "session", sessionId: "chat-a" }),
+    ).rejects.toThrow(/not supported/i)
+    expect(calls.every((c) => c.args?.[0] === "status")).toBe(true)
+    expect(calls.some((c) => c.args?.includes("effort") && c.args[0] !== "status")).toBe(false)
+
+    calls.length = 0
+    for (const sessionId of [undefined, null, "", "ses_draft_1"]) {
+      await expect(
+        manager.setSubagentEffort({ effort: "high", scope: "session", sessionId }),
+      ).rejects.toThrow(/active Rust session/i)
+    }
+    await expect(
+      manager.setSubagentEffort({ effort: "--model", scope: "global" }),
+    ).rejects.toThrow(/Invalid subagent thinking effort/i)
+    expect(calls).toEqual([])
+  })
+})

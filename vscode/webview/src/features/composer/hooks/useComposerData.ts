@@ -346,20 +346,18 @@ export function useComposerModelCatalog(sessionId?: string | null) {
     [refreshMutation, scopeKey],
   );
 
+  function invalidateModelSettings() {
+    void queryClient.invalidateQueries({ queryKey: ["composer", "model-settings"] });
+    void queryClient.invalidateQueries({ queryKey: ["settings", "models"] });
+  }
+
   const setFastMutation = useMutation({
     mutationFn: (tier: ServiceTier) =>
       callRpc("settings.models.setFast", {
         tier,
         sessionId: sessionId ?? undefined,
       }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: ["composer", "model-settings"],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["settings", "models"],
-      });
-    },
+    onSuccess: invalidateModelSettings,
   });
 
   const setCacheTtlMutation = useMutation({
@@ -368,14 +366,7 @@ export function useComposerModelCatalog(sessionId?: string | null) {
         ttl,
         sessionId: sessionId ?? undefined,
       }),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: ["composer", "model-settings"],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["settings", "models"],
-      });
-    },
+    onSuccess: invalidateModelSettings,
   });
 
   const setSubagentModelMutation = useMutation({
@@ -387,14 +378,19 @@ export function useComposerModelCatalog(sessionId?: string | null) {
           ...(input.scope === "session" && sessionId ? { sessionId } : {}),
         }),
       ),
-    onSuccess: () => {
-      void queryClient.invalidateQueries({
-        queryKey: ["composer", "model-settings"],
-      });
-      void queryClient.invalidateQueries({
-        queryKey: ["settings", "models"],
-      });
-    },
+    onSuccess: invalidateModelSettings,
+  });
+
+  const setSubagentEffortMutation = useMutation({
+    mutationFn: (input: { effort: string; scope: "session" | "global" }) =>
+      requireOperation(
+        callRpc("settings.agents.setSubagentEffort", {
+          effort: input.effort,
+          scope: input.scope,
+          ...(input.scope === "session" && sessionId ? { sessionId } : {}),
+        }),
+      ),
+    onSuccess: invalidateModelSettings,
   });
 
   // Preserve exact backend order from live discovered routes.
@@ -573,6 +569,10 @@ export function useComposerModelCatalog(sessionId?: string | null) {
     cacheTtl,
     subagentModel,
     globalSubagentModel,
+    subagentEffort: modelSettingsQuery.data?.subagentEffort ?? null,
+    globalSubagentEffort: modelSettingsQuery.data?.globalSubagentEffort ?? null,
+    supportsSubagentEffort:
+      modelSettingsQuery.data?.supportsSubagentEffort === true,
     providerDefaultSubagentModel,
     subagentSessionOverride,
     agentProfiles,
@@ -580,11 +580,16 @@ export function useComposerModelCatalog(sessionId?: string | null) {
     catalogMessage,
     isRefreshing: refreshMutation.isPending,
     isSettingSubagentModel: setSubagentModelMutation.isPending,
+    isSettingSubagentEffort: setSubagentEffortMutation.isPending,
     refreshModels,
     setServiceTier: (tier: ServiceTier) => setFastMutation.mutateAsync(tier),
     setCacheTtl: (ttl: CacheTtl) => setCacheTtlMutation.mutateAsync(ttl),
     setSubagentModel: (input: { model: string; scope: "session" | "global" }) =>
       setSubagentModelMutation.mutateAsync(input),
+    setSubagentEffort: (input: {
+      effort: string;
+      scope: "session" | "global";
+    }) => setSubagentEffortMutation.mutateAsync(input),
   };
 }
 

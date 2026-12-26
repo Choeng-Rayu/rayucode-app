@@ -1,4 +1,5 @@
 import { z } from "zod"
+import { SUBAGENT_EFFORT_TOKEN } from "./shared/subagent-model-selection.js"
 
 export const DaemonInvokePayloadSchema = z.object({
   method: z.string().min(1),
@@ -796,6 +797,12 @@ export const AgentsSetRoleModelSchema = z.object({
 
 export const AgentsSetSubagentModelSchema = z.object({
   model: z.string().trim().min(1).max(256),
+  scope: z.enum(["global", "session"]).optional(),
+  sessionId: z.string().trim().max(128).optional(),
+})
+
+export const AgentsSetSubagentEffortSchema = z.object({
+  effort: z.string().trim().regex(SUBAGENT_EFFORT_TOKEN),
   scope: z.enum(["global", "session"]).optional(),
   sessionId: z.string().trim().max(128).optional(),
 })

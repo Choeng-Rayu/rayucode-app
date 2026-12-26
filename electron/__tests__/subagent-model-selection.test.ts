@@ -3,6 +3,8 @@ import {
   areSubagentSpecsEquivalent,
   formatSubagentModelSpec,
   matchesSubagentModel,
+  matchesSavedSubagentEffort,
+  readSubagentEffort,
   normalizeSubagentValue,
   resolveEffectiveSubagentSummary,
   resolveSubagentSelection,
@@ -40,6 +42,14 @@ const SAMPLE_PROFILES: readonly SubagentProfileChoice[] = [
 ];
 
 describe("subagent-model-selection", () => {
+  it("requires an explicit null for an effort reset and keeps Off distinct", () => {
+    for (const raw of [undefined, " ", {}, 0, "none"]) {
+      expect(matchesSavedSubagentEffort(readSubagentEffort(raw), "default")).toBe(false);
+    }
+    expect(matchesSavedSubagentEffort(readSubagentEffort(null), "default")).toBe(true);
+    expect(matchesSavedSubagentEffort(readSubagentEffort(" none "), "none")).toBe(true);
+  });
+
   it("formats canonical subagent model specs for hosted and direct providers", () => {
     expect(
       formatSubagentModelSpec({
@@ -116,6 +126,7 @@ describe("subagent-model-selection", () => {
     expect(persona.kind).toBe("persona");
     expect(persona.label).toBe("coder");
     expect(persona.isOverride).toBe(true);
+    expect(resolveSubagentSelection("profile:coder", SAMPLE_MODELS, SAMPLE_PROFILES)).toEqual(persona);
 
     const model = resolveSubagentSelection(
       "rayu:claude-haiku-4-5",

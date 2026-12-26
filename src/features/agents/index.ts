@@ -6,6 +6,7 @@ export {
   fetchAgentsState,
   prefetchAgentsState,
   setAgentRoleModel,
+  setDefaultSubagentEffort,
   setDefaultSubagentModel,
   upsertAgentProfile,
 } from "./api/agents-api"
@@ -13,6 +14,7 @@ export {
   useAgentsState,
   useDeleteAgentProfile,
   useSetAgentRoleModel,
+  useSetDefaultSubagentEffort,
   useSetDefaultSubagentModel,
   useUpsertAgentProfile,
 } from "./hooks/use-agents"

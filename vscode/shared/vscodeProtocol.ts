@@ -2766,6 +2766,9 @@ export const RpcContractSchemas = {
       transport: ProviderTransportSchema,
       subagentModel: z.string().nullable().optional(),
       globalSubagentModel: z.string().nullable().optional(),
+      subagentEffort: z.string().nullable().optional(),
+      globalSubagentEffort: z.string().nullable().optional(),
+      supportsSubagentEffort: z.boolean().optional(),
       subagentSessionOverride: z.string().nullable().optional(),
       providerDefaultSubagentModel: z.string().nullable().optional(),
       inheritModel: z.string().nullable().optional(),
@@ -2844,6 +2847,37 @@ export const RpcContractSchemas = {
       ok: z.boolean(),
       model: z.string().nullable().optional(),
       configuredDefault: z.string().nullable().optional(),
+      message: z.string().optional(),
+    }),
+  },
+  "settings.agents.setSubagentEffort": {
+    params: z
+      .object({
+        effort: z
+          .string()
+          .trim()
+          .min(1)
+          .max(64)
+          .refine((value) => !/\s/.test(value), {
+            message: "Subagent effort must be a single non-whitespace token.",
+          }),
+        scope: z.enum(["session", "global"]).optional(),
+        sessionId: z.string().optional(),
+      })
+      .superRefine((value, ctx) => {
+        if (value.scope !== "global" && !value.sessionId?.trim()) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["sessionId"],
+            message:
+              "A nonblank sessionId is required for session-scoped subagent effort writes.",
+          });
+        }
+      }),
+    result: z.object({
+      ok: z.boolean(),
+      effort: z.string().nullable().optional(),
+      configuredEffort: z.string().nullable().optional(),
       message: z.string().optional(),
     }),
   },

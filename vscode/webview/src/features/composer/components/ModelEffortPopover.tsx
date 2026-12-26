@@ -1,6 +1,6 @@
 import { requireOperation } from "@/lib/operation-result";
 import * as React from "react";
-import { SubagentPicker, navigatePickerGroup } from "@rayu-dev/rayucode-message-ui";
+import { SubagentPicker, navigatePickerGroup, type SubagentThinkingProps, subagentTrigger } from "@rayu-dev/rayucode-message-ui";
 import {
   formatModelPickerContext,
   isHostedModelRoute,
@@ -65,7 +65,7 @@ import {
 import { modelSettingsQueryOptions } from "../hooks/useComposerData";
 import type { ModelOption } from "../types";
 
-export interface ModelEffortPopoverProps {
+export interface ModelEffortPopoverProps extends SubagentThinkingProps {
   modelId: string;
   modelLabel: string;
   effort: EffortLevel | string;
@@ -236,6 +236,10 @@ export function ModelEffortPopover({
   canUseSessionSubagentScope,
   subagentPending = false,
   subagentDisabled = false,
+  subagentEffort,
+  globalSubagentEffort,
+  supportsSubagentEffort,
+  onSelectSubagentEffort,
   onSelectSubagentModel,
   onManageAgents,
   defaultOpen = false,
@@ -987,11 +991,13 @@ export function ModelEffortPopover({
     models: catalog,
     profiles: subagentProfiles,
   });
-  const hasSubagentIndicator = hasSubagentSupport && !subagentLoading &&
-    Boolean(subagentSummary.sessionRule && subagentSummary.sessionRule !== "default");
-  const subagentDescription = hasSubagentIndicator
-    ? `Subagent: ${subagentSummary.effectiveLabel} · ${subagentDraft ? "Pending" : "This chat"}`
-    : undefined;
+  const inheritedModel = matchedActiveModel ?? models.find((m) => matchesSubagentModel(modelId, m));
+  const { hasSubagentIndicator, subagentDescription } = subagentTrigger(
+    subagentSummary, inheritedModel, models, matchesSubagentModel,
+    hasSubagentSupport && !subagentLoading, subagentDraft,
+    Boolean(supportsSubagentEffort && onSelectSubagentEffort),
+    subagentEffort, globalSubagentEffort,
+  );
 
   const showTopTabBar =
     hasSubagentSupport && !(stage === "access" && Boolean(lockedModel));
@@ -1285,6 +1291,13 @@ export function ModelEffortPopover({
               rows={subagentCatalogRows(catalog, isModelAccessLocked, accessStatusBadgeLabel, model => model.modelSpec || formatHarnessModelSpec(model.id, model.provider, model.apiMethod) || formatSubagentModelSpec(model), formatProviderBadgeLabel)}
               profiles={subagentProfiles}
               summary={subagentSummary}
+              mainModel={inheritedModel}
+              stale={isCatalogStale}
+              supportsSubagentEffort={supportsSubagentEffort}
+              subagentEffort={subagentEffort}
+              globalSubagentEffort={globalSubagentEffort}
+              onSelectSubagentEffort={onSelectSubagentEffort}
+              describeEffort={describeEffortStop}
               mainLabel={displayModelLabel}
               draft={subagentDraft}
               loading={subagentLoading || !effectiveCanUseSessionSubagentScope}

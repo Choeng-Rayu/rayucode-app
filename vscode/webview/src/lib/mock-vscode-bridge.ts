@@ -91,6 +91,9 @@ interface MockBridgeState {
     transport: ProviderTransport;
     subagentModel?: string | null;
     globalSubagentModel?: string | null;
+    subagentEffort?: string | null;
+    globalSubagentEffort?: string | null;
+    supportsSubagentEffort?: boolean;
     inheritModel?: string | null;
     roleOverrides: AgentRoleOverrideView[];
     effectiveRoleModels?: Record<string, string | null>;
@@ -334,9 +337,11 @@ export function __setMockV116StateForTest(
 export function __resetMockV116StateForTest(): void {
   mockV116State = createDefaultMockV116State();
   mockSubagentBySession.clear();
+  mockSubagentEffortBySession.clear();
 }
 
 const mockSubagentBySession = new Map<string, string>();
+const mockSubagentEffortBySession = new Map<string, string>();
 
 const mockState: MockBridgeState = {
   daemon: {
@@ -1099,6 +1104,9 @@ const mockState: MockBridgeState = {
     transport: "auto",
     subagentModel: null,
     globalSubagentModel: "rayu:claude-sonnet-4-5",
+    subagentEffort: null,
+    globalSubagentEffort: null,
+    supportsSubagentEffort: true,
     inheritModel: "rayu:claude-sonnet-4-5",
     roleOverrides: [
       { role: "swarm", label: "Swarm Workers", model: "rayu:claude-sonnet-4-5", scope: "global" },
@@ -2875,6 +2883,25 @@ export async function handleMockRpcCall<M extends RpcMethod>(
         configuredDefault: mockState.modelSettings.globalSubagentModel ?? null,
       } as RpcResult<M>;
     }
+    case "settings.agents.setSubagentEffort": {
+      const effort = String(params.effort ?? "default").trim();
+      const scope = params.scope === "global" ? "global" : "session";
+      if (!effort || /\s/.test(effort)) throw new Error("Subagent effort must be a single token.");
+      const nextVal = effort === "default" ? null : effort;
+      if (scope === "global") {
+        mockState.modelSettings.globalSubagentEffort = nextVal;
+      } else {
+        const sessionId = String(params.sessionId ?? "").trim();
+        if (!sessionId) throw new Error("A session ID is required for This chat.");
+        if (nextVal === null) mockSubagentEffortBySession.delete(sessionId);
+        else mockSubagentEffortBySession.set(sessionId, nextVal);
+      }
+      return {
+        ok: true,
+        effort: nextVal,
+        configuredEffort: mockState.modelSettings.globalSubagentEffort ?? null,
+      } as RpcResult<M>;
+    }
     case "settings.agents.upsertProfile": {
       const name = String(params.name ?? "").trim().toLowerCase();
       const model = String(params.model ?? "").trim();
@@ -2949,6 +2976,9 @@ export async function handleMockRpcCall<M extends RpcMethod>(
       const rule = mockSubagentBySession.get(sessionId) ?? null;
       return {
         ...mockState.modelSettings,
+        subagentEffort: sessionId
+          ? (mockSubagentEffortBySession.get(sessionId) ?? null)
+          : (mockState.modelSettings.subagentEffort ?? null),
         subagentModel: rule,
         subagentSessionOverride: sessionId ? rule : undefined,
         roleOverrides: mockState.modelSettings.roleOverrides.map((r) =>
