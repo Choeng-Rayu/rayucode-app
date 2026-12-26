@@ -336,6 +336,10 @@ export const SessionSummaryViewSchema = z.object({
   workingDir: z.string().optional(),
   branch: z.string().optional(),
   status: z.enum(["idle", "running", "waiting", "error"]),
+  /** The chat that started this one for an agent. */
+  parentSessionId: z.string().optional(),
+  /** How the agent is doing, or how it ended. */
+  agentStatus: z.string().optional(),
   activeProducts: z.array(ActiveProductIdSchema).optional(),
   model: z.string().optional(),
   provider: z.string().optional(),
@@ -1765,7 +1769,11 @@ export const RpcContractSchemas = {
   },
   "workspace.compact": {
     params: z.object({ sessionId: z.string() }),
-    result: OkResultSchema.extend({ code: z.string().optional() }),
+    result: OkResultSchema.extend({
+      code: z.string().optional(),
+      /** The engine will tell how the compaction ended (`compaction_ended`). */
+      outcomeFollows: z.boolean().optional(),
+    }),
   },
   "workspace.setProjectIcon": {
     params: z.object({

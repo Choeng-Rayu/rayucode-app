@@ -1014,6 +1014,52 @@ describe("App end-to-end integration", () => {
     }
   });
 
+  it("tells how a compaction ended, and stops claiming one is running without an engine", async () => {
+    const original = rpcClient.callRpc;
+    vi.spyOn(rpcClient, "callRpc").mockImplementation(async (method, params) => {
+      if (method === "workspace.compact") {
+        return { ok: true, message: "Compacting", outcomeFollows: true } as never;
+      }
+      return original(method, params);
+    });
+    useAppStore.setState({ activeRoute: "workspace", route: "workspace" });
+    renderApp();
+    const compact = async () => {
+      const input = await screen.findByTestId("composer-textarea");
+      input.focus();
+      fireEvent.change(input, { target: { value: "/compact" } });
+      fireEvent.keyDown(input, { key: "Enter" });
+      await screen.findByText(/^Compacting the context/);
+    };
+
+    await compact();
+    act(() =>
+      __dispatchHostMessageForTest({
+        type: "rayucode.harness.frame",
+        frame: {
+          ev: "compaction_ended",
+          session_id: "ses_vscode_shell",
+          succeeded: true,
+          trigger: "manual",
+          message: "Context compacted: about 180,000 → 20,500 tokens.",
+        },
+      }),
+    );
+    expect(screen.getByTestId("composer-command-banner").textContent).toBe(
+      "Context compacted: about 180,000 → 20,500 tokens.",
+    );
+
+    await compact();
+    act(() =>
+      __dispatchHostMessageForTest({
+        type: "rayucode.daemon.statusChanged",
+        status: { ...CONNECTED_DAEMON, state: "disconnected" },
+      }),
+    );
+    expect(screen.queryByText(/^Compacting the context/)).toBeNull();
+    vi.restoreAllMocks();
+  });
+
   it("names the editor tab after the open chat, and only from the editor tab", async () => {
     const post = vi.spyOn(rpcClient, "postToHost");
     const titles = () =>

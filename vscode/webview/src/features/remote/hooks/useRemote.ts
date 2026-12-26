@@ -86,7 +86,7 @@ export function remoteSessionsQueryOptions() {
     queryFn: async (): Promise<SessionSummaryView[]> => {
       try {
         const res = await callRpc("sessions.list", { includeArchived: false });
-        return res.sessions ?? [];
+        return (res.sessions ?? []).filter((session) => !session.parentSessionId);
       } catch {
         return [];
       }

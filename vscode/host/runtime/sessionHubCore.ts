@@ -2437,11 +2437,22 @@ export class SessionHubCore extends EventEmitter {
         ? this.activePermissionMode
         : this.getDefaultPermissionMode());
 
+    const parentSessionId = info.parent_session_id?.trim() || undefined;
+
     return {
       sessionId: info.session_id,
-      title: info.save_label || info.title || info.agent_label || "Untitled session",
+      // Agents of one swarm can share a title. Their label tells them apart.
+      title:
+        info.save_label ||
+        (parentSessionId && info.agent_label) ||
+        info.title ||
+        info.agent_label ||
+        "Untitled session",
       workingDir: info.working_dir,
       status,
+      ...(parentSessionId
+        ? { parentSessionId, agentStatus: info.swarm_status }
+        : {}),
       ...(activeProducts.length > 0 ? { activeProducts } : {}),
       model:
         savedPrefs?.model ??

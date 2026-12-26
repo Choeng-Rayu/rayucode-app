@@ -214,6 +214,15 @@ export type PermissionModeId =
   | "fullManage"
   | "orchestrator"
 
+export interface CompactAnswer {
+  ok: boolean
+  message?: string
+  error?: string
+  code?: string
+  /** The engine will tell how the compaction ended. */
+  outcomeFollows?: boolean
+}
+
 export interface SessionSummary {
   id: string
   title: string
@@ -224,6 +233,10 @@ export interface SessionSummary {
   updatedAt: string
   updatedAtMs?: number
   status?: string
+  /** The chat that started this one for an agent. */
+  parentSessionId?: string
+  /** How the agent is doing, or how it ended. */
+  agentStatus?: string
   activeProducts?: ("cli" | "desktop" | "vscode")[]
   connection?: "local" | "cloud"
   saved?: boolean
@@ -3897,9 +3910,7 @@ export interface RayuBridgeApi {
       sessionId: string,
       effort: string
     ) => Promise<{ ok: boolean; error?: string; code?: string }>
-    compact?: (
-      sessionId: string
-    ) => Promise<{ ok: boolean; message?: string; error?: string; code?: string }>
+    compact?: (sessionId: string) => Promise<CompactAnswer>
     getCapabilities?: (sessionId?: string) => Promise<CapabilitiesPayload | null>
     getConfig?: (sections?: string[]) => Promise<ConfigStatePayload | null>
     patchConfig?: (patch: Record<string, unknown>) => Promise<{
@@ -10166,9 +10177,7 @@ export const ipcClient = {
       }
       return IS_TEST_ENV ? { ok: true } : { ok: false, code: "disconnected", error: "Rayu daemon is not connected." }
     },
-    async compact(
-      sessionId: string
-    ): Promise<{ ok: boolean; message?: string; error?: string; code?: string }> {
+    async compact(sessionId: string): Promise<CompactAnswer> {
       const bridge = getBridge()
       if (bridge?.harness?.compact && (await isHarnessLive())) {
         return bridge.harness.compact(sessionId)

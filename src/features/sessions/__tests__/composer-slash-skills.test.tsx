@@ -1,7 +1,9 @@
 import "@testing-library/jest-dom/vitest"
 import * as React from "react"
 import { QueryClientProvider } from "@tanstack/react-query"
+import { readCompactionFrame } from "@rayu-dev/rayucode-message-ui"
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -264,6 +266,46 @@ describe("SessionComposer v1.16 live slash commands & skills", () => {
     expect(
       await screen.findByTestId("composer-command-feedback")
     ).toHaveTextContent("Context compacted")
+  })
+
+  it("shows that a compaction is running and how it ended, only in its chat", async () => {
+    vi.spyOn(ipcClient.harness, "compact").mockResolvedValue({
+      ok: true,
+      message: "Compacting context",
+      outcomeFollows: true,
+    })
+    renderComposer()
+    const input = screen.getByRole("textbox", { name: "Reply to RayuCode" })
+    input.focus()
+    fireEvent.change(input, { target: { value: "/compact" } })
+    fireEvent.keyDown(input, { key: "Escape" })
+    fireEvent.keyDown(input, { key: "Enter" })
+
+    await screen.findByText(/^Compacting the context/)
+    expect(screen.getByTestId("composer-command-feedback")).toHaveAttribute(
+      "data-feedback-status",
+      "running"
+    )
+    expect(input).toHaveValue("")
+
+    act(() => useAppStore.setState({ activeSessionId: "sess_other" }))
+    expect(screen.queryByTestId("composer-command-feedback")).toBeNull()
+    act(
+      () =>
+        void readCompactionFrame({
+          ev: "compaction_ended",
+          session_id: "sess_live_42",
+          succeeded: false,
+          trigger: "manual",
+          message: "Compaction failed: no answer. Nothing was changed.",
+        })
+    )
+    expect(screen.queryByTestId("composer-command-feedback")).toBeNull()
+
+    act(() => useAppStore.setState({ activeSessionId: "sess_live_42" }))
+    expect(screen.getByRole("alert")).toHaveTextContent("Nothing was changed")
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss command error" }))
+    expect(screen.queryByTestId("composer-command-feedback")).toBeNull()
   })
 
   it.each([

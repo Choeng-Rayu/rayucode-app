@@ -3906,7 +3906,10 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       try {
         const client = await getSessionClient(params.sessionId);
         const message = await client.compact(params.sessionId);
-        return { ok: true, message };
+        const outcomeFollows =
+          typeof client.supports === "function" &&
+          client.supports("compaction_outcome_v1");
+        return { ok: true, message, outcomeFollows };
       } catch (err) {
         return {
           ok: false,

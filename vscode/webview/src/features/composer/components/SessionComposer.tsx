@@ -1,8 +1,11 @@
 import { formatSlashResult, inferencePickerStage, isBuiltinClaudeSetupInput, isSkillDispatchCommand, parseSessionSlashRequest, SHOW_USAGE_REQUEST } from "../../../../../../electron/shared/session-slash-requests.js";
 import {
+  dismissCompactionNotice,
   normalizeTurnNotice,
+  requestCompaction,
   showTurnNoticeToast,
   toModelAccessPromptPayload,
+  useCompactionNotice,
 } from "@rayu-dev/rayucode-message-ui";
 import { chatHistoryQueryKey, discardCompletedTurns } from "@/features/chat";
 import { useAttachmentTasks } from "../../../../../../src/lib/use-attachment-tasks.js";
@@ -389,6 +392,21 @@ export function SessionComposer({
     message: string;
     output?: string;
   } | null>(null);
+  const compactionNotice = useCompactionNotice(effectiveSessionId);
+  const banner =
+    commandBanner ??
+    (compactionNotice && {
+      tone:
+        compactionNotice.status === "running"
+          ? ("pending" as const)
+          : compactionNotice.status,
+      message: compactionNotice.message,
+      output: undefined,
+    });
+  const dismissBanner = () => {
+    if (commandBanner) setCommandBanner(null);
+    else if (effectiveSessionId) dismissCompactionNotice(effectiveSessionId);
+  };
   const slashRequestPending = React.useRef(false);
   const [modelPickerRequest, setModelPickerRequest] = React.useState<{ stage: "effort" | "list" }>();
 
@@ -769,9 +787,14 @@ export function SessionComposer({
                 });
                 return true;
               }
-              const res = await callRpc("workspace.compact", {
-                sessionId: effectiveSessionId,
-              });
+              const res = await requestCompaction(effectiveSessionId, () =>
+                callRpc("workspace.compact", { sessionId: effectiveSessionId }),
+              );
+              if (!res) {
+                consumeCommandDraft();
+                setCommandBanner(null);
+                return true;
+              }
               if (!res.ok) {
                 setCommandBanner({
                   tone: res.code === "busy" ? "busy" : "error",
@@ -1851,35 +1874,35 @@ export function SessionComposer({
           )}
         >
           {/* Inline Command Feedback & Error Banner */}
-          {commandBanner ? (
+          {banner ? (
             <div
-              role={commandBanner.tone === "error" ? "alert" : "status"}
+              role={banner.tone === "error" ? "alert" : "status"}
               data-testid="composer-command-banner"
-              data-tone={commandBanner.tone}
+              data-tone={banner.tone}
               className={cn(
                 "mb-1.5 flex items-center justify-between gap-2 rounded-[10px] border px-3 py-1.5 text-xs",
-                commandBanner.tone === "pending" &&
+                banner.tone === "pending" &&
                   "border-hairline bg-pane text-body",
-                commandBanner.tone === "success" &&
+                banner.tone === "success" &&
                   "border-brand/30 bg-brand-soft text-ink",
-                commandBanner.tone === "busy" &&
+                banner.tone === "busy" &&
                   "border-warn/30 bg-warn-soft text-warn",
-                commandBanner.tone === "error" &&
+                banner.tone === "error" &&
                   "border-danger/30 bg-danger-soft text-danger",
               )}
             >
               <span className="flex min-w-0 items-center gap-2">
-                {commandBanner.tone === "pending" ? (
+                {banner.tone === "pending" ? (
                   <Loader2
                     className="size-3.5 shrink-0 animate-spin text-brand-text"
                     aria-hidden="true"
                   />
-                ) : commandBanner.tone === "success" ? (
+                ) : banner.tone === "success" ? (
                   <Check
                     className="size-3.5 shrink-0 text-brand-text"
                     aria-hidden="true"
                   />
-                ) : commandBanner.tone === "busy" ? (
+                ) : banner.tone === "busy" ? (
                   <Clock className="size-3.5 shrink-0" aria-hidden="true" />
                 ) : (
                   <AlertCircle
@@ -1887,15 +1910,15 @@ export function SessionComposer({
                     aria-hidden="true"
                   />
                 )}
-                <span className="truncate">{commandBanner.message}</span>
+                <span className="truncate">{banner.message}</span>
               </span>
-              {commandBanner.tone === "error" ||
-              commandBanner.tone === "busy" ? (
+              {banner.tone === "error" ||
+              banner.tone === "busy" ? (
                 <button
                   type="button"
                   aria-label="Dismiss command error"
                   data-testid="composer-command-banner-dismiss"
-                  onClick={() => setCommandBanner(null)}
+                  onClick={dismissBanner}
                   className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-current opacity-80 transition-opacity hover:opacity-100"
                 >
                   <X className="size-3" aria-hidden="true" />
@@ -1904,10 +1927,10 @@ export function SessionComposer({
             </div>
           ) : null}
 
-          {commandBanner?.output && (
+          {banner?.output && (
             <details className="max-w-full rounded border border-hairline-soft bg-raised p-2 text-xs">
               <summary className="cursor-pointer">Command output</summary>
-              <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words">{commandBanner.output}</pre>
+              <pre className="mt-2 max-h-56 overflow-auto whitespace-pre-wrap break-words">{banner.output}</pre>
             </details>
           )}
 

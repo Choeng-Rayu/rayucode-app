@@ -198,6 +198,8 @@ export interface SessionTokenUsageSnapshot {
   cacheRead: number
   cacheCreation: number
   effectiveBudget: number | null
+  /** The context after a compaction, until the next message tells its size. */
+  contextTokens?: number
 }
 
 export interface SessionModelInfoSnapshot {
@@ -356,6 +358,8 @@ export interface AppStoreState {
     sessionId: string,
     usage: SessionTokenUsageSnapshot
   ) => void
+  /** A compaction has freed this many tokens of the chat's context. */
+  freeSessionContext: (sessionId: string, tokens: number) => void
   setSessionModelInfo: (
     sessionId: string,
     info: SessionModelInfoSnapshot
@@ -1472,6 +1476,22 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         [sessionId]: usage,
       },
     }))
+  },
+
+  freeSessionContext: (sessionId, tokens) => {
+    set((state) => {
+      const usage = state.sessionTokenUsageBySession[sessionId]
+      if (!usage) return state
+      const before =
+        usage.contextTokens ??
+        usage.input + usage.cacheRead + usage.cacheCreation
+      return {
+        sessionTokenUsageBySession: {
+          ...state.sessionTokenUsageBySession,
+          [sessionId]: { ...usage, contextTokens: Math.max(0, before - tokens) },
+        },
+      }
+    })
   },
 
   setSessionModelInfo: (sessionId, info) => {

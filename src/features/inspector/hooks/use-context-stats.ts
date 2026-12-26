@@ -50,6 +50,7 @@ export function useInspectorState() {
       return query.data
     }
     const usedTokens =
+      sessionUsage.contextTokens ??
       sessionUsage.input + sessionUsage.cacheRead + sessionUsage.cacheCreation
     if (usedTokens <= 0) {
       return query.data

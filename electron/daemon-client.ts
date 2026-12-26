@@ -1349,6 +1349,33 @@ export class RayuDaemonClient extends EventEmitter {
     return client
   }
 
+  /**
+   * Engines without rayucode-v2#107 refuse every upgrade while an app has tools
+   * registered, which Desktop has for each open chat. Take them back for that
+   * moment. After the upgrade every chat gets them again when it is opened.
+   */
+  private async requestSharedEngineUpgrade(client: RayucodeClient, candidatePath: string) {
+    const ask = () => requestIdleRuntimeUpgrade(client, candidatePath, this.engineStorageDir)
+    const answer = await ask()
+    if (answer.status !== "busy" || !/SDK tool restrictions/i.test(answer.message)) return answer
+
+    const owners = [...this.configuredToolSessions].flatMap((sessionId) => {
+      const owner = this.pool.get(sessionId)
+      return owner ? [{ sessionId, owner }] : []
+    })
+    await Promise.allSettled(
+      owners.map(({ sessionId, owner }) => {
+        this.configuredToolSessions.delete(sessionId)
+        return owner.configureTools(sessionId, {})
+      })
+    )
+    const retried = await ask()
+    if (retried.status !== "upgrading") {
+      await Promise.all(owners.map(({ sessionId, owner }) => this.syncSessionTools(owner, sessionId)))
+    }
+    return retried
+  }
+
   private async restartForEngineUpgrade(
     newBinaryPath?: string,
     expectedVersion?: string
@@ -1412,7 +1439,7 @@ export class RayuDaemonClient extends EventEmitter {
           error: "Upgraded Rust engine binary path is unavailable.",
         }
       }
-      const upgradeRes = await requestIdleRuntimeUpgrade(activeClient, candidatePath, this.engineStorageDir)
+      const upgradeRes = await this.requestSharedEngineUpgrade(activeClient, candidatePath)
       if (upgradeRes.status === "busy") {
         // NEVER force-kill the shared daemon while VS Code, CLI, or Desktop has an active turn.
         this.pendingEngineUpgradeVersion =
@@ -4017,9 +4044,14 @@ export class RayuDaemonClient extends EventEmitter {
     })
   }
 
-  async compact(
-    sessionId: string
-  ): Promise<{ ok: boolean; message?: string; error?: string; code?: string }> {
+  async compact(sessionId: string): Promise<{
+    ok: boolean
+    message?: string
+    error?: string
+    code?: string
+    /** `compaction_ended` will tell how it ended. */
+    outcomeFollows?: boolean
+  }> {
     if (!sessionId || sessionId.startsWith("ses_")) {
       return { ok: false, error: "No active daemon session to compact." }
     }
@@ -4028,7 +4060,10 @@ export class RayuDaemonClient extends EventEmitter {
         let client = await this.connect()
         client = await this.ensureAttached(client, sessionId)
         const message = await client.compact(sessionId)
-        return { ok: true, message }
+        const outcomeFollows =
+          typeof client.supports === "function" &&
+          client.supports("compaction_outcome_v1")
+        return { ok: true, message, outcomeFollows }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         const code = extractHarnessErrorCode(err)
