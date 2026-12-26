@@ -1683,7 +1683,7 @@ const MOCK_MODELS: ModelOption[] = [
     provider: "rayu",
     apiMethod: "rayu",
     supportedEfforts: [...DEEPSEEK_FALLBACK_EFFORTS],
-    defaultEffort: "medium",
+    defaultEffort: "high",
   },
   {
     id: "kimi-k2.5",
@@ -4680,13 +4680,17 @@ function resolveRayuCloudFallbackEffort(entry: RayuCloudModelEntry): {
     ? serverEfforts
     : [...RAYU_FALLBACK_EFFORTS]
   const rawDefault = entry.defaultEffort?.trim().toLowerCase()
+  // Like the engine: DeepSeek starts at its own default, other models at "low".
+  const usualDefault = entry.code.toLowerCase().includes("deepseek")
+    ? "high"
+    : "low"
   const defaultEffort =
     rawDefault &&
     rawDefault !== "auto" &&
     supportedEfforts.includes(rawDefault)
       ? rawDefault
-      : supportedEfforts.includes("low")
-        ? "low"
+      : supportedEfforts.includes(usualDefault)
+        ? usualDefault
         : supportedEfforts[0]
   return {
     supportedEfforts,

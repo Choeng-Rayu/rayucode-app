@@ -296,6 +296,11 @@ describe("usePersistedInferenceSettings engine sync", () => {
               supportsReasoning: true,
             },
             {
+              code: "deepseek-v4.1-flash-1017-cloud",
+              label: "DeepSeek V4.1 Flash",
+              supportsReasoning: true,
+            },
+            {
               code: "claude-haiku-4-5",
               label: "Claude Haiku 4.5",
               supportsReasoning: false,
@@ -332,6 +337,9 @@ describe("usePersistedInferenceSettings engine sync", () => {
       supportedEfforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
       defaultEffort: "low",
     })
+    expect(
+      models.find((m) => m.id === "deepseek-v4.1-flash-1017-cloud")
+    ).toMatchObject({ defaultEffort: "high" })
     expect(models.find((m) => m.id === "claude-haiku-4-5")?.supportedEfforts).toEqual([])
     const gemini = models.find((m) => m.id === "gemini-3-flash")
     expect(gemini?.supportedEfforts).toEqual([])

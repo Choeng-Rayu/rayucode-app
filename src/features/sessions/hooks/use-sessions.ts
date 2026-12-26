@@ -1,5 +1,8 @@
 import * as React from "react"
-import { resolveEffortLadder } from "@rayu-dev/rayucode-session-core/client"
+import {
+  resolveEffortLadder,
+  type EffortLadder,
+} from "@rayu-dev/rayucode-session-core/client"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
@@ -35,7 +38,10 @@ import type {
 } from "../types"
 
 const MODEL_ID_STORAGE_KEY = "rayu-model-id"
-const EFFORT_STORAGE_KEY = "rayu-effort"
+/** The effort the user picked. Nothing is stored for a model at its default. */
+const EFFORT_STORAGE_KEY = "rayu-effort-picked"
+/** Up to 0.1.47 this also held the default of a model, "low" for all Rayu models. */
+const OLD_EFFORT_STORAGE_KEY = "rayu-effort"
 const PERMISSION_MODE_STORAGE_KEY = "rayu-permission-mode"
 
 function readStoredModelId(): string {
@@ -50,9 +56,12 @@ function readStoredModelId(): string {
 function readStoredEffort(): ReasoningEffort {
   if (typeof window === "undefined") return DEFAULT_EFFORT
   try {
-    const raw = window.localStorage.getItem(EFFORT_STORAGE_KEY)?.trim() ?? ""
-    if (!raw || raw.toLowerCase() === "auto") return DEFAULT_EFFORT
-    return raw.toLowerCase()
+    const picked = window.localStorage.getItem(EFFORT_STORAGE_KEY)
+    const old = window.localStorage.getItem(OLD_EFFORT_STORAGE_KEY)
+    const raw = (picked ?? old ?? "").trim().toLowerCase()
+    if (!raw || raw === "auto") return DEFAULT_EFFORT
+    if (picked === null && raw === "low") return DEFAULT_EFFORT
+    return raw
   } catch {
     return DEFAULT_EFFORT
   }
@@ -62,6 +71,7 @@ function persistEffort(nextEffort: string): void {
   if (typeof window === "undefined") return
   try {
     const normalized = nextEffort.trim().toLowerCase()
+    window.localStorage.removeItem(OLD_EFFORT_STORAGE_KEY)
     if (!normalized || normalized === "auto") {
       window.localStorage.removeItem(EFFORT_STORAGE_KEY)
     } else {
@@ -70,6 +80,26 @@ function persistEffort(nextEffort: string): void {
   } catch {
     // ignore storage errors
   }
+}
+
+/**
+ * The effort after a switch to another model. A level the user picked moves
+ * along. A level that was only the default of the old model does not.
+ */
+function effortAfterModelSwitch(
+  current: string,
+  oldDefault: string,
+  picked: string,
+  nextLadder: EffortLadder
+): string {
+  const wasOnlyDefault = current === oldDefault && current !== picked
+  // A model without levels has no current one, so the picked level comes back.
+  const wanted = current === "" ? picked : wasOnlyDefault ? "" : current
+  return (
+    nextLadder.stops.find((stop) => stop.toLowerCase() === wanted) ??
+    nextLadder.defaultStop ??
+    ""
+  )
 }
 
 function readStoredPermissionMode(): PermissionModeId {
@@ -273,8 +303,11 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
       ? deferredNoticeState.text
       : null
 
+  const defaultEffort = effortLadder.defaultStop?.toLowerCase() ?? ""
   const modelIdRef = React.useRef<string>(selectedModel.id)
   const effortRef = React.useRef<ReasoningEffort>(effectiveEffort)
+  const defaultEffortRef = React.useRef<string>(defaultEffort)
+  const pickedEffortRef = React.useRef<ReasoningEffort>(localEffort)
   const modelsRef = React.useRef<readonly ModelOption[]>(models)
   const permissionModeRef = React.useRef<PermissionModeId>(permissionMode)
 
@@ -285,6 +318,14 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
   React.useEffect(() => {
     effortRef.current = effectiveEffort
   }, [effectiveEffort])
+
+  React.useEffect(() => {
+    defaultEffortRef.current = defaultEffort
+  }, [defaultEffort])
+
+  React.useEffect(() => {
+    pickedEffortRef.current = localEffort
+  }, [localEffort])
 
   React.useEffect(() => {
     modelsRef.current = models
@@ -384,26 +425,26 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
   const setModel = React.useCallback(
     async (
       model: ModelOption
-    ): Promise<{ ok: boolean; deferred?: boolean; error?: string }> => {
+    ): Promise<{
+      ok: boolean
+      deferred?: boolean
+      error?: string
+      effort?: string
+    }> => {
       const previousModelId = modelIdRef.current
       const previousEffort = effortRef.current
+      const previousDefault = defaultEffortRef.current
       setLocalModelId(model.id)
       setDeferredNoticeState(null)
 
       const nextLadder = resolveEffortLadder(model)
-      let reconciledEffort = ""
-      if (!nextLadder.supported) {
-        setLocalEffort("")
-        persistEffort("")
-      } else {
-        const currentLower = effortRef.current.trim().toLowerCase()
-        const validStop = nextLadder.stops.find(
-          (s) => s.toLowerCase() === currentLower
-        )
-        reconciledEffort = validStop ?? nextLadder.defaultStop ?? ""
-        setLocalEffort(reconciledEffort)
-        persistEffort(reconciledEffort)
-      }
+      const reconciledEffort = effortAfterModelSwitch(
+        previousEffort.trim().toLowerCase(),
+        previousDefault,
+        pickedEffortRef.current,
+        nextLadder
+      )
+      defaultEffortRef.current = nextLadder.defaultStop?.toLowerCase() ?? ""
 
       if (typeof window !== "undefined") {
         try {
@@ -429,8 +470,7 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
       if (sid && !sid.startsWith("ses_") && spec) {
         const revertModel = () => {
           setLocalModelId(previousModelId)
-          setLocalEffort(previousEffort)
-          persistEffort(previousEffort)
+          defaultEffortRef.current = previousDefault
           if (typeof window !== "undefined") {
             try {
               window.localStorage.setItem(MODEL_ID_STORAGE_KEY, previousModelId)
@@ -466,10 +506,10 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
                   sessionId: sid,
                   text: "Applies on next turn",
                 })
-                return { ok: true, deferred: true }
+                return { ok: true, deferred: true, effort: reconciledEffort }
               }
             }
-            return { ok: true }
+            return { ok: true, effort: reconciledEffort }
           }
           if (res.code === "busy") {
             ipcClient.harness.clearSyncedModel(sid)
@@ -481,7 +521,7 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
               sessionId: sid,
               text: "Applies on next turn",
             })
-            return { ok: true, deferred: true }
+            return { ok: true, deferred: true, effort: reconciledEffort }
           }
           revertModel()
           const msg = res.error ?? `Failed to switch model to ${model.label}`
@@ -497,7 +537,7 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
           return { ok: false, error: msg }
         }
       }
-      return { ok: true }
+      return { ok: true, effort: reconciledEffort }
     },
     []
   )
@@ -510,8 +550,12 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
       if (!normalized || normalized === "auto") return { ok: true }
 
       const previousEffort = effortRef.current
-      setLocalEffort(normalized)
-      persistEffort(normalized)
+      const previousPick = pickedEffortRef.current
+      // Going back to the default is no pick, so other models keep theirs.
+      const pick = normalized === defaultEffortRef.current ? "" : normalized
+      pickedEffortRef.current = pick
+      setLocalEffort(pick)
+      persistEffort(pick)
       setDeferredNoticeState(null)
 
       const sid = useAppStore.getState().activeSessionId
@@ -527,8 +571,9 @@ export function usePersistedInferenceSettings(models: readonly ModelOption[]) {
 
       if (sid && !sid.startsWith("ses_")) {
         const revertEffort = () => {
-          setLocalEffort(previousEffort)
-          persistEffort(previousEffort)
+          pickedEffortRef.current = previousPick
+          setLocalEffort(previousPick)
+          persistEffort(previousPick)
           useAppStore.getState().setSessionModelInfo(sid, {
             ...previousSessionInfo,
             reasoningEffort:
