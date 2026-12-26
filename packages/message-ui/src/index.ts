@@ -143,9 +143,11 @@ export {
 } from "./context/SessionContext";
 export {
   noteContextFrame,
+  refreshContextUsage,
   showContextUsage,
   type LiveContextUsage,
 } from "./context/use-context-usage";
+export { usePanelFocus } from "./context/use-panel-focus";
 export {
   dismissCompactionNotice,
   forgetRunningCompactions,
@@ -153,6 +155,7 @@ export {
   requestCompaction,
   useCompactionNotice,
   type CompactionNotice,
+  type CompactionRefusal,
 } from "./lib/compaction-notice";
 export {
   agentFailed,

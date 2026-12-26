@@ -2,6 +2,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import {
   normalizeTurnNotice,
+  refreshContextUsage,
   showTurnNoticeToast,
   toModelAccessPromptPayload,
   type MessageTurnNotice,
@@ -909,6 +910,7 @@ export function useChatStream(
         }
         // Prune local completed turns after rewind and refresh canonical history
         discardCompletedTurns(sessionId);
+        if (sessionId) refreshContextUsage(sessionId);
         if (!options.initialTurns && !isMockDemoSession && sessionId) {
           await queryClient.invalidateQueries({
             queryKey: chatHistoryQueryKey(sessionId),
@@ -941,6 +943,7 @@ export function useChatStream(
       );
       return;
     }
+    if (sessionId) refreshContextUsage(sessionId);
     if (!options.initialTurns && !isMockDemoSession && sessionId) {
       await queryClient.invalidateQueries({
         queryKey: chatHistoryQueryKey(sessionId),

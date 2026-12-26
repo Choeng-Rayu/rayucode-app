@@ -7,10 +7,12 @@ import {
   noteContextFrame,
   readCompactionFrame,
   readContextUsage,
+  refreshContextUsage,
   SessionContextPanel,
   shortTokens,
   useSessionContext,
   type ContextHost,
+  type SessionContextPanelProps,
 } from "../index";
 
 /** The data of `context usage` for a chat with `used` tokens. */
@@ -112,11 +114,17 @@ describe("the numbers of the engine", () => {
 
 describe("the context panel", () => {
   const ids = new Set<string>();
-  const show = (host: ContextHost, props: { onAnswer?: () => void; onCompactStart?: () => void } = {}) => {
+  const show = (host: ContextHost, props: Partial<SessionContextPanelProps> = {}) => {
     const sessionId = newChat();
     ids.add(sessionId);
-    render(<SessionContextPanel sessionId={sessionId} host={host} modelLabel="GPT-6.3 Astra" {...props} />);
+    render(<SessionContextPanel sessionId={sessionId} host={host} {...props} />);
     return sessionId;
+  };
+  const olderEngine: Answers = {
+    context: ([what]) => {
+      if (what) throw new Error("This command accepts only status, show, or stats");
+      return { token_breakdown: { context_window: 200_000, total_used: 50_000, messages: 50_000 } };
+    },
   };
   afterEach(() => {
     ids.forEach(dismissCompactionNotice);
@@ -150,6 +158,44 @@ describe("the context panel", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Summary of earlier chat/ }));
     expect(await screen.findByText(/keep the API schema/)).toBeTruthy();
     expect(host.ask).toHaveBeenCalledWith(id, "context", ["summary"]);
+  });
+
+  it("reads the summary again after the next compaction", async () => {
+    let summary = "the first summary";
+    const id = show(
+      hostWith({ context: ([what]) => (what === "summary" ? { summary } : answer(80_000)) }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Summary of earlier chat/ }));
+    expect(await screen.findByText("the first summary")).toBeTruthy();
+    summary = "the second summary";
+    act(() => noteContextFrame({ ev: "compaction_ended", session_id: id }));
+    expect(await screen.findByText("the second summary")).toBeTruthy();
+    expect(screen.queryByText("the first summary")).toBeNull();
+  });
+
+  it("begins anew for another chat", async () => {
+    const [first, second] = [newChat(), newChat()];
+    const host = hostWith({
+      context: ([what]) => (what === "summary" ? { summary: "of the first chat" } : answer(80_000)),
+    });
+    const { rerender } = render(<SessionContextPanel sessionId={first} host={host} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Summary of earlier chat/ }));
+    expect(await screen.findByText("of the first chat")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("What the summary has to keep"), {
+      target: { value: "the API schema" },
+    });
+    rerender(<SessionContextPanel sessionId={second} host={host} />);
+    const keep = await screen.findByLabelText<HTMLInputElement>("What the summary has to keep");
+    expect(keep.value).toBe("");
+    expect(screen.queryByText("of the first chat")).toBeNull();
+  });
+
+  it("names the model that the sizes are for", async () => {
+    const labelOf = (model: string) => (model === "gpt-6.3-astra" ? "GPT-6.3 Astra" : undefined);
+    show(hostWith({ context: () => answer(80_000) }), { labelOf });
+    expect(await screen.findByText("for GPT-6.3 Astra")).toBeTruthy();
+    show(hostWith({ context: () => answer(80_000, { model: "new-model" }) }), { labelOf });
+    expect(await screen.findByText("for new-model")).toBeTruthy();
   });
 
   it("says so if only the provider can read the summary", async () => {
@@ -215,14 +261,33 @@ describe("the context panel", () => {
     expect(screen.getByText(/Nothing to gain yet/)).toBeTruthy();
   });
 
+  it("says that a compaction waits for the end of the turn", async () => {
+    const compact = vi.fn(async () => ({ ok: true, outcomeFollows: true }));
+    const id = show(hostWith({ context: () => answer(80_000) }, compact), { turnRunning: true });
+    expect(await screen.findByText(/^Frees about 61.2k\..*, as soon as the AI has finished\.$/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Compact now" }));
+    expect(await screen.findByText(/^This chat is compacted as soon as/)).toBeTruthy();
+    act(() => void readCompactionFrame({ ev: "turn_done", session_id: id }));
+    expect(screen.getByText(/^Compacting the context/)).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Compacting" }).disabled).toBe(true);
+  });
+
+  it("does not ask an older engine for what it cannot do", async () => {
+    show(hostWith(olderEngine));
+    const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Compact now" });
+    expect(button.disabled).toBe(false);
+    expect(screen.queryByLabelText("What the summary has to keep")).toBeNull();
+  });
+
+  it("does not let an older engine compact during a turn", async () => {
+    show(hostWith(olderEngine), { turnRunning: true });
+    const button = await screen.findByRole<HTMLButtonElement>("button", { name: "Compact now" });
+    expect(button.disabled).toBe(true);
+    expect(screen.getByText("The AI is working. You can compact when it has finished.")).toBeTruthy();
+  });
+
   it("asks an older engine in the way it understands, and shows its errors", async () => {
-    const host = hostWith({
-      context: ([what]) => {
-        if (what) throw new Error("This command accepts only status, show, or stats");
-        return { token_breakdown: { context_window: 200_000, total_used: 50_000, messages: 50_000 } };
-      },
-    });
-    show(host);
+    show(hostWith(olderEngine));
     expect(await screen.findByText("about 50k of 200k tokens")).toBeTruthy();
     expect(screen.queryByText(/Auto-compact/)).toBeNull();
 
@@ -261,6 +326,12 @@ describe("live numbers", () => {
     await act(() => vi.advanceTimersByTimeAsync(2_000));
     expect(screen.getByRole("button", { name: "Context: 20% used" })).toBeTruthy();
     expect(host.ask).toHaveBeenCalledTimes(2);
+
+    // Going back in a chat is the app's own doing. The engine sends no event.
+    used = 100_000;
+    act(() => refreshContextUsage(id));
+    await act(() => vi.advanceTimersByTimeAsync(10));
+    expect(screen.getByRole("button", { name: "Context: 10% used" })).toBeTruthy();
 
     // Nobody wants to wait for the result of a compaction.
     used = 30_000;

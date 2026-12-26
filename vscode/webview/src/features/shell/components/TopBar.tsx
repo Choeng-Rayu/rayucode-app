@@ -213,8 +213,10 @@ export function TopBar() {
   const handleCompactCurrent = async () => {
     if (!activeSessionId) return;
     try {
-      const res = await requestCompaction(activeSessionId, () =>
-        callRpc("workspace.compact", { sessionId: activeSessionId }),
+      const res = await requestCompaction(
+        activeSessionId,
+        () => callRpc("workspace.compact", { sessionId: activeSessionId }),
+        { turnRunning: useAppStore.getState().isStreamActive },
       );
       // The line above the input shows how it goes.
       if (!res) return;

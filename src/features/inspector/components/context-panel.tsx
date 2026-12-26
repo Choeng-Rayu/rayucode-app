@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/tooltip"
 import { changesStateQueryOptions } from "@/features/changes"
 import { ChatContext } from "@/features/context"
+import { useModelLabel } from "@/features/sessions"
 import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
@@ -104,6 +105,8 @@ export function ContextPanel({ className }: ContextPanelProps) {
   const setActiveWorkspacePath = useAppStore((s) => s.setActiveWorkspacePath)
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
+  const turnRunning = useAppStore((s) => s.isStreamActive)
+  const labelOfModel = useModelLabel()
 
   if (isLoading) {
     return <ContextSkeleton />
@@ -223,6 +226,8 @@ export function ContextPanel({ className }: ContextPanelProps) {
 
           <ChatContext
             sessionId={activeSessionId}
+            labelOf={labelOfModel}
+            turnRunning={turnRunning}
             onAnswer={({ ok, message }) =>
               ok ? toast(message) : toast.error(message)
             }

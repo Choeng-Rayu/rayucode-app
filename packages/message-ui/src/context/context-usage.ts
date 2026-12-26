@@ -33,7 +33,7 @@ export interface ContextUsage {
     priceStep?: number;
     sizes: number[];
   };
-  /** Tokens that a compaction turns into a short summary. Old engines do not tell. */
+  /** Tokens that a compaction frees. Engines before v1.25 do not tell. */
   compactable?: number;
   tip?: string;
 }

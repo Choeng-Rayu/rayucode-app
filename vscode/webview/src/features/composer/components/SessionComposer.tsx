@@ -3,6 +3,7 @@ import {
   dismissCompactionNotice,
   normalizeTurnNotice,
   readContextUsage,
+  refreshContextUsage,
   requestCompaction,
   showContextUsage,
   showTurnNoticeToast,
@@ -828,11 +829,14 @@ export function SessionComposer({
                 });
                 return true;
               }
-              const res = await requestCompaction(effectiveSessionId, () =>
-                callRpc("workspace.compact", {
-                  sessionId: effectiveSessionId,
-                  ...(parsed.rawArgs.trim() ? { instructions: parsed.rawArgs.trim() } : {}),
-                }),
+              const res = await requestCompaction(
+                effectiveSessionId,
+                () =>
+                  callRpc("workspace.compact", {
+                    sessionId: effectiveSessionId,
+                    ...(parsed.rawArgs.trim() ? { instructions: parsed.rawArgs.trim() } : {}),
+                  }),
+                { turnRunning: isSubmitting },
               );
               if (!res) {
                 consumeCommandDraft();
@@ -1043,6 +1047,7 @@ export function SessionComposer({
                 request,
               });
               if (request.req === "rewind") {
+                refreshContextUsage(effectiveSessionId);
                 discardCompletedTurns(effectiveSessionId);
                 void queryClient.invalidateQueries({ queryKey: chatHistoryQueryKey(effectiveSessionId) });
               }
@@ -1157,6 +1162,7 @@ export function SessionComposer({
     [
       clearPendingSessionPrefs,
       effectiveSessionId,
+      isSubmitting,
       onPermissionModeChange,
       queryClient,
       sessionOverrideKey,
@@ -2415,9 +2421,13 @@ export function SessionComposer({
               {effectiveSessionId ? (
                 <ContextPopover
                   sessionId={effectiveSessionId}
-                  modelLabel={activeModelLabel}
+                  labelOf={(model) =>
+                    catalog.models.find((m) => m.id === model || m.modelSpec === model)?.label
+                  }
+                  turnRunning={isSubmitting}
                   open={contextOpen}
                   onOpenChange={setContextOpen}
+                  focusInput={() => textareaRef.current?.focus()}
                   onAnswer={({ ok, message }) =>
                     setCommandBanner({ tone: ok ? "success" : "error", message })
                   }

@@ -661,6 +661,30 @@ describe("@rayu-dev/rayucode-message-ui", () => {
     );
   });
 
+  it("keeps a question open when Escape has closed something in front of it", () => {
+    const onDismiss = vi.fn();
+    render(
+      <MessageHostProvider adapter={createMockHost()}>
+        <ClarifyingQuestionCard
+          question={{
+            requestId: "q_escape",
+            sessionId: "ses_1",
+            prompt: "Which one?",
+            options: [{ id: "opt_1", key: "1", title: "This one" }],
+          }}
+          onSubmitAnswer={vi.fn()}
+          onDismiss={onDismiss}
+        />
+      </MessageHostProvider>,
+    );
+    const closeMenu = (event: KeyboardEvent) => event.preventDefault();
+    document.addEventListener("keydown", closeMenu, { once: true });
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onDismiss).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onDismiss).toHaveBeenCalledOnce();
+  });
+
   it("renders inline model fallback notice banner inside TurnView when present", () => {
     const host = createMockHost();
     const notice =

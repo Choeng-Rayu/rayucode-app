@@ -31,8 +31,10 @@ export function useSessionContext(
 export interface SessionContextPanelProps {
   sessionId: string;
   host: ContextHost;
-  /** How the app calls the model, e.g. "Opus 5.5". */
-  modelLabel?: string;
+  /** How the app calls a model, e.g. "Opus 5.5". */
+  labelOf?: (model: string) => string | undefined;
+  /** The AI is working in this chat. */
+  turnRunning?: boolean;
   planUsage?: readonly PlanUsageRow[];
   /** The user has asked for a compaction, so a popover can close. */
   onCompactStart?: () => void;
@@ -45,7 +47,8 @@ export interface SessionContextPanelProps {
 export function SessionContextPanel({
   sessionId,
   host,
-  modelLabel,
+  labelOf,
+  turnRunning,
   planUsage,
   onCompactStart,
   onAnswer,
@@ -57,7 +60,9 @@ export function SessionContextPanel({
   const compact = async (keep: string) => {
     onCompactStart?.();
     try {
-      const answer = await requestCompaction(sessionId, () => host.compact(sessionId, keep));
+      const answer = await requestCompaction(sessionId, () => host.compact(sessionId, keep), {
+        turnRunning,
+      });
       // Without an answer, the notice above the input tells how it goes.
       if (answer) {
         const message = answer.message ?? answer.error ?? "";
@@ -68,14 +73,20 @@ export function SessionContextPanel({
     }
   };
 
+  // The sizes are those of the model that the chat runs on. The user may have
+  // picked another one for the next message.
+  const model = context.usage?.model;
   return (
     <ContextPanel
+      key={sessionId}
       usage={context.usage}
       error={context.error}
-      modelLabel={modelLabel}
-      compacting={compaction?.status === "running"}
+      modelLabel={model ? (labelOf?.(model) ?? model) : undefined}
+      compacting={compaction?.status === "running" ? compaction.message : undefined}
+      turnRunning={turnRunning}
       planUsage={planUsage}
       onReadSummary={() => loadContextSummary((args) => host.ask(sessionId, "context", args))}
+      summaryVersion={context.compactions}
       onCompact={(keep) => void compact(keep)}
       onAutoCompact={async (size) => {
         const answer = await host.ask(sessionId, "autocompact", [String(size)]);

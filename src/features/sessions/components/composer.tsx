@@ -25,6 +25,7 @@ import { subagentSelectionHandlers } from "../../../../electron/shared/subagent-
 import {
   dismissCompactionNotice,
   readContextUsage,
+  refreshContextUsage,
   requestCompaction,
   showContextUsage,
   useCompactionNotice,
@@ -135,6 +136,7 @@ import {
 import {
   useCapabilities,
   useModelCatalog,
+  useModelLabel,
   usePermissionModes,
   usePersistedInferenceSettings,
 } from "../hooks/use-sessions"
@@ -595,6 +597,7 @@ export function SessionComposer({
   const isWorkspaceMidTurn = mode === "workspace" && isSubmitting
   const { models, stale: modelsStale, refreshModels, isRefreshing } =
     useModelCatalog()
+  const labelOfModel = useModelLabel()
   const { modes } = usePermissionModes()
   const capabilitiesQuery = useCapabilities(activeSessionId)
   const subagentSessionId = mode === "workspace" ? activeSessionId : null
@@ -1602,8 +1605,10 @@ export function SessionComposer({
         const targetSid = sid ?? ""
         if (invocation.req === "compact") {
           const keep = invocation.rawArgs.trim()
-          const res = await requestCompaction(targetSid, () =>
-            ipcClient.harness.compact(targetSid, keep)
+          const res = await requestCompaction(
+            targetSid,
+            () => ipcClient.harness.compact(targetSid, keep),
+            { turnRunning: isWorkspaceMidTurn }
           )
           if (!res) {
             consumeCommandDraft()
@@ -1766,6 +1771,7 @@ export function SessionComposer({
           useAppStore.getState().setActiveSession(session.id, session.title)
         }
         if (request.req === "rewind") {
+          refreshContextUsage(sid)
           void queryClient.invalidateQueries({ queryKey: traceKeys.turns(sid) })
         }
         if (request.req === "rename_session" || (request.req === "set_session_saved" && request.label)) {
@@ -3583,9 +3589,11 @@ export function SessionComposer({
               isLiveSubagentSessionId(activeSessionId) ? (
                 <ContextPopover
                   sessionId={activeSessionId}
-                  modelLabel={activeModelLabel}
+                  labelOf={labelOfModel}
+                  turnRunning={isWorkspaceMidTurn}
                   open={contextOpen}
                   onOpenChange={setContextOpen}
+                  focusInput={() => localTextareaRef.current?.focus()}
                   onAnswer={({ ok, message }) =>
                     setCommandFeedback({
                       status: ok ? "success" : "error",

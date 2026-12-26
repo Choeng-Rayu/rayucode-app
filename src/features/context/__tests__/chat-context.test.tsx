@@ -1,6 +1,7 @@
 import "@testing-library/jest-dom/vitest"
 import { QueryClientProvider } from "@tanstack/react-query"
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -41,12 +42,12 @@ const COMMANDS: readonly CommandDescriptor[] = [
   ),
 ]
 
-const answer = (at: number, chosen = false) => ({
+const answer = (at: number, chosen = false, model = "gpt-6.3-astra") => ({
   command: "context",
   message: `Auto-compact for GPT-6.3 Astra: at ${at / 1000}k of 1M tokens.\nThis chat has 187k now.`,
   data: {
     context_usage: {
-      model: "gpt-6.3-astra",
+      model,
       window: 1_000_000,
       used: 187_000,
       measured: true,
@@ -76,13 +77,18 @@ const signedIn = {
 } as unknown as RayuAuthState
 
 let chats = 0
-function openChat() {
+function openChat({ turnRunning = false } = {}) {
   const sessionId = `sess_context_${++chats}`
   useAppStore.setState({ activeSessionId: sessionId })
   render(
     <QueryClientProvider client={createQueryClient()}>
       <TooltipProvider delayDuration={0}>
-        <SessionComposer mode="workspace" commands={COMMANDS} />
+        <SessionComposer
+          mode="workspace"
+          commands={COMMANDS}
+          isSubmitting={turnRunning}
+        />
+        <button type="button">Somewhere else</button>
       </TooltipProvider>
     </QueryClientProvider>
   )
@@ -143,6 +149,50 @@ describe("the context of a chat in Desktop", () => {
     expect(input).toHaveValue("")
   })
 
+  it("gives the focus back to where the user came from", async () => {
+    openChat()
+    const circle = await screen.findByRole("button", {
+      name: "Context: 19% used",
+    })
+    const close = async () => {
+      fireEvent.keyDown(screen.getByTestId("context-panel"), { key: "Escape" })
+      await waitFor(() =>
+        expect(screen.queryByTestId("context-panel")).toBeNull()
+      )
+    }
+    const input = send("/context")
+    await screen.findByTestId("context-panel")
+    expect(input).not.toHaveFocus()
+    await close()
+    await waitFor(() => expect(input).toHaveFocus())
+
+    fireEvent.click(circle)
+    await screen.findByTestId("context-panel")
+    await close()
+    await waitFor(() => expect(circle).toHaveFocus())
+
+    // A click somewhere else decides by itself.
+    const elsewhere = screen.getByRole("button", { name: "Somewhere else" })
+    send("/context")
+    await screen.findByTestId("context-panel")
+    // The popover listens for clicks from the next moment on.
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)))
+    fireEvent.pointerDown(elsewhere)
+    act(() => elsewhere.focus())
+    fireEvent.click(elsewhere)
+    await waitFor(() =>
+      expect(screen.queryByTestId("context-panel")).toBeNull()
+    )
+    expect(elsewhere).toHaveFocus()
+  })
+
+  it("names the model that the chat runs on, not the one picked for later", async () => {
+    command().mockResolvedValue(answer(400_000, false, "claude-sonnet-4-6"))
+    openChat()
+    send("/context")
+    expect(await screen.findByText("for Claude Sonnet 4.6")).toBeInTheDocument()
+  })
+
   it("saves a size with /autocompact and says so", async () => {
     const id = openChat()
     await screen.findByRole("button", { name: "Context: 19% used" })
@@ -166,6 +216,30 @@ describe("the context of a chat in Desktop", () => {
     await waitFor(() =>
       expect(compact).toHaveBeenCalledWith(id, "keep the API schema")
     )
+  })
+
+  it("compacts after the turn if the AI is working", async () => {
+    const compact = vi
+      .spyOn(ipcClient.harness, "compact")
+      .mockResolvedValue({ ok: true, outcomeFollows: true })
+    const id = openChat({ turnRunning: true })
+    await screen.findByRole("button", { name: "Context: 19% used" })
+    send("/compact")
+    expect(
+      await screen.findByText(/compacted as soon as the AI has finished/)
+    ).toBeInTheDocument()
+    expect(compact).toHaveBeenCalledWith(id, "")
+  })
+
+  it("does not wait for an older engine that answers only after the turn", async () => {
+    const compact = vi.spyOn(ipcClient.harness, "compact")
+    command().mockRejectedValue(new Error("Session is busy"))
+    openChat({ turnRunning: true })
+    send("/compact")
+    expect(
+      await screen.findByText("/compact is unavailable while the session is busy.")
+    ).toBeInTheDocument()
+    expect(compact).not.toHaveBeenCalled()
   })
 
   it("has nothing to show before the first message", () => {

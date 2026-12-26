@@ -39,11 +39,15 @@ export interface ContextPanelProps {
   error?: string | null;
   /** How the app calls the model, e.g. "Opus 5.5". */
   modelLabel?: string;
-  /** A compaction of this chat is running. */
-  compacting?: boolean;
+  /** How the compaction that is running goes, if there is one. */
+  compacting?: string;
+  /** The AI is working in this chat. */
+  turnRunning?: boolean;
   planUsage?: readonly PlanUsageRow[];
   /** What the AI gets instead of the compacted messages. */
   onReadSummary?: () => Promise<string>;
+  /** Changes when there is another summary to read. */
+  summaryVersion?: number;
   /** `keep` is what the user wants the summary to keep. */
   onCompact?: (keep: string) => void;
   onAutoCompact?: (size: number | "auto") => void | Promise<void>;
@@ -55,9 +59,11 @@ export function ContextPanel({
   usage,
   error,
   modelLabel,
-  compacting = false,
+  compacting,
+  turnRunning = false,
   planUsage = [],
   onReadSummary,
+  summaryVersion,
   onCompact,
   onAutoCompact,
   className,
@@ -70,7 +76,7 @@ export function ContextPanel({
       {usage ? (
         <>
           <Summary usage={usage} />
-          <Parts usage={usage} onReadSummary={onReadSummary} />
+          <Parts usage={usage} onReadSummary={onReadSummary} summaryVersion={summaryVersion} />
           {usage.autoCompact && onAutoCompact ? (
             <AutoCompactSizes
               auto={usage.autoCompact}
@@ -79,7 +85,12 @@ export function ContextPanel({
             />
           ) : null}
           {onCompact ? (
-            <CompactNow usage={usage} compacting={compacting} onCompact={onCompact} />
+            <CompactNow
+              usage={usage}
+              compacting={compacting}
+              turnRunning={turnRunning}
+              onCompact={onCompact}
+            />
           ) : null}
         </>
       ) : (
@@ -188,10 +199,8 @@ function SummaryText({ id, load }: { id: string; load: () => Promise<string> }) 
 function Parts({
   usage,
   onReadSummary,
-}: {
-  usage: ContextUsage;
-  onReadSummary?: () => Promise<string>;
-}) {
+  summaryVersion,
+}: Pick<ContextPanelProps, "onReadSummary" | "summaryVersion"> & { usage: ContextUsage }) {
   const [open, setOpen] = useState<ContextPartId | null>(null);
   const listId = useId();
   return (
@@ -238,7 +247,9 @@ function Parts({
             ) : (
               <div className={ROW}>{row}</div>
             )}
-            {expanded && readSummary ? <SummaryText id={detailsId} load={readSummary} /> : null}
+            {expanded && readSummary ? (
+              <SummaryText key={summaryVersion} id={detailsId} load={readSummary} />
+            ) : null}
             {expanded && !readSummary ? (
               <ul id={detailsId} className={cn(DETAILS, "flex flex-col gap-1")}>
                 {part.items.slice(0, ITEMS_SHOWN).map((item) => (
@@ -342,15 +353,31 @@ function AutoCompactSizes({
 function CompactNow({
   usage,
   compacting,
+  turnRunning,
   onCompact,
 }: {
   usage: ContextUsage;
-  compacting: boolean;
+  compacting?: string;
+  turnRunning: boolean;
   onCompact: (keep: string) => void;
 }) {
   const [keep, setKeep] = useState("");
-  const older = usage.compactable;
-  const nothing = older !== undefined && older < WORTH_COMPACTING;
+  const freed = usage.compactable;
+  // An older engine ignores what to keep, and does not answer during a turn.
+  const older = freed === undefined;
+  const nothing = !older && freed < WORTH_COMPACTING;
+  const disabled = compacting !== undefined || nothing || (older && turnRunning);
+  const about = compacting
+    ? compacting
+    : nothing
+      ? "Nothing to gain yet. The last 10 messages stay in any case."
+      : older
+        ? turnRunning
+          ? "The AI is working. You can compact when it has finished."
+          : "Older messages become a short summary."
+        : `Frees about ${shortTokens(freed)}. Older messages become a short summary${
+            turnRunning ? ", as soon as the AI has finished" : ""
+          }.`;
   return (
     <form
       className="flex flex-col gap-2 border-t border-hairline pt-3"
@@ -363,32 +390,29 @@ function CompactNow({
       }}
     >
       <div className="flex gap-2">
-        <input
-          value={keep}
-          onChange={(event) => setKeep(event.target.value)}
-          disabled={compacting || nothing}
-          aria-label="What the summary has to keep"
-          placeholder="What to keep (optional)"
-          className="min-w-0 flex-1 rounded-lg border border-hairline bg-inset px-2.5 py-1.5 text-[12.5px] text-ink outline-none placeholder:text-faint focus:border-brand/50 disabled:opacity-60"
-        />
+        {older ? null : (
+          <input
+            value={keep}
+            onChange={(event) => setKeep(event.target.value)}
+            disabled={disabled}
+            aria-label="What the summary has to keep"
+            placeholder="What to keep (optional)"
+            className="min-w-0 flex-1 rounded-lg border border-hairline bg-inset px-2.5 py-1.5 text-[12.5px] text-ink outline-none placeholder:text-faint focus:border-brand/50 disabled:opacity-60"
+          />
+        )}
         <button
           type="submit"
-          disabled={compacting || nothing}
-          className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-hairline-strong bg-active px-3 py-1.5 font-medium text-ink transition-colors outline-none hover:bg-hover focus-visible:border-brand/50 disabled:cursor-default disabled:opacity-60"
+          disabled={disabled}
+          className={cn(
+            "inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-hairline-strong bg-active px-3 py-1.5 font-medium text-ink transition-colors outline-none hover:bg-hover focus-visible:border-brand/50 disabled:cursor-default disabled:opacity-60",
+            older && "flex-1",
+          )}
         >
           {compacting ? <Loader2 className="size-3.5 animate-spin" aria-hidden="true" /> : null}
           {compacting ? "Compacting" : "Compact now"}
         </button>
       </div>
-      <p className="text-[11.5px] text-muted-ink">
-        {compacting
-          ? "The AI writes a summary. You can keep working."
-          : nothing
-            ? "Nothing to gain yet. The last 10 messages stay in any case."
-            : older
-              ? `Turns ${shortTokens(older)} of older messages into a short summary.`
-              : "Turns older messages into a short summary."}
-      </p>
+      <p className="text-[11.5px] text-muted-ink">{about}</p>
     </form>
   );
 }

@@ -20,6 +20,7 @@ const PAUSE_MS = 800;
 const versions = new Map<string, number>();
 const waiting = new Map<string, ReturnType<typeof setTimeout>>();
 const known = new Map<string, ContextUsage>();
+const compactions = new Map<string, number>();
 const loading = new Map<string, { version: number; answer: Promise<ContextUsage | null> }>();
 const listeners = new Set<() => void>();
 
@@ -34,9 +35,8 @@ export function noteContextFrame(frame: Readonly<Record<string, unknown>>): void
   if (typeof ev !== "string" || !CHANGES.has(ev) || typeof sessionId !== "string") return;
   // The end of a compaction is what the user is waiting for.
   if (ev === "compaction_ended") {
-    clearTimeout(waiting.get(sessionId));
-    waiting.delete(sessionId);
-    changed(sessionId);
+    compactions.set(sessionId, (compactions.get(sessionId) ?? 0) + 1);
+    refreshContextUsage(sessionId);
   } else if (!waiting.has(sessionId)) {
     const timer = setTimeout(() => {
       waiting.delete(sessionId);
@@ -44,6 +44,21 @@ export function noteContextFrame(frame: Readonly<Record<string, unknown>>): void
     }, PAUSE_MS);
     waiting.set(sessionId, timer);
   }
+}
+
+/** Asks again now. For what an app does itself, such as going back in a chat. */
+export function refreshContextUsage(sessionId: string): void {
+  clearTimeout(waiting.get(sessionId));
+  waiting.delete(sessionId);
+  changed(sessionId);
+}
+
+/**
+ * Whether the engine takes a request to compact while the AI is working. Older
+ * ones answer when the turn is over, and get nothing else done until then.
+ */
+export function compactsDuringTurn(sessionId: string): boolean {
+  return known.get(sessionId)?.compactable !== undefined;
 }
 
 function subscribe(listener: () => void): () => void {
@@ -81,6 +96,8 @@ export interface LiveContextUsage {
   /** `null` until the engine has answered for the first time. */
   usage: ContextUsage | null;
   error: string | null;
+  /** Compactions since the app was opened. Each one writes another summary. */
+  compactions: number;
   refresh: () => void;
 }
 
@@ -92,6 +109,7 @@ export function useContextUsage(
   const id = sessionId ?? "";
   const version = useSyncExternalStore(subscribe, () => versions.get(id) ?? 0);
   const usage = useSyncExternalStore(subscribe, () => known.get(id) ?? null);
+  const compacted = useSyncExternalStore(subscribe, () => compactions.get(id) ?? 0);
   const [failure, setFailure] = useState<{ id: string; error: string } | null>(null);
   const latest = useRef(load);
   useEffect(() => {
@@ -118,6 +136,7 @@ export function useContextUsage(
   return {
     usage,
     error: failure?.id === id ? failure.error : null,
-    refresh: useCallback(() => changed(id), [id]),
+    compactions: compacted,
+    refresh: useCallback(() => refreshContextUsage(id), [id]),
   };
 }
