@@ -855,7 +855,7 @@ function getOrCreateBatcher(
           queryKey: chatHistoryQueryKey(sessionId),
         });
       }
-      useAppStore.getState().clearPendingPermission(sessionId);
+      useAppStore.getState().endTurnPermissions(sessionId);
       setSessionPendingQuestion(sessionId, null);
       settleSessionTurnQueue(sessionId, wasAbnormalStop);
       clearSessionLiveTurn(sessionId);
@@ -1369,7 +1369,7 @@ export function processHarnessFrame(
       }
     }
 
-    useAppStore.getState().clearPendingPermission(targetSessionId);
+    useAppStore.getState().endTurnPermissions(targetSessionId);
     setSessionPendingQuestion(targetSessionId, null);
     settleSessionTurnQueue(
       targetSessionId,

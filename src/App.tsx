@@ -670,7 +670,7 @@ export function App() {
         const sid =
           typeof frame.session_id === "string" ? frame.session_id.trim() : ""
         if (sid) {
-          useAppStore.getState().clearPendingPermission(sid)
+          useAppStore.getState().endTurnPermissions(sid)
           useAppStore.getState().clearPendingQuestion(sid)
         }
       }

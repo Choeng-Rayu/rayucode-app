@@ -2063,6 +2063,67 @@ test("SessionHubCore syncs permissions on attach/eviction, caches FIFO pending p
   });
   assert.equal(hub.getPendingPermissionsSnapshot()["sess_perm_1"], undefined);
 
+  // The question of an agent outlives the turn of the main agent, and so does the connection
+  const ask = (requestId: string, description: string) =>
+    redialedClient.emitFrame({
+      v: 1,
+      ev: "permission_request",
+      session_id: "sess_perm_1",
+      request_id: requestId,
+      tool_name: "bash",
+      description,
+    });
+  const openIds = () =>
+    (hub.getPendingPermissionsSnapshot()["sess_perm_1"] ?? []).map(
+      (p) => p.requestId,
+    );
+  const closedIds = () =>
+    broadcasts.flatMap((m) =>
+      m.type === "rayucode.permission.resolved" ? [m.requestId] : [],
+    );
+  ask("perm_own", "Run `ls`");
+  ask("perm_otter", "Worker otter: Run `ls`");
+  ask("perm_panda", "Worker panda: Run `ls`");
+  redialedClient.emitFrame({
+    v: 1,
+    ev: "turn_done",
+    session_id: "sess_perm_1",
+  });
+  assert.deepEqual(openIds(), ["perm_otter", "perm_panda"]);
+  assert.equal(hub.getSocketPool().evictSession("sess_perm_1"), false);
+
+  // An answer that comes too late takes the question off every page
+  broadcasts.length = 0;
+  const respond = redialedClient.respondToPermission.bind(redialedClient);
+  redialedClient.respondToPermission = async () => {
+    throw new Error("Unknown or closed permission request");
+  };
+  await assert.rejects(
+    hub.respondPermission({
+      sessionId: "sess_perm_1",
+      requestId: "perm_otter",
+      decision: "allow_once",
+    }),
+    /Unknown or closed/,
+  );
+  redialedClient.respondToPermission = respond;
+  assert.deepEqual([openIds(), closedIds()], [["perm_panda"], ["perm_otter"]]);
+
+  // An agent that has ended no longer waits, but a fresh question is newer than the snapshot
+  const ended = [
+    { sessionId: "session_panda_1798366835633_bb", status: "stopped" },
+  ] as unknown as Parameters<SessionHubCore["closePermissionsOfEndedAgents"]>[0];
+  hub["closePermissionsOfEndedAgents"](ended);
+  assert.deepEqual(openIds(), ["perm_panda"]);
+  const realNow = Date.now;
+  Date.now = () => realNow() + 4_000;
+  try {
+    hub["closePermissionsOfEndedAgents"](ended);
+  } finally {
+    Date.now = realNow;
+  }
+  assert.deepEqual([openIds(), closedIds()], [[], ["perm_otter", "perm_panda"]]);
+
   // 4. Busy daemon error defers permission mode without publishing it as applied
   broadcasts.length = 0;
   redialedClient.throwBusyOnControl = true;

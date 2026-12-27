@@ -37,6 +37,7 @@ import type {
   ClarifyingQuestionSubmitMeta,
   ExtendedWorkStepGroup,
 } from "../adapter/vscodeMessageAdapter";
+import { isPermissionGone } from "../../../../../../electron/shared/agent-permissions.js";
 import {
   acknowledgeSessionTurn,
   applyTraceEvents,
@@ -786,7 +787,9 @@ export function useChatStream(
       decision: "allow_once" | "allow_always" | "deny",
       req?: ApprovalCardRequest,
     ) => {
-      const target = req ?? storePermission;
+      // The card shows an agent's question in other words. Keep the original.
+      const target =
+        req && storePermission?.requestId !== req.requestId ? req : storePermission;
       if (!target) return;
       const targetSid = req?.sessionId ?? target.sessionId ?? sessionId;
       setIsPermissionSubmitting(true);
@@ -797,7 +800,11 @@ export function useChatStream(
           requestId: target.requestId,
           decision,
         });
-      } catch {
+      } catch (error) {
+        if (isPermissionGone(error)) {
+          toast("This question is no longer open.");
+          return;
+        }
         // Restore pending permission if RPC failed so the user can retry
         setStorePermission(target, targetSid);
       } finally {

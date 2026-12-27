@@ -94,6 +94,7 @@ import {
 } from "./shared/rayu-product-auth.js"
 import { inspectEngineCapabilities } from "./shared/engine-compat.js"
 import { compactSession } from "./shared/compact-request.js"
+import { OpenPermissions } from "./shared/agent-permissions.js"
 import { GLOBAL_RUNTIME_COMMANDS } from "./shared/runtime-commands.js"
 import { ReconnectLoop, reconnectMessage, type ReconnectProgress } from "./shared/reconnect.js"
 import {
@@ -815,6 +816,7 @@ export class RayuDaemonClient extends EventEmitter {
    * in one chat must not put the next chat in Plan. */
   private desiredPermissionModeBySession = new Map<string, PermissionModeId>()
   private syncedPermissionModeBySession = new Map<string, PermissionModeId>()
+  private readonly openPermissions = new OpenPermissions()
   private pendingPermissionSync = new Map<string, PermissionModeId>()
   private pendingToolSync = new Set<string>()
   private configuredToolSessions = new Set<string>()
@@ -942,6 +944,7 @@ export class RayuDaemonClient extends EventEmitter {
         const resolvedSid =
           (typeof frame.session_id === "string" && frame.session_id.trim()) ||
           sessionId
+        if (resolvedSid) this.followPermissions(resolvedSid, frame)
         if (
           resolvedSid &&
           frame.ev === "permission_mode_changed" &&
@@ -1039,11 +1042,13 @@ export class RayuDaemonClient extends EventEmitter {
         }
       },
       onClientEvicted: (sessionId: string) => {
+        this.closePermissions(sessionId)
         this.knownSessionIds.delete(sessionId)
         this.configuredToolSessions.delete(sessionId)
         this.syncedPermissionModeBySession.delete(sessionId)
       },
       onSessionClosed: (sessionId: string, client: RayucodeClient) => {
+        this.closePermissions(sessionId)
         this.knownSessionIds.delete(sessionId)
         this.configuredToolSessions.delete(sessionId)
         this.syncedPermissionModeBySession.delete(sessionId)
@@ -3945,8 +3950,45 @@ export class RayuDaemonClient extends EventEmitter {
     decision: PermissionDecision
   ): Promise<void> {
     const target = await this.resolveSessionTarget(sessionId)
-    this.pool.markPermissionPending(sessionId, false)
+    this.openPermissions.close(sessionId, requestId)
+    this.pool.markPermissionPending(sessionId, this.openPermissions.has(sessionId))
     await target.respondToPermission(sessionId, requestId, decision)
+  }
+
+  /** The engine denies open questions when the connection of their chat closes. */
+  private closePermissions(sessionId: string): void {
+    for (const requestId of this.openPermissions.forget(sessionId)) {
+      this.emit("harness-event", {
+        ev: "permission_resolved",
+        session_id: sessionId,
+        request_id: requestId,
+        decision: "deny",
+      } as unknown as ServerFrame)
+    }
+  }
+
+  /**
+   * The pool may close the connection of a chat that is idle, and the engine
+   * then denies its open questions. At the end of a turn the pool forgets
+   * these, but the agents of the chat still wait for their answers.
+   */
+  private followPermissions(sessionId: string, frame: HarnessFrameLike): void {
+    const requestId = typeof frame.request_id === "string" ? frame.request_id.trim() : ""
+    if (frame.ev === "permission_request") {
+      this.openPermissions.ask(sessionId, requestId, String(frame.description ?? ""))
+    } else if (frame.ev === "permission_resolved") {
+      this.openPermissions.close(sessionId, requestId)
+    } else if (
+      frame.ev === "turn_done" ||
+      frame.ev === "turn_stopped" ||
+      frame.ev === "turn_aborted" ||
+      (frame.ev === "error" && frame.reply_to === undefined)
+    ) {
+      this.openPermissions.endTurn(sessionId)
+    }
+    if (this.openPermissions.has(sessionId)) {
+      this.pool.markPermissionPending(sessionId, true)
+    }
   }
 
   async respondToQuestion(

@@ -119,7 +119,9 @@ export function ApprovalCard({
         <p className="m-0 text-[13.5px] leading-snug font-medium text-ink">
           {request.description.trim().endsWith("?")
             ? request.description
-            : `Allow RayuCode to run ${request.toolName}?`}
+            : request.agentName
+              ? `Allow the agent “${request.agentName}” to run ${request.toolName}?`
+              : `Allow RayuCode to run ${request.toolName}?`}
         </p>
 
         {(request.command || !request.description.trim().endsWith("?")) && (

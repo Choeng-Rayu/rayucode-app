@@ -21,10 +21,14 @@ function renderPane(onOpenSession = vi.fn()) {
   )
 }
 
-/** Rows of open projects, which are the ones that show their chats. */
+/** Rows of open projects, which are the ones that show their chats. Opens one if all are closed. */
 async function findOpenProjectRows() {
   const rows = await screen.findAllByTestId("sidebar-project-row")
-  return rows.filter((row) => row.querySelector('[aria-expanded="true"]'))
+  const isOpen = (row: HTMLElement) => row.querySelector('[aria-expanded="true"]') !== null
+  if (!rows.some(isOpen)) {
+    fireEvent.click(rows[0]!.querySelector('[aria-expanded="false"]')!)
+  }
+  return screen.getAllByTestId("sidebar-project-row").filter(isOpen)
 }
 
 describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & organize menu)", () => {
@@ -161,6 +165,11 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
       expect(screen.queryByTestId("create-project-dialog")).not.toBeInTheDocument()
       expect(screen.getByText("Launchpad")).toBeInTheDocument()
     })
+    // It has no chat yet, but it stays in sight, also when another project is selected.
+    useAppStore.getState().setActiveWorkspacePath("/Users/dev/workspace/other")
+    await waitFor(() => {
+      expect(screen.getByText("Launchpad")).toBeInTheDocument()
+    })
   })
 
   it("supports creating custom sections and switching Organize sidebar modes", async () => {
@@ -184,7 +193,7 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
     )
   })
 
-  it("groups sessions strictly by workingDir under matching projects and shows 'No chats' for empty projects", async () => {
+  it("groups sessions strictly by workingDir under matching projects and leaves an empty project without a list", async () => {
     const now = Date.now()
     vi.spyOn(ipcClient.sidebar, "getState").mockResolvedValue({
       projects: [
@@ -288,6 +297,7 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
     const movieGroup = screen
       .getByText("movie-farm")
       .closest('[data-testid="sidebar-project-group"]')!
+    fireEvent.click(screen.getByTestId("projects-show-empty"))
     const youtubeGroup = screen
       .getByText("youtube")
       .closest('[data-testid="sidebar-project-group"]')!
@@ -296,7 +306,7 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
     expect(rayuGroup).not.toHaveTextContent("Tell me about movie-farm")
     expect(movieGroup).toHaveTextContent("Tell me about movie-farm")
     expect(movieGroup).not.toHaveTextContent("Fix sidebar routing")
-    expect(youtubeGroup).toHaveTextContent("No chats")
+    expect(youtubeGroup.textContent).toBe("youtube")
 
     // Hover card renders real timestamp ("3h") and real connection ("cloud")
     const rayuChatRow = rayuGroup.querySelector('[data-chat-id="ses_rayu_1"]')!
@@ -532,8 +542,53 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
     expect(badge).toHaveTextContent("2")
     expect(screen.queryByTestId("sidebar-project-running-proj-2")).toBeNull()
 
+    // A project without a chat has a line of its own at the end.
     fireEvent.click(screen.getByTestId("projects-show-more"))
-    expect(screen.getByText("proj-1")).toBeInTheDocument()
+    expect(screen.queryByText("proj-1")).not.toBeInTheDocument()
+    const showEmpty = screen.getByTestId("projects-show-empty")
+    expect(showEmpty).toHaveTextContent("1 empty project")
+    fireEvent.click(showEmpty)
+
+    // There is nothing to open in it: a click starts a chat there.
+    vi.spyOn(ipcClient.workspace, "setPath").mockResolvedValue(null)
+    fireEvent.click(screen.getByText("proj-1"))
+    await waitFor(() => {
+      expect(useAppStore.getState().activeDraft?.workspaceId).toBe("proj-1")
+    })
+  })
+
+  it("shows the folder of projects that have the same name", async () => {
+    const now = Date.now()
+    const folders = ["/Users/dev/work/plan", "/Users/dev/school/plan", "/Users/dev/shop"]
+    vi.spyOn(ipcClient.sidebar, "getState").mockResolvedValue({
+      projects: folders.map((folder) => ({
+        id: folder,
+        name: folder.split("/").pop()!,
+        folders: [folder],
+        iconKind: "icon",
+        iconValue: "folder",
+        iconColor: "folder",
+        updatedAt: now,
+      })),
+      sections: [],
+      pinnedChatIds: [],
+      archivedChatIds: [],
+      organizeBy: "project",
+      sortBy: "updated",
+      showProjectChatsInRecents: false,
+      manualProjectOrder: [],
+    })
+    vi.spyOn(ipcClient.sessions, "listProjects").mockResolvedValue([])
+    vi.spyOn(ipcClient.sessions, "listRecents").mockResolvedValue([])
+    vi.spyOn(ipcClient.sessions, "list").mockResolvedValue([])
+    renderPane()
+
+    fireEvent.click(await screen.findByTestId("projects-show-empty"))
+    await screen.findByText("shop")
+    expect(
+      screen.getAllByTestId("sidebar-project-folder-hint").map((hint) => hint.textContent)
+    ).toEqual(expect.arrayContaining(["work", "school"]))
+    expect(screen.getAllByTestId("sidebar-project-folder-hint")).toHaveLength(2)
   })
 
   it("excludes auto-discovered OS temp directories (/tmp, /private/tmp, /var/folders) from Projects and Recents while keeping real project folders", async () => {

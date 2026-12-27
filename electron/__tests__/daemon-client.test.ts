@@ -419,6 +419,57 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     expect(configureTools.mock.calls[1]?.[0]).toBe("sess_attached")
   })
 
+  it("keeps the connection of a chat while one of its agents waits for an answer", async () => {
+    const respondToPermission = vi.fn().mockResolvedValue(undefined)
+    const client = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-v1",
+      capabilities: ["permissions"],
+      supports: () => false,
+      ping: vi.fn().mockResolvedValue(undefined),
+      attachSession: vi.fn().mockResolvedValue({
+        session_id: "sess_main",
+        working_dir: "/tmp/ws",
+        status: "idle",
+      }),
+      request: vi.fn().mockResolvedValue({ v: 1, ev: "ok" }),
+      respondToPermission,
+      close: vi.fn(),
+    }) as unknown as RayucodeClient
+    vi.spyOn(RayucodeClient, "connect").mockResolvedValue(client)
+    const daemon = new RayuDaemonClient("/tmp/agent-questions-rayu.sock")
+    const closed: unknown[] = []
+    daemon.on("harness-event", (frame: Record<string, unknown>) => {
+      if (frame.ev === "permission_resolved") closed.push(frame.request_id)
+    })
+    await daemon.attachSession("sess_main")
+
+    const pool = (
+      daemon as unknown as { pool: { getPendingPermissionSessionIds(): string[] } }
+    ).pool
+    const isProtected = () => pool.getPendingPermissionSessionIds().includes("sess_main")
+    const send = (frame: Record<string, unknown>) =>
+      (client as unknown as EventEmitter).emit("event", { v: 1, session_id: "sess_main", ...frame })
+    const ask = (request_id: string, description: string) =>
+      send({ ev: "permission_request", request_id, tool_name: "bash", description })
+
+    ask("own", "Run `ls`")
+    ask("otter", "Worker otter: Run `ls`")
+    ask("panda", "Worker panda: Run `ls`")
+    send({ ev: "turn_done" })
+    expect(isProtected()).toBe(true)
+    await daemon.respondToPermission("sess_main", "otter", "allow")
+    expect(isProtected()).toBe(true)
+    await daemon.respondToPermission("sess_main", "panda", "allow")
+    expect(isProtected()).toBe(false)
+    expect(closed).toEqual([])
+
+    // Without its connection the engine denies the question: the page has to know.
+    ask("whale", "Worker whale: Run `ls`")
+    ;(client as unknown as EventEmitter).emit("close")
+    expect(closed).toEqual(["whale"])
+    await daemon.shutdown()
+  })
+
   it("syncs setPermissionMode, retries busy sessions on turn_done, and re-syncs on attach", async () => {
     const configureTools = vi.fn().mockResolvedValue(undefined)
     const request = vi
