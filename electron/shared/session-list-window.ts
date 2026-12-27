@@ -22,6 +22,30 @@ export function hasPlaceholderTitle(title: string): boolean {
 }
 
 /**
+ * For each connection the engine makes a chat of its own, until the app says
+ * which chat it wants. Nothing is in it and nothing is saved, so no list needs it.
+ */
+export function isNeverUsed(session: {
+  status?: string
+  title?: string
+  save_label?: string | null
+  agent_label?: string
+  working_dir?: string
+  transcript_bytes?: number
+  updated_at_ms?: number
+}): boolean {
+  return (
+    session.status !== "running" &&
+    !session.title &&
+    !session.save_label &&
+    !session.agent_label &&
+    !session.working_dir &&
+    !session.transcript_bytes &&
+    !session.updated_at_ms
+  )
+}
+
+/**
  * Chats from other tools can be titled with the setup text those tools send
  * first, such as `<cwd>/Users/...`. That names every chat in a folder the same.
  */

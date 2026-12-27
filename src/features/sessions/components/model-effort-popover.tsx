@@ -637,7 +637,7 @@ export function ModelEffortPopover({
                 {supportsEffort && activeEffortHeaderLabel ? (
                   <span
                     data-testid="model-effort-trigger-effort"
-                    className="shrink-0 font-normal text-muted-ink @max-[360px]/composer:hidden"
+                    className="shrink-0 font-normal text-muted-ink @max-[360px]/composer:hidden group-data-running/row:@max-[420px]/composer:hidden"
                   >
                     {activeEffortHeaderLabel}
                   </span>

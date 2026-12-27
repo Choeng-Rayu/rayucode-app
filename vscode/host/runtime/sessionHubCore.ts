@@ -49,6 +49,7 @@ import {
 } from "../../../electron/shared/reconnect.js";
 import {
   isChatOfAnotherTool,
+  isNeverUsed,
   readableSessionTitle,
 } from "../../../electron/shared/session-list-window.js";
 import {
@@ -2917,6 +2918,10 @@ export class SessionHubCore extends EventEmitter {
     });
     for (const info of rawList) this.rememberSessionInfo(info);
     const summaries = rawList
+      .filter(
+        ({ session_id: id, ...info }) =>
+          !isNeverUsed(info) || this.socketPool.has(id) || id === this.activeSessionId,
+      )
       .map((info) => this.mapSessionInfoToSummary(info))
       .filter((s) => includeArchived || !s.archived)
       .sort((a, b) => {

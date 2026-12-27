@@ -54,7 +54,7 @@ export function ContextCircle({
           )}
         />
       </svg>
-      <span className={cn("tabular-nums @max-[420px]/composer:hidden", soon && "text-warn")}>
+      <span className={cn("tabular-nums @max-[420px]/composer:hidden group-data-running/row:@max-[480px]/composer:hidden", soon && "text-warn")}>
         {shown}
       </span>
     </button>

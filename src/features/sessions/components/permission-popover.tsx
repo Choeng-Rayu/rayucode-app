@@ -160,12 +160,12 @@ export function PermissionPopover({
                     open && "text-ink"
                   )}
                 />
-                <span className="whitespace-nowrap @max-[390px]/composer:hidden">
+                <span className="whitespace-nowrap @max-[480px]/composer:sr-only group-data-running/row:@max-[560px]/composer:sr-only">
                   {activeMode.label}
                 </span>
                 <ChevronDown
                   className={cn(
-                    "size-3 shrink-0 text-muted-ink transition-transform duration-150 @max-[340px]/composer:hidden",
+                    "size-3 shrink-0 text-muted-ink transition-transform duration-150 @max-[340px]/composer:hidden group-data-running/row:@max-[460px]/composer:hidden",
                     open && "rotate-180 text-body"
                   )}
                   aria-hidden="true"

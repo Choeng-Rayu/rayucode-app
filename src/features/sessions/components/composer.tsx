@@ -2730,7 +2730,11 @@ export function SessionComposer({
               />
             </div>
 
-            <div className="flex min-w-0 items-center gap-1 px-2.5 pt-1.5 pb-[11px] @min-[420px]/composer:gap-1.5 @min-[420px]/composer:px-3">
+            {/* When the box is narrow, the other labels make room for the model's name. A running turn needs two more buttons, so it starts earlier. */}
+            <div
+              data-running={isWorkspaceMidTurn || undefined}
+              className="group/row flex min-w-0 items-center gap-1 px-2.5 pt-1.5 pb-[11px] @min-[420px]/composer:gap-1.5 @min-[420px]/composer:px-3"
+            >
               {/* Left + Codex-style Add, Plugins, Apps, Conversations & @ Mention Trigger */}
               <Popover
                 open={slashOpen}

@@ -59,10 +59,10 @@ export function MidTurnModeMenu({
           className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-2 py-[5px] text-xs font-medium whitespace-nowrap text-body transition-all outline-none select-none hover:border-premium hover:bg-active hover:text-ink hover:shadow-bevel-surface focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 data-[state=open]:border-premium data-[state=open]:bg-active data-[state=open]:text-ink data-[state=open]:shadow-bevel-surface @min-[420px]/composer:px-2.5"
         >
           <active.Icon className="size-3.5 shrink-0" aria-hidden="true" />
-          <span className="@max-[390px]/composer:hidden">{active.label}</span>
+          <span className="@max-[600px]/composer:hidden">{active.label}</span>
           <ChevronDown
             className={cn(
-              "size-3 shrink-0 text-muted-ink transition-transform duration-150 @max-[340px]/composer:hidden",
+              "size-3 shrink-0 text-muted-ink transition-transform duration-150 @max-[460px]/composer:hidden",
               open && "rotate-180 text-body",
             )}
             aria-hidden="true"

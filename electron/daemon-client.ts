@@ -108,6 +108,7 @@ import {
   evictPooledSession,
   listPooledClients,
 } from "./shared/session-pool-compat.js"
+import { isNeverUsed } from "./shared/session-list-window.js"
 import { SessionOperationQueue } from "./shared/session-lock.js"
 
 /**
@@ -3304,7 +3305,10 @@ export class RayuDaemonClient extends EventEmitter {
         this.sessionWorkingDirs.set(info.session_id, info.working_dir)
       }
     }
-    return sessions
+    return sessions.filter(
+      ({ session_id: id, ...info }) =>
+        !isNeverUsed(info) || this.pool.has(id) || this.openSessionIds.has(id)
+    )
   }
 
   async resolveAttachableSessionId(sessionId: string): Promise<string> {
