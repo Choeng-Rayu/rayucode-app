@@ -553,33 +553,3 @@ export async function waitForEndpointClosed(
   }
   return !(await isBridgeEndpointListening(socketPath));
 }
-
-const WIN_APP_CONTROL_RE =
-  /smart app control|application control(?:\s*\/\s*wdac)?\s+policy|0x800711c7|ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION|\b4551\b/i;
-
-export function isWindowsApplicationControlError(errOrMessage: unknown): boolean {
-  if (errOrMessage && typeof errOrMessage === "object") {
-    const rec = errOrMessage as NodeJS.ErrnoException & {
-      errno?: unknown;
-      cause?: unknown;
-    };
-    if (rec.errno === 4551 || rec.errno === -4551) {
-      return true;
-    }
-    if (rec.cause && isWindowsApplicationControlError(rec.cause)) {
-      return true;
-    }
-  }
-  const raw =
-    errOrMessage instanceof Error
-      ? `${errOrMessage.message} ${(errOrMessage as NodeJS.ErrnoException).code ?? ""}`
-      : String(errOrMessage ?? "");
-  return WIN_APP_CONTROL_RE.test(raw);
-}
-
-export function formatWindowsApplicationControlMessage(subject: string): string {
-  return (
-    `Windows Smart App Control (or an enterprise Application Control / WDAC policy) blocked ${subject} because the binary is not Authenticode-signed. ` +
-    `On a personal Windows 11 PC, check Windows Security -> App & browser control -> Smart App Control; on a managed work PC, ask IT to allow RayuCode.`
-  );
-}

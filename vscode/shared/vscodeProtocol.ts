@@ -223,6 +223,8 @@ export const DaemonStatusViewSchema = z.object({
   pid: z.number().optional(),
   capabilities: z.array(z.string()),
   error: z.string().optional(),
+  /** Windows refuses to start the engine, and why. */
+  blockedBy: z.enum(["smart-app-control", "other", "restart"]).optional(),
   isRayuRepo: z.boolean().optional(),
   downloadProgress: z.number().min(0).max(100).optional(),
   downloadPhase: z

@@ -18,6 +18,7 @@ import {
   AuthWelcomeScreen,
   DaemonBanner,
   EMOJI_PRESETS,
+  EngineButton,
   ProjectIconPicker,
   SidebarProjectsPane,
   StatusBarPill,
@@ -364,7 +365,7 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
     });
   });
 
-  it("renders downloading progress strip and invokes daemon.updateEngine from offline controls", async () => {
+  it("shows a download, and starts the engine with the one button of the offline strip", async () => {
     useAppStore.setState({
       daemonStatus: {
         state: "downloading",
@@ -400,7 +401,9 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
       });
     });
 
-    fireEvent.click(screen.getByTestId("auth-install-engine"));
+    const strip = within(screen.getByTestId("auth-daemon-offline-strip"));
+    expect(strip.getAllByRole("button").map((b) => b.textContent)).toEqual(["Run Doctor", "Start engine"]);
+    fireEvent.click(strip.getByTestId("engine-btn"));
     await waitFor(() => {
       expect(useAppStore.getState().daemonStatus.state).toBe("connected");
     });
@@ -420,6 +423,24 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
     });
     expect(screen.getByTestId("daemon-banner-progress")).toBeTruthy();
     expect(screen.getByTestId("status-bar-pill").textContent).toContain("Updating 60%");
+  });
+
+  it("gets a new engine when the old one does not start, and looks for updates when it runs", async () => {
+    const off = { state: "error" as const, capabilities: [], error: "It is broken" };
+    const on = { state: "connected" as const, capabilities: [], version: "3.0.139" };
+    const rpc = vi.spyOn(rpcClient, "callRpc").mockImplementation((async (method: string) =>
+      method === "daemon.restart" ? off : on) as typeof rpcClient.callRpc);
+    useAppStore.setState({ daemonStatus: off });
+    renderWithQuery(<EngineButton />);
+
+    fireEvent.click(screen.getByText("Start engine"));
+    expect(await screen.findByText("Check for updates")).toBeTruthy();
+    expect(rpc.mock.calls.map(([method]) => method)).toEqual(["daemon.restart", "daemon.updateEngine"]);
+
+    rpc.mockClear();
+    fireEvent.click(screen.getByText("Check for updates"));
+    await waitFor(() => expect(rpc.mock.calls.map(([method]) => method)).toEqual(["daemon.updateEngine"]));
+    rpc.mockRestore();
   });
 
   it("posts beside: true from TopBar and CompactTopBar pop-out actions, and offers no second copy from the editor tab", () => {

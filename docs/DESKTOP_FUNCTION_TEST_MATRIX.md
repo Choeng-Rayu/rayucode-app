@@ -228,6 +228,7 @@ Legend for **Caller Surface**: `[UI]` = direct production React caller; `[Adp]` 
 | 87 | 9938 | `harness.setPermissionMode` | `rayu:harness:set-permission-mode` | `[UI]` | `App.tsx` awaited submit + `composer` + `permission-popover` |
 | 88 | 9958 | `daemon.getStatus` | `rayu:daemon:status` | `[UI]` | `App.tsx:311`, `DaemonBanner`, `settings-view` |
 | 89 | 9992 | `daemon.launch` | `rayu:daemon:launch` | `[UI]` | `settings-view:1916` |
+| 89b | 9994 | `daemon.openWindowsSecurity` | `rayu:daemon:open-windows-security` | `[UI]` | `EngineBlockedGate` |
 | 89a | 10022 | `daemon.updateEngine` | `rayu:daemon:update-engine` | `[UI]` | `AboutDialog`, `settings-view` |
 | 90 | 10048 | `daemon.onStatusChange` | `rayu:daemon:status-changed` listener | `[UI]` | `App.tsx:316`, `DaemonBanner` |
 | 91 | 10068 | `auth.getState` | `rayu:auth:state` | `[UI]` | `App.tsx:294`, `AuthWelcomeScreen` |
@@ -350,7 +351,7 @@ Legend for **Caller Surface**: `[UI]` = direct production React caller; `[Adp]` 
 
 | Domain (#) | Channels (`rayu:*`) | Preload & Schema Guard (`ipc-schemas.ts`) | Verification Target |
 |---|---|---|---|
-| **Daemon (4)** | `rayu:daemon:status`, `rayu:daemon:launch`, `rayu:daemon:update-engine`, `rayu:daemon:invoke` | Sender origin check + Zod payload schema | `daemon-client.test` |
+| **Daemon (5)** | `rayu:daemon:status`, `rayu:daemon:launch`, `rayu:daemon:open-windows-security`, `rayu:daemon:update-engine`, `rayu:daemon:invoke` | Sender origin check + Zod payload schema | `daemon-client.test` |
 | **Harness (28)** | `rayu:harness:list-sessions`, `rayu:harness:list-external-projects`, `rayu:harness:import-external-sessions`, `rayu:harness:create-session`, `rayu:harness:rename-session`, `rayu:harness:set-session-saved`, `rayu:harness:archive-session`, `rayu:harness:restore-session`, `rayu:harness:attach-session`, `rayu:harness:fork-session`, `rayu:harness:session-slash-request`, `rayu:harness:get-history`, `rayu:harness:send-message`, `rayu:harness:soft-interrupt`, `rayu:harness:cancel-soft-interrupts`, `rayu:harness:cancel`, `rayu:harness:permission-response`, `rayu:harness:question-response`, `rayu:harness:set-permission-mode`, `rayu:harness:runtime-info`, `rayu:harness:set-model`, `rayu:harness:set-effort`, `rayu:harness:compact`, `rayu:harness:get-capabilities`, `rayu:harness:get-config`, `rayu:harness:patch-config`, `rayu:harness:runtime-command`, `rayu:harness:global-runtime-command` | Attachment 20MB cap (`HarnessSendMessageSchema`), explicit `upToMessageId` fork, non-swallowed errors, `QuestionResponse` (`deny_unknown_fields`), global command isolation, session saved/pin sync | `daemon-client.test`, `rust-engine-acceptance.test`, `wave3-engine-parity.test` |
 | **FileChanges + Todos (4)** | `rayu:file-changes:get`, `rayu:file-changes:diff`, `rayu:file-changes:action`, `rayu:todos:get` | Session-scoped change tracking & todo state | `daemon-client.test`, `changes-view.test` |
 | **Workspace (12)** | `rayu:workspace:info`, `rayu:workspace:set`, `rayu:workspace:ensure`, `rayu:workspace:import-project-group`, `rayu:workspace:pick-folder`, `rayu:workspace:pick-files`, `rayu:workspace:capture-appshot`, `rayu:workspace:read-file`, `rayu:workspace:write-file`, `rayu:workspace:list-files`, `rayu:workspace:resolve-dropped`, `rayu:workspace:list-recent` | `realpathSync` symlink containment, binary NUL detection, UTF-8 safe slice, atomic revision-checked text write, >250 file listing, dropped folder/file stat resolution | `workspace-bridge.test`, `composer-slash-skills.test` |
@@ -375,7 +376,7 @@ Legend for **Caller Surface**: `[UI]` = direct production React caller; `[Adp]` 
 | | `rayu:window:report` | `WindowReportPayloadSchema`; tabs and active chat of a window. Keeps the connections of open chats, and the tabs of the first window for the next start | `window-registry.test`, `daemon-client-windows.test`, `storage-bridge.test` |
 | **App Info (1)** | `rayu:app:version-info` | Trusted sender check; returns live Electron app version, platform, arch, and connected Rust engine version | `AboutDialog`, `LeftSidebar`, `SettingsView` |
 
-*(Count check: 4 Daemon + 28 Harness + 4 FileChanges/Todos + 12 Workspace + 9 Storage + 8 Extensions + 16 Git + 5 Terminal + 11 Auth + 2 Cloud + 8 Native + 11 Office + 2 Media + 5 Browser CDP + 8 Telegram + 6 Agents + 6 Updater + 3 Notifications + 5 Window + 1 App Info = **154 channels** exact, verified against an AST walk of `handleTrusted` in `electron/main.ts`.)*
+*(Count check: 5 Daemon + 28 Harness + 4 FileChanges/Todos + 12 Workspace + 9 Storage + 8 Extensions + 16 Git + 5 Terminal + 11 Auth + 2 Cloud + 8 Native + 11 Office + 2 Media + 5 Browser CDP + 8 Telegram + 6 Agents + 6 Updater + 3 Notifications + 5 Window + 1 App Info = **155 channels** exact, verified against an AST walk of `handleTrusted` in `electron/main.ts`.)*
 
 ### C.2 All 13 Push Events (`webContents.send`)
 Engine events, account, updates, notifications, preferences and the left list go to every window. Terminal output goes to the window that asked, the in-app browser and new documents to the window that shows the chat.

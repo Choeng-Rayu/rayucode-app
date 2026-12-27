@@ -9,7 +9,6 @@ import {
   ArrowUpRight,
   ChevronDown,
   ChevronRight,
-  Cpu,
   Info,
   Keyboard,
   LogIn,
@@ -31,6 +30,7 @@ import { toast } from "sonner"
 
 import { AboutDialog } from "@/components/shell/AboutDialog"
 import { Badge } from "@/components/ui/badge"
+import { UpkeepButton } from "@/components/shell/UpkeepButton"
 import { Button } from "@/components/ui/button"
 import { ErrorState } from "@/components/ui/error-state"
 import { SettingsSkeleton } from "@/components/ui/page-skeletons"
@@ -225,8 +225,6 @@ export function SettingsView({
   >({})
   const [updaterState, setUpdaterState] =
     React.useState<DesktopUpdateState | null>(null)
-  const [isCheckingUpdate, setIsCheckingUpdate] = React.useState(false)
-  const [isUpdatingEngine, setIsUpdatingEngine] = React.useState(false)
 
   React.useEffect(() => {
     let active = true
@@ -323,29 +321,6 @@ export function SettingsView({
     })
   }
 
-  const handleCheckEngineUpdates = async () => {
-    setIsUpdatingEngine(true)
-    try {
-      const res = await ipcClient.daemon.updateEngine({ force: true })
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["settings", "daemon"] }),
-        queryClient.invalidateQueries({ queryKey: ["daemon", "status"] }),
-        queryClient.invalidateQueries({ queryKey: ["app", "version-info"] }),
-      ])
-      if (res.error) {
-        toast.error(res.error)
-      } else {
-        toast.success(res.message)
-      }
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Failed to check Rust engine updates"
-      )
-    } finally {
-      setIsUpdatingEngine(false)
-    }
-  }
-
   const engineFallbackVersion =
     daemonStatus?.managedEngineVersion ??
     versionInfoQuery.data?.managedEngineVersion ??
@@ -359,14 +334,6 @@ export function SettingsView({
     ? formatDaemonVersionLabel(daemonStatus.version) || daemonStatus.version
     : (engineFallbackVersion ?? "offline")
   const engineUpdate = daemonStatus?.engineUpdate
-  const isEngineUpdateBusy =
-    isUpdatingEngine ||
-    engineUpdate?.state === "checking" ||
-    engineUpdate?.state === "downloading" ||
-    engineUpdate?.state === "verifying" ||
-    engineUpdate?.state === "extracting" ||
-    engineUpdate?.state === "installing" ||
-    engineUpdate?.state === "restarting"
   const isEngineUpdateTransferring =
     engineUpdate?.state === "downloading" ||
     engineUpdate?.state === "verifying" ||
@@ -377,29 +344,6 @@ export function SettingsView({
     0,
     Math.min(100, engineUpdate?.percent ?? 0)
   )
-
-  const handleCheckDesktopUpdates = async () => {
-    setIsCheckingUpdate(true)
-    try {
-      const next = await ipcClient.updater.checkNow({ force: true })
-      setUpdaterState(next)
-      if (next.status === "error") {
-        toast.error(next.error ?? "Failed to check for updates")
-      } else if (next.status === "up-to-date") {
-        toast.success(`RayuCode ${next.currentVersion} is up to date`)
-      } else if (
-        next.status === "available" ||
-        next.status === "downloading" ||
-        next.status === "ready"
-      ) {
-        toast.success(
-          `Update ${next.latestVersion ?? ""} ${next.status === "ready" ? "ready to install" : "found"}`
-        )
-      }
-    } finally {
-      setIsCheckingUpdate(false)
-    }
-  }
 
   return (
     <div
@@ -1438,23 +1382,14 @@ export function SettingsView({
                         </p>
                       </div>
                     </div>
-                    <Button
-                      variant="outline"
+                    <UpkeepButton
                       size="xs"
-                      disabled={pingDaemonMutation.isPending}
-                      onClick={() => {
-                        void ipcClient.daemon.launch().then(() => {
-                          void queryClient.invalidateQueries({
-                            queryKey: ["settings"],
-                          })
-                          void queryClient.invalidateQueries({
-                            queryKey: ["daemon"],
-                          })
-                        })
+                      daemon={daemonStatus}
+                      onDaemon={() => {
+                        void queryClient.invalidateQueries({ queryKey: ["settings"] })
+                        void queryClient.invalidateQueries({ queryKey: ["daemon"] })
                       }}
-                    >
-                      Start Engine
-                    </Button>
+                    />
                   </div>
                 ) : engineConfig.isUnsupported ? (
                   <div
@@ -2107,29 +2042,12 @@ export function SettingsView({
                     </div>
 
                     <div className="flex items-center gap-2">
-                      {!daemonStatus?.connected && (
-                        <Button
-                          type="button"
-                          variant="default"
-                          size="sm"
-                          data-testid="launch-daemon-btn"
-                          onClick={() => {
-                            void ipcClient.daemon.launch().then((status) => {
-                              if (status.connected) {
-                                toast.success(`Connected to ${status.version}`)
-                              } else {
-                                toast.error(
-                                  status.lastError ??
-                                    "Failed to start local rayu daemon. Check binary path or run `rayu api-bridge`."
-                                )
-                              }
-                              void daemonQuery.refetch()
-                            })
-                          }}
-                        >
-                          Launch daemon
-                        </Button>
-                      )}
+                      {daemonStatus && !daemonStatus.connected ? (
+                        <UpkeepButton
+                          daemon={daemonStatus}
+                          onDaemon={() => void daemonQuery.refetch()}
+                        />
+                      ) : null}
                       <Button
                         type="button"
                         variant="outline"
@@ -2244,80 +2162,12 @@ export function SettingsView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        data-testid="check-engine-updates-btn"
-                        disabled={isEngineUpdateBusy}
-                        onClick={() => {
-                          void handleCheckEngineUpdates()
-                        }}
-                      >
-                        {isEngineUpdateBusy ? (
-                          <RefreshCw className="size-3.5 animate-spin" />
-                        ) : (
-                          <Cpu className="size-3.5" />
-                        )}
-                        {isEngineUpdateBusy
-                          ? "Updating engine..."
-                          : "Check & update engine"}
-                      </Button>
-                      {updaterState?.status === "available" ? (
-                        <Button
-                          type="button"
-                          variant="default"
-                          size="sm"
-                          onClick={() => {
-                            void ipcClient.updater.downloadUpdate()
-                          }}
-                        >
-                          Download update
-                        </Button>
-                      ) : null}
-                      {updaterState?.status === "ready" &&
-                      updaterState.canSelfInstall ? (
-                        <Button
-                          type="button"
-                          variant="default"
-                          size="sm"
-                          data-testid="settings-install-update-btn"
-                          onClick={() => {
-                            void ipcClient.updater.installUpdate({
-                              relaunch: true,
-                            })
-                          }}
-                        >
-                          <RotateCw className="size-3.5" />
-                          Restart &amp; update
-                        </Button>
-                      ) : null}
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        data-testid="check-desktop-updates-btn"
-                        disabled={
-                          isCheckingUpdate ||
-                          updaterState?.status === "checking" ||
-                          updaterState?.status === "downloading"
-                        }
-                        onClick={() => {
-                          void handleCheckDesktopUpdates()
-                        }}
-                      >
-                        <RefreshCw
-                          className={cn(
-                            "size-3.5",
-                            (isCheckingUpdate ||
-                              updaterState?.status === "checking") &&
-                              "animate-spin"
-                          )}
-                        />
-                        {isCheckingUpdate || updaterState?.status === "checking"
-                          ? "Checking..."
-                          : "Check for updates"}
-                      </Button>
+                      <UpkeepButton
+                        daemon={daemonStatus}
+                        updater={updaterState}
+                        onDaemon={() => void daemonQuery.refetch()}
+                        onUpdater={setUpdaterState}
+                      />
                     </div>
                   </div>
 

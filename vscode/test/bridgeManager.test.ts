@@ -20,6 +20,7 @@ import {
   resolveRayuBinaryWithSource,
   type BridgeHostAdapter,
 } from "../host/runtime/bridgeManagerCore.js";
+import { EngineBlockedError } from "../../electron/shared/windows-block.js";
 
 function createFakeHost(options?: {
   workspacePaths?: string[];
@@ -587,6 +588,55 @@ test("restartForEngineUpgrade on a disconnected shared socket reconnects without
     (RayucodeClient as unknown as { connect: typeof RayucodeClient.connect }).connect = origConnect;
     if (origApiSocket === undefined) delete process.env.RAYU_API_SOCKET;
     else process.env.RAYU_API_SOCKET = origApiSocket;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("an engine that Windows blocks is started again only when the user asks for it", async () => {
+  const origConnect = RayucodeClient.connect;
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-vsc-blocked-"));
+  try {
+    (RayucodeClient as unknown as { connect: typeof RayucodeClient.connect }).connect = (async () => {
+      throw new Error("ECONNREFUSED: not running");
+    }) as unknown as typeof RayucodeClient.connect;
+    let starts = 0;
+    let downloads = 0;
+    const bm = new BridgeManagerCore(
+      createFakeHost({ workspaceTrusted: true, globalConfig: { "daemon.executablePath": process.execPath } }),
+      {
+        storageDir: path.join(tmp, "logs"),
+        engineStorageDir: path.join(tmp, "store"),
+        validateRustBinaryImpl: async (binaryPath) => ({ valid: true, version: "3.0.138", binaryPath }),
+        ensureManagedBinaryImpl: async () => {
+          downloads += 1;
+          return { binaryPath: process.execPath, version: "3.0.138", updated: true, source: "managed-downloaded" };
+        },
+        spawnSharedBridgeImpl: async () => {
+          starts += 1;
+          throw new EngineBlockedError("smart-app-control");
+        },
+      },
+    );
+    try {
+      await assert.rejects(bm.ensureConnected(), /Smart App Control blocks the Rayu engine/);
+      assert.equal(bm.getStatus().blockedBy, "smart-app-control");
+      assert.equal(bm.getStatus().reconnect, undefined);
+      const before = { starts, downloads };
+
+      // Windows shows a message for each try.
+      await assert.rejects(bm.ensureConnected(), /Smart App Control/);
+      await bm.ping();
+      assert.deepEqual({ starts, downloads }, before);
+
+      const status = await bm.reconnect();
+      assert.equal(starts, before.starts + 1);
+      assert.equal(status.blockedBy, "smart-app-control");
+      assert.equal(status.reconnect, undefined, "no loop that tries again and again");
+    } finally {
+      bm.dispose();
+    }
+  } finally {
+    (RayucodeClient as unknown as { connect: typeof RayucodeClient.connect }).connect = origConnect;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

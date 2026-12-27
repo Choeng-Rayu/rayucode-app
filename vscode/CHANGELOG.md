@@ -11,9 +11,11 @@
 
 - **Your Chat Stays in View:** The Swarm tab no longer opens by itself when agents start. Open it from the chat when you want to see them. If you liked it the old way, switch on "Open by itself when agents start" in the menu of the Swarm view.
 - **Tidy Project List:** Projects with chats come first. Folders without a chat share one line at the end, and a click on one starts a chat there. Projects with the same name show their folder, and long names have more room.
+- **One Button for the Engine:** "Reconnect", "Restart bridge", "Install / Update Engine" and "Retry" are one button now. It starts or installs the engine when it is off, and looks for a new version when it runs.
 
 ### Fixed
 
+- **When Windows Blocks the Engine:** On a PC with Smart App Control, RayuCode only said "Engine offline" and "spawn UNKNOWN". It now says what is wrong and what to do, and starts by itself as soon as Windows allows it. An update that Windows blocks no longer takes the place of an engine that works.
 - **Questions From Agents:** When agents asked for a permission and the main agent finished, their questions disappeared and the agents waited forever. The questions now stay until you answer them, and say which agent asks.
 - **Agents That Did Not Start:** An agent that could not be started, or that was stopped, was shown as completed. The Swarm view now says what happened, and why an agent could not start. It also no longer reports a file conflict when an agent only read a file.
 - **Lost Connection:** When the Rayu engine restarts while the AI works, the chat goes on by itself. This also holds for an update of the engine, which used to stop the AI in the middle of its work. The answer is completed, and nothing you have written gets lost or is sent twice. Only when the engine crashed after the AI had used tools, the chat asks you before it continues.

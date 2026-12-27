@@ -31,6 +31,7 @@ import {
   supportsZstdDeltaDecompress,
   type InstallProgressEvent,
 } from "../host/runtime/binaryInstaller.js";
+import { EngineBlockedError } from "../../electron/shared/windows-block.js";
 
 function withTempDir<T>(fn: (dir: string) => Promise<T> | T): Promise<T> {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-installer-test-"));
@@ -444,6 +445,60 @@ test("checkAndUpdateManagedBinary respects 4h cooldown, bypasses on Marketplace 
     assert.equal(failed.error, "offline");
     assert.equal(readManagedBinaryInfo(dir)?.version, "3.2.0");
     assert.ok(readInstallerState(dir)?.lastError);
+  });
+});
+
+test("an update that Windows blocks is not used, and not downloaded again while Smart App Control is on", async () => {
+  await withTempDir(async (dir) => {
+    const release = (version: string) =>
+      buildTarGzBuffer([{ name: "rayu-windows-x86_64.exe", content: Buffer.from(`MZ ${version}`) }]);
+    const releases = new Map(["3.1.0", "3.2.0"].map((version) => [version, release(version)]));
+    let latest = "3.1.0";
+    let downloads = 0;
+    const fakeFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/releases/latest/version")) return new Response(`${latest}\n`);
+      const file = releases.get(/\/(\d+\.\d+\.\d+)\//.exec(url)?.[1] ?? "");
+      if (file && url.endsWith("/SHA256SUMS")) {
+        return new Response(`${sha256Hex(file)}  rayu-windows-x86_64.tar.gz\n`);
+      }
+      if (file && url.endsWith("/rayu-windows-x86_64.tar.gz")) {
+        downloads += 1;
+        return new Response(new Uint8Array(file));
+      }
+      return new Response("not found", { status: 404 });
+    };
+    let isOn = true;
+    const options = {
+      storageDir: dir,
+      platform: "win32" as const,
+      arch: "x64",
+      checkIntervalMs: 0,
+      fetchImpl: fakeFetch,
+      isBlocking: async () => isOn,
+      checkStart: async (file: string) => {
+        if (isOn && fs.readFileSync(file, "utf8").includes("3.2.0")) {
+          throw new EngineBlockedError("smart-app-control");
+        }
+      },
+    };
+    await ensureManagedBinary(options);
+    assert.equal(readManagedBinaryInfo(dir, { platform: "win32" })?.version, "3.1.0");
+
+    latest = "3.2.0";
+    const blocked = await checkAndUpdateManagedBinary(options);
+    assert.equal(blocked.updated, false);
+    assert.match(blocked.error ?? "", /Smart App Control blocks.*3\.2\.0 is not used. You keep 3\.1\.0/);
+    assert.equal(readManagedBinaryInfo(dir, { platform: "win32" })?.version, "3.1.0");
+    assert.equal(fs.existsSync(path.join(dir, "versions", "3.2.0")), false);
+
+    downloads = 0;
+    await checkAndUpdateManagedBinary(options);
+    assert.equal(downloads, 0);
+
+    isOn = false;
+    const updated = await checkAndUpdateManagedBinary(options);
+    assert.equal(updated.currentVersion, "3.2.0");
   });
 });
 

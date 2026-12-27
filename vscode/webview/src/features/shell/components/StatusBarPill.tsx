@@ -2,9 +2,8 @@ import { reconnectMessage } from "../../../../../../electron/shared/reconnect.js
 import * as React from "react";
 import { toast } from "sonner";
 import { formatDaemonVersionLabel } from "@rayu-dev/rayucode-session-core/client";
-import { Download, FileText, RefreshCw, RotateCcw } from "lucide-react";
+import { FileText, RefreshCw, RotateCcw } from "lucide-react";
 
-import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -22,6 +21,7 @@ import {
 import { useAppStore } from "@/lib/app-store";
 import { callRpc } from "@/lib/rpc-client";
 import { cn } from "@/lib/utils";
+import { EngineButton, useEngineStep } from "./EngineButton";
 
 function mapDaemonStateToTone(state: string): {
   tone: RunStatusTone;
@@ -69,17 +69,7 @@ export function StatusBarPill({
       ? formattedVersion || "Online"
       : label;
 
-  const handleReconnect = async () => {
-    setBusy(true);
-    try {
-      const next = await callRpc("daemon.reconnect");
-      setDaemonStatus(next);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to reconnect bridge.");
-    } finally {
-      setBusy(false);
-    }
-  };
+  const engine = useEngineStep();
 
   const handleRestart = async () => {
     setBusy(true);
@@ -88,18 +78,6 @@ export function StatusBarPill({
       setDaemonStatus(next);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to restart bridge.");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleUpdateEngine = async () => {
-    setBusy(true);
-    try {
-      const next = await callRpc("daemon.updateEngine");
-      setDaemonStatus(next);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update engine.");
     } finally {
       setBusy(false);
     }
@@ -156,32 +134,27 @@ export function StatusBarPill({
         )}
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          disabled={busy || isTransferring}
-          onClick={() => void handleReconnect()}
+          disabled={engine.isBusy || busy}
+          onClick={() => void engine.run()}
+          data-testid="status-pill-engine"
         >
-          <RefreshCw className={cn("size-3.5", busy && "animate-spin")} />
-          <span>Reconnect bridge</span>
+          <RefreshCw className={cn("size-3.5", engine.isBusy && "animate-spin")} />
+          <span>{engine.label}</span>
         </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={busy || isTransferring}
-          onClick={() => void handleRestart()}
-        >
-          <RotateCcw className="size-3.5" />
-          <span>Restart bridge</span>
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          disabled={busy || isTransferring}
-          onClick={() => void handleUpdateEngine()}
-          data-testid="status-pill-update-engine"
-        >
-          <Download className="size-3.5" />
-          <span>Install / Update Engine</span>
-        </DropdownMenuItem>
+        {engine.isOn ? (
+          <DropdownMenuItem
+            disabled={engine.isBusy || busy}
+            onClick={() => void handleRestart()}
+          >
+            <RotateCcw className="size-3.5" />
+            <span>Restart engine</span>
+          </DropdownMenuItem>
+        ) : null}
         <DropdownMenuItem
           onClick={() => void callRpc("daemon.openOutputLog")}
         >
           <FileText className="size-3.5" />
-          <span>Open bridge output log</span>
+          <span>Open log</span>
         </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onClick={() => openSettingsSection("runtime")}>
@@ -198,8 +171,6 @@ export function StatusBarPill({
  */
 export function DaemonBanner() {
   const daemonStatus = useAppStore((s) => s.daemonStatus);
-  const setDaemonStatus = useAppStore((s) => s.setDaemonStatus);
-  const [busy, setBusy] = React.useState(false);
 
   const isDownloading =
     daemonStatus.state === "downloading" ||
@@ -216,31 +187,6 @@ export function DaemonBanner() {
       daemonStatus.state === "starting" ||
       daemonStatus.state === "reconnecting");
   const isWarm = isDownloading || isStarting;
-
-  const handleAction = async () => {
-    setBusy(true);
-    try {
-      const next = await callRpc(
-        !daemonStatus.reconnect &&
-          (daemonStatus.state === "disconnected" || daemonStatus.state === "error")
-          ? "daemon.restart"
-          : "daemon.reconnect",
-      );
-      setDaemonStatus(next);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleInstallEngine = async () => {
-    setBusy(true);
-    try {
-      const next = await callRpc("daemon.updateEngine");
-      setDaemonStatus(next);
-    } finally {
-      setBusy(false);
-    }
-  };
 
   const bannerText = isDownloading
     ? daemonStatus.statusMessage ??
@@ -297,33 +243,8 @@ export function DaemonBanner() {
         )}
       </div>
       <div className="flex shrink-0 items-center gap-1.5">
-        {!isDownloading && !isStarting && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={busy}
-            onClick={() => void handleInstallEngine()}
-            data-testid="daemon-banner-install-engine"
-            className="h-5 px-2 text-[11px]"
-          >
-            <Download className="size-3" />
-            <span>Install / Update Engine</span>
-          </Button>
-        )}
         {!isDownloading && (!daemonStatus.reconnect || daemonStatus.reconnect.exhausted) && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={busy}
-            onClick={() => void handleAction()}
-            data-testid="daemon-banner-action"
-            className="h-5 px-2 text-[11px]"
-          >
-            <RefreshCw className={cn("size-3", busy && "animate-spin")} />
-            <span>{daemonStatus.reconnect?.exhausted ? "Retry" : isStarting ? "Reconnect" : "Start Bridge"}</span>
-          </Button>
+          <EngineButton variant="ghost" className="h-5 px-2 text-[11px]" />
         )}
       </div>
     </div>
