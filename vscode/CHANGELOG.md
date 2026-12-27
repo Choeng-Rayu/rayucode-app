@@ -8,6 +8,10 @@
 
 This needs a Rayu engine that can connect phones. With an older engine nothing changes.
 
+### Fixed
+
+- **When Windows Blocks the Engine:** On a PC with Smart App Control, RayuCode only said "Engine offline" and "spawn UNKNOWN". It now says what is wrong and what to do, and starts by itself as soon as Windows allows it. An update that Windows blocks no longer takes the place of an engine that works.
+
 ## 3.0.32
 
 ### Added

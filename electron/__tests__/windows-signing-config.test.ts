@@ -6,8 +6,7 @@ import { fileURLToPath } from "node:url"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { RayucodeClient, SHARED_DAEMON_CAPABILITY } from "@rayu-dev/rayucode-sdk"
 import { RayuDaemonClient } from "../daemon-client.js"
-import { SharedBridgeSpawnError } from "../shared/shared-bridge-spawn.js"
-import { formatWindowsApplicationControlMessage } from "../shared/bridge-process-cleanup.js"
+import { EngineBlockedError } from "../shared/windows-block.js"
 
 // @ts-expect-error ESM config has no .d.ts declaration
 import { buildElectronBuilderConfig } from "../../electron-builder.config.mjs"
@@ -166,9 +165,7 @@ describe("Windows signing & Microsoft Store packaging configuration", () => {
       const spawnSpy = vi.fn(async (opts: { binary: string }) => {
         spawnCalls.push(opts.binary)
         if (opts.binary === managedBin) {
-          throw new SharedBridgeSpawnError(
-            formatWindowsApplicationControlMessage("the RayuCode Rust engine (rayu.exe)")
-          )
+          throw new EngineBlockedError("smart-app-control")
         }
         spawnedBundled = true
         return { pid: 4242 }
@@ -191,6 +188,38 @@ describe("Windows signing & Microsoft Store packaging configuration", () => {
       expect(daemon.getStatus().engineSource).toBe("bundled")
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true })
+    }
+  })
+
+  it("says that Windows blocks the engine, downloads nothing, and starts it again only when asked", async () => {
+    const engineStorageDir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-blocked-"))
+    try {
+      vi.spyOn(RayucodeClient, "connect").mockRejectedValue(new Error("ENOENT: not running"))
+      const download = vi.fn()
+      const start = vi.fn().mockRejectedValue(new EngineBlockedError("smart-app-control"))
+      const daemon = new RayuDaemonClient("/tmp/rayu-blocked-test.sock", {
+        engineStorageDir,
+        resolveBinary: () => "/tmp/rayu-that-windows-blocks",
+        autoUpdateEngine: true,
+        spawnSharedBridgeImpl: start,
+        ensureManagedBinaryImpl: download,
+      })
+
+      const status = await daemon.checkConnection("/tmp")
+      expect(status).toMatchObject({ connected: false, blockedBy: "smart-app-control" })
+      expect(download).not.toHaveBeenCalled()
+
+      // Windows shows a message for each try.
+      await daemon.checkConnection("/tmp")
+      await daemon.launchAndConnect("/tmp")
+      expect(start).toHaveBeenCalledTimes(1)
+      expect(daemon.getStatus().blockedBy).toBe("smart-app-control")
+
+      await daemon.launchOrRetry("/tmp")
+      expect(start).toHaveBeenCalledTimes(2)
+      await daemon.shutdown()
+    } finally {
+      fs.rmSync(engineStorageDir, { recursive: true, force: true })
     }
   })
 })

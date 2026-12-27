@@ -445,6 +445,28 @@ describe("App end-to-end integration", () => {
     expect(await screen.findByTestId("home-page")).toBeTruthy();
   });
 
+  it("says what to do when Windows blocks the engine, and goes on by itself", async () => {
+    useAppStore.setState({
+      daemonStatus: {
+        state: "error",
+        capabilities: [],
+        error: "Windows Smart App Control blocks the Rayu engine.",
+        blockedBy: "smart-app-control",
+      },
+      authBypassed: false,
+    });
+
+    renderApp();
+    expect(await screen.findByTestId("engine-blocked")).toBeTruthy();
+    expect(screen.queryByTestId("auth-welcome-screen")).toBeNull();
+
+    act(() => {
+      useAppStore.setState({ daemonStatus: { state: "connected", capabilities: [] } });
+    });
+    expect(await screen.findByTestId("app-shell")).toBeTruthy();
+    expect(screen.queryByTestId("engine-blocked")).toBeNull();
+  });
+
   it("opens AuthWelcomeScreen when authDialogOpen is triggered and closes it automatically on rayucode.account.changed sign-in", async () => {
     useAppStore.setState({
       accountStatus: {

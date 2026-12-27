@@ -16,6 +16,7 @@ import {
   isInsideDir,
   isPathWithinAnyRoot,
 } from "../../../electron/shared/path-and-git-guards.js";
+import { WINDOWS_SECURITY_URL } from "../../../electron/shared/engine-block.js";
 import type { EditorSelectionView } from "../../shared/vscodeProtocol.js";
 
 export {
@@ -1044,6 +1045,7 @@ export class EditorBridge implements vscode.Disposable {
       return;
     }
     if (
+      trimmed !== WINDOWS_SECURITY_URL &&
       parsed.protocol !== "https:" &&
       parsed.protocol !== "http:" &&
       parsed.protocol !== "mailto:"

@@ -1,6 +1,7 @@
 import type { AgentProfileItem, AgentRoleId, AgentsState } from "../../electron/shared/agents-state.js"
 import type { SessionSlashRequest } from "../../electron/shared/session-slash-requests.js"
 import type { ReconnectProgress } from "../../electron/shared/reconnect.js"
+import type { EngineBlock } from "../../electron/shared/engine-block.js"
 import {
   deriveWorkspaceFoldersFromFiles,
   type DroppedReference,
@@ -1443,6 +1444,8 @@ export interface DaemonStatus {
   engineSource?: "env" | "dev" | "managed" | "bundled" | "local"
   managedEngineVersion?: string
   engineUpdate?: DaemonEngineUpdateStatus
+  /** Windows refuses to start the engine, and why. */
+  blockedBy?: EngineBlock
 }
 
 // ============================================================================
@@ -3624,6 +3627,7 @@ export interface RayuBridgeApi {
   daemon?: {
     getStatus?: () => Promise<DaemonStatus & { mode?: "live" | "demo" }>
     launch?: () => Promise<DaemonStatus & { mode?: "live" | "demo" }>
+    openWindowsSecurity?: () => Promise<void>
     updateEngine?: (opts?: { force?: boolean }) => Promise<DesktopEngineUpdateResult>
     invoke?: <T = unknown>(method: string, params?: unknown) => Promise<T>
     onStatusChange?: (
@@ -9981,6 +9985,9 @@ export const ipcClient = {
         }
       }
       return { ...mockDaemonStatus, mode: "demo" }
+    },
+    async openWindowsSecurity(): Promise<void> {
+      await getBridge()?.daemon?.openWindowsSecurity?.()
     },
     async launch(): Promise<DaemonStatus & { mode?: "live" | "demo" }> {
       const bridge = getBridge()

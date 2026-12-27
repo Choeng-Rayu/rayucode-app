@@ -191,6 +191,7 @@ import {
   openInVSCode,
   openInWord,
   openPathInDefaultApp,
+  openWindowsSecurity,
   revealInFinder,
 } from "./native-bridge.js"
 import {
@@ -569,6 +570,10 @@ function registerIpcHandlers(): void {
 
   handleTrusted("rayu:daemon:launch", async () => {
     return daemonClient.launchOrRetry(activeWorkspaceDir)
+  })
+
+  handleTrusted("rayu:daemon:open-windows-security", async () => {
+    await openWindowsSecurity()
   })
 
   handleTrusted("rayu:daemon:update-engine", async (_event, rawPayload: unknown) => {

@@ -14,6 +14,7 @@ import {
   sanitizeFileOpenTarget,
 } from "./shared/file-open-resolver.js"
 import { expandHomePath } from "./shared/path-and-git-guards.js"
+import { WINDOWS_SECURITY_URL } from "./shared/engine-block.js"
 
 function dedupeNonEmptyRoots(roots: readonly string[]): string[] {
   const seen = new Set<string>()
@@ -347,6 +348,11 @@ export async function openExternal(url: string): Promise<{ ok: boolean }> {
   } catch {
     return { ok: false }
   }
+}
+
+/** Shows the page of Windows that has the switch of Smart App Control. */
+export async function openWindowsSecurity(): Promise<void> {
+  await shell.openExternal(WINDOWS_SECURITY_URL)
 }
 
 export async function revealInFinder(

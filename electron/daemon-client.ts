@@ -2,9 +2,7 @@ import { execFile } from "node:child_process"
 import { EventEmitter } from "node:events"
 import {
   findBridgePidsForSocket,
-  formatWindowsApplicationControlMessage,
   isSameSocketPath,
-  isWindowsApplicationControlError,
   readDaemonPidsFromRegistries,
   removeStaleWindowsBridgeLockIfClosed,
   terminatePidsBestEffort,
@@ -23,6 +21,12 @@ import {
   seedBundledBinaryToSharedStore,
   type InstallProgressEvent,
 } from "./shared/engine-binary-installer.js"
+import {
+  EngineBlockedError,
+  EngineBlockWatch,
+  explainStartError,
+} from "./shared/windows-block.js"
+import type { EngineBlock } from "./shared/engine-block.js"
 import {
   extractEngineSemver as readEngineSemver,
   requestIdleRuntimeUpgrade,
@@ -663,6 +667,8 @@ export interface DaemonConnectionStatus {
   mode?: "live" | "demo"
   capabilities?: string[]
   lastError?: string | null
+  /** Windows refuses to start the engine, and why. */
+  blockedBy?: EngineBlock
   engineSource?: DesktopBinarySource
   managedEngineVersion?: string
   engineUpdate?: DaemonEngineUpdateStatus
@@ -795,6 +801,9 @@ export class RayuDaemonClient extends EventEmitter {
   private launching: Promise<DaemonConnectionStatus> | null = null
   private checking: Promise<DaemonConnectionStatus> | null = null
   private shuttingDown = false
+  private readonly windowsBlock = new EngineBlockWatch(() => {
+    void this.launchOrRetry(this.activeWorkingDir ?? undefined)
+  })
   private recoverySessionId: string | null = null
   private readonly reconnectLoop = new ReconnectLoop(() => {
     this.emit("status", this.getStatus())
@@ -1100,6 +1109,7 @@ export class RayuDaemonClient extends EventEmitter {
         ? { engineUpdate: { ...this.engineUpdateStatus } }
         : {}),
       ...(reconnect ? { reconnect, reconnecting: !reconnect.exhausted } : {}),
+      ...(this.windowsBlock.current ? { blockedBy: this.windowsBlock.current } : {}),
     }
   }
 
@@ -2183,6 +2193,7 @@ export class RayuDaemonClient extends EventEmitter {
       return this.getStatus()
     }
     if (this.reconnectLoop.progress) return this.getStatus()
+    this.windowsBlock.clear()
     return this.launchAndConnect(workingDir)
   }
 
@@ -2215,6 +2226,7 @@ export class RayuDaemonClient extends EventEmitter {
       this.client.close()
     }
     this.reconnectLoop.reset()
+    this.windowsBlock.clear()
     this.client = client
     this.attachedSessionId = null
     this.configuredToolSessions.clear()
@@ -2707,7 +2719,7 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   async launchAndConnect(workingDir?: string): Promise<DaemonConnectionStatus> {
-    if (this.shuttingDown || this.client) {
+    if (this.shuttingDown || this.client || this.windowsBlock.current) {
       return this.getStatus()
     }
     if (this.launching) {
@@ -2775,27 +2787,19 @@ export class RayuDaemonClient extends EventEmitter {
         try {
           await spawnShared(resolved.path, resolved.version)
         } catch (initialSpawnErr) {
-          // If Windows Smart App Control / WDAC blocked a runtime-downloaded
-          // managed or unmanaged local engine binary (e.g. Store-installed
-          // Desktop whose background engine update is unsigned), fall back
-          // immediately to the trusted bundled binary inside the app package.
-          const isAppControlBlocked = isWindowsApplicationControlError(initialSpawnErr)
+          // Windows blocked this engine. In an app from the Microsoft Store it still
+          // allows the one inside the package. A download would be blocked as well.
           let recoveredWithBundled = false
-          if (
-            !this.shuttingDown &&
-            isAppControlBlocked &&
-            (resolved.source === "managed" || resolved.source === "local")
-          ) {
+          if (initialSpawnErr instanceof EngineBlockedError) {
             const bundledFallback = this.resolveBundledBinaryFallback()
-            if (bundledFallback && bundledFallback.path !== resolved.path) {
-              this.preferManagedBinary = false
-              resolved = bundledFallback
-              downloadedDuringLaunch = undefined
-              await spawnShared(resolved.path, resolved.version)
-              recoveredWithBundled = true
-            } else if (resolved.source === "managed") {
+            if (this.shuttingDown || !bundledFallback || bundledFallback.path === resolved.path) {
               throw initialSpawnErr
             }
+            this.preferManagedBinary = false
+            resolved = bundledFallback
+            downloadedDuringLaunch = undefined
+            await spawnShared(resolved.path, resolved.version)
+            recoveredWithBundled = true
           }
 
           if (!recoveredWithBundled) {
@@ -2874,12 +2878,10 @@ export class RayuDaemonClient extends EventEmitter {
           void this.retireLeftoverLegacyDesktopInstanceBestEffort()
         }
         return this.getStatus()
-      } catch (error) {
-        const rawReason =
-          error instanceof Error ? error.message : String(error)
-        const reason = isWindowsApplicationControlError(error)
-          ? formatWindowsApplicationControlMessage("the RayuCode Rust engine (rayu.exe)")
-          : rawReason
+      } catch (startError) {
+        const error = await explainStartError(startError)
+        if (error instanceof EngineBlockedError) this.windowsBlock.blockedBy(error.block)
+        const reason = error instanceof Error ? error.message : String(error)
         const compactReason = reason.replace(/\s+/g, " ").trim()
         if (
           downloadedDuringLaunch ||
@@ -4638,6 +4640,7 @@ export class RayuDaemonClient extends EventEmitter {
 
   async shutdown(options?: { stopExternalDesktopInstance?: boolean }): Promise<void> {
     this.shuttingDown = true
+    this.windowsBlock.clear()
     this.stopEngineAutoUpdater()
     this.stopPendingUpgradeRetryTimer()
     this.reconnectLoop.reset()

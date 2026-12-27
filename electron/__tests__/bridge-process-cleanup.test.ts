@@ -4,9 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  formatWindowsApplicationControlMessage,
   isSameSocketPath,
-  isWindowsApplicationControlError,
   matchesApiBridgeCommandLine,
   normalizeSocketMatchKey,
   parseWindowsBridgeCimOutput,
@@ -123,26 +121,5 @@ describe("bridge-process-cleanup", () => {
     } finally {
       child.kill("SIGKILL");
     }
-  });
-
-  it("detects Windows Smart App Control / Application Control policy errors including localized errno 4551", () => {
-    expect(
-      isWindowsApplicationControlError(
-        new Error("Program 'rayu.exe' failed to run: An Application Control policy has blocked this file"),
-      ),
-    ).toBe(true);
-    expect(isWindowsApplicationControlError("Win32 error 0x800711C7")).toBe(true);
-    expect(isWindowsApplicationControlError("spawn failed (4551)")).toBe(true);
-    expect(isWindowsApplicationControlError({ errno: -4551, message: "localized error" })).toBe(true);
-    expect(
-      isWindowsApplicationControlError(
-        new Error("wrapper", { cause: { errno: 4551, message: "localized" } }),
-      ),
-    ).toBe(true);
-    expect(isWindowsApplicationControlError("ENOENT: file not found")).toBe(false);
-    const formatted = formatWindowsApplicationControlMessage("rayu.exe");
-    expect(formatted).toMatch(/Smart App Control/i);
-    // Re-wrapped formatted Smart App Control errors must still be recognized downstream.
-    expect(isWindowsApplicationControlError(new Error(formatted))).toBe(true);
   });
 });

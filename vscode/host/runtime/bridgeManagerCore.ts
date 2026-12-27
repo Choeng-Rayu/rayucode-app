@@ -13,9 +13,7 @@ import {
 } from "@rayu-dev/rayucode-sdk";
 import {
   findBridgePidsForSocket,
-  formatWindowsApplicationControlMessage,
   isSameSocketPath,
-  isWindowsApplicationControlError,
   removeStaleWindowsBridgeLockIfClosed,
   terminatePidsBestEffort,
   waitForEndpointClosed,
@@ -33,6 +31,7 @@ import {
   supportsIdleRuntimeUpgrade,
   waitForUpgradedBridge,
 } from "../../../electron/shared/shared-bridge-spawn.js";
+import { EngineBlockedError, EngineBlockWatch } from "../../../electron/shared/windows-block.js";
 import type { DaemonStatusView } from "../../shared/vscodeProtocol.js";
 import {
   BundledBinaryIntegrityError,
@@ -391,6 +390,7 @@ export class BridgeManagerCore extends EventEmitter {
   private lastSharedSocketPath?: string;
   private activeSocketPath: string;
   private disposed = false;
+  private readonly windowsBlock = new EngineBlockWatch(() => void this.reconnect());
   private readonly host: BridgeHostAdapter;
   private readonly storageDir?: string;
   private readonly engineStorageDir: string;
@@ -523,6 +523,7 @@ export class BridgeManagerCore extends EventEmitter {
       ...(reconnect && !reconnect.exhausted && this.status.state !== "downloading"
         ? { state: "reconnecting" as const }
         : {}),
+      ...(this.windowsBlock.current ? { blockedBy: this.windowsBlock.current } : {}),
       capabilities: [...this.status.capabilities],
       isRayuRepo: detectIsRayuRepo(this.getWorkspacePaths()),
     };
@@ -840,13 +841,11 @@ export class BridgeManagerCore extends EventEmitter {
       }
     }
 
-    if (
-      !options?.manual &&
-      Date.now() < this.fatalCooldownUntil &&
-      this.lastFatalError
-    ) {
+    const isWaiting = Date.now() < this.fatalCooldownUntil || this.windowsBlock.current;
+    if (!options?.manual && isWaiting && this.lastFatalError) {
       throw this.lastFatalError;
     }
+    this.windowsBlock.clear();
 
     const configuredSocket = this.getConfiguredSocketPath();
     const explicitOverride = this.hasExplicitSocketOverride();
@@ -1023,9 +1022,11 @@ export class BridgeManagerCore extends EventEmitter {
             }
             return connected;
           } catch (err) {
+            if (err instanceof EngineBlockedError) this.windowsBlock.blockedBy(err.block);
             spawnOrInstallError =
               err instanceof Error ? err : new Error(String(err));
             isFatal =
+              err instanceof EngineBlockedError ||
               err instanceof FatalBridgeSpawnError ||
               err instanceof LegacyBridgeCliError ||
               err instanceof SharedBridgeSpawnError ||
@@ -1265,7 +1266,7 @@ export class BridgeManagerCore extends EventEmitter {
   }
 
   private startReconnect(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.windowsBlock.current) return;
     this.reconnectLoop.start(() =>
       this.ensureConnected({ manual: true, recoveryAttempt: true }),
     );
@@ -1950,6 +1951,7 @@ export class BridgeManagerCore extends EventEmitter {
 
   dispose(): void {
     this.disposed = true;
+    this.windowsBlock.clear();
     this.reconnectLoop.reset();
     this.finishNotificationProgress();
     this.stopPendingUpgradeRetryTimer();
