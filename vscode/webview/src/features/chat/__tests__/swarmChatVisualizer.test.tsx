@@ -148,9 +148,7 @@ describe("VS Code Main Chat Subagent & Swarm Trigger + Native Swarm Editor Tab",
     const strip = await screen.findByTestId("swarm-chat-trigger-strip");
     expect(strip.getAttribute("data-active")).toBe("true");
     expect(screen.getByTestId("swarm-trigger-agent-schema-worker")).toBeTruthy();
-    expect(screen.getByTestId("swarm-trigger-latest-talk").textContent).toContain(
-      "Inspect webview styles",
-    );
+    expect(screen.getByTestId("swarm-team-words").textContent).toBe("2 agents, all working");
     // No duplicate heavy dock mounted above composer
     expect(screen.queryByTestId("swarm-live-dock")).toBeNull();
 
@@ -260,9 +258,7 @@ describe("VS Code Main Chat Subagent & Swarm Trigger + Native Swarm Editor Tab",
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     expect(dock.getAttribute("data-active")).toBe("true");
-    expect(screen.getByTestId("swarm-trigger-latest-talk").textContent).toContain(
-      "Host compiled with 0 errors",
-    );
+    expect(screen.getByTestId("swarm-team-words").textContent).toBe("1 agent, working");
     // Auto-open is off, so no automatic postToHost happened
     expect(postToHostSpy).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "rayucode.ui.openSwarmTab" }),
@@ -327,15 +323,34 @@ describe("VS Code Main Chat Subagent & Swarm Trigger + Native Swarm Editor Tab",
     const strip = screen.getByTestId("swarm-chat-trigger-strip");
     expect(strip.getAttribute("data-active")).toBe("false");
     expect(screen.getByTestId("swarm-trigger-agent-ui-worker")).toBeTruthy();
-    expect(screen.getByTestId("swarm-trigger-latest-talk").textContent).toContain(
-      "Shared UI verified",
-    );
+    expect(screen.getByTestId("swarm-team-words").textContent).toBe("2 agents, all done");
     expect(postToHostSpy).not.toHaveBeenCalledWith(
       expect.objectContaining({ type: "rayucode.ui.openSwarmTab" }),
     );
   });
 
-  it("evicts per-session swarm caches past 6 sessions and ignores activeSwarmRaw on swarmTab surface", () => {
+  it("hands agents that could not be started to the swarm page when the chat closes", () => {
+    const turns = mapHistoryMessagesToTurns(SESSION_ID, [
+      { role: "user", content: "Build the search" },
+      {
+        role: "tool",
+        toolName: "swarm",
+        toolInput: { action: "spawn", label: "Search", prompt: "Build it" },
+        content: "Error: Failed to spawn agent: no folder /x",
+      },
+      { role: "assistant", content: "That did not work." },
+    ]).map((turn) => ({ ...turn, answerBullets: [] }));
+    const { unmount } = renderWorkspace(turns);
+    expect(screen.getByTestId("swarm-team-words").textContent).toBe("1 agent, not started");
+    unmount();
+    const { swarmFocus } = useAppStore.getState();
+    expect(swarmFocus?.sessionId).toBe(SESSION_ID);
+    expect(swarmFocus?.turnActivity?.agents).toContainEqual(
+      expect.objectContaining({ name: "Search", status: "failed" }),
+    );
+  });
+
+  it("evicts per-session swarm caches past 6 sessions", () => {
     const store = useAppStore.getState();
     for (let i = 1; i <= 8; i += 1) {
       store.setSessionSwarmSnapshot(`ses_vs_${i}`, {
@@ -366,15 +381,6 @@ describe("VS Code Main Chat Subagent & Swarm Trigger + Native Swarm Editor Tab",
     expect(msgKeys).toHaveLength(6);
     expect(snapKeys).not.toContain("ses_vs_1");
     expect(snapKeys).toContain("ses_vs_8");
-
-    // swarmTab surface ignores rawSnapshot so it never retains duplicate raw JSON in RAM
-    useAppStore.setState({ surface: "swarmTab", activeSwarmRaw: null });
-    useAppStore.getState().applyHostMessage({
-      type: "rayucode.swarm.snapshot",
-      swarm: null,
-      rawSnapshot: { swarm_id: "swm_ignored", members: [] },
-    });
-    expect(useAppStore.getState().activeSwarmRaw).toBeNull();
   });
 
   it("flushes debounced syncSwarmActivity despite 60Hz updatedAtMs churn and syncs terminal completion state", () => {
@@ -482,6 +488,32 @@ describe("VS Code Main Chat Subagent & Swarm Trigger + Native Swarm Editor Tab",
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("keeps the time when a message was sent, also when its tool answers later", () => {
+    const tracker = createHarnessStreamTracker();
+    const now = vi.spyOn(Date, "now");
+    const frame = (ev: string, id: string, atMs: number, output?: string) => {
+      now.mockReturnValue(atMs);
+      return mapHarnessFrameToLiveEvents(
+        {
+          ev,
+          session_id: "session_owl_2000_0001",
+          call_id: id,
+          name: "swarm",
+          input: { action: "spawn", label: id, prompt: `Build ${id}` },
+          ...(output ? { output } : {}),
+        },
+        tracker,
+      );
+    };
+    frame("tool_exec", "one", 1_000);
+    frame("tool_exec", "two", 1_010);
+    const events = frame("tool_done", "one", 5_000, "Spawned new agent: session_fox_2000_beef");
+    const live = events.find((event) => event.type === "swarm-activity");
+    expect(
+      live?.type === "swarm-activity" && live.activity.messages.map((message) => message.timestampMs),
+    ).toEqual([1_000, 1_010]);
   });
 
   it("finalizes VS Code turn swarmActivity on turn_done, syncs sub-500ms completions after auto-open, and clears stale sessionSwarmSnapshot on host rayucode.swarm.snapshot", () => {

@@ -1093,14 +1093,14 @@ export class WorkspacePanelManager
               backgroundTasks: sessionId
                 ? this.sessionHub.getBackgroundTasks(sessionId)
                 : [],
-              activeSwarmRaw: this.sessionHub.getActiveSwarmRaw(),
+              activeSwarm: this.sessionHub.getActiveSwarm(),
               fileChanges,
               todos: sessionId ? this.sessionHub.getCachedTodos(sessionId) : [],
               defaultPermissionMode: this.sessionHub.getDefaultPermissionMode(),
               activePermissionMode: this.sessionHub.getActivePermissionMode(),
-              pendingPermissions: this.sessionHub.getPendingPermissionsSnapshot(),
             }),
-        activeSwarm: this.sessionHub.getActiveSwarm(),
+        activeSwarmRaw: this.sessionHub.getActiveSwarmRaw(),
+        pendingPermissions: this.sessionHub.getPendingPermissionsSnapshot(),
         ...(resolvedSwarmFocus ? { swarmFocus: resolvedSwarmFocus } : {}),
         ...(accountStatus ? { accountStatus } : {}),
         workbench,

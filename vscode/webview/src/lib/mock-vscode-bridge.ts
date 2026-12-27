@@ -1535,6 +1535,61 @@ function buildMockWorkspaceLedger(): WorkspaceLedgerView {
   };
 }
 
+/** The swarm as the engine sends it, which is what the swarm view reads. */
+function rawMockSwarm(): Record<string, unknown> {
+  const { swarm } = mockState;
+  const sessionOf = (label?: string) =>
+    swarm.agents.find((agent) => agent.label === label)?.sessionId;
+  return {
+    enabled: true,
+    swarm_id: swarm.swarmId,
+    label: swarm.label,
+    members: swarm.agents.map((agent) => ({
+      session_id: agent.sessionId,
+      friendly_name: agent.label,
+      role: agent.role,
+      status: agent.status,
+      detail: agent.currentIntent,
+      model: agent.model,
+      elapsed_secs: agent.elapsedSecs,
+      todo_items: agent.todoItems,
+      files_touched: agent.filesTouched,
+      output_tail: agent.outputTail,
+    })),
+    board: swarm.board.map((message) => ({
+      id: message.seq,
+      session_id: sessionOf(message.from),
+      session_name: message.from,
+      timestamp_ms: message.timestampMs,
+      event: {
+        type: "notification",
+        notification_type: message.kind,
+        to_session: sessionOf(message.to),
+        to_name: message.to,
+        message: message.text,
+      },
+    })),
+    plans: [
+      {
+        version: swarm.planVersion,
+        items: swarm.planItems.map((item) => ({
+          id: item.id,
+          content: item.title,
+          status: item.status,
+          assigned_to: sessionOf(item.assignee),
+        })),
+      },
+    ],
+    pending_proposals: swarm.pendingProposals.map((proposal) => ({
+      proposal_id: proposal.proposalId,
+      author: proposal.author,
+      summary: proposal.summary,
+      diff_summary: proposal.diffSummary,
+      status: proposal.status,
+    })),
+  };
+}
+
 export async function handleMockRpcCall<M extends RpcMethod>(
   method: M,
   rawParams?: RpcParams<M>,
@@ -3410,6 +3465,13 @@ export function handleMockHostMessage(
         dispatch,
       )
         .then((data) => {
+          if (msg.method.startsWith("swarm.")) {
+            dispatch({
+              type: "rayucode.swarm.snapshot",
+              swarm: { ...mockState.swarm },
+              rawSnapshot: rawMockSwarm(),
+            });
+          }
           dispatch({
             type: "rayucode.rpc.result",
             id: msg.id,

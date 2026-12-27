@@ -4,18 +4,20 @@
 
 ### Added
 
+- **Swarm Board:** The Swarm view is new. The Board shows first what needs you, with the answer right there: questions of agents, changes to the plan, and agents that are silent or have failed. Below that you read what the agents tell each other, and you write to all of them or, with @, to one. Agents says what each one does right now, and Graph shows who waits for whom. It looks the same in the side bar and in a tab of its own. An answer on the board also closes the question in the chat, and the other way round.
 - **Connect a Phone:** See and steer your chats from the RayuCode app on your phone. Open Settings → Phone, or run "RayuCode: Connect a Phone" from the Command Palette, and scan the QR code. A phone gets in only after you have said yes to the number that it shows. In the same place you choose what each phone may do, remove one, or turn all of them off.
 
 This needs a Rayu engine that can connect phones. With an older engine nothing changes.
 
 ### Changed
 
-- **Your Chat Stays in View:** The Swarm tab no longer opens by itself when agents start. Open it from the chat when you want to see them. If you liked it the old way, switch on "Auto-open" in the Swarm view.
+- **Your Chat Stays in View:** The Swarm tab no longer opens by itself when agents start. Open it from the chat when you want to see them. If you liked it the old way, switch on "Open by itself when agents start" in the menu of the Swarm view.
 - **Tidy Project List:** Projects with chats come first. Folders without a chat share one line at the end, and a click on one starts a chat there. Projects with the same name show their folder, and long names have more room.
 
 ### Fixed
 
 - **Questions From Agents:** When agents asked for a permission and the main agent finished, their questions disappeared and the agents waited forever. The questions now stay until you answer them, and say which agent asks.
+- **Agents That Did Not Start:** An agent that could not be started, or that was stopped, was shown as completed. The Swarm view now says what happened, and why an agent could not start. It also no longer reports a file conflict when an agent only read a file.
 
 ## 3.0.32
 

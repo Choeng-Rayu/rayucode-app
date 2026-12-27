@@ -150,6 +150,7 @@ export const PendingPermissionViewSchema = z.object({
   riskTier: RiskTierSchema.optional(),
   command: z.string().optional(),
   permissionMode: PermissionModeIdSchema.optional(),
+  askedAtMs: z.number().optional(),
 });
 export type PendingPermissionView = z.infer<typeof PendingPermissionViewSchema>;
 
@@ -3338,6 +3339,10 @@ export const HostToWebviewMessageSchema = z.union([
     sessionId: z.string(),
     requestId: z.string(),
     decision: z.enum(["allow_once", "allow_always", "deny"]),
+  }),
+  z.object({
+    type: z.literal("rayucode.permission.openChanged"),
+    pendingPermissions: z.record(z.string(), z.array(PendingPermissionViewSchema)),
   }),
   z.object({
     type: z.literal("rayucode.permission.modeSync"),

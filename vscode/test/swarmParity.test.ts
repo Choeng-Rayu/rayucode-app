@@ -10,6 +10,7 @@ import { buildConnectedStatusBarTooltipLines } from "../host/bridges/statusBarBr
 import { mapRawSwarmStatus } from "../host/runtime/featureRouters.js";
 import {
   compactRawSwarmSnapshot,
+  mergeRawSwarmMembers,
   SessionHubCore,
 } from "../host/runtime/sessionHubCore.js";
 import {
@@ -262,10 +263,10 @@ test("compactRawSwarmSnapshot shrinks bloated 8-worker/200-board Rust snapshots 
 
   assert.ok(rawBytes > 800_000, `expected >800KB baseline, got ${rawBytes}`);
   assert.ok(
-    compactedBytes < rawBytes * 0.15,
-    `expected >85% reduction, got ${compactedBytes} vs ${rawBytes}`,
+    compactedBytes < rawBytes * 0.2,
+    `expected >80% reduction, got ${compactedBytes} vs ${rawBytes}`,
   );
-  assert.equal((compacted.board as unknown[]).length, 60);
+  assert.equal((compacted.board as unknown[]).length, 120);
   // Duplicate swarms[0].members stripped when top-level members exist
   const firstSummary = (compacted.swarms as Array<Record<string, unknown>>)[0]!;
   assert.equal(firstSummary.members, undefined);
@@ -281,7 +282,7 @@ test("compactRawSwarmSnapshot shrinks bloated 8-worker/200-board Rust snapshots 
   }
 });
 
-test("SessionHubCore isolates swarmTab from 60Hz chat harness frames, todos, fileChanges, and rawSnapshot payloads", async (t) => {
+test("SessionHubCore sends the swarm tab the raw snapshot and the open questions, and nothing of the chats", async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-swarm-iso-"));
   const registry = new WorkspaceRegistry({
     filePath: path.join(tmpDir, "workspaces.json"),
@@ -356,8 +357,7 @@ test("SessionHubCore isolates swarmTab from 60Hz chat harness frames, todos, fil
   });
   coalescer.flushAll();
 
-  // Swarm snapshot sends typed swarm to swarmTab WITHOUT rawSnapshot,
-  // while sidebar receives compacted rawSnapshot
+  // The swarm tab reads only the raw snapshot. The other pages also need the typed one.
   hub.setActiveSwarm(
     {
       swarmId: "swm_iso",
@@ -422,15 +422,99 @@ test("SessionHubCore isolates swarmTab from 60Hz chat harness frames, todos, fil
   );
   assert.ok(swarmTabSnap && swarmTabSnap.type === "rayucode.swarm.snapshot");
   assert.ok(sidebarSnap && sidebarSnap.type === "rayucode.swarm.snapshot");
-  assert.equal(swarmTabSnap.rawSnapshot, undefined);
-  assert.ok(sidebarSnap.rawSnapshot);
+  assert.equal(swarmTabSnap.swarm, null);
+  assert.ok(sidebarSnap.swarm && sidebarSnap.rawSnapshot);
+  assert.deepEqual(swarmTabSnap.rawSnapshot, sidebarSnap.rawSnapshot);
   const compactedTail = String(
     (sidebarSnap.rawSnapshot.members as Array<Record<string, unknown>>)[0]
       ?.output_tail ?? "",
   );
   assert.ok(compactedTail.length <= 1201);
 
+  const openInTab = () =>
+    swarmTabMsgs
+      .filter((m) => m.type === "rayucode.permission.openChanged")
+      .map((m) => Object.values(m.pendingPermissions).flat().map((p) => p.requestId))
+      .at(-1);
+  const ingest = (frame: Record<string, unknown>) =>
+    (hub as unknown as { ingestFrame(frame: unknown, sessionId: string): void }).ingestFrame(frame, "ses_1");
+  const ask = (requestId: string) => ({
+    ev: "permission_request",
+    session_id: "ses_1",
+    request_id: requestId,
+    tool_name: "bash",
+    description: `Worker fox: Run \`echo ${requestId}\``,
+  });
+  ingest(ask("p1"));
+  ingest(ask("p2"));
+  assert.deepEqual(openInTab(), ["p1", "p2"]);
+  const last = swarmTabMsgs.at(-1);
+  assert.ok(last?.type === "rayucode.permission.openChanged");
+  assert.ok(last.pendingPermissions.ses_1?.[0]?.askedAtMs);
+  assert.ok(parseHostToWebviewMessage(last));
+  // Answered in the chat, or by the engine itself.
+  ingest({ ev: "permission_resolved", session_id: "ses_1", request_id: "p1", decision: "allow" });
+  assert.deepEqual(openInTab(), ["p2"]);
+  // The agent was stopped, so the engine does not list it any more.
+  const realNow = Date.now;
+  Date.now = () => realNow() + 4_000;
+  try {
+    const left = { session_id: "session_fox_1798366835633_bb", timestamp_ms: 2, event: { type: "member_change", action: "left" } };
+    const { status, raw } = { status: hub.getActiveSwarm(), raw: hub.getActiveSwarmRaw() };
+    hub.setActiveSwarm(status, { ...raw, board: [left] });
+  } finally {
+    Date.now = realNow;
+  }
+  assert.deepEqual(openInTab(), []);
+  assert.equal(
+    sidebarMsgs.filter((m) => m.type === "rayucode.permission.openChanged").length,
+    0,
+  );
+
   hub.dispose();
+});
+
+test("raw snapshots keep what only a push or only a poll knows", () => {
+  const poll = [
+    { session_id: "a", status: "running", task_label: "Login page", todo_items: [{ content: "x" }], elapsed_secs: 4, runtime: { model: "m" } },
+    { session_id: "b", status: "ready", latest_completion_report: "Done." },
+  ];
+  const push = [
+    { session_id: "a", status: "running", runtime: { model: "m", context_tokens: 900, elapsed_secs: 7, stalled_secs: 30 } },
+    { session_id: "c", status: "running" },
+  ];
+  const afterPush = mergeRawSwarmMembers(poll, push, true) as Array<Record<string, unknown>>;
+  assert.deepEqual(afterPush[0], {
+    ...poll[0],
+    elapsed_secs: 7,
+    runtime: { model: "m", context_tokens: 900, elapsed_secs: 7, stalled_secs: 30 },
+  });
+  assert.deepEqual(afterPush[1], push[1]);
+  // The next push says that the agent is not silent any more.
+  const goesOn = mergeRawSwarmMembers(afterPush, [{ session_id: "a", status: "running", runtime: { context_tokens: 950 } }], true);
+  assert.deepEqual((goesOn as Array<{ runtime: unknown }>)[0]?.runtime, { context_tokens: 950 });
+  const afterPoll = mergeRawSwarmMembers(goesOn, poll, false) as Array<Record<string, unknown>>;
+  assert.deepEqual(afterPoll[0], { ...poll[0], runtime: { context_tokens: 950, model: "m" } });
+  assert.deepEqual(afterPoll[1], poll[1]);
+});
+
+test("compactRawSwarmSnapshot keeps the end of a report, and what agents said instead of what they read", () => {
+  const touch = (op: string) => ({ session_id: "a", event: { type: "file_touch", path: "a.ts", op } });
+  const said = { session_id: "a", event: { type: "notification", message: "Hello" } };
+  const compacted = compactRawSwarmSnapshot({
+    members: [
+      {
+        session_id: "a",
+        latest_completion_report: `${"I look around. ".repeat(200)}\n[Tool: write · Write the cart]\n\nThe cart is done.`,
+      },
+    ],
+    board: [said, ...Array.from({ length: 150 }, () => touch("read")), touch("edited")],
+  });
+  assert.deepEqual(compacted?.board, [said, touch("edited")]);
+  assert.equal(
+    (compacted?.members as Array<Record<string, unknown>>)[0]?.latest_completion_report,
+    "The cart is done.",
+  );
 });
 
 test("compactRawSwarmSnapshot strips duplicated primary swarm members while preserving secondary swarm rosters", () => {

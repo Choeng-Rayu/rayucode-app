@@ -264,6 +264,7 @@ export interface PendingPermissionRequest {
   riskTier?: PermissionRiskTier;
   command?: string;
   permissionMode?: PermissionModeId;
+  askedAtMs?: number;
 }
 
 export type MappedLiveTraceEvent =
@@ -1427,6 +1428,8 @@ function upsertTrackerSwarmCall(
         Object.keys(record.input as Record<string, unknown>).length > 0
           ? record.input
           : prev.input,
+      // When it was sent, not when the last answer came: the posts are in this order.
+      timestampMs: prev.timestampMs ?? record.timestampMs,
     };
   } else {
     tracker.swarmToolCalls.push(record);
