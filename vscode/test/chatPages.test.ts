@@ -53,6 +53,7 @@ class FakeClient extends EventEmitter {
   });
   setPermissionMode = async () => {};
   setModel = async () => {};
+  respondToPermission = async () => {};
   setReasoningEffort = async () => {};
   /** Like the real one, it is done when the engine has the message. */
   sendMessage = async (session_id: string) => {
@@ -250,6 +251,46 @@ test("a page that opens in the middle of a turn gets the turn once, not twice", 
   await engine(OTHER, { ev: "turn_done" });
   assert.equal(hub.getRunningTurn(OTHER), undefined);
   assert.equal((await hub.getHistory(OTHER)).messages.length, 4);
+});
+
+test("a chat and its agent both wait while the agent asks, in whichever chat", async (t) => {
+  const { hub, open, engine } = await start(t);
+  await open("side", MAIN, "sidebar");
+  await open("tab", AGENT);
+  const chats = [MAIN, AGENT, OTHER];
+  const waiting = () => chats.filter((id) => hub.needsAnswer(id));
+  const ask = async (chatId: string, request_id: string, description: string) => {
+    await engine(chatId, {
+      ev: "permission_request",
+      request_id,
+      tool_name: "bash",
+      description,
+    });
+    const { sessions } = await hub.listSessions();
+    const status = new Map(sessions.map((session) => [session.sessionId, session.status]));
+    assert.deepEqual(
+      chats.filter((id) => status.get(id) === "waiting"),
+      waiting(),
+    );
+  };
+  const answer = (sessionId: string, requestId: string) =>
+    hub.respondPermission({ sessionId, requestId, decision: "allow_once" });
+
+  await ask(MAIN, "p1", "Worker otter: Run `ls`");
+  assert.deepEqual(waiting(), [MAIN, AGENT]);
+  await answer(MAIN, "p1");
+  assert.deepEqual(waiting(), []);
+
+  await ask(AGENT, "p2", "Worker otter: Run `ls`");
+  assert.deepEqual(waiting(), [MAIN, AGENT]);
+  await answer(AGENT, "p2");
+
+  // The main agent itself, or an agent that the user talks to: no matter of the other.
+  await ask(MAIN, "p3", "Run `ls`");
+  assert.deepEqual(waiting(), [MAIN]);
+  await answer(MAIN, "p3");
+  await ask(AGENT, "p4", "Run `ls`");
+  assert.deepEqual(waiting(), [AGENT]);
 });
 
 test("an answered question disappears on all pages", async (t) => {

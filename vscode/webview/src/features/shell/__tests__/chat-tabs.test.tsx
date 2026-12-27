@@ -43,6 +43,9 @@ const CART: SessionSummaryView = {
   parentSessionId: "shop",
 };
 
+/** The engine calls this agent "otter". */
+const OTTER = "session_otter_1798366835633_15f3";
+
 let posted: WebviewToHostMessage[] = [];
 let stopHostSync: () => void;
 const postedOf = (type: WebviewToHostMessage["type"]) =>
@@ -57,6 +60,7 @@ function answerCalls(isGone = false) {
   ) => {
     if (method === "sessions.list") return { sessions: [SHOP, CART] };
     if (method === "workspace.ledger.get") return null;
+    if (method === "sessions.respondPermission") return { ok: true };
     if (method === "sessions.history") {
       if (isGone) throw new RpcError("sessions.history", "SESSION_NOT_FOUND", "unknown session");
       return {
@@ -218,6 +222,41 @@ describe("the tab of a chat", () => {
     expect(postedOf("rayucode.ui.showChat")).toEqual([
       { type: "rayucode.ui.showChat", sessionId: "shop" },
     ]);
+  });
+
+  it("shows what the agent asks in the main chat, and answers it there", async () => {
+    answerCalls();
+    renderWith(<App />);
+    init({ sessionId: OTTER, title: "Cart", mainChatId: "shop" });
+    await screen.findByText("The cart is ready.");
+    const ask = (request_id: string, description: string) =>
+      act(() => {
+        __dispatchHostMessageForTest({
+          type: "rayucode.harness.frame",
+          frame: {
+            ev: "permission_request",
+            session_id: "shop",
+            request_id,
+            tool_name: "bash",
+            description,
+          },
+        });
+      });
+
+    ask("p1", "Worker crane: Run `git diff`");
+    ask("p2", "Worker otter: Run `git log`");
+    const asked = await screen.findByTestId("approval-command-preview");
+    expect(asked.textContent).toContain("git log");
+
+    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    await waitFor(() =>
+      expect(rpcClient.callRpc).toHaveBeenCalledWith("sessions.respondPermission", {
+        sessionId: "shop",
+        requestId: "p2",
+        decision: "allow_once",
+      }),
+    );
+    expect(screen.queryByTestId("approval-command-preview")).toBeNull();
   });
 
   it("comes back from other pages", async () => {

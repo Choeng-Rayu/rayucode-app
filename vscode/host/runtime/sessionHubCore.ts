@@ -91,6 +91,7 @@ import {
   normalizeImageAttachments,
   type RpcCaller,
 } from "./featureRouters.js";
+import { requestsFromOtherChats } from "../../shared/agentRequests.js";
 import { RunningTurns } from "./runningTurns.js";
 
 export const PINNED_SESSIONS_KEY = "rayucode.sessions.pinned";
@@ -1636,9 +1637,19 @@ export class SessionHubCore extends EventEmitter {
 
   /** The chat waits for the user: for a permission or for an answer. */
   needsAnswer(chatId: string): boolean {
+    return this.asksPermission(chatId) || this.runningTurns.hasQuestion(chatId);
+  }
+
+  /** In the chat itself, or for it in another one. */
+  private asksPermission(chatId: string): boolean {
+    if ((this.pendingPermissionsBySession.get(chatId)?.length ?? 0) > 0) return true;
+    if (this.pendingPermissionsBySession.size === 0) return false;
     return (
-      (this.pendingPermissionsBySession.get(chatId)?.length ?? 0) > 0 ||
-      this.runningTurns.hasQuestion(chatId)
+      requestsFromOtherChats(
+        { sessionId: chatId, mainChatId: this.getChatInfo(chatId)?.mainChatId },
+        Object.fromEntries(this.pendingPermissionsBySession),
+        (other) => this.getChatInfo(other)?.mainChatId === chatId,
+      ).length > 0
     );
   }
 
@@ -2667,8 +2678,7 @@ export class SessionHubCore extends EventEmitter {
     const ledger = this.workspaceRegistry.getSnapshot();
     const pinnedSet = new Set(ledger.pinnedSessionIds);
     const archivedSet = new Set(ledger.archivedSessionIds);
-    const hasPendingPermission =
-      (this.pendingPermissionsBySession.get(info.session_id)?.length ?? 0) > 0;
+    const hasPendingPermission = this.asksPermission(info.session_id);
     const rawStatus = (info.status ?? "idle").toLowerCase();
     const status = hasPendingPermission
       ? "waiting"

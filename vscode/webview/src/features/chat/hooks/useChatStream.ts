@@ -13,6 +13,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   callRpc,
   isVsCodeWebview,
+  isSwarmOf,
   makeTurnDurationKey,
   mapHistoryMessagesToTurns,
   onHostMessage,
@@ -24,8 +25,10 @@ import {
   type InlineDiffCardData,
   type MappedLiveTraceEvent,
   type MidTurnMessageItem,
+  type PendingPermissionRequest,
   type TraceTimelineItem,
 } from "@/lib";
+import { requestsFromOtherChats } from "@shared/agentRequests";
 import type {
   FileChangesSnapshotView,
   SessionSummaryView,
@@ -380,6 +383,22 @@ export interface UseChatStreamResult {
   retryTurn: (turnId: string) => void;
 }
 
+/** An agent asks in its own chat or in its main chat. Both show it. */
+function usePermissionsFromOtherChats(sessionId: string): PendingPermissionRequest[] {
+  const open = useAppStore((s) => s.pendingPermissionsBySession);
+  const chat = useAppStore((s) => s.activeChat);
+  const swarm = useAppStore((s) => s.activeSwarm);
+  return React.useMemo(() => {
+    const mainChatId = chat?.sessionId === sessionId ? chat.mainChatId : undefined;
+    const agents = isSwarmOf(swarm, sessionId) ? (swarm?.agents ?? []) : [];
+    return requestsFromOtherChats(
+      { sessionId, mainChatId },
+      open,
+      (other) => !mainChatId && agents.some((agent) => agent.sessionId === other),
+    );
+  }, [chat, open, sessionId, swarm]);
+}
+
 export function useChatStream(
   options: UseChatStreamOptions = {},
 ): UseChatStreamResult {
@@ -398,7 +417,7 @@ export function useChatStream(
     storeSessionId ??
     (!isVsCodeWebview() ? "ses_vscode_shell" : "");
 
-  const storePermission = useAppStore((s) => {
+  const ownPermission = useAppStore((s) => {
     if (!sessionId) return null;
     const queue = s.pendingPermissionsBySession[sessionId];
     if (queue && queue.length > 0) return queue[0] ?? null;
@@ -413,12 +432,15 @@ export function useChatStream(
     }
     return null;
   });
-  const pendingPermissionQueueCount = useAppStore((s) => {
+  const ownPermissionCount = useAppStore((s) => {
     if (!sessionId) return 0;
     const queue = s.pendingPermissionsBySession[sessionId];
     if (queue && queue.length > 0) return queue.length;
-    return storePermission ? 1 : 0;
+    return ownPermission ? 1 : 0;
   });
+  const otherPermissions = usePermissionsFromOtherChats(sessionId);
+  const storePermission = ownPermission ?? otherPermissions[0] ?? null;
+  const pendingPermissionQueueCount = ownPermissionCount + otherPermissions.length;
   const [isPermissionSubmitting, setIsPermissionSubmitting] =
     React.useState(false);
 
