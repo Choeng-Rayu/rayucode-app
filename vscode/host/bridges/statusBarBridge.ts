@@ -19,9 +19,14 @@ const PERMISSION_LABELS: Record<PermissionModeId, string> = {
   orchestrator: "Orchestrator",
 };
 
+/** Without the name of our own provider in front. */
+function bareModel(model: string): string {
+  return model.replace(/^rayu:/i, "");
+}
+
 function formatShortModel(model?: string): string {
   if (!model) return "Rayu";
-  const cleaned = model.split("/").pop() ?? model;
+  const cleaned = bareModel(model).split("/").pop() ?? model;
   if (cleaned.length <= 22) return cleaned;
   return `${cleaned.slice(0, 20)}…`;
 }
@@ -99,7 +104,7 @@ export function buildConnectedStatusBarTooltipLines(
       daemonStatus.latencyMs ? ` · ${daemonStatus.latencyMs}ms` : ""
     })`,
     `- **Status:** ${isStreaming ? "Working (streaming turn)" : "Ready"}`,
-    `- **Model:** ${model ?? "Default"}`,
+    `- **Model:** ${model ? bareModel(model) : "Default"}`,
     `- **Permissions:** ${modeLabel}`,
   ];
   if (signedIn !== undefined) {
