@@ -2166,6 +2166,13 @@ test("SessionHubCore syncs permissions on attach/eviction, caches FIFO pending p
     ),
     true,
   );
+
+  // 6. When the connection breaks, the engine denies what is still open: no page goes on asking
+  broadcasts.length = 0;
+  ask("perm_fox", "Worker fox: Run `ls`");
+  assert.deepEqual([openIds(), closedIds()], [["perm_fox"], []]);
+  redialedClient.close();
+  assert.deepEqual([openIds(), closedIds()], [[], ["perm_fox"]]);
 });
 
 test("SessionHubCore isolates two sessions in separate temp Git worktrees with identical relative paths across queue drain, cancel, permissions, file review, streaming, and terminal/markdown actions", async (t) => {
