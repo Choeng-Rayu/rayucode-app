@@ -8,6 +8,15 @@
 
 This needs a Rayu engine that can connect phones. With an older engine nothing changes.
 
+### Changed
+
+- **Your Chat Stays in View:** The Swarm tab no longer opens by itself when agents start. Open it from the chat when you want to see them. If you liked it the old way, switch on "Auto-open" in the Swarm view.
+- **Tidy Project List:** Projects with chats come first. Folders without a chat share one line at the end, and a click on one starts a chat there. Projects with the same name show their folder, and long names have more room.
+
+### Fixed
+
+- **Questions From Agents:** When agents asked for a permission and the main agent finished, their questions disappeared and the agents waited forever. The questions now stay until you answer them, and say which agent asks.
+
 ## 3.0.32
 
 ### Added

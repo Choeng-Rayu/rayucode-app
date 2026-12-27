@@ -1,6 +1,7 @@
 import type { AgentProfileItem, AgentRoleId, AgentsState } from "../../electron/shared/agents-state.js"
 import type { SessionSlashRequest } from "../../electron/shared/session-slash-requests.js"
 import type { ReconnectProgress } from "../../electron/shared/reconnect.js"
+import { withUniqueProjectIds } from "../../electron/shared/session-list-window.js"
 import {
   deriveWorkspaceFoldersFromFiles,
   type DroppedReference,
@@ -5711,11 +5712,7 @@ export const ipcClient = {
         }
       }
 
-      const groups = Array.from(groupsByNormPath.values())
-      if (groups.length === 0 && !IS_TEST_ENV) {
-        return []
-      }
-      return groups
+      return withUniqueProjectIds(Array.from(groupsByNormPath.values()))
     },
     async listRecents(): Promise<ProjectGroupSessionItem[]> {
       if (!IS_TEST_ENV) {
