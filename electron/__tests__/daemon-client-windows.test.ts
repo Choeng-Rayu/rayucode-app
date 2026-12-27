@@ -18,6 +18,7 @@ function connection(gone: string[] = [], archived: string[] = []) {
     configureTools: vi.fn().mockResolvedValue(undefined),
     request: vi.fn().mockResolvedValue({ v: 1, ev: "ok" }),
     getHistoryWithImages: vi.fn(async (id: string) => ({ messages: [{ role: "user", content: id }], images: [] })),
+    todoState: vi.fn().mockResolvedValue({ todos: [] }),
     listSessions: vi.fn(async () => archived.map((id) => ({ session_id: id, archived: true }))),
     peekSession: vi.fn(async (id: string) => {
       if (id === "unknown") throw new HarnessError("unknown_session", `Unknown session '${id}'`)
@@ -36,12 +37,14 @@ function engine(...known: Parameters<typeof connection>) {
     return next as unknown as RayucodeClient
   })
   const daemon = new RayuDaemonClient("/tmp/windows-test-rayu.sock")
+  /** Chats that got a connection. */
+  const attached = () => connections.flatMap((c) => c.attachSession.mock.calls.map(([id]) => id as string))
   /** Chats whose connection was given up. */
   const detached = () => connections.flatMap((c) => c.detachSession.mock.calls.map(([id]) => id as string))
   const open = async (...ids: string[]) => {
     for (const id of ids) await daemon.getHistory(id)
   }
-  return { daemon, detached, open }
+  return { daemon, attached, detached, open }
 }
 const chats = (from: number, to: number) =>
   Array.from({ length: to - from + 1 }, (_, i) => `chat_${from + i}`)
@@ -68,6 +71,23 @@ describe("an engine connection for several windows", () => {
     daemon.setOpenSessions(new Set(["chat_7"]))
     await open("chat_8")
     expect(detached()).toContain("shown")
+  })
+
+  it("gives a chat one connection, however many requests need it at the same time", async () => {
+    const { daemon, attached, detached } = engine()
+    // A chat comes back in a tab: its state, its messages and its tasks are asked for.
+    daemon.setOpenSessions(new Set(["chat"]))
+    const [info, history, tasks] = await Promise.all([
+      daemon.attachSession("chat"),
+      daemon.getHistory("chat", "1"),
+      daemon.getTodos("chat"),
+      daemon.getTodos("other"),
+    ])
+    expect(info.session_id).toBe("chat")
+    expect(history.messages).toHaveLength(1)
+    expect(tasks.todos).toEqual([])
+    expect(attached().sort()).toEqual(["chat", "other"])
+    expect(detached()).toEqual([])
   })
 
   it("does not give up the request of one window because another one asks", async () => {

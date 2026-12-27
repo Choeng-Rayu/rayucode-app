@@ -821,6 +821,7 @@ export class RayuDaemonClient extends EventEmitter {
   private readonly MAX_SESSION_CLIENTS = 6
   private readonly pool: SessionSocketPool<RayucodeClient>
   private readonly sessionQueue = new SessionOperationQueue()
+  private readonly attachQueue = new SessionOperationQueue()
   private readonly claimingClients = new WeakSet<RayucodeClient>()
   private knownSessionIds = new Set<string>()
   private boundPrimaryCloseClients = new WeakSet<RayucodeClient>()
@@ -2217,9 +2218,24 @@ export class RayuDaemonClient extends EventEmitter {
     return this.sessionQueue.runForSession(sessionId, fn)
   }
 
+  /**
+   * Two requests can need the connection of a chat at the same time, for example its
+   * messages and its tasks. The second one waits and uses the connection of the first:
+   * with two of them, every event of the chat would arrive twice.
+   */
+  private attachOneByOne<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+    return this.pool.has(sessionId) ? fn() : this.attachQueue.runForSession(sessionId, fn)
+  }
+
+  private runAttachForSession<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
+    return this.runForSession(sessionId, () => this.attachOneByOne(sessionId, fn))
+  }
+
   private registerSessionClient(sessionId: string, client: RayucodeClient): void {
     if (!sessionId) return
     this.bindPrimaryCloseFallback(client)
+    // The pool closes a connection that is replaced, unless it is pinned.
+    if (this.pool.get(sessionId) !== client) this.unpinSession(sessionId)
     this.pool.register(sessionId, client)
     this.pinIfOpen(sessionId)
     this.pool.setFocusedSession(sessionId)
@@ -3127,6 +3143,16 @@ export class RayuDaemonClient extends EventEmitter {
     if (!sessionId) {
       return client
     }
+    return this.attachOneByOne(sessionId, () =>
+      this.attachOrReuse(client, sessionId, options)
+    )
+  }
+
+  private async attachOrReuse(
+    client: RayucodeClient,
+    sessionId: string,
+    options?: { deferPostAttachSync?: boolean }
+  ): Promise<RayucodeClient> {
     const pooled = this.pool.get(sessionId)
     if (pooled) {
       this.client = pooled
@@ -3428,7 +3454,7 @@ export class RayuDaemonClient extends EventEmitter {
 
   async attachSession(rawSessionId: string): Promise<SessionInfo> {
     const sessionId = await this.resolveAttachableSessionId(rawSessionId)
-    return this.runForSession(sessionId, async () => {
+    return this.runAttachForSession(sessionId, async () => {
       const pooled = this.pool.get(sessionId)
       if (pooled) {
         this.client = pooled
