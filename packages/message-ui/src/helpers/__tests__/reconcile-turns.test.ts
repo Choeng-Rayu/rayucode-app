@@ -158,6 +158,31 @@ describe("reconcileChatTurns (shared message-ui helper)", () => {
       }
     });
 
+    it("shows them once when the page put the rest under the same message", () => {
+      const again = { ...rest, userPrompt: "fix it", baseHistoryTurnCount: 1 };
+      const saved = (answerMarkdown: string) =>
+        turn({ id: "hist_2", userPrompt: "fix it", answerMarkdown });
+      // The history does not have the rest yet.
+      expect(ids([first, saved("I look")], [cut, again])).toEqual(["hist_1", "hist_2", "live_rest"]);
+      expect(ids([first, saved("I look\n\nDone.")], [cut, again])).toEqual(["hist_1", "hist_2"]);
+
+      // The agent took up a second message right after that: a turn of its own in the history.
+      const both = { ...again, answerMarkdown: "Done.Hello!" };
+      const second = turn({ id: "hist_3", userPrompt: "hi again", answerMarkdown: "Hello!" });
+      expect(ids([first, saved("I look\n\nDone."), second], [cut, both])).toEqual([
+        "hist_1",
+        "hist_2",
+        "hist_3",
+      ]);
+    });
+
+    it("never hides an error", () => {
+      const saved = turn({ id: "hist_2", userPrompt: "fix it", answerMarkdown: "I look" });
+      const second = turn({ id: "hist_3", userPrompt: "hi again", answerMarkdown: "Hello!" });
+      const failed = { ...rest, answerMarkdown: "Do", turnNotice: { title: "Limit reached" } };
+      expect(ids([first, saved, second], [cut, failed])).toContain("live_rest");
+    });
+
     it("expects the next message right after them", () => {
       expect(nextHistorySlot(1, [cut, rest])).toBe(2);
       expect(nextHistorySlot(2, [cut, rest])).toBe(2);
