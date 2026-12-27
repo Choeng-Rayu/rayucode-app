@@ -213,13 +213,13 @@ export function PermissionPopover({
                 />
                 <span
                   data-testid="permission-mode-label"
-                  className="whitespace-nowrap @max-[390px]/composer:hidden"
+                  className="whitespace-nowrap @max-[430px]/composer:hidden group-data-running/row:@max-[560px]/composer:hidden"
                 >
                   {activeMode.label}
                 </span>
                 <ChevronDown
                   className={cn(
-                    "size-3 shrink-0 text-muted-ink transition-transform duration-150 @max-[340px]/composer:hidden",
+                    "size-3 shrink-0 text-muted-ink transition-transform duration-150 @max-[340px]/composer:hidden group-data-running/row:@max-[460px]/composer:hidden",
                     open && "rotate-180 text-body",
                   )}
                   aria-hidden="true"

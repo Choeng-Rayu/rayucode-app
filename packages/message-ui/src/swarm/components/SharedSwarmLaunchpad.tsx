@@ -1,13 +1,11 @@
 import * as React from "react";
 import {
   ArrowUp,
-  ChevronDown,
   ChevronRight,
   GitBranch,
   Layers,
+  Plus,
   ShieldCheck,
-  SlidersHorizontal,
-  Users,
   Wrench,
 } from "lucide-react";
 
@@ -53,7 +51,7 @@ export interface SharedSwarmLaunchpadProps {
 }
 
 const DEFAULT_MODEL_OPTIONS: readonly SharedSwarmModelOption[] = [
-  { value: INHERIT_MODEL_VALUE, label: "Inherit coordinator" },
+  { value: INHERIT_MODEL_VALUE, label: "Same model" },
 ];
 
 export function SharedSwarmLaunchpad({
@@ -136,10 +134,10 @@ export function SharedSwarmLaunchpad({
         } catch (err) {
           if (isMountedRef.current) {
             const detail =
-              err instanceof Error ? err.message : "Failed to spawn worker";
+              err instanceof Error ? err.message : "The agent could not be started.";
             setErrorMessage(
               spawnedCount > 0
-                ? `Started ${spawnedCount}/${totalCount} workers before failing on @${spec.name}: ${detail}`
+                ? `Started ${spawnedCount} of ${totalCount} agents. ${spec.name} could not be started: ${detail}`
                 : detail,
             );
             if (spawnedCount > 0) {
@@ -156,7 +154,7 @@ export function SharedSwarmLaunchpad({
           if (isMountedRef.current) {
             setErrorMessage(
               spawnedCount > 0
-                ? `Started ${spawnedCount}/${totalCount} workers before failing on @${spec.name}: ${result.error}`
+                ? `Started ${spawnedCount} of ${totalCount} agents. ${spec.name} could not be started: ${result.error}`
                 : result.error,
             );
             if (spawnedCount > 0) {
@@ -208,22 +206,19 @@ export function SharedSwarmLaunchpad({
       data-slot="swarm-launchpad"
       data-testid="swarm-launchpad"
       className={cn(
-        "mx-auto flex w-full max-w-[740px] flex-1 flex-col justify-center gap-7 px-6 py-10",
+        "mx-auto flex w-full max-w-[740px] flex-1 flex-col justify-center gap-6 px-4 py-6 @min-[560px]/swarm:px-6",
         className,
       )}
     >
-      {/* Plain-English Heading */}
       <div className="flex flex-col gap-1.5">
-        <h1 className="m-0 text-[22px] font-semibold tracking-tight text-ink">
-          Run parallel agents
-        </h1>
+        <h2 className="m-0 text-[20px] font-semibold tracking-tight text-ink">
+          What should the agents do?
+        </h2>
         <p className="m-0 max-w-[580px] text-[13.5px] leading-relaxed text-muted-ink">
-          Give a goal once and let agents code, review, and test in isolated git
-          branches at the same time.
+          Say it once. They work at the same time, and you follow them here.
         </p>
       </div>
 
-      {/* Primary Composer-Style Launcher */}
       <form
         onSubmit={handleFormSubmit}
         noValidate
@@ -253,7 +248,7 @@ export function SharedSwarmLaunchpad({
                 void handleLaunch();
               }
             }}
-            aria-label="Swarm goal"
+            aria-label="What the agents should do"
             aria-invalid={Boolean(errorMessage)}
             placeholder="Describe what to build, fix, or refactor..."
             className="min-h-[92px] w-full resize-none bg-transparent px-4 pt-3.5 pb-2 text-[14px] leading-relaxed text-ink placeholder:text-muted-ink focus:outline-none"
@@ -288,7 +283,7 @@ export function SharedSwarmLaunchpad({
               })}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex min-w-0 flex-1 basis-full items-center gap-1.5 @min-[660px]/swarm:basis-0">
               <button
                 type="button"
                 role="switch"
@@ -296,23 +291,23 @@ export function SharedSwarmLaunchpad({
                 data-testid="swarm-worktree-toggle"
                 onClick={() => setUseWorktree((prev) => !prev)}
                 className={cn(
-                  "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] px-2 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  "inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-[8px] px-2 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                   useWorktree
                     ? "bg-active text-ink"
                     : "text-muted-ink hover:bg-hover hover:text-ink",
                 )}
-                title="Run worker branches in isolated git worktrees"
+                title="Work in a git worktree of its own, away from your files"
               >
                 <GitBranch className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>{useWorktree ? "Worktree" : "Local checkout"}</span>
+                <span>{useWorktree ? "Own worktree" : "This folder"}</span>
               </button>
 
               <SwarmSelect
-                ariaLabel="Swarm model"
+                ariaLabel="Model"
                 value={effectiveModel}
                 onValueChange={setModel}
                 options={resolvedModels}
-                className="min-w-[144px]"
+                className="min-w-0 max-w-[200px]"
                 triggerClassName="h-7 rounded-[8px] border-transparent bg-transparent text-[12px] text-muted-ink hover:bg-hover hover:text-ink"
               />
 
@@ -323,42 +318,27 @@ export function SharedSwarmLaunchpad({
                 disabled={busy}
                 data-slot="launch-swarm-btn"
                 data-testid="launch-swarm-btn"
-                className="h-8 rounded-[9px] px-3.5"
+                className="ml-auto h-8 shrink-0 rounded-[9px] px-3.5"
               >
-                <span>{busy ? "Starting..." : "Start swarm"}</span>
+                <span className="@max-[420px]/swarm:sr-only">{busy ? "Starting..." : "Start"}</span>
                 <ArrowUp className="size-3.5" aria-hidden="true" />
               </UiButton>
             </div>
           </div>
         </div>
 
-        {/* Quiet Preview of What Will Launch + Custom Options Toggle */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[12px] text-muted-ink">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Users className="size-3.5 shrink-0 text-faint" aria-hidden="true" />
-            <span>
-              Will start{" "}
-              <span className="font-mono text-[11.5px] text-body">
-                {activePreset.workers.map((w) => w.summary).join(" + ")}
-              </span>
-            </span>
-          </div>
-
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-1 text-[12px] text-muted-ink">
+          <span>Starts {activePreset.workers.map((worker) => worker.summary).join(" and ")}</span>
           <button
             type="button"
             data-slot="toggle-spawn-worker-btn"
             data-testid="swarm-toggle-spawn-btn"
             aria-expanded={showCustomBar}
             onClick={() => setShowCustomBar((prev) => !prev)}
-            className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+            className="-ml-1.5 inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-muted-ink transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <SlidersHorizontal className="size-3" aria-hidden="true" />
-            <span>Custom worker</span>
-            {showCustomBar ? (
-              <ChevronDown className="size-3" aria-hidden="true" />
-            ) : (
-              <ChevronRight className="size-3" aria-hidden="true" />
-            )}
+            <Plus className={cn("size-3 transition-transform", showCustomBar && "rotate-45")} aria-hidden="true" />
+            <span>One agent with my own settings</span>
           </button>
         </div>
 
@@ -377,14 +357,13 @@ export function SharedSwarmLaunchpad({
                 data-testid="launch-view-running-swarm-btn"
                 onClick={() => onLaunchComplete(partialLaunch.swarmId)}
               >
-                View running swarm
+                Show the swarm
               </UiButton>
             )}
           </div>
         )}
       </form>
 
-      {/* Optional Custom Single-Worker Form */}
       {showCustomBar && (
         <SharedSpawnWorkerBar
           existingAgentNames={existingAgentNames}
@@ -398,64 +377,36 @@ export function SharedSwarmLaunchpad({
             return res;
           }}
           onCancel={() => setShowCustomBar(false)}
+          className="rounded-[14px] border border-hairline"
         />
       )}
 
-      {/* Compact Starter Templates */}
-      <div className="flex flex-col gap-2">
-        <div className="px-1 text-[12px] font-medium text-muted-ink">
-          Quick templates
-        </div>
+      <section aria-label="Ideas" className="flex flex-col gap-2">
+        <h3 className="m-0 px-1 text-[12px] font-medium text-muted-ink">Ideas</h3>
         <div className="divide-y divide-hairline overflow-hidden rounded-[12px] border border-hairline bg-pane">
-          {SWARM_STARTER_TEMPLATES.map((template) => {
-            const preset = SWARM_TEAM_PRESETS.find(
-              (p) => p.id === template.presetId,
-            );
-            return (
-              <button
-                key={template.id}
-                type="button"
-                data-slot="swarm-template-item"
-                onClick={() => handleTemplatePick(template)}
-                className="group flex w-full cursor-pointer items-center gap-3 px-3.5 py-3 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
-              >
-                <div className="grid size-8 shrink-0 place-items-center rounded-[8px] border border-hairline bg-inset">
-                  <TemplateIcon kind={template.icon} />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium text-ink">
-                    {template.title}
-                  </div>
-                  <div className="truncate text-[12px] text-muted-ink">
-                    {template.subtitle}
-                  </div>
-                </div>
-                {preset && (
-                  <span className="shrink-0 rounded-full border border-hairline bg-inset px-2 py-0.5 text-[11px] text-muted-ink">
-                    {preset.label}
-                  </span>
-                )}
-                <ChevronRight
-                  className="size-3.5 shrink-0 text-faint transition-transform group-hover:translate-x-0.5 group-hover:text-ink"
-                  aria-hidden="true"
-                />
-              </button>
-            );
-          })}
+          {SWARM_STARTER_TEMPLATES.map((template) => (
+            <button
+              key={template.id}
+              type="button"
+              data-slot="swarm-template-item"
+              onClick={() => handleTemplatePick(template)}
+              className="group flex w-full cursor-pointer items-center gap-3 px-3 py-2.5 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
+            >
+              <span className="grid size-8 shrink-0 place-items-center rounded-[8px] border border-hairline bg-inset">
+                <TemplateIcon kind={template.icon} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-medium text-ink">{template.title}</span>
+                <span className="block text-[12px] text-muted-ink">{template.subtitle}</span>
+              </span>
+              <ChevronRight
+                className="size-3.5 shrink-0 text-faint transition-colors group-hover:text-ink"
+                aria-hidden="true"
+              />
+            </button>
+          ))}
         </div>
-      </div>
-
-      {/* Subtle Footer Reassurance */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11.5px] text-faint">
-        <span className="inline-flex items-center gap-1.5">
-          <GitBranch className="size-3" aria-hidden="true" />
-          <span>Isolated git worktrees</span>
-        </span>
-        <span aria-hidden="true">·</span>
-        <span>Live command trace &amp; direct steering</span>
-        <span aria-hidden="true">·</span>
-        <span>Inspect diffs before merging</span>
-      </div>
+      </section>
     </div>
   );
 }

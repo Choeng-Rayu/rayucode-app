@@ -1,5 +1,5 @@
 import * as React from "react";
-import { X } from "lucide-react";
+import { Check, X } from "lucide-react";
 
 import { cn } from "../helpers/cn";
 
@@ -176,9 +176,15 @@ export function UiDialog({
 export interface UiDropdownItem {
   id: string;
   label: React.ReactNode;
-  onSelect: () => void;
+  /** Without it the item is a line of text. */
+  onSelect?: () => void;
   testId?: string;
   active?: boolean;
+  /** The item switches something on and off, and shows a check mark while it is on. */
+  checked?: boolean;
+  disabled?: boolean;
+  /** Draws a line above the item. */
+  startsGroup?: boolean;
 }
 
 export interface UiDropdownMenuProps {
@@ -188,20 +194,38 @@ export interface UiDropdownMenuProps {
   }) => React.ReactNode;
   items: UiDropdownItem[];
   align?: "start" | "end";
+  label?: string;
   menuClassName?: string;
+}
+
+const MENU_ITEMS = '[role^="menuitem"]:not(:disabled)';
+
+/** A menu at the bottom of the window opens upwards. */
+function placeMenu(menu: HTMLDivElement | null): void {
+  const box = menu?.getBoundingClientRect();
+  if (!menu || !box || box.bottom <= window.innerHeight - 8 || box.top < box.height + 48) return;
+  menu.style.top = "auto";
+  menu.style.bottom = "calc(100% + 6px)";
 }
 
 export function UiDropdownMenu({
   trigger,
   items,
   align = "end",
+  label,
   menuClassName,
 }: UiDropdownMenuProps) {
   const [open, setOpen] = React.useState(false);
   const rootRef = React.useRef<HTMLDivElement | null>(null);
 
+  const close = (andFocusTrigger: boolean) => {
+    setOpen(false);
+    if (andFocusTrigger) rootRef.current?.querySelector("button")?.focus();
+  };
+
   React.useEffect(() => {
     if (!open) return;
+    rootRef.current?.querySelector<HTMLElement>(MENU_ITEMS)?.focus();
     const onPointerDown = (e: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
         setOpen(false);
@@ -212,6 +236,7 @@ export function UiDropdownMenu({
         e.preventDefault();
         e.stopPropagation();
         setOpen(false);
+        rootRef.current?.querySelector("button")?.focus();
       }
     };
     window.addEventListener("mousedown", onPointerDown);
@@ -222,12 +247,37 @@ export function UiDropdownMenu({
     };
   }, [open]);
 
+  const onMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Tab") {
+      setOpen(false);
+      return;
+    }
+    const all = [...e.currentTarget.querySelectorAll<HTMLElement>(MENU_ITEMS)];
+    const at = all.indexOf(document.activeElement as HTMLElement);
+    const next =
+      e.key === "ArrowDown"
+        ? at + 1
+        : e.key === "ArrowUp"
+          ? at - 1 + (at < 0 ? all.length + 1 : 0)
+          : e.key === "Home"
+            ? 0
+            : e.key === "End"
+              ? all.length - 1
+              : null;
+    if (next === null || all.length === 0) return;
+    e.preventDefault();
+    all[(next + all.length) % all.length]?.focus();
+  };
+
   return (
     <div ref={rootRef} className="relative inline-flex">
       {trigger({ open, toggle: () => setOpen((prev) => !prev) })}
       {open && (
         <div
+          ref={placeMenu}
           role="menu"
+          aria-label={label}
+          onKeyDown={onMenuKeyDown}
           className={cn(
             "absolute top-full z-50 mt-1.5 flex min-w-[200px] flex-col gap-0.5 rounded-xl border border-premium-hi bg-popover-solid p-1 text-xs text-ink shadow-bevel-card shadow-rayu-2",
             align === "end" ? "right-0" : "left-0",
@@ -235,23 +285,44 @@ export function UiDropdownMenu({
           )}
         >
           {items.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              role="menuitem"
-              data-testid={item.testId}
-              data-active={item.active ? "true" : undefined}
-              onClick={() => {
-                setOpen(false);
-                item.onSelect();
-              }}
-              className={cn(
-                "flex w-full cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                item.active && "bg-active font-medium",
+            <React.Fragment key={item.id}>
+              {item.startsGroup && (
+                <div role="separator" className="mx-1 my-0.5 h-px shrink-0 bg-hairline" />
               )}
-            >
-              {item.label}
-            </button>
+              {item.onSelect ? (
+                <button
+                  type="button"
+                  role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+                  aria-checked={item.checked}
+                  data-testid={item.testId}
+                  data-active={item.active ? "true" : undefined}
+                  disabled={item.disabled}
+                  onClick={() => {
+                    close(true);
+                    item.onSelect?.();
+                  }}
+                  className={cn(
+                    "flex w-full shrink-0 cursor-pointer items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-ink transition-colors hover:bg-hover focus:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-45 disabled:hover:bg-transparent",
+                    item.active && "bg-active font-medium",
+                  )}
+                >
+                  {item.label}
+                  {item.checked !== undefined && (
+                    <Check
+                      className={cn(
+                        "ml-auto size-3.5 shrink-0 text-brand-text",
+                        !item.checked && "invisible",
+                      )}
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              ) : (
+                <div data-testid={item.testId} className="px-2.5 py-1 text-[11px] text-muted-ink">
+                  {item.label}
+                </div>
+              )}
+            </React.Fragment>
           ))}
         </div>
       )}

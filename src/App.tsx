@@ -11,6 +11,7 @@ import { toast } from "sonner"
 import { AppProviders } from "@/components/providers/app-providers"
 import { AppShell } from "@/components/shell/AppShell"
 import { AuthSignInDialog } from "@/components/shell/AuthSignInDialog"
+import { EngineBlockedGate } from "@/components/shell/EngineBlockedGate"
 import { PopMessagesModal } from "@/components/shell/PopMessagesModal"
 import {
   AgentsSkeleton,
@@ -709,20 +710,22 @@ export function App() {
           modelAccessPromptOpen
         }
       />
-      {showWelcomeGate ? (
-        <React.Suspense
-          fallback={<div className="h-screen w-screen bg-canvas" />}
-        >
-          <AuthWelcomeScreen />
-        </React.Suspense>
-      ) : (
-        <AppShell
-          previewFallback={<PreviewsHost />}
-          swarmSlot={<SwarmView embedded />}
-        >
-          <ActiveRouteCanvas />
-        </AppShell>
-      )}
+      <EngineBlockedGate>
+        {showWelcomeGate ? (
+          <React.Suspense
+            fallback={<div className="h-screen w-screen bg-canvas" />}
+          >
+            <AuthWelcomeScreen />
+          </React.Suspense>
+        ) : (
+          <AppShell
+            previewFallback={<PreviewsHost />}
+            swarmSlot={<SwarmView embedded />}
+          >
+            <ActiveRouteCanvas />
+          </AppShell>
+        )}
+      </EngineBlockedGate>
     </AppProviders>
   )
 }

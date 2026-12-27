@@ -99,6 +99,8 @@ Free code signing provided by [SignPath.io](https://signpath.io), certificate by
    - `MS_STORE_PRODUCT_ID` (the Store Product ID, e.g. `9N...` — once set, release notes automatically publish the one-command `winget install --id <ID> --source msstore` installer)
 3. Upload the isolated unsigned `.appx` (`x64` and `arm64`, built with `RAYU_SKIP_WIN_SIGN=1` so `MS_STORE_PUBLISHER` is never overwritten) produced by GitHub Releases to Partner Center. **Microsoft signs and hosts it for $0**, passing Smart App Control and SmartScreen immediately with automatic Store updates.
 
+Windows trusts this app because of its package. A file outside of the package has no signature, even if it is a copy. So the app from the Store runs the `rayu.exe` inside its package and never downloads one: a new engine reaches these users with the next version of the app.
+
 > **Direct GitHub `.exe` before SignPath is active:** Until `SIGNPATH_API_TOKEN` (or Azure/PFX credentials) are configured, `RayuCode-...-setup.exe` is **unsigned** — Windows 11 Smart App Control blocks unsigned `.exe` files with error `4551`, and SmartScreen warns on browser downloads. Do not represent unsigned `.exe` downloads as warning-free.
 
 ### macOS — **$0 Terminal Installer Workaround vs. Future Apple Notarization**

@@ -8,15 +8,14 @@ export {
   broadcastSwarmMessage,
   decideSwarmPlanProposal,
   openWorktreeInVSCode,
-  prefetchSwarmState,
   renameSwarmLabel,
   resumeAllSwarmWorkers,
   salvageSwarmAgent,
   sendSwarmAgentDm,
   spawnSwarmWorker,
+  stopAllSwarmWorkers,
   swarmKeys,
   swarmStateQueryOptions,
-  toggleAllSwarmWorkers,
   toggleSwarmAgentState,
 } from "./api/swarm-api"
 export { SwarmView, type SwarmViewProps } from "./components/swarm-view"

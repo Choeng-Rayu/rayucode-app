@@ -1,7 +1,4 @@
-import type {
-  SwarmActivityModel,
-  SwarmAgentNode,
-} from "@rayu-dev/rayucode-session-core/client";
+import type { SwarmActivityModel } from "@rayu-dev/rayucode-session-core/client";
 
 import { cn } from "../../helpers/cn";
 import type { SwarmTabOpenOptions } from "../types";
@@ -10,28 +7,18 @@ import { SwarmChatTriggerStrip } from "./SwarmChatTriggerStrip";
 export interface SharedChatSwarmDockProps {
   sessionId?: string | null;
   model: SwarmActivityModel | null | undefined;
-  canControlLifecycle?: boolean;
-  isMutating?: boolean;
-  onStopAgent?: (agent: SwarmAgentNode) => void | Promise<void>;
-  onResumeAgent?: (agent: SwarmAgentNode) => void | Promise<void>;
-  onOpenFile?: (filePath: string) => void;
+  waitingAgents?: readonly string[];
   onOpenSwarmTab?: (options?: SwarmTabOpenOptions) => void;
-  onOpenSwarmView?: () => void;
   slotName?: string;
   className?: string;
 }
 
-/**
- * Lightweight bottom chat dock for active subagent/swarm activity, consumed by
- * both RayuCode Desktop (`ChatStream`) and RayuCode for VS Code (`ChatWorkspaceView`).
- * Keeps chat light and fast (~40px single strip) while opening the full
- * Virtual Swarm Studio in a dedicated tab on click.
- */
+/** The card of the agents above the input, for agents that no turn in view has started. */
 export function SharedChatSwarmDock({
   sessionId,
   model,
+  waitingAgents,
   onOpenSwarmTab,
-  onOpenSwarmView,
   slotName = "chat-swarm-dock-slot",
   className,
 }: SharedChatSwarmDockProps) {
@@ -47,9 +34,9 @@ export function SharedChatSwarmDock({
       <SwarmChatTriggerStrip
         sessionId={sessionId}
         model={model}
+        waitingAgents={waitingAgents}
         variant="dock"
         onOpenSwarmTab={onOpenSwarmTab}
-        onOpenSwarmView={onOpenSwarmView}
       />
     </div>
   );

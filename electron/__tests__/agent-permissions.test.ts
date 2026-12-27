@@ -5,7 +5,9 @@ import {
   hasAgentEnded,
   isAgentPermission,
   isPermissionGone,
+  namesOfWaitingAgents,
   OpenPermissions,
+  permissionsOfTeam,
   readAgentPermission,
 } from "../shared/agent-permissions"
 
@@ -68,6 +70,9 @@ describe("questions of agents", () => {
       expect(describeAgentPermission(asked, agents)?.agent).toBe("otter")
     }
     expect(describeAgentPermission({ description: "Run `ls`" }, otter("Login page"))).toBeNull()
+    // The main agent itself, after its agents have woken it.
+    const own = { ...asked, sessionId: "session_otter_1798366835633_15f3" }
+    expect(describeAgentPermission(own, otter("Login page"))).toEqual({ agent: "", description: "Run `ls`" })
   })
 
   it("recognises an answer that comes too late", () => {
@@ -81,6 +86,50 @@ describe("questions of agents", () => {
     expect(isPermissionGone("Permission request was cancelled")).toBe(true)
     expect(isPermissionGone(new Error("Rayu daemon is not connected."))).toBe(false)
     expect(isPermissionGone(undefined)).toBe(false)
+  })
+})
+
+describe("questions of a team", () => {
+  const ask = (requestId: string, sessionId: string, description: string, askedAtMs?: number) => ({
+    requestId,
+    sessionId,
+    toolName: "bash",
+    description,
+    askedAtMs,
+  })
+  const open = {
+    main: [ask("p1", "main", "Worker fox: Run `ls`", 30), ask("p2", "main", "Run `make`", 10)],
+    owl: [ask("p3", "owl", "Run `npm test`", 20)],
+    other: [ask("p4", "other", "Worker crab: Run `ls`", 5)],
+  }
+
+  it("finds those of the main chat and of the chats of its agents, oldest first", () => {
+    const team = [{ id: "main" }, { id: "x", sessionId: "owl" }, { id: "y", sessionId: "fox" }]
+    expect(permissionsOfTeam(team, open)).toEqual([
+      { requestId: "p2", sessionId: "main", toolName: "bash", description: "Run `make`", askedAtMs: 10 },
+      { requestId: "p3", sessionId: "owl", toolName: "bash", description: "Run `npm test`", askedAtMs: 20 },
+      {
+        requestId: "p1",
+        sessionId: "main",
+        toolName: "bash",
+        description: "Run `ls`",
+        agentName: "fox",
+        askedAtMs: 30,
+      },
+    ])
+    expect(permissionsOfTeam([], open)).toEqual([])
+  })
+
+  it("names the agents that wait, but not the main agent", () => {
+    const agents = [
+      { sessionId: "main", name: "otter" },
+      { sessionId: "owl", name: "owl" },
+      { sessionId: "fox", name: "fox" },
+    ]
+    expect(namesOfWaitingAgents("main", agents, open)).toEqual(["fox", "owl"])
+    // In the chat of one agent, the others still wait. What the main agent asks counts there too.
+    expect(namesOfWaitingAgents("owl", agents, open)).toEqual(["fox", "otter"])
+    expect(namesOfWaitingAgents(undefined, [], open)).toEqual([])
   })
 })
 

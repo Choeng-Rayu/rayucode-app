@@ -1,4 +1,4 @@
-import { queryOptions, type QueryClient } from "@tanstack/react-query"
+import { queryOptions } from "@tanstack/react-query"
 
 import { err, ok, type ActionResult } from "@/lib/action-result"
 import { ipcClient } from "@/lib/ipc-client"
@@ -29,13 +29,6 @@ export function swarmStateQueryOptions(swarmId?: string) {
     staleTime: 15_000,
     gcTime: 60_000,
   })
-}
-
-export function prefetchSwarmState(
-  client: QueryClient,
-  swarmId?: string
-): Promise<void> {
-  return client.prefetchQuery(swarmStateQueryOptions(swarmId))
 }
 
 function extractFieldErrors(
@@ -167,72 +160,28 @@ export async function broadcastSwarmMessage(
   }
 }
 
-export async function toggleAllSwarmWorkers(
+export async function stopAllSwarmWorkers(
   agents: SwarmAgent[],
-  shouldStop: boolean,
-  options?: { swarmId?: string; isMultiSwarm?: boolean }
+  options: { swarmId?: string; isMultiSwarm: boolean }
 ): Promise<ActionResult<SwarmState>> {
-  const swarmId = options?.swarmId
-  const targets = agents.filter((agent) => {
-    if (agent.id === "coordinator" || agent.state === "coordinating") {
-      return false
-    }
-    if (shouldStop) {
-      return agent.state === "running"
-    }
-    const isWakeable =
-      agent.canResume !== undefined
-        ? agent.canResume
-        : agent.state === "paused" || agent.state === "failed"
-    return isWakeable
-  })
-
-  if (targets.length === 0) {
-    try {
-      const current = await ipcClient.swarm.getState(swarmId)
-      return ok(swarmStateSchema.parse(current))
-    } catch (error) {
-      return err(
-        error instanceof Error ? error.message : "Failed to read swarm state"
-      )
-    }
-  }
-
+  const { swarmId, isMultiSwarm } = options
+  const running = agents.filter(
+    (agent) => agent.state === "running" || agent.state === "blocked"
+  )
   try {
-    // Rust `/swarm stop [--swarm <id>] all` natively supports multi-swarm scoping,
-    // but never send an unscoped `stop all` in multi-swarm mode without a target swarmId.
-    if (
-      shouldStop &&
-      (!options?.isMultiSwarm || Boolean(swarmId)) &&
-      typeof ipcClient.swarm.stopAll === "function"
-    ) {
-      const stopped = swarmId
-        ? await ipcClient.swarm.stopAll(swarmId)
-        : await ipcClient.swarm.stopAll()
-      return ok(swarmStateSchema.parse(stopped))
+    // Never an unscoped `stop all` while there is more than one swarm.
+    if (running.length > 0 && (!isMultiSwarm || swarmId)) {
+      return ok(swarmStateSchema.parse(await ipcClient.swarm.stopAll(swarmId)))
     }
-    let latest: SwarmState | null = null
-    for (const target of targets) {
-      latest = await ipcClient.swarm.toggleAgentState(
-        target.id,
-        target.state,
-        {
-          swarmId,
-          canResume: shouldStop ? false : true,
-        }
-      )
+    for (const agent of running) {
+      await ipcClient.swarm.toggleAgentState(agent.id, agent.state, {
+        canResume: false,
+      })
     }
-    if (!latest) {
-      latest = await ipcClient.swarm.getState(swarmId)
-    }
-    return ok(swarmStateSchema.parse(latest))
+    return ok(swarmStateSchema.parse(await ipcClient.swarm.getState(swarmId)))
   } catch (error) {
     return err(
-      error instanceof Error
-        ? error.message
-        : shouldStop
-          ? "Failed to stop running workers"
-          : "Failed to resume stopped workers"
+      error instanceof Error ? error.message : "Failed to stop the agents"
     )
   }
 }

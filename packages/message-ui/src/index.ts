@@ -157,6 +157,11 @@ export {
 export { createPhoneControl, type PhoneControl } from "./phone/phone-control";
 export { createPhoneStandIn } from "./phone/phone-stand-in";
 export {
+  EngineBlockedPanel,
+  type EngineBlock,
+  type EngineBlockedPanelProps,
+} from "./engine/EngineBlockedPanel";
+export {
   dismissCompactionNotice,
   forgetRunningCompactions,
   readCompactionFrame,

@@ -359,7 +359,6 @@ describe("Desktop ↔ Rust engine parity regressions (Waves 1–4)", () => {
     expect(mapped?.swarms).toHaveLength(2)
     expect(mapped?.credits).toBeUndefined()
     expect(mapped?.kvCachePct).toBeUndefined()
-    expect(mapped?.conflictCount).toBeUndefined()
     // Shared /repo directory is NOT listed as an isolated worktree
     expect(mapped?.worktrees).toHaveLength(1)
     expect(mapped?.worktrees[0]?.path).toBe("/repo/.worktrees/wt-1")

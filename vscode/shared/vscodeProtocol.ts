@@ -155,6 +155,7 @@ export const PendingPermissionViewSchema = z.object({
   riskTier: RiskTierSchema.optional(),
   command: z.string().optional(),
   permissionMode: PermissionModeIdSchema.optional(),
+  askedAtMs: z.number().optional(),
 });
 export type PendingPermissionView = z.infer<typeof PendingPermissionViewSchema>;
 
@@ -222,6 +223,8 @@ export const DaemonStatusViewSchema = z.object({
   pid: z.number().optional(),
   capabilities: z.array(z.string()),
   error: z.string().optional(),
+  /** Windows refuses to start the engine, and why. */
+  blockedBy: z.enum(["smart-app-control", "other", "restart"]).optional(),
   isRayuRepo: z.boolean().optional(),
   downloadProgress: z.number().min(0).max(100).optional(),
   downloadPhase: z
@@ -3397,6 +3400,10 @@ export const HostToWebviewMessageSchema = z.union([
     sessionId: z.string(),
     requestId: z.string(),
     decision: z.enum(["allow_once", "allow_always", "deny"]),
+  }),
+  z.object({
+    type: z.literal("rayucode.permission.openChanged"),
+    pendingPermissions: z.record(z.string(), z.array(PendingPermissionViewSchema)),
   }),
   z.object({
     type: z.literal("rayucode.permission.modeSync"),

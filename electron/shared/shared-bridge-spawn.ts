@@ -10,10 +10,8 @@ import {
 } from "@rayu-dev/rayucode-sdk"
 import {
   findBridgePidsForSocket,
-  formatWindowsApplicationControlMessage,
   isBridgeEndpointListening,
   isProcessAlive,
-  isWindowsApplicationControlError,
   terminatePidsBestEffort,
 } from "./bridge-process-cleanup.js"
 import {
@@ -22,6 +20,7 @@ import {
   prepareRuntimeUpgradeCandidate,
   resolveSharedEngineStoreDir,
 } from "./engine-binary-installer.js"
+import { explainStartError } from "./windows-block.js"
 
 export function extractEngineSemver(raw?: string): string | undefined {
   const match = /(?:^|[\s/])v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)/.exec(raw?.trim() ?? "")
@@ -609,10 +608,10 @@ export async function spawnSharedApiBridge(
 
       child.once("error", (err) => {
         log?.(`Bridge spawn error: ${err.message}`)
-        const message = isWindowsApplicationControlError(err)
-          ? formatWindowsApplicationControlMessage("the RayuCode Rust engine (rayu.exe)")
-          : `Failed to start Rayu api-bridge (${binary}): ${err.message}`
-        childExitedError = new SharedBridgeSpawnError(message, { cause: err })
+        childExitedError = new SharedBridgeSpawnError(
+          `Failed to start Rayu api-bridge (${binary}): ${err.message}`,
+          { cause: err }
+        )
       })
 
       try {
@@ -638,6 +637,8 @@ export async function spawnSharedApiBridge(
       }
     }
     return {}
+  } catch (error) {
+    throw await explainStartError(error)
   } finally {
     if (logFd !== undefined) {
       try {

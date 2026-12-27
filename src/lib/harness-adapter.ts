@@ -1623,6 +1623,8 @@ function upsertTrackerSwarmCall(
         record.input && Object.keys(record.input).length > 0
           ? record.input
           : prev.input,
+      // When it was sent, not when the last answer came: the posts are in this order.
+      timestampMs: prev.timestampMs ?? record.timestampMs,
     }
   } else {
     tracker.swarmToolCalls.push(record)

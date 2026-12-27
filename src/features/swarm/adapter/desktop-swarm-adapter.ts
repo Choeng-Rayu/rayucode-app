@@ -56,27 +56,7 @@ export function toSharedSwarmState(swarm: SwarmState): SharedSwarmState {
       ?.worktree ??
     useAppStore.getState().activeWorkspacePath ??
     undefined
-  return {
-    swarmId: swarm.swarmId,
-    title: swarm.title,
-    planVersion: swarm.planVersion,
-    ...(swarm.credits !== undefined ? { credits: swarm.credits } : {}),
-    ...(swarm.kvCachePct !== undefined ? { kvCachePct: swarm.kvCachePct } : {}),
-    ...(swarm.conflictCount !== undefined
-      ? { conflictCount: swarm.conflictCount }
-      : {}),
-    ...(swarm.conflicts ? { conflicts: swarm.conflicts } : {}),
-    ...(swarm.pendingProposals
-      ? { pendingProposals: swarm.pendingProposals }
-      : {}),
-    agents: swarm.agents.map((a) => toSharedSwarmAgent(a, coordinatorDir)),
-    messages: swarm.messages,
-    planScopes: swarm.planScopes,
-    worktrees: swarm.worktrees,
-    available: swarm.available,
-    unavailableReason: swarm.unavailableReason,
-    updatedAtMs: swarm.updatedAtMs,
-  }
+  return { ...swarm, agents: swarm.agents.map((a) => toSharedSwarmAgent(a, coordinatorDir)) }
 }
 
 export function toSharedActionResult(
@@ -102,7 +82,7 @@ export function useDesktopSwarmModelOptions(): SharedSwarmModelOption[] {
 
   return React.useMemo(() => {
     const options: SharedSwarmModelOption[] = [
-      { value: INHERIT_MODEL_VALUE, label: "Inherit coordinator" },
+      { value: INHERIT_MODEL_VALUE, label: "Same model" },
     ]
     const seen = new Set<string>([INHERIT_MODEL_VALUE])
     for (const profile of agentsQuery.data?.profiles ?? []) {
@@ -111,7 +91,7 @@ export function useDesktopSwarmModelOptions(): SharedSwarmModelOption[] {
       seen.add(value)
       options.push({
         value,
-        label: `Persona: ${profile.name} (${profile.model})`,
+        label: `${profile.name} (${profile.model})`,
       })
     }
     for (const item of liveModels) {

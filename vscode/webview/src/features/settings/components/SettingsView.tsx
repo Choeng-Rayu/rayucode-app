@@ -168,9 +168,6 @@ export function SettingsView({ initialSection, className }: SettingsViewProps) {
     isPingingDaemon,
     reloadDaemonAndBridge,
     isReloadingDaemon,
-    updateEngine,
-    isUpdatingEngine,
-    reconnectDaemon,
     openOutputLog,
     updateRuntime,
     runDoctor,
@@ -694,13 +691,8 @@ export function SettingsView({ initialSection, className }: SettingsViewProps) {
                     telemetry={telemetry}
                     doctorResults={doctorResults}
                     selfDevOutput={selfDevOutput}
-                    onPingDaemon={pingDaemon}
-                    isPingingDaemon={isPingingDaemon}
                     onReloadDaemonAndBridge={reloadDaemonAndBridge}
                     isReloadingDaemon={isReloadingDaemon}
-                    onUpdateEngine={updateEngine}
-                    isUpdatingEngine={isUpdatingEngine}
-                    onReconnectDaemon={reconnectDaemon}
                     onOpenOutputLog={openOutputLog}
                     onUpdateRuntime={updateRuntime}
                     onRunDoctor={runDoctor}

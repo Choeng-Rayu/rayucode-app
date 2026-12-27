@@ -1566,54 +1566,6 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
     },
   });
 
-  const reconnectDaemonMutation = useMutation({
-    mutationFn: () => callRpc("daemon.reconnect"),
-    onSuccess: (nextStatus) => {
-      setDaemonStatus(nextStatus);
-      queryClient.setQueryData(["daemon", "status"], nextStatus);
-      if (nextStatus.state === "error" || nextStatus.error) {
-        const msg =
-          nextStatus.error ?? "Failed to reconnect to Rayu Daemon socket.";
-        setStatusMessage(msg);
-        toast.error(msg);
-      } else {
-        setStatusMessage("Reconnected to Rayu Daemon socket.");
-      }
-    },
-    onError: (err) => {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : "Failed to reconnect to Rayu Daemon socket.";
-      setStatusMessage(msg);
-      toast.error(msg);
-    },
-  });
-
-  const updateEngineMutation = useMutation({
-    mutationFn: () => callRpc("daemon.updateEngine"),
-    onSuccess: (nextStatus) => {
-      setDaemonStatus(nextStatus);
-      queryClient.setQueryData(["daemon", "status"], nextStatus);
-      if (nextStatus.error) {
-        const msg = `Rayu engine update failed: ${nextStatus.error}`;
-        setStatusMessage(msg);
-        toast.error(msg);
-      } else {
-        setStatusMessage(
-          nextStatus.statusMessage ??
-            `Rayu engine ready${nextStatus.managedVersion ? ` (${nextStatus.managedVersion})` : ""}.`,
-        );
-      }
-    },
-    onError: (err) => {
-      const msg =
-        err instanceof Error ? err.message : "Failed to update Rayu engine.";
-      setStatusMessage(msg);
-      toast.error(msg);
-    },
-  });
-
   const openOutputLogMutation = useMutation({
     mutationFn: () => requireOperation(callRpc("daemon.openOutputLog")),
     onSuccess: () => {
@@ -1977,9 +1929,6 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
     isPingingDaemon: pingDaemonMutation.isPending,
     reloadDaemonAndBridge: () => reloadDaemonMutation.mutateAsync(),
     isReloadingDaemon: reloadDaemonMutation.isPending,
-    updateEngine: () => updateEngineMutation.mutateAsync(),
-    isUpdatingEngine: updateEngineMutation.isPending,
-    reconnectDaemon: () => reconnectDaemonMutation.mutateAsync(),
     openOutputLog: () => openOutputLogMutation.mutateAsync(),
     updateRuntime: (patch: {
       socketPath?: string;

@@ -9,7 +9,6 @@ import {
   ChevronUp,
   ClipboardPaste,
   Copy,
-  Download,
   ExternalLink,
   Eye,
   EyeOff,
@@ -19,7 +18,6 @@ import {
   Loader2,
   Lock,
   Moon,
-  RefreshCw,
   ShieldCheck,
   Sun,
   X,
@@ -35,6 +33,7 @@ import { useAppStore } from "@/lib/app-store";
 import { mediaUrl } from "@/lib/media-url";
 import { callRpc, postToHost } from "@/lib/rpc-client";
 import { cn } from "@/lib/utils";
+import { EngineButton } from "./EngineButton";
 
 export interface AuthWelcomeScreenProps {
   onContinue?: () => void;
@@ -70,8 +69,6 @@ export function AuthWelcomeScreen({
     "vscode" | "loopback" | null
   >(null);
   const [submitting, setSubmitting] = React.useState(false);
-  const [restartingDaemon, setRestartingDaemon] = React.useState(false);
-  const [updatingEngine, setUpdatingEngine] = React.useState(false);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [doctorOpen, setDoctorOpen] = React.useState(false);
   const [doctorLoading, setDoctorLoading] = React.useState(false);
@@ -319,44 +316,6 @@ export function AuthWelcomeScreen({
       );
     } finally {
       setSubmitting(false);
-    }
-  };
-
-  const handleRestartDaemon = async () => {
-    setErrorMsg(null);
-    setRestartingDaemon(true);
-    try {
-      const next = await callRpc("daemon.restart");
-      setDaemonStatus(next);
-      if (next.state === "connected") {
-        toast.success("Rayu Engine reconnected");
-      }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Failed to restart Rayu engine",
-      );
-    } finally {
-      setRestartingDaemon(false);
-    }
-  };
-
-  const handleUpdateEngine = async () => {
-    setErrorMsg(null);
-    setUpdatingEngine(true);
-    try {
-      const next = await callRpc("daemon.updateEngine");
-      setDaemonStatus(next);
-      if (next.state === "connected") {
-        toast.success(next.statusMessage ?? "Rayu Engine installed and ready");
-      } else if (next.error) {
-        setErrorMsg(next.error);
-      }
-    } catch (err) {
-      setErrorMsg(
-        err instanceof Error ? err.message : "Failed to install Rayu engine",
-      );
-    } finally {
-      setUpdatingEngine(false);
     }
   };
 
@@ -909,42 +868,7 @@ export function AuthWelcomeScreen({
                       <Activity className="size-3" aria-hidden="true" />
                       <span>Run Doctor</span>
                     </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="xs"
-                      disabled={updatingEngine || restartingDaemon}
-                      onClick={() => void handleUpdateEngine()}
-                      data-testid="auth-install-engine"
-                    >
-                      <Download
-                        className={cn(
-                          "size-3",
-                          updatingEngine && "animate-pulse",
-                        )}
-                        aria-hidden="true"
-                      />
-                      <span>
-                        {updatingEngine ? "Installing..." : "Install / Update Engine"}
-                      </span>
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="default"
-                      size="xs"
-                      disabled={restartingDaemon || updatingEngine}
-                      onClick={() => void handleRestartDaemon()}
-                      data-testid="auth-start-daemon"
-                    >
-                      <RefreshCw
-                        className={cn(
-                          "size-3",
-                          restartingDaemon && "animate-spin",
-                        )}
-                        aria-hidden="true"
-                      />
-                      <span>Retry</span>
-                    </Button>
+                    <EngineButton />
                   </div>
                 </div>
 

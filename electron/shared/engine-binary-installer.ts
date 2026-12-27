@@ -8,6 +8,7 @@ import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import { promisify } from "node:util";
 import zlib from "node:zlib";
 import { isInsideDir, isTrustedDownloadUrl } from "./path-and-git-guards.js";
+import { EngineBlockedError, explainStartError, isSmartAppControlOn } from "./windows-block.js";
 
 const execFileAsync = promisify(execFileCallback);
 
@@ -111,6 +112,8 @@ export interface InstallerState {
   lastExtensionVersion?: string;
   lastKnownLatestVersion?: string;
   lastError?: string;
+  /** Windows did not start this version. It is not downloaded again while Smart App Control is on. */
+  blockedVersion?: string;
 }
 
 export type InstallProgressPhase =
@@ -150,6 +153,9 @@ export interface InstallerOptions {
   sharedVersionsDirs?: string[];
   fetchImpl?: FetchLike;
   onProgress?: (event: InstallProgressEvent) => void;
+  /** Throws an `EngineBlockedError` if Windows does not start this version. */
+  checkStart?: (binaryPath: string) => Promise<void>;
+  isBlocking?: () => Promise<boolean>;
 }
 
 export interface EnsureBinaryResult {
@@ -2153,6 +2159,20 @@ export function cleanupOldVersions(storageDir: string, keepVersions: string[]): 
   }
 }
 
+/** A version that Windows blocks must not take the place of one that works. */
+async function checkThatWindowsStartsIt(binaryPath: string): Promise<void> {
+  if (process.platform !== "win32") return;
+  try {
+    await execFileAsync(binaryPath, ["--no-update", "version", "--json"], {
+      timeout: 20_000,
+      windowsHide: true,
+    });
+  } catch (error) {
+    const explained = await explainStartError(error);
+    if (explained instanceof EngineBlockedError) throw explained;
+  }
+}
+
 async function installVersionLocked(options: {
   storageDir: string;
   version: string;
@@ -2164,6 +2184,7 @@ async function installVersionLocked(options: {
   userAgent?: string;
   fetchImpl: FetchLike;
   onProgress?: (event: InstallProgressEvent) => void;
+  checkStart?: (binaryPath: string) => Promise<void>;
   repairUpgradeCandidate?: boolean;
 }): Promise<ManagedBinaryInfo> {
   const {
@@ -2177,6 +2198,7 @@ async function installVersionLocked(options: {
     userAgent,
     fetchImpl,
     onProgress,
+    checkStart = checkThatWindowsStartsIt,
   } = options;
 
   if (!isValidReleaseTag(version)) {
@@ -2200,6 +2222,7 @@ async function installVersionLocked(options: {
     target.arch,
   );
   if (preExisting && !options.repairUpgradeCandidate) {
+    await checkStart(preExisting);
     const existingSha = await computeSha256(preExisting);
     if (!fs.existsSync(path.join(versionDir, VERSION_SHA256_FILENAME))) {
       writeVersionSha256ManifestSync(versionDir, preExisting, existingSha);
@@ -2419,6 +2442,13 @@ async function installVersionLocked(options: {
     );
   }
 
+  try {
+    await checkStart(finalBinaryPath);
+  } catch (error) {
+    fs.rmSync(versionDir, { recursive: true, force: true });
+    throw error;
+  }
+
   // SEC-1: compute and persist the extracted binary's SHA-256 in `<versionDir>/.sha256`
   // (`0o600`) and `managed-binary.json` so `runtime_upgrade.rs` verifies it before exec.
   const binarySha256 = await computeSha256(finalBinaryPath);
@@ -2591,6 +2621,7 @@ export async function ensureManagedBinary(
         userAgent: options.userAgent,
         fetchImpl,
         onProgress: options.onProgress,
+        checkStart: options.checkStart,
       });
 
       writeInstallerStateSafe(options.storageDir, {
@@ -2681,6 +2712,12 @@ export async function checkAndUpdateManagedBinary(
       });
       activeVersion = latestVersion;
 
+      const isStillBlocked =
+        state?.blockedVersion === latestVersion &&
+        !options.force &&
+        (await (options.isBlocking ?? isSmartAppControlOn)());
+      if (isStillBlocked) throw new EngineBlockedError("smart-app-control");
+
       const effectiveCurrentVersion =
         latestCurrent?.version ??
         (options.installedVersionHint &&
@@ -2723,6 +2760,7 @@ export async function checkAndUpdateManagedBinary(
         userAgent: options.userAgent,
         fetchImpl,
         onProgress: options.onProgress,
+        checkStart: options.checkStart,
       });
 
       writeInstallerStateSafe(options.storageDir, {
@@ -2740,12 +2778,18 @@ export async function checkAndUpdateManagedBinary(
       };
     });
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
+    const isBlocked = err instanceof EngineBlockedError && current;
+    const message = isBlocked
+      ? `${err.message} Version ${activeVersion} is not used. You keep ${current.version}.`
+      : err instanceof Error
+        ? err.message
+        : String(err);
     writeInstallerStateSafe(options.storageDir, {
       lastCheckedAt: new Date().toISOString(),
       lastExtensionVersion: options.extensionVersion,
       lastKnownLatestVersion: state?.lastKnownLatestVersion,
       lastError: message,
+      ...(err instanceof EngineBlockedError ? { blockedVersion: activeVersion } : {}),
     });
     options.onProgress?.({
       phase: "error",

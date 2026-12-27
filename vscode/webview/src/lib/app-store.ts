@@ -1,7 +1,7 @@
+import { readSwarmSnapshot } from "@rayu-dev/rayucode-message-ui/swarm";
 import {
   createOrReuseDraft,
   normalizeLiveSwarmPushMessage,
-  normalizeRawSwarmSnapshot,
   type ProvisionalDraftSession,
   type SwarmActivityModel,
   type SwarmDialogueMessage,
@@ -24,6 +24,7 @@ import type {
   HostToWebviewMessage,
   ImageAttachmentView,
   OpenLocation,
+  PendingPermissionView,
   PermissionModeId,
   ServiceTier,
   SessionSummaryView,
@@ -605,6 +606,27 @@ function persistWebviewStateSnapshot(state: {
   } catch {
     // ignore
   }
+}
+
+/** The open questions of all chats, as the host sends them. */
+function toPermissionQueues(
+  open: Record<string, PendingPermissionView[]> | undefined,
+): {
+  queues: Record<string, PendingPermissionRequest[]>;
+  heads: Record<string, PendingPermissionRequest | null>;
+} {
+  const queues: Record<string, PendingPermissionRequest[]> = {};
+  const heads: Record<string, PendingPermissionRequest | null> = {};
+  for (const [sessionId, list] of Object.entries(open ?? {})) {
+    if (list.length === 0) continue;
+    queues[sessionId] = list.map((item) => ({
+      ...item,
+      sessionId: item.sessionId || sessionId,
+      riskTier: item.riskTier === "hard_deny" ? "catastrophic" : item.riskTier,
+    }));
+    heads[sessionId] = queues[sessionId][0] ?? null;
+  }
+  return { queues, heads };
 }
 
 const MAX_SWARM_SESSIONS_CACHED = 6;
@@ -1496,12 +1518,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         const existingIdx = currentQueue.findIndex(
           (item) => item.requestId === pendingPermission.requestId,
         );
+        const asked = {
+          ...pendingPermission,
+          askedAtMs:
+            pendingPermission.askedAtMs ??
+            currentQueue[existingIdx]?.askedAtMs ??
+            Date.now(),
+        };
         const updatedQueue =
           existingIdx >= 0
-            ? currentQueue.map((item, i) =>
-                i === existingIdx ? pendingPermission : item,
-              )
-            : [...currentQueue, pendingPermission];
+            ? currentQueue.map((item, i) => (i === existingIdx ? asked : item))
+            : [...currentQueue, asked];
         nextQueues[targetSid] = updatedQueue;
         const head = updatedQueue[0] ?? null;
         nextMap[targetSid] = head;
@@ -1754,37 +1781,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           const scopedTasks = resolvedSessionId
             ? rawTasks.filter((t) => t.sessionId === resolvedSessionId)
             : [];
-          const nextPendingQueues: Record<string, PendingPermissionRequest[]> = {
+          const openPermissions = toPermissionQueues(msg.pendingPermissions);
+          const nextPendingQueues = {
             ...state.pendingPermissionsBySession,
+            ...openPermissions.queues,
           };
-          const nextPendingHeads: Record<
-            string,
-            PendingPermissionRequest | null
-          > = {
+          const nextPendingHeads = {
             ...state.pendingPermissionBySession,
+            ...openPermissions.heads,
           };
-          if (msg.pendingPermissions) {
-            for (const [sid, list] of Object.entries(msg.pendingPermissions)) {
-              const normalizedList: PendingPermissionRequest[] = list.map(
-                (item) => ({
-                  sessionId: item.sessionId || sid,
-                  requestId: item.requestId,
-                  toolName: item.toolName,
-                  description: item.description,
-                  riskTier:
-                    item.riskTier === "hard_deny"
-                      ? "catastrophic"
-                      : item.riskTier,
-                  command: item.command,
-                  permissionMode: item.permissionMode,
-                }),
-              );
-              if (normalizedList.length > 0) {
-                nextPendingQueues[sid] = normalizedList;
-                nextPendingHeads[sid] = normalizedList[0] ?? null;
-              }
-            }
-          }
           const activePendingHead = resolvedSessionId
             ? (nextPendingHeads[resolvedSessionId] ?? state.pendingPermission)
             : state.pendingPermission;
@@ -1857,7 +1862,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             ...(msg.activeSwarm !== undefined
               ? { activeSwarm: msg.activeSwarm }
               : {}),
-            ...(msg.surface !== "swarmTab" && msg.activeSwarmRaw !== undefined
+            ...(msg.activeSwarmRaw !== undefined
               ? {
                   activeSwarmRaw: msg.activeSwarmRaw,
                   activeSwarmRawUpdatedAtMs: Date.now(),
@@ -2079,7 +2084,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               for (const cachedSid of cachedSessionIds) {
                 const normalizedForSid =
                   nextRaw && isSwarmOf(nextRaw, cachedSid)
-                    ? normalizeRawSwarmSnapshot(nextRaw, cachedSid)
+                    ? readSwarmSnapshot(nextRaw, cachedSid)
                     : null;
                 if (isFullStatus) {
                   updated[cachedSid] = normalizedForSid;
@@ -2099,13 +2104,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               isOfOtherChat && isSwarmOf(nextRaw, chatId)
                 ? state.activeSwarm
                 : msg.swarm,
-            ...(state.surface === "swarmTab"
-              ? {}
-              : {
-                  activeSwarmRaw: nextRaw,
-                  ...(rawChanged ? { activeSwarmRawUpdatedAtMs: nowMs } : {}),
-                  sessionSwarmSnapshotBySession: nextSessionSwarmMap,
-                }),
+            activeSwarmRaw: nextRaw,
+            ...(rawChanged ? { activeSwarmRawUpdatedAtMs: nowMs } : {}),
+            sessionSwarmSnapshotBySession: nextSessionSwarmMap,
           };
         });
         return;
@@ -2198,6 +2199,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       case "rayucode.permission.resolved":
         get().clearPendingPermission(msg.sessionId, msg.requestId);
         return;
+      case "rayucode.permission.openChanged": {
+        const { queues, heads } = toPermissionQueues(msg.pendingPermissions);
+        set({
+          pendingPermissionsBySession: queues,
+          pendingPermissionBySession: heads,
+        });
+        return;
+      }
       case "rayucode.permission.modeSync": {
         if (msg.isDefault) {
           set({ defaultPermissionMode: msg.mode });

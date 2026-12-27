@@ -4,6 +4,8 @@ import { nextHistorySlot, reconcileChatTurns } from "@rayu-dev/rayucode-message-
 import {
   compactSwarmActivityForSync,
   finalizeSwarmActivityOnTurnEnd,
+  normalizeSwarmPush,
+  readSwarmSnapshot,
 } from "@rayu-dev/rayucode-message-ui/swarm"
 import {
   mergeTurnNotices,
@@ -17,7 +19,6 @@ import {
   formatActiveProductLabel,
   normalizeActiveProduct,
   normalizeLiveSwarmPushMessage,
-  normalizeRawSwarmSnapshot,
 } from "@rayu-dev/rayucode-session-core/client"
 import { useQueryClient, type QueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
@@ -767,7 +768,7 @@ function refreshPostTurnSwarmState(
   const store = useAppStore.getState()
   // Keep Desktop's dedicated Swarm Tab updated even in Full Tab mode (`mode: "tab"`),
   // where `<ChatStream />` is unmounted and cannot run its debounced sync effect.
-  if (store.swarmTab.open && store.swarmTab.sessionId === sessionId) {
+  if (store.swarmTab.sessionId === sessionId) {
     const nextTabActivity = finalizedTurnActivity
       ? finalizeSwarmActivityOnTurnEnd(finalizedTurnActivity, outcome)
       : store.swarmTabTurnActivity
@@ -795,7 +796,7 @@ function refreshPostTurnSwarmState(
       .getRawSnapshot()
       .then((raw) => {
         if (!raw) return
-        const normalized = normalizeRawSwarmSnapshot(raw, sessionId)
+        const normalized = readSwarmSnapshot(raw, sessionId)
         useAppStore
           .getState()
           .setSessionSwarmSnapshot(sessionId, normalized, "poll")
@@ -1122,7 +1123,7 @@ export function processHarnessFrame(
 
   const nowMs = Date.now()
   if (evName === "swarm_status") {
-    const normalized = normalizeRawSwarmSnapshot(frame, targetSessionId)
+    const normalized = normalizeSwarmPush(frame, targetSessionId)
     useAppStore
       .getState()
       .setSessionSwarmSnapshot(targetSessionId, normalized, "push")

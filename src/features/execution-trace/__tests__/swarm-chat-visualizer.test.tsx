@@ -163,9 +163,7 @@ describe("Desktop Main Chat Subagent & Swarm Trigger + Dedicated Tab", () => {
     const strip = await screen.findByTestId("swarm-chat-trigger-strip")
     expect(strip).toHaveAttribute("data-active", "true")
     expect(screen.getByTestId("swarm-trigger-agent-auth-worker")).toBeInTheDocument()
-    expect(screen.getByTestId("swarm-trigger-latest-talk")).toHaveTextContent(
-      "Map middleware call sites"
-    )
+    expect(screen.getByTestId("swarm-team-words")).toHaveTextContent("2 agents, all working")
     // Heavy duplicate dock is NOT mounted when inline trigger is already shown
     expect(screen.queryByTestId("swarm-live-dock")).not.toBeInTheDocument()
 
@@ -263,9 +261,17 @@ describe("Desktop Main Chat Subagent & Swarm Trigger + Dedicated Tab", () => {
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy()
     expect(dockSlot).toHaveAttribute("data-active", "true")
-    expect(screen.getByTestId("swarm-trigger-latest-talk")).toHaveTextContent(
-      "14/14 unit tests passing"
-    )
+    expect(screen.getByTestId("swarm-team-words")).toHaveTextContent("1 agent, working")
+    // Its question is already in the card, before the user has opened anything.
+    act(() => {
+      useAppStore.getState().setPendingPermission({
+        sessionId: SESSION_ID,
+        requestId: "perm_1",
+        toolName: "bash",
+        description: "Worker tests-worker: Run `vitest run`",
+      })
+    })
+    expect(screen.getByTestId("swarm-team-words")).toHaveTextContent("1 agent, needs you")
     // Auto-open is off, so Swarm tab stayed closed until clicked
     expect(useAppStore.getState().swarmTab.open).toBe(false)
 
@@ -324,15 +330,39 @@ describe("Desktop Main Chat Subagent & Swarm Trigger + Dedicated Tab", () => {
     const strip = screen.getByTestId("swarm-chat-trigger-strip")
     expect(strip).toHaveAttribute("data-active", "false")
     expect(screen.getByTestId("swarm-trigger-agent-lint-worker")).toBeInTheDocument()
-    expect(screen.getByTestId("swarm-trigger-latest-talk")).toHaveTextContent(
-      "Design tokens clean"
-    )
+    expect(screen.getByTestId("swarm-team-words")).toHaveTextContent("2 agents, all done")
     // Completed historical turn does NOT auto-open the Swarm tab
     expect(useAppStore.getState().swarmTab.open).toBe(false)
 
     // Clicking Open Swarm Tab opens dedicated tab on demand
     fireEvent.click(screen.getByTestId("swarm-open-tab-btn"))
     expect(useAppStore.getState().swarmTab.open).toBe(true)
+  })
+
+  it("hands agents that could not be started to the Swarm page when the chat closes", () => {
+    const turns = mapHistoryMessagesToTurns(SESSION_ID, [
+      { role: "user", content: "Build the search" },
+      {
+        role: "tool",
+        tool: {
+          id: "tu_1",
+          name: "swarm",
+          input: { action: "spawn", label: "Search", prompt: "Build it" },
+        },
+        content: "Error: Failed to spawn agent: no folder /x",
+      },
+      { role: "assistant", content: "That did not work." },
+    ])
+    const { unmount } = renderStream(turns)
+    expect(screen.getByTestId("swarm-team-words")).toHaveTextContent(
+      "1 agent, not started"
+    )
+    unmount()
+    const { swarmTab, swarmTabTurnActivity } = useAppStore.getState()
+    expect(swarmTab).toMatchObject({ open: false, sessionId: SESSION_ID })
+    expect(swarmTabTurnActivity!.agents).toContainEqual(
+      expect.objectContaining({ name: "Search", status: "failed" })
+    )
   })
 
   it("evicts old session swarm caches past 6 sessions, decouples swarmTabTurnActivity from swarmTab, and only advances swarmPushSeq on daemon pushes", () => {
@@ -401,6 +431,32 @@ describe("Desktop Main Chat Subagent & Swarm Trigger + Dedicated Tab", () => {
     // Closing Swarm tab frees swarmTabTurnActivity immediately
     store.closeSwarmTab()
     expect(useAppStore.getState().swarmTabTurnActivity).toBeNull()
+  })
+
+  it("keeps the time when a message was sent, also when its tool answers later", () => {
+    const tracker = createHarnessStreamTracker()
+    const now = vi.spyOn(Date, "now")
+    const frame = (ev: string, id: string, atMs: number, output?: string) => {
+      now.mockReturnValue(atMs)
+      return mapHarnessFrameToLiveEvents(
+        {
+          ev,
+          session_id: "session_owl_1000_0001",
+          call_id: id,
+          name: "swarm",
+          input: { action: "spawn", label: id, prompt: `Build ${id}` },
+          ...(output ? { output } : {}),
+        },
+        tracker
+      )
+    }
+    frame("tool_exec", "one", 1_000)
+    frame("tool_exec", "two", 1_010)
+    const events = frame("tool_done", "one", 5_000, "Spawned new agent: session_fox_1000_beef")
+    const live = events.find((event) => event.type === "swarm-activity")
+    expect(
+      live?.type === "swarm-activity" && live.activity.messages.map((message) => message.timestampMs)
+    ).toEqual([1_000, 1_010])
   })
 
   it("finalizes turn swarmActivity on turn_done (resolving Rust spawn session IDs) and resets tracker.swarmToolCalls across turns", () => {

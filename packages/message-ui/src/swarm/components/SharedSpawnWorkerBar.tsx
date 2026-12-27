@@ -1,5 +1,4 @@
 import * as React from "react";
-import { Plus, X } from "lucide-react";
 
 import { cn } from "../../helpers/cn";
 import { UiButton } from "../../primitives";
@@ -27,7 +26,7 @@ export interface SharedSpawnWorkerBarProps {
 }
 
 const DEFAULT_MODEL_OPTIONS: readonly SharedSwarmModelOption[] = [
-  { value: INHERIT_MODEL_VALUE, label: "Inherit coordinator" },
+  { value: INHERIT_MODEL_VALUE, label: "Same model" },
 ];
 
 export function SharedSpawnWorkerBar({
@@ -91,7 +90,7 @@ export function SharedSpawnWorkerBar({
       result = await onSpawn(validation.data);
     } catch (err) {
       setFieldErrors({
-        form: err instanceof Error ? err.message : "Failed to spawn worker",
+        form: err instanceof Error ? err.message : "The agent could not be started.",
       });
       return;
     }
@@ -115,67 +114,26 @@ export function SharedSpawnWorkerBar({
 
   const errorList = Object.values(fieldErrors);
 
+  const clearError = (field: string) => {
+    if (!fieldErrors[field]) return;
+    setFieldErrors(({ [field]: _gone, ...rest }) => rest);
+  };
+  const fieldClass = (hasError: boolean) =>
+    cn(
+      "h-8 rounded-[9px] border bg-inset px-2.5 text-[13px] text-ink placeholder:text-muted-ink focus:border-brand focus:outline-none",
+      hasError ? "border-danger" : "border-premium",
+    );
+
   return (
     <form
       data-slot="spawn-worker-bar"
       data-testid="spawn-worker-bar"
+      aria-label="Add an agent"
       onSubmit={(e) => void handleSubmit(e)}
       noValidate
-      className={cn(
-        "rayu-card-bevel flex flex-col gap-2.5 rounded-[14px] bg-pane px-4 py-3.5",
-        className,
-      )}
+      className={cn("shrink-0 border-b border-hairline bg-pane px-4 py-3", className)}
     >
-      <div className="flex flex-wrap items-center gap-2">
-        <input
-          id="sw-new-name"
-          type="text"
-          value={name}
-          onChange={(e) => {
-            setName(e.target.value);
-            if (fieldErrors.name) {
-              setFieldErrors((prev) => {
-                const next = { ...prev };
-                delete next.name;
-                return next;
-              });
-            }
-          }}
-          aria-label="Worker name"
-          aria-invalid={Boolean(fieldErrors.name)}
-          placeholder="worker-3"
-          className={cn(
-            "h-[34px] w-[144px] shrink-0 rounded-[9px] border bg-inset px-2.5 font-mono text-[13px] text-ink placeholder:text-muted-ink focus:border-brand focus:outline-none",
-            fieldErrors.name ? "border-danger" : "border-premium",
-          )}
-        />
-
-        <SwarmSelect
-          ariaLabel="Reasoning effort"
-          value={effort}
-          onValueChange={setEffort}
-          options={SWARM_EFFORT_OPTIONS}
-          className="min-w-[136px]"
-        />
-
-        <SwarmSelect
-          ariaLabel="Model"
-          value={effectiveModel}
-          onValueChange={setModel}
-          options={resolvedModels}
-          className="min-w-[156px]"
-        />
-
-        <SwarmSelect
-          ariaLabel="Workspace scope"
-          value={worktree}
-          onValueChange={setWorktree}
-          options={SWARM_WORKTREE_SCOPES}
-          className="min-w-[172px]"
-        />
-      </div>
-
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-2">
         <input
           ref={taskInputRef}
           id="sw-new-task"
@@ -183,54 +141,68 @@ export function SharedSpawnWorkerBar({
           value={task}
           onChange={(e) => {
             setTask(e.target.value);
-            if (fieldErrors.task) {
-              setFieldErrors((prev) => {
-                const next = { ...prev };
-                delete next.task;
-                return next;
-              });
-            }
+            clearError("task");
           }}
-          aria-label="Worker task"
+          aria-label="Task of the agent"
           aria-invalid={Boolean(fieldErrors.task)}
-          placeholder="Assign todo lane task, e.g. Add mid-flight streaming retry dedup regression test"
-          className={cn(
-            "h-[34px] min-w-[220px] flex-1 rounded-[9px] border bg-inset px-3 text-[13px] text-ink placeholder:text-muted-ink focus:border-brand focus:outline-none",
-            fieldErrors.task ? "border-danger" : "border-premium",
-          )}
+          placeholder="What should the new agent do?"
+          className={cn("w-full", fieldClass(Boolean(fieldErrors.task)))}
         />
-
-        <UiButton
-          type="button"
-          variant="ghost"
-          size="sm"
-          onClick={onCancel}
-          disabled={isSubmitting}
-        >
-          <X className="size-3.5" aria-hidden="true" />
-          <span>Cancel</span>
-        </UiButton>
-
-        <UiButton
-          type="submit"
-          variant="primary"
-          size="sm"
-          disabled={isSubmitting}
-        >
-          <Plus className="size-3.5" aria-hidden="true" />
-          <span>{isSubmitting ? "Spawning..." : "Spawn"}</span>
-        </UiButton>
-      </div>
-
-      {errorList.length > 0 && (
-        <div
-          role="alert"
-          data-slot="spawn-worker-error"
-          className="rounded-md border border-danger/35 bg-danger-soft px-3 py-1.5 text-xs text-danger"
-        >
-          {errorList[0]}
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            id="sw-new-name"
+            type="text"
+            value={name}
+            onChange={(e) => {
+              setName(e.target.value);
+              clearError("name");
+            }}
+            aria-label="Name of the agent"
+            aria-invalid={Boolean(fieldErrors.name)}
+            placeholder="worker-3"
+            className={cn("w-[116px]", fieldClass(Boolean(fieldErrors.name)))}
+          />
+          <SwarmSelect
+            ariaLabel="Model"
+            value={effectiveModel}
+            onValueChange={setModel}
+            options={resolvedModels}
+            className="min-w-[128px] flex-1"
+            triggerClassName="h-8"
+          />
+          <SwarmSelect
+            ariaLabel="How much it thinks"
+            value={effort}
+            onValueChange={setEffort}
+            options={SWARM_EFFORT_OPTIONS}
+            className="min-w-[116px] flex-1"
+            triggerClassName="h-8"
+          />
+          <SwarmSelect
+            ariaLabel="Folder"
+            value={worktree}
+            onValueChange={setWorktree}
+            options={SWARM_WORKTREE_SCOPES}
+            className="min-w-[150px] flex-1"
+            triggerClassName="h-8"
+          />
         </div>
-      )}
+        <div className="flex items-center gap-2">
+          {errorList.length > 0 ? (
+            <p role="alert" data-slot="spawn-worker-error" className="m-0 min-w-0 flex-1 text-[12px] text-danger">
+              {errorList[0]}
+            </p>
+          ) : (
+            <span className="flex-1" />
+          )}
+          <UiButton type="button" variant="ghost" onClick={onCancel} disabled={isSubmitting}>
+            Cancel
+          </UiButton>
+          <UiButton type="submit" variant="primary" disabled={isSubmitting}>
+            {isSubmitting ? "Starting..." : "Start"}
+          </UiButton>
+        </div>
+      </div>
     </form>
   );
 }

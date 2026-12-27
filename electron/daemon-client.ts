@@ -2,9 +2,7 @@ import { execFile } from "node:child_process"
 import { EventEmitter } from "node:events"
 import {
   findBridgePidsForSocket,
-  formatWindowsApplicationControlMessage,
   isSameSocketPath,
-  isWindowsApplicationControlError,
   readDaemonPidsFromRegistries,
   removeStaleWindowsBridgeLockIfClosed,
   terminatePidsBestEffort,
@@ -15,6 +13,7 @@ import {
   BundledBinaryIntegrityError,
   checkAndUpdateManagedBinary,
   compareReleaseVersions,
+  computeSha256,
   ensureManagedBinary,
   isValidRustEngineBinary,
   isValidReleaseTag,
@@ -23,6 +22,12 @@ import {
   seedBundledBinaryToSharedStore,
   type InstallProgressEvent,
 } from "./shared/engine-binary-installer.js"
+import {
+  EngineBlockedError,
+  EngineBlockWatch,
+  explainStartError,
+} from "./shared/windows-block.js"
+import type { EngineBlock } from "./shared/engine-block.js"
 import {
   extractEngineSemver as readEngineSemver,
   requestIdleRuntimeUpgrade,
@@ -108,6 +113,7 @@ import {
   evictPooledSession,
   listPooledClients,
 } from "./shared/session-pool-compat.js"
+import { isNeverUsed } from "./shared/session-list-window.js"
 import { SessionOperationQueue } from "./shared/session-lock.js"
 
 /**
@@ -464,6 +470,12 @@ function probeBinarySemver(binaryPath: string): Promise<string | undefined> {
   })
 }
 
+async function hasSameContent(one: string, other: string): Promise<boolean> {
+  if (one === other) return true
+  const [first, second] = await Promise.all([computeSha256(one), computeSha256(other)])
+  return first === second
+}
+
 export function resolveBundledRayuBinaryWithMeta(
   options: {
     resourcesPath?: string
@@ -671,6 +683,8 @@ export interface DaemonConnectionStatus {
   mode?: "live" | "demo"
   capabilities?: string[]
   lastError?: string | null
+  /** Windows refuses to start the engine, and why. */
+  blockedBy?: EngineBlock
   engineSource?: DesktopBinarySource
   managedEngineVersion?: string
   engineUpdate?: DaemonEngineUpdateStatus
@@ -684,6 +698,12 @@ export interface RayuDaemonClientOptions {
   engineStorageDir?: string
   bundledEngineVersion?: string
   resourcesPath?: string
+  /**
+   * The app came from the Microsoft Store. Windows trusts it because of its package,
+   * so only the engine inside is safe from Smart App Control: a copy or a download
+   * has no signature. The Store updates the app and its engine together.
+   */
+  windowsStore?: boolean
   autoUpdateEngine?: boolean
   initialEngineUpdateDelayMs?: number
   periodicEngineUpdateIntervalMs?: number
@@ -808,6 +828,9 @@ export class RayuDaemonClient extends EventEmitter {
   private launching: Promise<DaemonConnectionStatus> | null = null
   private checking: Promise<DaemonConnectionStatus> | null = null
   private shuttingDown = false
+  private readonly windowsBlock = new EngineBlockWatch(() => {
+    void this.launchOrRetry(this.activeWorkingDir ?? undefined)
+  })
   private recoverySessionId: string | null = null
   private readonly reconnectLoop = new ReconnectLoop(() => {
     this.emit("status", this.getStatus())
@@ -862,6 +885,7 @@ export class RayuDaemonClient extends EventEmitter {
   private readonly engineStorageDir?: string
   private readonly bundledEngineVersion?: string
   private readonly resourcesPath?: string
+  private readonly windowsStore: boolean
   private readonly autoUpdateEngine: boolean
   private readonly initialEngineUpdateDelayMs: number
   private readonly periodicEngineUpdateIntervalMs: number
@@ -912,9 +936,11 @@ export class RayuDaemonClient extends EventEmitter {
     this.autoUpdateEngine =
       mergedOptions.autoUpdateEngine ??
       (!mergedOptions.resolveBinary && !isTestEnv)
-    this.engineStorageDir =
-      mergedOptions.engineStorageDir ??
-      (this.autoUpdateEngine ? getDesktopManagedEngineDir() : undefined)
+    this.windowsStore = mergedOptions.windowsStore ?? false
+    this.engineStorageDir = this.windowsStore
+      ? undefined
+      : (mergedOptions.engineStorageDir ??
+        (this.autoUpdateEngine ? getDesktopManagedEngineDir() : undefined))
     this.initialEngineUpdateDelayMs =
       mergedOptions.initialEngineUpdateDelayMs ?? 1_500
     this.periodicEngineUpdateIntervalMs =
@@ -1155,6 +1181,7 @@ export class RayuDaemonClient extends EventEmitter {
         ? { engineUpdate: { ...this.engineUpdateStatus } }
         : {}),
       ...(reconnect ? { reconnect, reconnecting: !reconnect.exhausted } : {}),
+      ...(this.windowsBlock.current ? { blockedBy: this.windowsBlock.current } : {}),
     }
   }
 
@@ -1170,6 +1197,10 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   private resolveBinaryWithSource(): ResolvedDesktopBinary | undefined {
+    if (this.windowsStore && !process.env.RAYU_BINARY?.trim()) {
+      const inPackage = this.resolveBundledBinaryFallback()
+      if (inPackage) return inPackage
+    }
     if (this.customResolveBinary) {
       if (this.preferManagedBinary && this.engineStorageDir) {
         const managed = readManagedBinaryInfo(this.engineStorageDir)
@@ -1757,6 +1788,17 @@ export class RayuDaemonClient extends EventEmitter {
             status: this.getStatus(),
           }
         }
+        if (this.windowsStore) {
+          return {
+            checked: false,
+            updated: false,
+            restarted: false,
+            deferred: false,
+            currentVersion: extractEngineSemver(this.status.version),
+            message: "The Microsoft Store updates RayuCode and its engine.",
+            status: this.getStatus(),
+          }
+        }
         if (!this.engineStorageDir) {
           const msg = "Desktop managed engine storage is unavailable."
           return {
@@ -2238,6 +2280,7 @@ export class RayuDaemonClient extends EventEmitter {
       return this.getStatus()
     }
     if (this.reconnectLoop.progress) return this.getStatus()
+    this.windowsBlock.clear()
     return this.launchAndConnect(workingDir)
   }
 
@@ -2273,6 +2316,7 @@ export class RayuDaemonClient extends EventEmitter {
       this.client.close()
     }
     this.reconnectLoop.reset()
+    this.windowsBlock.clear()
     this.client = client
     this.attachedSessionId = null
     this.configuredToolSessions.clear()
@@ -2769,7 +2813,7 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   async launchAndConnect(workingDir?: string): Promise<DaemonConnectionStatus> {
-    if (this.shuttingDown || this.client) {
+    if (this.shuttingDown || this.client || this.windowsBlock.current) {
       return this.getStatus()
     }
     if (this.launching) {
@@ -2837,27 +2881,23 @@ export class RayuDaemonClient extends EventEmitter {
         try {
           await spawnShared(resolved.path, resolved.version)
         } catch (initialSpawnErr) {
-          // If Windows Smart App Control / WDAC blocked a runtime-downloaded
-          // managed or unmanaged local engine binary (e.g. Store-installed
-          // Desktop whose background engine update is unsigned), fall back
-          // immediately to the trusted bundled binary inside the app package.
-          const isAppControlBlocked = isWindowsApplicationControlError(initialSpawnErr)
+          // Windows blocked this engine. The one that came with the app can have a
+          // signature. The same file again would only bring the same message again.
           let recoveredWithBundled = false
-          if (
-            !this.shuttingDown &&
-            isAppControlBlocked &&
-            (resolved.source === "managed" || resolved.source === "local")
-          ) {
+          if (initialSpawnErr instanceof EngineBlockedError) {
             const bundledFallback = this.resolveBundledBinaryFallback()
-            if (bundledFallback && bundledFallback.path !== resolved.path) {
-              this.preferManagedBinary = false
-              resolved = bundledFallback
-              downloadedDuringLaunch = undefined
-              await spawnShared(resolved.path, resolved.version)
-              recoveredWithBundled = true
-            } else if (resolved.source === "managed") {
+            if (
+              this.shuttingDown ||
+              !bundledFallback ||
+              (await hasSameContent(bundledFallback.path, resolved.path))
+            ) {
               throw initialSpawnErr
             }
+            this.preferManagedBinary = false
+            resolved = bundledFallback
+            downloadedDuringLaunch = undefined
+            await spawnShared(resolved.path, resolved.version)
+            recoveredWithBundled = true
           }
 
           if (!recoveredWithBundled) {
@@ -2936,12 +2976,10 @@ export class RayuDaemonClient extends EventEmitter {
           void this.retireLeftoverLegacyDesktopInstanceBestEffort()
         }
         return this.getStatus()
-      } catch (error) {
-        const rawReason =
-          error instanceof Error ? error.message : String(error)
-        const reason = isWindowsApplicationControlError(error)
-          ? formatWindowsApplicationControlMessage("the RayuCode Rust engine (rayu.exe)")
-          : rawReason
+      } catch (startError) {
+        const error = await explainStartError(startError)
+        if (error instanceof EngineBlockedError) this.windowsBlock.blockedBy(error.block)
+        const reason = error instanceof Error ? error.message : String(error)
         const compactReason = reason.replace(/\s+/g, " ").trim()
         if (
           downloadedDuringLaunch ||
@@ -3304,7 +3342,10 @@ export class RayuDaemonClient extends EventEmitter {
         this.sessionWorkingDirs.set(info.session_id, info.working_dir)
       }
     }
-    return sessions
+    return sessions.filter(
+      ({ session_id: id, ...info }) =>
+        !isNeverUsed(info) || this.pool.has(id) || this.openSessionIds.has(id)
+    )
   }
 
   async resolveAttachableSessionId(sessionId: string): Promise<string> {
@@ -4798,6 +4839,7 @@ export class RayuDaemonClient extends EventEmitter {
 
   async shutdown(options?: { stopExternalDesktopInstance?: boolean }): Promise<void> {
     this.shuttingDown = true
+    this.windowsBlock.clear()
     this.stopEngineAutoUpdater()
     this.stopPendingUpgradeRetryTimer()
     this.reconnectLoop.reset()

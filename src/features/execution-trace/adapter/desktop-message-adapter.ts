@@ -160,7 +160,7 @@ export function toMessageApprovalRequest(
     requestId: req.requestId,
     toolName: req.toolName,
     description: agent?.description ?? req.description,
-    ...(agent ? { agentName: agent.agent } : {}),
+    ...(agent?.agent ? { agentName: agent.agent } : {}),
   }
 }
 

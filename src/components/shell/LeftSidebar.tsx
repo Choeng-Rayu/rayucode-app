@@ -1,4 +1,9 @@
 import * as React from "react"
+import {
+  agentTitle,
+  orderAgents,
+  swarmTitle,
+} from "@rayu-dev/rayucode-message-ui/swarm"
 import { formatDaemonVersionLabel } from "@rayu-dev/rayucode-session-core/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -755,6 +760,8 @@ export function SessionPane() {
   const leftCollapsed = useAppStore((s) => s.leftCollapsed)
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
   const setActiveSession = useAppStore((s) => s.setActiveSession)
+  const focusSwarmAgent = useAppStore((s) => s.focusSwarmAgent)
+  const requestSwarmAgent = useAppStore((s) => s.requestSwarmAgent)
   const openNewChatDraft = useAppStore((s) => s.openNewChatDraft)
   const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
   const openDocPreview = useAppStore((s) => s.openDocPreview)
@@ -835,6 +842,10 @@ export function SessionPane() {
     ...swarmStateQueryOptions(),
     enabled: activeRoute === "swarm",
   })
+  const swarmChatsQuery = useQuery({
+    ...sessionsQueryOptions(),
+    enabled: activeRoute === "swarm",
+  })
 
   const openSessionWithOptionalPreview = (
     sessionId: string,
@@ -873,7 +884,8 @@ export function SessionPane() {
 
   if (activeRoute === "swarm") {
     const swarm = swarmQuery.data
-    const agents = swarm?.agents ?? []
+    const agents = orderAgents(swarm?.agents ?? []).map(({ agent }) => agent)
+    const mainChatId = agents.find((agent) => agent.isCoordinator)?.sessionId
     const worktrees = swarm?.worktrees ?? []
 
     return (
@@ -900,14 +912,8 @@ export function SessionPane() {
               const goalInput = document.querySelector<HTMLTextAreaElement>(
                 '[data-slot="swarm-launchpad-goal"]'
               )
-              if (goalInput) {
-                goalInput.focus()
-                return
-              }
-              const btn = document.querySelector<HTMLButtonElement>(
-                '[data-testid="swarm-toggle-spawn-btn"], [data-slot="toggle-spawn-worker-btn"]'
-              )
-              btn?.click()
+              if (goalInput) goalInput.focus()
+              else requestSwarmAgent()
             }}
             className="grid size-7 cursor-pointer place-items-center rounded-sm border border-transparent text-muted-ink transition-colors hover:border-hairline hover:bg-hover hover:text-ink"
           >
@@ -954,7 +960,13 @@ export function SessionPane() {
                     className="size-1.5 shrink-0 rounded-full bg-brand"
                     aria-hidden="true"
                   />
-                  <span className="truncate">{swarm.title}</span>
+                  <span className="truncate">
+                    {swarmTitle(
+                      swarm.title,
+                      swarmChatsQuery.data?.find((chat) => chat.id === mainChatId)
+                        ?.title
+                    )}
+                  </span>
                 </button>
               )}
 
@@ -965,13 +977,8 @@ export function SessionPane() {
                 <button
                   key={agent.id}
                   type="button"
-                  onClick={() => {
-                    const row = document.querySelector<HTMLButtonElement>(
-                      `[data-agent-id="${agent.id}"]`
-                    )
-                    row?.click()
-                  }}
-                  className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] px-2.5 py-1.5 text-left font-mono text-[12.5px] text-body transition-colors hover:bg-hover hover:text-ink"
+                  onClick={() => focusSwarmAgent(agent.id)}
+                  className="flex w-full cursor-pointer items-center gap-2 rounded-[9px] px-2.5 py-1.5 text-left text-[13px] text-body transition-colors hover:bg-hover hover:text-ink"
                 >
                   <span
                     className={cn(
@@ -984,7 +991,7 @@ export function SessionPane() {
                     )}
                     aria-hidden="true"
                   />
-                  <span className="truncate">{agent.name}</span>
+                  <span className="truncate">{agentTitle(agent)}</span>
                 </button>
               ))}
 

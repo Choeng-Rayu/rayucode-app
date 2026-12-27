@@ -4,13 +4,12 @@ import * as React from "react";
 import {
   Activity,
   CheckCircle2,
-  Download,
   FileText,
-  RefreshCw,
   Stethoscope,
   TriangleAlert,
   Wrench,
   XCircle,
+  RotateCcw,
 } from "lucide-react";
 import type {
   DaemonStatusView,
@@ -30,6 +29,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { EngineButton } from "@/features/shell";
 import { postToHost, useAppStore } from "@/lib";
 import { cn } from "@/lib/utils";
 
@@ -44,13 +44,8 @@ export interface RuntimeDoctorSectionProps {
   telemetry: TelemetryConfigView;
   doctorResults: ReadonlyArray<DoctorCheckView>;
   selfDevOutput: string | null;
-  onPingDaemon: () => Promise<unknown>;
-  isPingingDaemon: boolean;
   onReloadDaemonAndBridge: () => Promise<unknown>;
   isReloadingDaemon: boolean;
-  onUpdateEngine?: () => Promise<unknown>;
-  isUpdatingEngine?: boolean;
-  onReconnectDaemon: () => Promise<unknown>;
   onOpenOutputLog: () => Promise<unknown>;
   onUpdateRuntime: (patch: {
     socketPath?: string;
@@ -117,13 +112,8 @@ export function RuntimeDoctorSection({
   telemetry,
   doctorResults,
   selfDevOutput,
-  onPingDaemon,
-  isPingingDaemon,
   onReloadDaemonAndBridge,
   isReloadingDaemon,
-  onUpdateEngine,
-  isUpdatingEngine,
-  onReconnectDaemon,
   onOpenOutputLog,
   onUpdateRuntime,
   onRunDoctor,
@@ -188,62 +178,23 @@ export function RuntimeDoctorSection({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="default"
-              size="xs"
-              disabled={isPingingDaemon}
-              onClick={() => void onPingDaemon().catch(() => {})}
-              data-testid="runtime-ping-btn"
-            >
-              <span>{isPingingDaemon ? "Pinging..." : "Ping"}</span>
-            </Button>
-
-            <Button
-              type="button"
-              variant="outline"
-              size="xs"
-              onClick={() => void onReconnectDaemon().catch(() => {})}
-              data-testid="runtime-reconnect-btn"
-            >
-              <span>Reconnect</span>
-            </Button>
-
-            {onUpdateEngine && (
+            <EngineButton />
+            {isConnected ? (
               <Button
                 type="button"
                 variant="outline"
                 size="xs"
-                disabled={isUpdatingEngine || isTransferring}
-                onClick={() => void onUpdateEngine().catch(() => {})}
-                data-testid="runtime-update-engine-btn"
+                disabled={isReloadingDaemon}
+                onClick={() => void onReloadDaemonAndBridge().catch(() => {})}
+                data-testid="reload-daemon-bridge-btn"
               >
-                <Download className="size-3" aria-hidden="true" />
-                <span>
-                  {isTransferring
-                    ? `${daemonStatus.state === "connected" ? "Updating" : "Installing"}${daemonStatus.downloadProgress !== undefined ? ` ${daemonStatus.downloadProgress}%` : "..."}`
-                    : isUpdatingEngine
-                      ? "Checking..."
-                      : "Install / Update Engine"}
-                </span>
+                <RotateCcw
+                  className={cn("size-3", isReloadingDaemon && "animate-spin")}
+                  aria-hidden="true"
+                />
+                <span>Restart engine</span>
               </Button>
-            )}
-
-            <Button
-              type="button"
-              variant="primary"
-              size="xs"
-              disabled={isReloadingDaemon}
-              onClick={() => void onReloadDaemonAndBridge().catch(() => {})}
-              data-testid="reload-daemon-bridge-btn"
-            >
-              <RefreshCw
-                className={cn("size-3", isReloadingDaemon && "animate-spin")}
-                aria-hidden="true"
-              />
-              <span>Reload Daemon &amp; Bridge</span>
-            </Button>
-
+            ) : null}
             <Button
               type="button"
               variant="ghost"
@@ -252,7 +203,7 @@ export function RuntimeDoctorSection({
               data-testid="runtime-open-log-btn"
             >
               <FileText className="size-3" aria-hidden="true" />
-              <span>Open Output Log</span>
+              <span>Open log</span>
             </Button>
           </div>
         </div>

@@ -2119,7 +2119,11 @@ export function SessionComposer({
             />
 
             {/* Bottom Control Bar — matches Desktop Composer 1:1: [+] + ModelEffortPopover | spacer | PermissionPopover + Send/Stop Orb */}
-            <div className="flex min-w-0 items-center gap-1 px-2 pt-1 pb-2 @min-[360px]/composer:gap-1.5 @min-[360px]/composer:px-2.5">
+            {/* When the box is narrow, the other labels make room for the model's name. A running turn needs two more buttons, so it starts earlier. */}
+            <div
+              data-running={isSubmitting || undefined}
+              className="group/row flex min-w-0 items-center gap-1 px-2 pt-1 pb-2 @min-[360px]/composer:gap-1.5 @min-[360px]/composer:px-2.5"
+            >
               <Popover open={plusMenuOpen} onOpenChange={setPlusMenuOpen}>
                 <Tooltip>
                   <TooltipTrigger asChild>

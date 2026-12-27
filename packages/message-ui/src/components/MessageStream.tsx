@@ -1,8 +1,5 @@
 import * as React from "react";
-import type {
-  SwarmActivityModel,
-  SwarmAgentNode,
-} from "@rayu-dev/rayucode-session-core/client";
+import type { SwarmActivityModel } from "@rayu-dev/rayucode-session-core/client";
 import { ArrowDown } from "lucide-react";
 
 import { cn } from "../helpers/cn";
@@ -30,13 +27,9 @@ export interface MessageStreamProps {
   loadingFallback?: React.ReactNode;
   fileChangesSnapshot?: MessageFileChangesSnapshot | null;
   latestSwarmActivityOverride?: SwarmActivityModel | null;
-  canControlSwarmLifecycle?: boolean;
-  isSwarmMutating?: boolean;
-  onStopSwarmAgent?: (agent: SwarmAgentNode) => void;
-  onResumeSwarmAgent?: (agent: SwarmAgentNode) => void;
-  onOpenSwarmFile?: (filePath: string) => void;
+  /** Names of the agents that wait for an answer of the user. */
+  waitingAgents?: readonly string[];
   onOpenSwarmTab?: (options?: SwarmTabOpenOptions) => void;
-  onOpenSwarmView?: () => void;
   onFileChangesUpdated?: (snapshot: MessageFileChangesSnapshot) => void;
   pendingPermission?: MessageApprovalRequest | null;
   pendingPermissionQueueCount?: number;
@@ -103,13 +96,8 @@ export function MessageStream({
   loadingFallback,
   fileChangesSnapshot,
   latestSwarmActivityOverride,
-  canControlSwarmLifecycle = false,
-  isSwarmMutating = false,
-  onStopSwarmAgent,
-  onResumeSwarmAgent,
-  onOpenSwarmFile,
+  waitingAgents,
   onOpenSwarmTab,
-  onOpenSwarmView,
   onFileChangesUpdated,
   pendingPermission,
   pendingPermissionQueueCount = 1,
@@ -505,16 +493,8 @@ export function MessageStream({
                       ? latestSwarmActivityOverride
                       : turn.swarmActivity
                   }
-                  canControlSwarmLifecycle={
-                    canControlSwarmLifecycle &&
-                    (idx === latestSwarmTurnIndex || Boolean(turn.isLive))
-                  }
-                  isSwarmMutating={isSwarmMutating}
-                  onStopSwarmAgent={onStopSwarmAgent}
-                  onResumeSwarmAgent={onResumeSwarmAgent}
-                  onOpenSwarmFile={onOpenSwarmFile}
+                  waitingAgents={idx === latestSwarmTurnIndex ? waitingAgents : undefined}
                   onOpenSwarmTab={onOpenSwarmTab}
-                  onOpenSwarmView={onOpenSwarmView}
                   onFileChangesUpdated={onFileChangesUpdated}
                   onPinToggled={onPinToggled}
                   onRetry={onRetryTurn}

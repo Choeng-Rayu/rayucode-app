@@ -6,12 +6,31 @@ import {
   emptyProjectsLabel,
   hasPlaceholderTitle,
   isChatOfAnotherTool,
+  isNeverUsed,
   projectFolderHints,
   readableSessionTitle,
   windowProjects,
   windowSessions,
   withUniqueProjectIds,
 } from "../shared/session-list-window.js"
+
+describe("isNeverUsed", () => {
+  it("is a chat the engine made for a connection, with nothing in it", () => {
+    expect(isNeverUsed({ status: "idle" })).toBe(true)
+  })
+
+  it.each([
+    { title: "Fix the login" },
+    { agent_label: "Tests" },
+    { save_label: "Before the big change" },
+    { working_dir: "/work/shop" },
+    { transcript_bytes: 12 },
+    { updated_at_ms: 1 },
+    { status: "running" },
+  ])("is not a chat with %o", (info) => {
+    expect(isNeverUsed(info)).toBe(false)
+  })
+})
 
 describe("windowSessions", () => {
   const list = (...titles: string[]) => titles.map((title) => ({ title }))

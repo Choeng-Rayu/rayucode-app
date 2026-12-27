@@ -853,13 +853,8 @@ export interface ChatStreamProps {
   isStreaming?: boolean;
   fileChangesSnapshot?: FileChangesSnapshotView | null;
   latestSwarmActivityOverride?: SwarmActivityModel | null;
-  canControlSwarmLifecycle?: boolean;
-  isSwarmMutating?: boolean;
-  onStopSwarmAgent?: (agent: SwarmAgentNode) => void;
-  onResumeSwarmAgent?: (agent: SwarmAgentNode) => void;
-  onOpenSwarmFile?: (filePath: string) => void;
+  waitingAgents?: readonly string[];
   onOpenSwarmTab?: (options?: SwarmTabOpenOptions) => void;
-  onOpenSwarmView?: () => void;
   onFileChangesUpdated?: (snapshot: FileChangesSnapshotView) => void;
   pendingPermission?: ApprovalCardRequest | null;
   pendingPermissionQueueCount?: number;
@@ -903,13 +898,8 @@ export function ChatStream({
   isStreaming = false,
   fileChangesSnapshot,
   latestSwarmActivityOverride,
-  canControlSwarmLifecycle = false,
-  isSwarmMutating = false,
-  onStopSwarmAgent,
-  onResumeSwarmAgent,
-  onOpenSwarmFile,
+  waitingAgents,
   onOpenSwarmTab,
-  onOpenSwarmView,
   onFileChangesUpdated,
   pendingPermission,
   pendingPermissionQueueCount = 1,
@@ -1010,13 +1000,8 @@ export function ChatStream({
         isStreaming={isStreaming}
         fileChangesSnapshot={sharedFileChanges}
         latestSwarmActivityOverride={latestSwarmActivityOverride}
-        canControlSwarmLifecycle={canControlSwarmLifecycle}
-        isSwarmMutating={isSwarmMutating}
-        onStopSwarmAgent={onStopSwarmAgent}
-        onResumeSwarmAgent={onResumeSwarmAgent}
-        onOpenSwarmFile={onOpenSwarmFile}
+        waitingAgents={waitingAgents}
         onOpenSwarmTab={onOpenSwarmTab}
-        onOpenSwarmView={onOpenSwarmView}
         onFileChangesUpdated={handleFileChangesUpdated}
         pendingPermission={pendingPermission}
         pendingPermissionQueueCount={pendingPermissionQueueCount}

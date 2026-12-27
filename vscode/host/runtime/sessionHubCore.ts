@@ -49,6 +49,7 @@ import {
 } from "../../../electron/shared/reconnect.js";
 import {
   isChatOfAnotherTool,
+  isNeverUsed,
   readableSessionTitle,
 } from "../../../electron/shared/session-list-window.js";
 import {
@@ -56,6 +57,8 @@ import {
   TurnRecovery,
   type Steer,
 } from "../../../electron/shared/turn-recovery.js";
+import { readAgentReport } from "../../../packages/message-ui/src/swarm/agent-text.js";
+import { endedAgents, noteEndings } from "../../../packages/message-ui/src/swarm/endings.js";
 import { assertRayuProviderId } from "../../../electron/shared/rayu-product-auth.js";
 import {
   EffortLevelSchema,
@@ -254,7 +257,9 @@ const MAX_COMPACT_OUTPUT_TAIL_CHARS = 1_200;
 const MAX_COMPACT_TEXT_CHARS = 1_200;
 const MAX_COMPACT_PROMPT_CHARS = 800;
 const MAX_COMPACT_FILES_TOUCHED = 40;
-const MAX_COMPACT_BOARD_EVENTS = 60;
+const MAX_COMPACT_BOARD_EVENTS = 120;
+/** The engine cuts them at 400 itself. */
+const MAX_COMPACT_BOARD_TEXT_CHARS = 600;
 
 function trimHeadStr(value: string, max: number): string {
   return value.length > max ? `${value.slice(0, max)}…` : value;
@@ -271,12 +276,11 @@ function compactSwarmMemberRecord(entry: unknown): unknown {
   if (typeof out.output_tail === "string" && out.output_tail.length > MAX_COMPACT_OUTPUT_TAIL_CHARS) {
     out.output_tail = trimTailStr(out.output_tail, MAX_COMPACT_OUTPUT_TAIL_CHARS);
   }
-  if (
-    typeof out.latest_completion_report === "string" &&
-    out.latest_completion_report.length > MAX_COMPACT_TEXT_CHARS
-  ) {
+  if (typeof out.latest_completion_report === "string") {
+    // The engine sends all that the agent wrote. Its report is the end of that.
     out.latest_completion_report = trimHeadStr(
-      out.latest_completion_report,
+      readAgentReport(out.latest_completion_report).text ||
+        out.latest_completion_report,
       MAX_COMPACT_TEXT_CHARS,
     );
   }
@@ -303,23 +307,34 @@ function compactSwarmBoardEntry(entry: unknown): unknown {
   if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
   const rec = entry as Record<string, unknown>;
   const out: Record<string, unknown> = { ...rec };
-  if (typeof out.text === "string" && out.text.length > MAX_COMPACT_TEXT_CHARS) {
-    out.text = trimHeadStr(out.text, MAX_COMPACT_TEXT_CHARS);
+  if (typeof out.text === "string" && out.text.length > MAX_COMPACT_BOARD_TEXT_CHARS) {
+    out.text = trimHeadStr(out.text, MAX_COMPACT_BOARD_TEXT_CHARS);
   }
-  if (typeof out.message === "string" && out.message.length > MAX_COMPACT_TEXT_CHARS) {
-    out.message = trimHeadStr(out.message, MAX_COMPACT_TEXT_CHARS);
+  if (typeof out.message === "string" && out.message.length > MAX_COMPACT_BOARD_TEXT_CHARS) {
+    out.message = trimHeadStr(out.message, MAX_COMPACT_BOARD_TEXT_CHARS);
   }
   if (out.event && typeof out.event === "object" && !Array.isArray(out.event)) {
     const ev = { ...(out.event as Record<string, unknown>) };
-    if (typeof ev.message === "string" && ev.message.length > MAX_COMPACT_TEXT_CHARS) {
-      ev.message = trimHeadStr(ev.message, MAX_COMPACT_TEXT_CHARS);
+    if (typeof ev.message === "string" && ev.message.length > MAX_COMPACT_BOARD_TEXT_CHARS) {
+      ev.message = trimHeadStr(ev.message, MAX_COMPACT_BOARD_TEXT_CHARS);
     }
-    if (typeof ev.text === "string" && ev.text.length > MAX_COMPACT_TEXT_CHARS) {
-      ev.text = trimHeadStr(ev.text, MAX_COMPACT_TEXT_CHARS);
+    if (typeof ev.text === "string" && ev.text.length > MAX_COMPACT_BOARD_TEXT_CHARS) {
+      ev.text = trimHeadStr(ev.text, MAX_COMPACT_BOARD_TEXT_CHARS);
     }
     out.event = ev;
   }
   return out;
+}
+
+/** Files that agents only read are no news, and would push out what the agents said. */
+function compactSwarmBoard(board: readonly unknown[]): unknown[] {
+  return board
+    .filter((entry) => {
+      const event = (entry as { event?: { type?: unknown; op?: unknown } } | null)?.event;
+      return event?.type !== "file_touch" || !/^read/i.test(String(event.op ?? ""));
+    })
+    .slice(-MAX_COMPACT_BOARD_EVENTS)
+    .map(compactSwarmBoardEntry);
 }
 
 function extractSwarmMemberKey(entry: unknown): string | null {
@@ -329,6 +344,31 @@ function extractSwarmMemberKey(entry: unknown): string | null {
     if (typeof field === "string" && field.trim()) return field.trim();
   }
   return null;
+}
+
+/**
+ * Pushes tell what an agent does right now, polls its tasks, report and folder.
+ * Each of them keeps what only the other one knows.
+ */
+export function mergeRawSwarmMembers(
+  before: unknown,
+  next: unknown,
+  isPush: boolean,
+): unknown {
+  if (!Array.isArray(before) || !Array.isArray(next)) return next;
+  type Member = { runtime?: Record<string, unknown>; elapsed_secs?: unknown };
+  const known = new Map(before.map((entry) => [extractSwarmMemberKey(entry), entry as Member]));
+  return next.map((entry: Member) => {
+    const previous = known.get(extractSwarmMemberKey(entry));
+    if (!previous) return entry;
+    if (!isPush) return { ...entry, runtime: { ...previous.runtime, ...entry.runtime } };
+    return {
+      ...previous,
+      ...entry,
+      runtime: entry.runtime ?? {},
+      elapsed_secs: entry.runtime?.elapsed_secs ?? previous.elapsed_secs,
+    };
+  });
 }
 
 /**
@@ -353,13 +393,7 @@ export function compactRawSwarmSnapshot(
   if (Array.isArray(out.subagents)) {
     out.subagents = out.subagents.map(compactSwarmMemberRecord);
   }
-  if (Array.isArray(out.board)) {
-    const sliced =
-      out.board.length > MAX_COMPACT_BOARD_EVENTS
-        ? out.board.slice(out.board.length - MAX_COMPACT_BOARD_EVENTS)
-        : out.board;
-    out.board = sliced.map(compactSwarmBoardEntry);
-  }
+  if (Array.isArray(out.board)) out.board = compactSwarmBoard(out.board);
   if (Array.isArray(out.swarms)) {
     out.swarms = out.swarms.map((entry) => {
       if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
@@ -385,13 +419,7 @@ export function compactRawSwarmSnapshot(
           s.members = s.members.map(compactSwarmMemberRecord);
         }
       }
-      if (Array.isArray(s.board)) {
-        const sliced =
-          s.board.length > MAX_COMPACT_BOARD_EVENTS
-            ? s.board.slice(s.board.length - MAX_COMPACT_BOARD_EVENTS)
-            : s.board;
-        s.board = sliced.map(compactSwarmBoardEntry);
-      }
+      if (Array.isArray(s.board)) s.board = compactSwarmBoard(s.board);
       return s;
     });
   }
@@ -875,10 +903,26 @@ export class SessionHubCore extends EventEmitter {
       idx >= 0
         ? existing.map((item, i) => (i === idx ? perm : item))
         : [...existing, perm];
-    this.pendingPermissionsBySession.set(sid, next);
-    this.permissionAskedAtMs.set(perm.requestId, Date.now());
+    const askedAtMs = Date.now();
+    this.pendingPermissionsBySession.set(
+      sid,
+      next.map((item) => (item === perm ? { ...perm, askedAtMs } : item)),
+    );
+    this.permissionAskedAtMs.set(perm.requestId, askedAtMs);
     this.socketPool.markPermissionPending(sid, true);
+    this.tellSwarmTabPermissions();
     this.emit("stateChanged");
+  }
+
+  /** The swarm tab gets no frames of the chats, but it answers their questions too. */
+  private tellSwarmTabPermissions(): void {
+    this.broadcastToSurfaces(
+      {
+        type: "rayucode.permission.openChanged",
+        pendingPermissions: this.getPendingPermissionsSnapshot(),
+      },
+      (surface) => surface.surface === "swarmTab",
+    );
   }
 
   private removePendingPermission(sessionId: string, requestId?: string): void {
@@ -898,6 +942,7 @@ export class SessionHubCore extends EventEmitter {
     } else {
       this.pendingPermissionsBySession.set(sessionId, next);
     }
+    this.tellSwarmTabPermissions();
     this.emit("stateChanged");
   }
 
@@ -906,6 +951,7 @@ export class SessionHubCore extends EventEmitter {
     if (this.pendingPermissionsBySession.has(sessionId)) {
       this.pendingPermissionsBySession.delete(sessionId);
       this.socketPool.markPermissionPending(sessionId, false);
+      this.tellSwarmTabPermissions();
     }
   }
 
@@ -922,6 +968,7 @@ export class SessionHubCore extends EventEmitter {
     }
     this.pendingPermissionsBySession.set(sessionId, waiting);
     this.socketPool.markPermissionPending(sessionId, true);
+    this.tellSwarmTabPermissions();
   }
 
   /** Nobody waits for these answers any more: take them off every page. */
@@ -943,7 +990,10 @@ export class SessionHubCore extends EventEmitter {
     }
   }
 
-  private closePermissionsOfEndedAgents(agents: SwarmStatusView["agents"]): void {
+  private closePermissionsOfEndedAgents(inTeam: SwarmStatusView["agents"]): void {
+    const left = endedAgents();
+    const leftIds = new Set(left.map((agent) => agent.sessionId));
+    const agents = [...inTeam.filter((agent) => !leftIds.has(agent.sessionId ?? "")), ...left];
     const askedBefore = Date.now() - AGENT_SNAPSHOT_LAG_MS;
     for (const [sessionId, open] of [...this.pendingPermissionsBySession]) {
       for (const permission of open) {
@@ -2140,6 +2190,7 @@ export class SessionHubCore extends EventEmitter {
           const mergedRaw: Record<string, unknown> = {
             ...(this.activeSwarmRaw ?? {}),
             ...raw,
+            members: mergeRawSwarmMembers(this.activeSwarmRaw?.members, raw.members, true),
             ...(hasBoard ? {} : this.activeSwarmRaw?.board ? { board: this.activeSwarmRaw.board } : {}),
             ...(hasPlans ? {} : this.activeSwarmRaw?.plans ? { plans: this.activeSwarmRaw.plans } : {}),
           };
@@ -2875,6 +2926,10 @@ export class SessionHubCore extends EventEmitter {
     });
     for (const info of rawList) this.rememberSessionInfo(info);
     const summaries = rawList
+      .filter(
+        ({ session_id: id, ...info }) =>
+          !isNeverUsed(info) || this.socketPool.has(id) || id === this.activeSessionId,
+      )
       .map((info) => this.mapSessionInfoToSummary(info))
       .filter((s) => includeArchived || !s.archived)
       .sort((a, b) => {
@@ -4151,6 +4206,33 @@ export class SessionHubCore extends EventEmitter {
     return this.activeSwarmRaw;
   }
 
+  /** A swarm has no name at first. People know it by the chat that started it. */
+  private nameRawSwarms(
+    raw: Record<string, unknown> | null,
+  ): Record<string, unknown> | null {
+    if (!raw || !Array.isArray(raw.swarms)) return raw;
+    return {
+      ...raw,
+      swarms: raw.swarms.map((entry: Record<string, unknown>) => {
+        const title = this.nameOfMainChat(entry);
+        return entry.label || !title ? entry : { ...entry, title };
+      }),
+    };
+  }
+
+  private nameOfMainChat(swarm: Record<string, unknown>): string | undefined {
+    const info = this.sessionInfoCache.get(String(swarm.coordinator_session_id ?? ""));
+    return info?.save_label || info?.title;
+  }
+
+  /** The main chat may have got its name only now. One look at the list tells all names. */
+  private async learnNamesOfSwarms(raw: Record<string, unknown>): Promise<void> {
+    const swarms = Array.isArray(raw.swarms) ? (raw.swarms as Record<string, unknown>[]) : [];
+    const unnamed = swarms.find((swarm) => !swarm.label && !this.nameOfMainChat(swarm));
+    const chatId = unnamed?.coordinator_session_id;
+    if (typeof chatId === "string") await this.refreshChatInfo(chatId).catch(() => {});
+  }
+
   private computeSwarmDigest(
     swarm: SwarmStatusView | null,
     rawSnapshot: Record<string, unknown> | null,
@@ -4170,6 +4252,10 @@ export class SessionHubCore extends EventEmitter {
       }
     }
     if (rawSnapshot) {
+      const swarms = Array.isArray(rawSnapshot.swarms)
+        ? (rawSnapshot.swarms as Array<Record<string, unknown>>)
+        : [];
+      parts.push(`titles:${swarms.map((s) => String(s.title ?? "")).join("|")}`);
       const subagents = Array.isArray(rawSnapshot.subagents)
         ? (rawSnapshot.subagents as Array<Record<string, unknown>>)
         : [];
@@ -4370,33 +4456,35 @@ export class SessionHubCore extends EventEmitter {
     }
     const nextRaw =
       rawSnapshot !== undefined
-        ? compactRawSwarmSnapshot(rawSnapshot)
+        ? this.nameRawSwarms(
+            compactRawSwarmSnapshot(
+              fromLivePush || !rawSnapshot
+                ? rawSnapshot
+                : {
+                    ...rawSnapshot,
+                    members: mergeRawSwarmMembers(this.activeSwarmRaw?.members, rawSnapshot.members, false),
+                  },
+            ),
+          )
         : next
           ? this.activeSwarmRaw
           : null;
     const digest = this.computeSwarmDigest(next, nextRaw);
     const changed = digest !== this.activeSwarmDigest;
+    if (Array.isArray(nextRaw?.board)) noteEndings(nextRaw.board);
     if (next) this.closePermissionsOfEndedAgents(next.agents);
     this.activeSwarm = next;
     this.activeSwarmRaw = nextRaw;
     this.activeSwarmDigest = digest;
     this.syncSwarmPollTimer();
     if (changed) {
-      // Dedicated swarmTab renders from typed `swarm` + `swarmFocus.turnActivity`
-      // and never reads `rawSnapshot`; skip sending rawSnapshot to swarmTab.
+      // The swarm view reads the raw snapshot, as on Desktop. Its own tab needs nothing else.
       this.broadcastToSurfaces(
-        {
-          type: "rayucode.swarm.snapshot",
-          swarm: next,
-        },
+        { type: "rayucode.swarm.snapshot", swarm: null, rawSnapshot: nextRaw },
         (surface) => surface.surface === "swarmTab",
       );
       this.broadcastToSurfaces(
-        {
-          type: "rayucode.swarm.snapshot",
-          swarm: next,
-          ...(nextRaw ? { rawSnapshot: nextRaw } : { rawSnapshot: null }),
-        },
+        { type: "rayucode.swarm.snapshot", swarm: next, rawSnapshot: nextRaw },
         (surface) => surface.surface !== "swarmTab",
       );
       this.emit("swarmChanged", next);
@@ -4421,6 +4509,7 @@ export class SessionHubCore extends EventEmitter {
           typeof out.data === "object" && out.data !== null
             ? (out.data as Record<string, unknown>)
             : {};
+        await this.learnNamesOfSwarms(data);
         const mapped = mapRawSwarmStatus(data, swarmId);
         const hasRawSubagents =
           Array.isArray(data.subagents) && data.subagents.length > 0;

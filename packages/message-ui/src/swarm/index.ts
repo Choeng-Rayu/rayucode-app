@@ -1,3 +1,4 @@
+export { agentTitle, orderAgents } from "./agents";
 export {
   extractSessionAnimalName,
   resolveAgentAnimalIdentity,
@@ -17,10 +18,6 @@ export {
   SharedChatSwarmDock,
   type SharedChatSwarmDockProps,
 } from "./components/SharedChatSwarmDock";
-export {
-  SharedCoordinationLedger,
-  type SharedCoordinationLedgerProps,
-} from "./components/SharedCoordinationLedger";
 export {
   SharedSpawnWorkerBar,
   type SharedSpawnWorkerBarProps,
@@ -42,64 +39,22 @@ export {
   type SwarmSelectOption,
   type SwarmSelectProps,
 } from "./components/SwarmSelect";
-export {
-  VirtualAgentNode,
-  type VirtualAgentNodeProps,
-  type VirtualAgentWhisper,
-} from "./components/VirtualAgentNode";
-export {
-  VirtualEdgeLayer,
-  type VirtualEdgeDomHandle,
-  type VirtualEdgeLayerProps,
-} from "./components/VirtualEdgeLayer";
-export {
-  VirtualSwarmCanvas,
-  type VirtualSwarmCanvasProps,
-} from "./components/VirtualSwarmCanvas";
-export {
-  VirtualTalkStream,
-  type VirtualTalkStreamProps,
-} from "./components/VirtualTalkStream";
+export { endedAgents, readSwarmSnapshot } from "./endings";
 export {
   basenameOfPath,
-  computeSharedSwarmTelemetry,
   deriveChatSwarmState,
-  formatPlanVersion,
-  getAgentStateDotClass,
-  getAgentStateTextClass,
   getDefaultWorkerName,
   INHERIT_MODEL_VALUE,
   isCoordinatorAgent,
   parseReadFileEntry,
-  resolveSwarmControlTarget,
   SWARM_EFFORT_OPTIONS,
   SWARM_STARTER_TEMPLATES,
   SWARM_TEAM_PRESETS,
-  SWARM_WORKER_ROLES,
   SWARM_WORKTREE_SCOPES,
-  validateSendDmInput,
   validateSpawnWorkerInput,
   type ChatSwarmTurnLike,
   type DerivedChatSwarmState,
 } from "./helpers";
-export {
-  applyNodeOffsetsToLayout,
-  computeDynamicEdgePath,
-  computeIslandBoundsForNodes,
-  computeVirtualSwarmLayout,
-  computeVirtualSwarmStructureKey,
-  VIRTUAL_NODE_HEIGHT,
-  VIRTUAL_NODE_WIDTH,
-  VIRTUAL_SUBAGENT_HEIGHT,
-  VIRTUAL_SUBAGENT_WIDTH,
-  type VirtualEdgeKind,
-  type VirtualEdgeLayout,
-  type VirtualEdgeStatus,
-  type VirtualNodeLayout,
-  type VirtualNodeOffset,
-  type VirtualSwarmLayout,
-  type VirtualWorktreeIsland,
-} from "./layout/computeVirtualSwarmLayout";
 export {
   canResumeRustStatus,
   canSalvageRustStatus,
@@ -109,26 +64,29 @@ export {
   computeSwarmRunKey,
   extractSwarmActivityForTurn,
   finalizeSwarmActivityOnTurnEnd,
-  formatRustRoleLabel,
   mapRustStatusToSharedAgentState,
   mergeSwarmActivityIntoSharedState,
+  normalizeSwarmPush,
   normalizeRustBoardEvent,
   normalizeRustSwarmStatus,
   normalizeRustToolIntents,
+  swarmTitle,
   type NormalizedRustSwarmResult,
+  type SwarmLiveModel,
 } from "./normalize";
 export type {
   SharedSwarmActionResult,
   SharedSwarmAgent,
+  SharedSwarmAttentionKind,
   SharedSwarmAgentKind,
   SharedSwarmAgentState,
   SharedSwarmBoardKind,
   SharedSwarmBoardMessage,
   SharedSwarmCapabilities,
-  SharedSwarmCompactPanel,
   SharedSwarmConflict,
-  SharedSwarmLedgerTab,
   SharedSwarmModelOption,
+  SharedSwarmPermission,
+  SharedSwarmPermissionDecision,
   SharedSwarmPlanProposal,
   SharedSwarmPlanScope,
   SharedSwarmPresetWorkerSpec,
@@ -136,13 +94,12 @@ export type {
   SharedSwarmStarterTemplate,
   SharedSwarmState,
   SharedSwarmSummary,
+  SharedSwarmTab,
   SharedSwarmTeamPreset,
   SharedSwarmTeamPresetId,
-  SharedSwarmTelemetry,
   SharedSwarmTodoItem,
   SharedSwarmTodoStatus,
   SharedSwarmToolIntent,
-  SharedSwarmViewMode,
   SharedSwarmWorktree,
   SwarmTabOpenOptions,
 } from "./types";

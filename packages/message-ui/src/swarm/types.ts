@@ -8,7 +8,9 @@ export type SharedSwarmAgentState =
   | "paused"
   | "stopped"
   | "blocked"
-  | "failed";
+  | "failed"
+  /** Its start went wrong, so it has no chat and did no work. */
+  | "not_started";
 
 export type SharedSwarmTodoStatus = "done" | "now" | "pending";
 
@@ -37,6 +39,14 @@ export interface SharedSwarmTodoItem {
   toolIntents?: SharedSwarmToolIntent[];
 }
 
+/** What an agent needs from the user, as the engine calls it. */
+export type SharedSwarmAttentionKind =
+  | "permission"
+  | "question"
+  | "stdin"
+  | "stalled"
+  | "failed";
+
 export interface SharedSwarmAgent {
   id: string;
   name: string;
@@ -45,15 +55,16 @@ export interface SharedSwarmAgent {
   state: SharedSwarmAgentState;
   task: string;
   model: string;
-  laneProgressLabel: string;
-  duration: string;
-  reportsTo?: string;
   todoLane: SharedSwarmTodoItem[];
   commands: MessageShellCommandStep[];
   readFiles?: string[];
   note?: string;
   /** Optional host enrichments (rendered cleanly when provided). */
   kind?: SharedSwarmAgentKind;
+  /** Short name of its task, such as "Login page". */
+  taskLabel?: string;
+  /** Its tasks, for hosts that only know how many there are. */
+  progress?: { done: number; total: number };
   parentId?: string;
   prompt?: string;
   livePhase?: string;
@@ -62,14 +73,25 @@ export interface SharedSwarmAgent {
   toolIntents?: SharedSwarmToolIntent[];
   elapsedSecs?: number;
   startedAtMs?: number;
-  outputTokens?: number;
   outputTps?: number;
   contextTokens?: number;
   contextLimit?: number;
+  /** Set by the engine once the agent has been silent for too long. */
   stalledSecs?: number;
   pendingAttention?: string;
+  attentionKind?: SharedSwarmAttentionKind;
   waitReason?: string;
+  /** Agents that have to finish a part of the plan first, by id. */
+  waitsFor?: string[];
+  /** The same, also once they have finished: the order of the plan. */
+  comesAfter?: string[];
+  /** Files that the agent wrote or edited. `readFiles` also has those it only read. */
+  changedFiles?: string[];
+  /** For the main agent: it has a turn right now, instead of waiting for its agents. */
+  isInTurn?: boolean;
   completionReport?: string;
+  /** The engine has taken it out of the team: nobody can write to it or wake it. */
+  hasLeft?: boolean;
   effort?: string;
   isCoordinator?: boolean;
   sessionId?: string;
@@ -94,7 +116,6 @@ export type SharedSwarmBoardKind =
 
 export interface SharedSwarmBoardMessage {
   id: string;
-  time: string;
   from: string;
   to: string;
   text: string;
@@ -107,22 +128,38 @@ export interface SharedSwarmBoardMessage {
   tldr?: string;
   channel?: string;
   timestampMs?: number;
+  /** Where the message was seen. Unset: the board of the engine. */
+  source?: "board" | "push" | "turn";
 }
+
+/** A question that waits for the user before a tool may run. */
+export interface SharedSwarmPermission {
+  requestId: string;
+  /** The chat that holds the question: the main chat, or that of the agent. */
+  sessionId: string;
+  toolName: string;
+  /** What the agent wants to do. */
+  description: string;
+  /** The name of the agent that asks. Unset: the agent that has the chat. */
+  agentName?: string;
+  askedAtMs?: number;
+}
+
+export type SharedSwarmPermissionDecision = "allow_once" | "allow_always" | "deny";
 
 export interface SharedSwarmConflict {
   id: string;
   file: string;
   agentIds: string[];
-  agentNames: string[];
 }
 
 export interface SharedSwarmPlanScope {
   id: string;
-  scopeLabel: string;
   ownerRoute: string;
   description: string;
   statusTag: string;
-  isOk?: boolean;
+  /** Parts of the plan that have to be done before this one, by id. */
+  blockedBy?: string[];
 }
 
 export interface SharedSwarmPlanProposal {
@@ -130,7 +167,6 @@ export interface SharedSwarmPlanProposal {
   summary: string;
   proposedBy: string;
   status: "pending" | "approved" | "rejected";
-  createdAt?: string;
   rationale?: string;
 }
 
@@ -149,6 +185,8 @@ export interface SharedSwarmSummary {
   swarmId: string;
   title: string;
   memberCount: number;
+  /** The chat that started the swarm. */
+  mainSessionId?: string;
 }
 
 export interface SharedSwarmState {
@@ -163,13 +201,12 @@ export interface SharedSwarmState {
   worktrees: SharedSwarmWorktree[];
   pendingProposals?: SharedSwarmPlanProposal[];
   conflicts?: SharedSwarmConflict[];
-  conflictCount?: number;
   available?: boolean;
   unavailableReason?: string;
   updatedAtMs?: number;
 }
 
-export type SharedSwarmViewMode = "virtual" | "roster";
+export type SharedSwarmTab = "board" | "agents" | "graph";
 
 export interface SwarmTabOpenOptions {
   swarmId?: string;
@@ -179,14 +216,6 @@ export interface SwarmTabOpenOptions {
   /** Optional turn-scoped subagent/swarm activity snapshot for instant hydration. */
   activity?: SwarmActivityModel;
 }
-
-export type SharedSwarmLedgerTab = "board" | "plan" | "worktrees";
-export type SharedSwarmCompactPanel =
-  | "roster"
-  | "inspector"
-  | "board"
-  | "plan"
-  | "worktrees";
 
 export interface SharedSwarmModelOption {
   value: string;
@@ -215,24 +244,6 @@ export type SharedSwarmActionResult =
       fieldErrors?: Record<string, string[]>;
     };
 
-export interface SharedSwarmTelemetry {
-  totalAgents: number;
-  runningCount: number;
-  completedCount: number;
-  rootCount: number;
-  stoppedCount: number;
-  pausedCount: number;
-  blockedCount: number;
-  failedCount: number;
-  worktreeCount: number;
-  conflictCount: number;
-  wakeableCount: number;
-  allWorkersPaused: boolean;
-  planLabel: string;
-  planVersionShort: string;
-  pendingProposalCount: number;
-}
-
 export interface SharedSwarmCapabilities {
   canSpawn?: boolean;
   canPauseAll?: boolean;
@@ -256,8 +267,6 @@ export interface SharedSwarmPresetWorkerSpec {
 export interface SharedSwarmTeamPreset {
   id: SharedSwarmTeamPresetId;
   label: string;
-  workerCountLabel: string;
-  description: string;
   workers: SharedSwarmPresetWorkerSpec[];
 }
 

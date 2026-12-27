@@ -1,8 +1,7 @@
 import {
   extractSwarmActivityFromToolCalls,
-  formatSwarmElapsed,
-  formatSwarmLivePhase,
   isSwarmAgentActiveStatus,
+  normalizeRawSwarmSnapshot,
   unwrapSwarmTldrContent,
   type SwarmActivityModel,
   type SwarmAgentKind,
@@ -14,12 +13,15 @@ import {
   type SwarmToolCallRecord,
 } from "@rayu-dev/rayucode-session-core/client";
 
+import { cleanAgentTask, cleanReason, isTechnicalName, readAgentReport } from "./agent-text";
 import { extractSessionAnimalName } from "./animalIdentity";
+import { endingOf, noteEndings } from "./endings";
 import { basenameOfPath, isCoordinatorAgent } from "./helpers";
 import type {
   SharedSwarmAgent,
   SharedSwarmAgentKind,
   SharedSwarmAgentState,
+  SharedSwarmAttentionKind,
   SharedSwarmBoardKind,
   SharedSwarmBoardMessage,
   SharedSwarmConflict,
@@ -69,12 +71,21 @@ const SALVAGEABLE_RUST_STATUSES = new Set([
   "terminated",
 ]);
 
+/** What a swarm is called until it or its chat has a name. */
+const UNNAMED_SWARM = "Swarm";
+
 const MAX_OUTPUT_TAIL_CHARS = 1_200;
 const MAX_TEXT_FIELD_CHARS = 1_500;
 const MAX_TLDR_CHARS = 280;
 const MAX_PROMPT_CHARS = 800;
 const MAX_FILES_PER_AGENT = 40;
-const MAX_BOARD_MESSAGES = 80;
+/** Messages between agents. The view shows them as posts, and stays fast with this many. */
+const MAX_TALK_MESSAGES = 500;
+/** What agents do: joined, read a file, changed their state. There is far more of it. */
+const MAX_EVENT_MESSAGES = 80;
+/** Older messages are kept as short as the board of the engine keeps all of them. */
+const MAX_RECENT_LONG_TEXTS = 80;
+const MAX_OLD_TEXT_CHARS = 400;
 
 const MAX_SYNC_OUTPUT_TAIL_CHARS = 800;
 const MAX_SYNC_PROMPT_CHARS = 600;
@@ -116,6 +127,43 @@ function parseOutputTps(liveStatus: Record<string, unknown> | null): number | un
   return undefined;
 }
 
+const ATTENTION_KINDS = new Set<string>(["permission", "question", "stdin", "stalled", "failed"]);
+
+function readAttentionKind(raw: unknown): SharedSwarmAttentionKind | undefined {
+  const kind = asString(asRecord(raw)?.kind);
+  return ATTENTION_KINDS.has(kind) ? (kind as SharedSwarmAttentionKind) : undefined;
+}
+
+function readProgress(raw: unknown): { done: number; total: number } | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const [done, total] = [asNumber(raw[0]), asNumber(raw[1])];
+  return done !== undefined && total !== undefined && total > 0 ? { done, total } : undefined;
+}
+
+/** Keeps the newest messages, and among those between agents more than among the rest. */
+function boundMessages(messages: SharedSwarmBoardMessage[]): SharedSwarmBoardMessage[] {
+  const isEvent = (message: SharedSwarmBoardMessage) =>
+    message.kind === "lifecycle" || message.kind === "file_touch";
+  let talk = 0;
+  let events = 0;
+  const kept: SharedSwarmBoardMessage[] = [];
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i]!;
+    if (isEvent(message)) {
+      // Who joined when is needed for as long as the swarm is shown.
+      if (message.tag !== "member" && (events += 1) > MAX_EVENT_MESSAGES) continue;
+      kept.push(message);
+    } else if ((talk += 1) <= MAX_TALK_MESSAGES) {
+      kept.push(
+        talk > MAX_RECENT_LONG_TEXTS && message.text.length > MAX_OLD_TEXT_CHARS
+          ? { ...message, text: truncateHead(message.text, MAX_OLD_TEXT_CHARS) }
+          : message,
+      );
+    }
+  }
+  return kept.reverse();
+}
+
 function formatRustAgentAttention(raw: unknown): string | undefined {
   if (typeof raw === "string") {
     const trimmed = raw.trim();
@@ -131,31 +179,7 @@ function formatRustAgentAttention(raw: unknown): string | undefined {
   return kind || undefined;
 }
 
-function formatRustTodoProgress(raw: unknown): string | undefined {
-  if (Array.isArray(raw) && raw.length >= 2) {
-    const done = asNumber(raw[0]);
-    const total = asNumber(raw[1]);
-    if (done !== undefined && total !== undefined && total > 0) {
-      return `${done} / ${total} todos`;
-    }
-  }
-  const str = asString(raw).trim();
-  return str || undefined;
-}
-
-function formatTimeFromMs(timestampMs?: number): string {
-  if (!timestampMs || !Number.isFinite(timestampMs)) {
-    return "now";
-  }
-  const date = new Date(timestampMs);
-  if (Number.isNaN(date.getTime())) return "now";
-  const hh = String(date.getHours()).padStart(2, "0");
-  const mm = String(date.getMinutes()).padStart(2, "0");
-  const ss = String(date.getSeconds()).padStart(2, "0");
-  return `${hh}:${mm}:${ss}`;
-}
-
-export function formatRustRoleLabel(rawRole: string | undefined, kind?: string): string {
+function formatRustRoleLabel(rawRole: string | undefined, kind?: string): string {
   const normalized = (rawRole || "").trim();
   if (normalized) {
     const lower = normalized.toLowerCase();
@@ -261,6 +285,13 @@ export function mapRustStatusToSharedAgentState(
     default:
       return isCoordinator ? "coordinating" : "paused";
   }
+}
+
+const ACTIVE_RUST_STATUS =
+  /^(?:running(?:_stale|_tool)?|streaming|thinking|reasoning|sending|connecting|active|working|tool_exec|tool_running|in_progress|busy)$/i;
+
+function isActiveRustStatus(rawStatus: string): boolean {
+  return ACTIVE_RUST_STATUS.test(rawStatus.trim());
 }
 
 export function canResumeRustStatus(
@@ -437,7 +468,6 @@ export function normalizeRustBoardEvent(
   );
   const timestampMs =
     asNumber(entry.timestamp_ms) ?? asNumber(entry.timestampMs);
-  const time = asString(entry.time) || formatTimeFromMs(timestampMs);
 
   // Extract event payload (either nested under `event` or flattened on `entry`)
   const rawEvent = asRecord(entry.event) ?? entry;
@@ -484,6 +514,7 @@ export function normalizeRustBoardEvent(
 
       let kind: SharedSwarmBoardKind = "broadcast";
       let tag = notifType || kind;
+      let decision = "";
       if (
         notifType === "completion" ||
         notifType.includes("complet") ||
@@ -499,6 +530,10 @@ export function normalizeRustBoardEvent(
       ) {
         kind = "plan";
         tag = notifType.replace(/_/g, " ");
+        // The message of a rejection is only the id of the agent.
+        if (isTechnicalName(rawMessage)) {
+          decision = notifType === "plan_approved" ? "Approved the change to the plan" : "Rejected the change to the plan";
+        }
       } else if (
         notifType === "role_assignment" ||
         notifType === "channel_subscribe" ||
@@ -518,7 +553,6 @@ export function normalizeRustBoardEvent(
       return {
         id,
         seq,
-        time,
         timestampMs,
         from,
         fromId: fromSession || from,
@@ -526,7 +560,7 @@ export function normalizeRustBoardEvent(
         toId: toSession,
         channel,
         tldr,
-        text: body || tldr || "Notification",
+        text: decision || body || tldr || "Notification",
         tag,
         kind,
         isOk:
@@ -549,7 +583,6 @@ export function normalizeRustBoardEvent(
       return {
         id,
         seq,
-        time,
         timestampMs,
         from,
         fromId: fromSession || from,
@@ -566,12 +599,11 @@ export function normalizeRustBoardEvent(
       return {
         id,
         seq,
-        time,
         timestampMs,
         from,
         fromId: fromSession || from,
         to: "all",
-        text: `Updated shared plan (${count} item${count === 1 ? "" : "s"})`,
+        text: `Updated the plan: ${count} task${count === 1 ? "" : "s"}`,
         tag: "plan",
         kind: "plan",
         isOk: true,
@@ -589,12 +621,11 @@ export function normalizeRustBoardEvent(
       return {
         id,
         seq,
-        time,
         timestampMs,
         from: proposerName,
         fromId: proposer || fromSession || proposerName,
         to: "coordinator",
-        text: `Proposed plan update (${count} item${count === 1 ? "" : "s"})`,
+        text: `Proposed a change to the plan: ${count} task${count === 1 ? "" : "s"}`,
         tag: "proposal",
         kind: "plan",
         isOk: true,
@@ -606,14 +637,13 @@ export function normalizeRustBoardEvent(
       return {
         id,
         seq,
-        time,
         timestampMs,
         from,
         fromId: fromSession || from,
         to: "all",
         text: `Updated shared context "${key}"`,
         tag: "context",
-        kind: "broadcast",
+        kind: "lifecycle",
         isOk: true,
       };
     }
@@ -624,7 +654,6 @@ export function normalizeRustBoardEvent(
       return {
         id,
         seq,
-        time,
         timestampMs,
         from,
         fromId: fromSession || from,
@@ -641,7 +670,6 @@ export function normalizeRustBoardEvent(
       return {
         id,
         seq,
-        time,
         timestampMs,
         from,
         fromId: fromSession || from,
@@ -663,7 +691,6 @@ export function normalizeRustBoardEvent(
       return {
         id,
         seq,
-        time,
         timestampMs,
         from,
         fromId: fromSession || from,
@@ -681,38 +708,105 @@ export function normalizeRustBoardEvent(
   }
 }
 
-/**
- * Computes workspace file-overlap conflicts across distinct non-coordinator agents.
- */
+/** Files that more than one agent changed. Agents that only read the same file do not get in each other's way. */
 export function computeAgentFileConflicts(
   agents: readonly SharedSwarmAgent[],
 ): SharedSwarmConflict[] {
-  const fileOwners = new Map<string, Array<{ id: string; name: string }>>();
+  const changedBy = new Map<string, SharedSwarmAgent[]>();
   for (const agent of agents) {
     if (isCoordinatorAgent(agent)) continue;
-    const seenForAgent = new Set<string>();
-    for (const rawFile of agent.readFiles ?? []) {
-      const clean = rawFile.split(":")[0]?.trim();
-      if (!clean || seenForAgent.has(clean)) continue;
-      seenForAgent.add(clean);
-      const list = fileOwners.get(clean) ?? [];
-      list.push({ id: agent.id, name: agent.name });
-      fileOwners.set(clean, list);
+    for (const file of new Set(agent.changedFiles ?? [])) {
+      changedBy.set(file, [...(changedBy.get(file) ?? []), agent]);
     }
   }
+  return [...changedBy]
+    .filter(([, owners]) => owners.length > 1)
+    .map(([file, owners]) => ({
+      id: `conflict:${file}`,
+      file,
+      agentIds: owners.map((agent) => agent.id),
+    }));
+}
 
-  const conflicts: SharedSwarmConflict[] = [];
-  for (const [file, owners] of fileOwners.entries()) {
-    if (owners.length >= 2) {
-      conflicts.push({
-        id: `conflict:${file}`,
-        file,
-        agentIds: owners.map((o) => o.id),
-        agentNames: owners.map((o) => o.name),
-      });
+/** The engine lists a task by its first 60 characters, without a mark where it was cut. */
+const LISTED_TASK_CHARS = 60;
+
+/**
+ * Fills in what agents were told that have ended. The engine does not say it any
+ * more, but the list of the main agent has the start of it, word for word.
+ */
+function fillInTasks(agents: SharedSwarmAgent[]): void {
+  const main = agents.find(isCoordinatorAgent);
+  const given = new Set(main?.todoLane.map((item) => item.text));
+  for (const agent of agents) {
+    const only = agent.todoLane.length === 1 ? agent.todoLane[0]!.text : undefined;
+    if (agent === main || agent.prompt || only === undefined || !given.has(only)) continue;
+    agent.prompt = only.length < LISTED_TASK_CHARS - 2 ? only : `${only.trimEnd()}…`;
+  }
+}
+
+/**
+ * Fills in who waits for whom: the owner of a part of the plan waits for the
+ * owners of the parts that have to be done before it.
+ */
+function linkWaitingAgents(
+  agents: SharedSwarmAgent[],
+  plan: readonly SharedSwarmPlanScope[],
+): void {
+  const isDone = (part: SharedSwarmPlanScope) => /^(?:completed|done|finished)$/i.test(part.statusTag);
+  const partById = new Map(plan.map((part) => [part.id, part]));
+  const ownerOf = (part: SharedSwarmPlanScope) => {
+    const owner = part.ownerRoute.replace(/^@/, "").toLowerCase();
+    return agents.find((agent) => agent.name.toLowerCase() === owner || agent.id.toLowerCase() === owner);
+  };
+  const add = (ids: string[] | undefined, id: string) => (ids?.includes(id) ? ids : [...(ids ?? []), id]);
+  for (const part of plan) {
+    const agent = part.blockedBy?.length ? ownerOf(part) : undefined;
+    if (!agent) continue;
+    const isWaiting = !isDone(part) && agent.state !== "completed" && agent.state !== "stopped";
+    for (const id of part.blockedBy!) {
+      const before = partById.get(id);
+      const other = before && ownerOf(before);
+      if (!other || other === agent) continue;
+      agent.comesAfter = add(agent.comesAfter, other.id);
+      if (isWaiting && !isDone(before)) agent.waitsFor = add(agent.waitsFor, other.id);
     }
   }
-  return conflicts;
+}
+
+/** The files that each session wrote or edited, from the events of the board. */
+function readChangedFiles(rawBoard: readonly unknown[]): ReadonlyMap<string, string[]> {
+  const files = new Map<string, string[]>();
+  for (const raw of rawBoard) {
+    const entry = asRecord(raw);
+    const event = asRecord(entry?.event);
+    const path = asString(event?.path).trim();
+    const sessionId = asString(entry?.session_id);
+    if (asString(event?.type) !== "file_touch" || !path || !sessionId) continue;
+    if (/^(?:read|touch|open|view)/i.test(asString(event?.op) || "touch")) continue;
+    const known = files.get(sessionId) ?? [];
+    if (!known.includes(path)) files.set(sessionId, [...known, path]);
+  }
+  return files;
+}
+
+/** Whether a swarm still needs a name, for example that of the chat that started it. */
+function isUnnamedSwarm(title: string | undefined): boolean {
+  return isTechnicalName(title) || /^(?:Swarm(?: · [a-z-]+)?|No active swarm)$/.test(title!.trim());
+}
+
+/** What to call a swarm: its own name, or else the title of the chat that started it. Never an id. */
+export function swarmTitle(title: string | undefined, chatTitle?: string | null): string {
+  if (!isUnnamedSwarm(title)) return title!.trim();
+  if (chatTitle && !isTechnicalName(chatTitle)) return chatTitle.trim();
+  return isTechnicalName(title) ? UNNAMED_SWARM : title!.trim();
+}
+
+/** The name of a swarm in words. Without one, the animal of its main agent tells it from others. */
+function nameSwarm(label: string, mainSessionId: string | undefined): string {
+  if (!isTechnicalName(label)) return label.trim();
+  const animal = extractSessionAnimalName(mainSessionId);
+  return animal ? `${UNNAMED_SWARM} · ${animal}` : UNNAMED_SWARM;
 }
 
 export interface NormalizedRustSwarmResult {
@@ -735,10 +829,7 @@ export interface NormalizedRustSwarmResult {
  */
 export function normalizeRustSwarmStatus(
   raw: unknown,
-  options?: {
-    selectedSwarmId?: string | null;
-    fallbackTitle?: string;
-  },
+  options?: { selectedSwarmId?: string | null },
 ): NormalizedRustSwarmResult {
   const root = asRecord(raw) ?? {};
   const enabled = root.enabled !== false;
@@ -751,14 +842,12 @@ export function normalizeRustSwarmStatus(
       const swarmId = asString(s.swarm_id) || asString(s.id);
       if (!swarmId) return null;
       const members = Array.isArray(s.members) ? s.members : [];
-      const title =
-        asString(s.label) ||
-        asString(s.title) ||
-        `Swarm ${swarmId.slice(0, 8)}`;
+      const mainSessionId = asString(s.coordinator_session_id) || undefined;
       return {
         swarmId,
-        title,
+        title: nameSwarm(asString(s.label) || asString(s.title), mainSessionId),
         memberCount: asNumber(s.member_count) ?? members.length,
+        ...(mainSessionId ? { mainSessionId } : {}),
       };
     })
     .filter((item): item is SharedSwarmSummary => item !== null);
@@ -800,11 +889,13 @@ export function normalizeRustSwarmStatus(
   // Pass 1: Build session_id -> friendly name lookup
   const nameBySessionId = new Map<string, string>();
   const idBySessionId = new Map<string, string>();
+  let coordinatorId: string | undefined;
   for (let i = 0; i < rawMembers.length; i += 1) {
     const m = asRecord(rawMembers[i]);
     if (!m) continue;
     const sessionId = asString(m.session_id) || asString(m.sessionId);
     const id = sessionId || asString(m.id) || `member_${i}`;
+    if (asString(m.role).toLowerCase() === "coordinator") coordinatorId ??= id;
     const name =
       asString(m.friendly_name) ||
       asString(m.name) ||
@@ -819,7 +910,14 @@ export function normalizeRustSwarmStatus(
   const agents: SharedSwarmAgent[] = [];
   const worktrees: SharedSwarmWorktree[] = [];
   const seenWorktrees = new Set<string>();
-  let coordinatorId: string | undefined;
+  const rawBoard = Array.isArray(root.board)
+    ? root.board
+    : Array.isArray(selectedSwarmRec?.board)
+      ? selectedSwarmRec.board
+      : [];
+  const changedFilesBySession = readChangedFiles(rawBoard);
+  noteEndings(rawBoard);
+  const nowMs = Date.now();
 
   for (let i = 0; i < rawMembers.length; i += 1) {
     const m = asRecord(rawMembers[i]);
@@ -831,7 +929,6 @@ export function normalizeRustSwarmStatus(
     const id = sessionId || asString(m.id) || `member_${i}`;
     const rawRole = asString(m.role);
     const isCoord = rawRole.toLowerCase() === "coordinator";
-    if (isCoord && !coordinatorId) coordinatorId = id;
 
     const name =
       asString(m.friendly_name) ||
@@ -842,7 +939,7 @@ export function normalizeRustSwarmStatus(
     const rawStatus = asString(m.status);
     const rawCompletionReport = asString(m.latest_completion_report);
     const completionReport = rawCompletionReport
-      ? truncateHead(rawCompletionReport, MAX_TEXT_FIELD_CHARS)
+      ? truncateHead(readAgentReport(rawCompletionReport).text, MAX_TEXT_FIELD_CHARS)
       : undefined;
     const isLive =
       m.live !== false &&
@@ -852,7 +949,7 @@ export function normalizeRustSwarmStatus(
     const baseState = mapRustStatusToSharedAgentState(rawStatus, isCoord);
     const state: SharedSwarmAgentState =
       !isCoord &&
-      completionReport &&
+      rawCompletionReport &&
       (rawStatus.trim().toLowerCase() === "idle" ||
         rawStatus.trim().toLowerCase() === "ready")
         ? "completed"
@@ -868,32 +965,19 @@ export function normalizeRustSwarmStatus(
     const parentId =
       (reportBackSessionId && idBySessionId.get(reportBackSessionId)) ||
       (isCoord ? undefined : coordinatorId);
-    const reportsTo =
-      reportBackSessionId && nameBySessionId.has(reportBackSessionId)
-        ? nameBySessionId.get(reportBackSessionId)
-        : !isCoord && coordinatorId
-          ? nameBySessionId.get(coordinatorId) ?? "coordinator"
-          : undefined;
 
     const { todoLane, toolIntents } = normalizeTodoItems(
       m.todo_items ?? m.todoItems,
     );
-    const doneTodos = todoLane.filter((t) => t.status === "done").length;
-    const totalTodos = todoLane.length;
     const elapsedSecs =
       asNumber(m.elapsed_secs) ?? asNumber(runtime?.elapsed_secs);
-    const activityAgeSecs =
-      asNumber(m.activity_age_secs) ?? asNumber(runtime?.activity_age_secs);
-    const isActiveMemberState = state === "running" || state === "blocked";
+    const isInTurn = isCoord && isActiveRustStatus(asString(liveStatus?.phase) || rawStatus);
+    const isActiveMemberState = state === "running" || state === "blocked" || isInTurn;
     const isTerminalMemberState =
       state === "completed" || state === "stopped" || state === "failed";
     const stalledSecs = isTerminalMemberState
       ? undefined
-      : asNumber(m.stalled_secs) ??
-        asNumber(runtime?.stalled_secs) ??
-        (state === "running" && activityAgeSecs !== undefined && activityAgeSecs >= 60
-          ? activityAgeSecs
-          : undefined);
+      : asNumber(m.stalled_secs) ?? asNumber(runtime?.stalled_secs);
 
     const filesTouchedRaw = Array.isArray(m.files_touched)
       ? m.files_touched
@@ -938,9 +1022,12 @@ export function normalizeRustSwarmStatus(
         undefined
       : undefined;
 
-    const taskLabel =
-      asString(m.task_label) ||
-      asString(m.detail) ||
+    const taskLabel = asString(m.task_label).trim();
+    const detail = cleanAgentTask(asString(m.detail));
+    const hasGoneWrong = state === "failed" || state === "stopped" || state === "blocked";
+    const task =
+      taskLabel ||
+      (hasGoneWrong ? "" : detail) ||
       statusDetail ||
       (isCoord ? "Coordinating active swarm" : "Assigned swarm task");
 
@@ -948,10 +1035,6 @@ export function normalizeRustSwarmStatus(
       asNumber(m.context_tokens) ?? asNumber(runtime?.context_tokens);
     const contextLimit =
       asNumber(m.context_limit) ?? asNumber(runtime?.context_limit);
-    const outputTokens =
-      asNumber(m.output_tokens) ??
-      asNumber(runtime?.output_tokens) ??
-      asNumber(liveStatus?.output_tokens);
     const outputTps = isTerminalMemberState ? undefined : parseOutputTps(liveStatus);
     const pendingAttention = isTerminalMemberState
       ? undefined
@@ -962,44 +1045,49 @@ export function normalizeRustSwarmStatus(
         asString(runtime?.todo_blocked_reason).trim() ||
         undefined;
 
+    const changedFiles = changedFilesBySession.get(sessionId);
+    const attention = m.pending_attention ?? runtime?.pending_attention;
     agents.push({
       id,
       name,
       role,
       kind: isCoord ? "coordinator" : "worker",
+      ...(taskLabel ? { taskLabel } : {}),
+      progress: readProgress(m.todo_progress),
       worktree: worktreeLabel,
       worktreePath: hasIsolatedWorktree ? workingDir : undefined,
       branch: hasIsolatedWorktree ? worktreeLabel : undefined,
       state,
-      task: taskLabel,
+      ...(isCoord ? { isInTurn } : {}),
+      task,
       model: asString(m.model) || asString(runtime?.model) || "default",
       effort: asString(m.effort) || asString(runtime?.effort) || undefined,
-      laneProgressLabel:
-        totalTodos > 0
-          ? `${doneTodos} / ${totalTodos} todos`
-          : formatRustTodoProgress(m.todo_progress) || (isCoord ? "Coordinator" : state),
-      duration: formatSwarmElapsed(elapsedSecs) || "0s",
       elapsedSecs,
-      reportsTo,
+      startedAtMs: elapsedSecs === undefined ? undefined : nowMs - elapsedSecs * 1_000,
       parentId,
       todoLane,
       toolIntents: toolIntents.length > 0 ? toolIntents : undefined,
       commands: [],
       readFiles: readFiles.length > 0 ? readFiles : undefined,
+      ...(changedFiles ? { changedFiles } : {}),
       note:
         completionReport ||
-        truncateHead(asString(m.detail) || statusDetail || "", MAX_TEXT_FIELD_CHARS) ||
+        truncateHead(
+          hasGoneWrong ? cleanReason(asString(m.detail)) : statusDetail,
+          MAX_TEXT_FIELD_CHARS,
+        ) ||
         undefined,
       completionReport,
+      prompt: (!isCoord && !hasGoneWrong && detail) || undefined,
       livePhase,
       activeToolName: isActiveMemberState && toolName ? toolName : undefined,
       activeToolIntent: isActiveMemberState && toolIntent ? toolIntent : undefined,
       contextTokens,
       contextLimit,
-      outputTokens,
       outputTps,
       stalledSecs,
       pendingAttention,
+      attentionKind: isTerminalMemberState ? undefined : readAttentionKind(attention),
       waitReason: isTerminalMemberState
         ? undefined
         : asString(m.wait_reason) || asString(runtime?.wait_reason) || undefined,
@@ -1029,7 +1117,6 @@ export function normalizeRustSwarmStatus(
   }
 
   // Pass 3: Append in-process `subagents[]` from Rust `subagent_registry`!
-  const nowMs = Date.now();
   for (let i = 0; i < rawSubagents.length; i += 1) {
     const sub = asRecord(rawSubagents[i]);
     if (!sub) continue;
@@ -1049,10 +1136,6 @@ export function normalizeRustSwarmStatus(
       coordinatorId ||
       parentSessionId ||
       undefined;
-    const reportsTo =
-      (parentSessionId && nameBySessionId.get(parentSessionId)) ||
-      (coordinatorId ? nameBySessionId.get(coordinatorId) : undefined) ||
-      "coordinator";
     const label = asString(sub.label) || `${kind}-${i + 1}`;
     const role = formatRustRoleLabel(asString(sub.role), kind);
     const rawStatus = asString(sub.status) || "running";
@@ -1081,12 +1164,10 @@ export function normalizeRustSwarmStatus(
       state,
       task: statusDetail || toolIntent || label,
       model: "subagent",
-      laneProgressLabel: kind,
-      duration: formatSwarmElapsed(elapsedSecs) || "0s",
       elapsedSecs,
-      startedAtMs,
+      startedAtMs:
+        startedAtMs ?? (elapsedSecs === undefined ? undefined : nowMs - elapsedSecs * 1_000),
       parentId,
-      reportsTo,
       todoLane: [],
       commands: [],
       livePhase: isActiveSubagentState
@@ -1099,7 +1180,6 @@ export function normalizeRustSwarmStatus(
       activeToolName: isActiveSubagentState && toolName ? toolName : undefined,
       activeToolIntent:
         isActiveSubagentState && toolIntent ? toolIntent : undefined,
-      outputTokens: asNumber(liveStatus?.output_tokens),
       outputTps: isActiveSubagentState ? parseOutputTps(liveStatus) : undefined,
       isCoordinator: false,
       canResume: false,
@@ -1108,29 +1188,13 @@ export function normalizeRustSwarmStatus(
   }
 
   // Pass 4: Board events (all 7 Rust SwarmEventType variants, scoped to selected swarm & bounded)
-  const rawBoard = Array.isArray(root.board)
-    ? root.board
-    : Array.isArray(selectedSwarmRec?.board)
-      ? selectedSwarmRec.board
-      : [];
-  const matchingBoardEntries: Array<{ entry: unknown; index: number }> = [];
-  for (let i = 0; i < rawBoard.length; i += 1) {
-    const entryRec = asRecord(rawBoard[i]);
-    const entrySwarmId = asString(entryRec?.swarm_id).trim();
-    if (requestedSwarmId && entrySwarmId && entrySwarmId !== requestedSwarmId) {
-      continue;
-    }
-    matchingBoardEntries.push({ entry: rawBoard[i], index: i });
-  }
-  const boundedBoardEntries =
-    matchingBoardEntries.length > MAX_BOARD_MESSAGES
-      ? matchingBoardEntries.slice(matchingBoardEntries.length - MAX_BOARD_MESSAGES)
-      : matchingBoardEntries;
   const messages: SharedSwarmBoardMessage[] = [];
-  for (const { entry, index } of boundedBoardEntries) {
+  rawBoard.forEach((entry, index) => {
+    const entrySwarmId = asString(asRecord(entry)?.swarm_id).trim();
+    if (requestedSwarmId && entrySwarmId && entrySwarmId !== requestedSwarmId) return;
     const parsed = normalizeRustBoardEvent(entry, index, nameBySessionId);
     if (parsed) messages.push(parsed);
-  }
+  });
 
   // Pass 5: Shared plan items (preserving real Rust statuses like queued/failed, without bleeding foreign swarms)
   const rootMatchesSelected =
@@ -1157,32 +1221,8 @@ export function normalizeRustSwarmStatus(
     const ownerName = assignedTo
       ? nameBySessionId.get(assignedTo) ?? assignedTo
       : "unassigned";
-    const fileScopeLabel = (() => {
-      if (typeof p.file_scope === "string" && p.file_scope.trim()) {
-        return p.file_scope.trim();
-      }
-      if (Array.isArray(p.file_scope)) {
-        const files = p.file_scope
-          .map((entry) => asString(entry).trim())
-          .filter(Boolean);
-        if (files.length === 1) return basenameOfPath(files[0]!) || files[0]!;
-        if (files.length > 1) {
-          const head = files
-            .slice(0, 2)
-            .map((entry) => basenameOfPath(entry) || entry)
-            .join(", ");
-          return files.length > 2 ? `${head} +${files.length - 2}` : head;
-        }
-      }
-      return "";
-    })();
     return {
       id: asString(p.id) || `plan_${idx}`,
-      scopeLabel:
-        asString(p.subsystem) ||
-        fileScopeLabel ||
-        asString(p.id) ||
-        `Task ${idx + 1}`,
       ownerRoute: ownerName,
       description:
         asString(p.content) ||
@@ -1190,13 +1230,13 @@ export function normalizeRustSwarmStatus(
         asString(p.title) ||
         "Plan item",
       statusTag: status,
-      isOk:
-        status === "completed" ||
-        status === "done" ||
-        status === "running" ||
-        status === "in_progress",
+      ...(Array.isArray(p.blocked_by) && p.blocked_by.length > 0
+        ? { blockedBy: p.blocked_by.map((id) => asString(id)).filter(Boolean) }
+        : {}),
     };
   });
+  linkWaitingAgents(agents, planScopes);
+  fillInTasks(agents);
 
   // Pass 6: Pending plan proposals (prefer selected swarm's proposals in multi-swarm snapshots)
   const selectedProposals = Array.isArray(selectedSwarmRec?.pending_proposals)
@@ -1228,9 +1268,6 @@ export function normalizeRustSwarmStatus(
         summary: asString(p.summary) || "Proposed plan update",
         proposedBy: asString(p.author) || asString(p.proposer_session) || "worker",
         status,
-        createdAt: p.created_at_ms
-          ? formatTimeFromMs(asNumber(p.created_at_ms))
-          : undefined,
         rationale: asString(p.diff_summary) || asString(p.rationale) || undefined,
       };
     })
@@ -1239,15 +1276,10 @@ export function normalizeRustSwarmStatus(
   // Pass 7: File conflicts
   const conflicts = computeAgentFileConflicts(agents);
 
-  const title =
-    asString(selectedSwarmRec?.label) ||
-    asString(root.label) ||
-    options?.fallbackTitle ||
-    (requestedSwarmId
-      ? `Swarm ${requestedSwarmId.slice(0, 8)}`
-      : agents.length > 0
-        ? "Active Agents"
-        : "No active swarm");
+  const title = nameSwarm(
+    asString(selectedSwarmRec?.label) || asString(root.label) || asString(selectedSwarmRec?.title),
+    asString(selectedSwarmRec?.coordinator_session_id) || coordinatorId,
+  );
 
   const unavailableReason = !enabled
     ? "Swarm worker coordination is disabled in the connected Rayu daemon."
@@ -1262,13 +1294,11 @@ export function normalizeRustSwarmStatus(
       title,
       planVersion: `plan v${planVersionNum}`,
       agents,
-      messages,
+      messages: boundMessages(messages),
       planScopes,
       worktrees,
       pendingProposals,
-      ...(conflicts.length > 0
-        ? { conflicts, conflictCount: conflicts.length }
-        : {}),
+      ...(conflicts.length > 0 ? { conflicts } : {}),
       available: enabled,
       unavailableReason,
       updatedAtMs: Date.now(),
@@ -1302,6 +1332,33 @@ function isPlaceholderSwarmAgentId(id: string | undefined): boolean {
   );
 }
 
+/** An agent whose start went wrong. It has no chat, only the call that should have started it. */
+export function hasNotStarted(agent: SwarmAgentNode): boolean {
+  return agent.kind === "worker" && agent.status === "failed" && agent.id.startsWith("spawn:");
+}
+
+/**
+ * The history of a chat keeps a start that went wrong as "done", with the error
+ * as its text. The agent would then count as completed.
+ */
+function markFailedStart(call: SwarmToolCallRecord): SwarmToolCallRecord {
+  if (asString(call.input?.action).trim().toLowerCase() !== "spawn" || call.status === "running") {
+    return call;
+  }
+  if (extractRustSpawnSessionId(call.output)) return call;
+  const text = call.error || call.output || "";
+  const isError =
+    Boolean(call.error) || call.status === "error" || !text || /^\s*(?:error|failed)\b/i.test(text);
+  return isError
+    ? {
+        ...call,
+        status: "error",
+        error: cleanReason(text) || "The chat ended before the agent could start.",
+        output: undefined,
+      }
+    : call;
+}
+
 /**
  * Shared turn-level swarm/subagent extractor wrapping `extractSwarmActivityFromToolCalls`.
  * Resolves Rust `communicate.rs` `"Spawned new agent: session_<animal>_<ts>_<hex>"`
@@ -1316,11 +1373,12 @@ export function extractSwarmActivityForTurn(options: {
   rootModel?: string;
   isTurnLive?: boolean;
 }): SwarmActivityModel | null {
-  const raw = extractSwarmActivityFromToolCalls(options);
+  const toolCalls = options.toolCalls.map(markFailedStart);
+  const raw = extractSwarmActivityFromToolCalls({ ...options, toolCalls });
   if (!raw) return null;
 
   const spawnIdByCallId = new Map<string, string>();
-  for (const call of options.toolCalls) {
+  for (const call of toolCalls) {
     const sid = extractRustSpawnSessionId(call.output);
     if (sid) {
       spawnIdByCallId.set(call.id, sid);
@@ -1400,7 +1458,14 @@ export function extractSwarmActivityForTurn(options: {
     }
   }
 
-  if (!remappedAny) return raw;
+  // A second try with the same task makes the first one that failed old news.
+  const started = new Set(
+    dedupedAgents.filter((agent) => !hasNotStarted(agent)).map((agent) => agent.name.toLowerCase()),
+  );
+  const currentAgents = dedupedAgents.filter(
+    (agent) => !hasNotStarted(agent) || !started.has(agent.name.toLowerCase()),
+  );
+  if (!remappedAny && currentAgents.length === dedupedAgents.length) return raw;
 
   const remappedMessages = raw.messages.map((msg) => {
     const nextFromId = idRedirect.get(msg.fromId) ?? msg.fromId;
@@ -1413,11 +1478,11 @@ export function extractSwarmActivityForTurn(options: {
     };
   });
 
-  const nonCoordAgents = dedupedAgents.filter((a) => a.kind !== "coordinator");
+  const nonCoordAgents = currentAgents.filter((a) => a.kind !== "coordinator");
   const nonCoordActive = nonCoordAgents.some((a) =>
     isSwarmAgentActiveStatus(a.status),
   );
-  const finalAgents = dedupedAgents.map((agent) => {
+  const finalAgents = currentAgents.map((agent) => {
     if (agent.kind !== "coordinator") return agent;
     const updatedTaskLabel =
       agent.taskLabel && /^Orchestrating \d+ agents?$/i.test(agent.taskLabel)
@@ -1502,16 +1567,17 @@ export function finalizeSwarmActivityOnTurnEnd(
 function mapSwarmNodeToSharedAgent(
   node: SwarmAgentNode,
   coordinatorId: string | undefined,
+  seenAtMs: number,
 ): SharedSwarmAgent {
   const isCoord = node.kind === "coordinator";
   const baseState = mapRustStatusToSharedAgentState(node.status, isCoord);
-  const state: SharedSwarmAgentState =
-    !isCoord &&
-    node.completionReport?.trim() &&
-    node.status === "ready"
+  const state: SharedSwarmAgentState = hasNotStarted(node)
+    ? "not_started"
+    : !isCoord && node.completionReport?.trim() && node.status === "ready"
       ? "completed"
       : baseState;
-  const isActiveNode = state === "running" || state === "blocked";
+  const isInTurn = isCoord && isSwarmAgentActiveStatus(node.status);
+  const isActiveNode = state === "running" || state === "blocked" || isInTurn;
   const todoLane: SharedSwarmTodoItem[] = node.todoItems.map((item, idx) => ({
     id: item.id || `todo_${idx}`,
     text: item.content,
@@ -1547,8 +1613,11 @@ function mapSwarmNodeToSharedAgent(
       : {}),
   }));
   const toolIntents = todoLane.flatMap((t) => t.toolIntents ?? []);
+  const report = node.completionReport
+    ? truncateHead(readAgentReport(node.completionReport).text, MAX_TEXT_FIELD_CHARS)
+    : undefined;
   const livePhase = isActiveNode
-    ? formatSwarmLivePhase(node) || node.liveStatus?.phase || undefined
+    ? node.liveStatus?.statusDetail || node.liveStatus?.phase
     : undefined;
   const worktreeLabel =
     node.kind === "subagent" || node.kind === "review" || node.kind === "judge"
@@ -1568,22 +1637,27 @@ function mapSwarmNodeToSharedAgent(
         : undefined,
     branch: worktreeLabel.startsWith("wt/") ? worktreeLabel : undefined,
     state,
+    ...(isCoord ? { isInTurn } : {}),
+    // A turn calls an agent by its task. The engine names it after an animal.
+    ...(node.kind === "worker" && node.taskLabel ? { taskLabel: node.taskLabel } : {}),
+    progress:
+      node.kind === "worker" && node.todoTotal > 0
+        ? { done: node.todoCompleted, total: node.todoTotal }
+        : undefined,
     task:
       node.taskLabel ||
-      node.detail ||
+      cleanAgentTask(node.detail ?? "") ||
       node.prompt ||
       (isCoord ? "Orchestrating current turn" : "Running delegated task"),
-    prompt: node.prompt ? truncateHead(node.prompt, MAX_PROMPT_CHARS) : undefined,
+    prompt: node.prompt
+      ? truncateHead(cleanAgentTask(node.prompt), MAX_PROMPT_CHARS)
+      : undefined,
     model: node.model || (node.kind === "worker" ? "default" : node.kind),
     effort: node.effort,
-    laneProgressLabel:
-      node.todoTotal > 0
-        ? `${node.todoCompleted} / ${node.todoTotal} todos`
-        : node.kind,
-    duration: formatSwarmElapsed(node.elapsedSecs) || "0s",
     elapsedSecs: node.elapsedSecs,
+    startedAtMs:
+      node.elapsedSecs === undefined ? undefined : seenAtMs - node.elapsedSecs * 1_000,
     parentId: isCoord ? undefined : node.parentSessionId || coordinatorId,
-    reportsTo: isCoord ? undefined : "coordinator",
     todoLane,
     toolIntents: toolIntents.length > 0 ? toolIntents : undefined,
     commands: [],
@@ -1591,39 +1665,59 @@ function mapSwarmNodeToSharedAgent(
       node.filesTouched.length > 0
         ? node.filesTouched.slice(-MAX_FILES_PER_AGENT)
         : undefined,
-    note: (() => {
-      const rawNote = node.completionReport || node.detail;
-      return rawNote ? truncateHead(rawNote, MAX_TEXT_FIELD_CHARS) : undefined;
-    })(),
-    completionReport: node.completionReport
-      ? truncateHead(node.completionReport, MAX_TEXT_FIELD_CHARS)
-      : undefined,
+    note:
+      report ||
+      (state === "failed" || state === "not_started" || state === "stopped"
+        ? truncateHead(cleanReason(node.detail ?? ""), MAX_TEXT_FIELD_CHARS)
+        : "") ||
+      undefined,
+    completionReport: report,
     outputTail: node.outputTail
       ? truncateTail(node.outputTail, MAX_OUTPUT_TAIL_CHARS)
       : undefined,
     livePhase,
     activeToolName: isActiveNode ? node.liveStatus?.toolName : undefined,
     activeToolIntent: isActiveNode ? node.liveStatus?.toolIntent : undefined,
-    outputTokens: node.liveStatus?.outputTokens,
     outputTps: isActiveNode ? node.liveStatus?.outputTps : undefined,
     waitReason: isActiveNode ? node.waitReason : undefined,
     isCoordinator: isCoord,
-    canResume: canResumeRustStatus(
+    canResume: state !== "not_started" && canResumeRustStatus(
       node.status as SwarmAgentLifecycleStatus,
       isCoord,
       node.kind === "worker",
     ),
-    canSalvage: canSalvageRustStatus(node.status, isCoord) && node.kind === "worker",
+    canSalvage:
+      state !== "not_started" &&
+      canSalvageRustStatus(node.status, isCoord) &&
+      node.kind === "worker",
   };
+}
+
+function dialogueSource(
+  msg: SwarmDialogueMessage,
+): NonNullable<SharedSwarmBoardMessage["source"]> {
+  return msg.id.startsWith("push-") ? "push" : msg.id.startsWith("board-") ? "board" : "turn";
+}
+
+/** Leaves out what the agent wrote on the way, but not whether it failed. */
+function reportOnly(body: string): string {
+  const { text, outcome } = readAgentReport(body);
+  if (outcome === "failed") return `with status failed. ${text}`.trim();
+  return text;
 }
 
 function mapDialogueToBoardMessage(
   msg: SwarmDialogueMessage,
 ): SharedSwarmBoardMessage {
+  const body = msg.body || msg.tldr || "";
+  const source = dialogueSource(msg);
+  // An agent that is done has two events: its report, and that its state has changed.
+  const kind =
+    source === "board" && /^Status(?: changed)?: /.test(body) ? "lifecycle" : msg.kind;
   return {
     id: msg.id,
     seq: msg.seq,
-    time: formatTimeFromMs(msg.timestampMs),
+    source,
     timestampMs: msg.timestampMs,
     from: msg.fromName,
     fromId: msg.fromId,
@@ -1631,10 +1725,143 @@ function mapDialogueToBoardMessage(
     toId: msg.toId,
     channel: msg.channel,
     tldr: msg.tldr ? truncateHead(msg.tldr, MAX_TLDR_CHARS) : undefined,
-    text: truncateHead(msg.body || msg.tldr || "", MAX_TEXT_FIELD_CHARS),
-    tag: msg.kind,
-    kind: mapDialogueKindToBoardKind(msg.kind),
+    // Only the end of a report counts, so take it before the text is cut.
+    text: truncateHead(
+      kind === "report" ? reportOnly(body) : body,
+      MAX_TEXT_FIELD_CHARS,
+    ),
+    tag: kind,
+    kind: mapDialogueKindToBoardKind(kind),
     isOk: msg.status !== "error",
+  };
+}
+
+/**
+ * Tells the same message from two places. The board of the engine numbers its
+ * events, pushes have numbers of their own, and the chat only has ids.
+ */
+export function messageKey(message: SharedSwarmBoardMessage): string {
+  const { id, seq, source = "board" } = message;
+  return source === "board" && seq !== undefined ? `board:${seq}` : `${source}:${id}`;
+}
+
+/** What only a push of the engine tells about an agent. A poll leaves these fields empty. */
+export interface SwarmAgentRuntime {
+  stalledSecs?: number;
+  contextTokens?: number;
+  contextLimit?: number;
+  attentionKind?: SharedSwarmAttentionKind;
+  pendingAttention?: string;
+}
+
+export interface SwarmLiveModel extends SwarmActivityModel {
+  /** By the id of the chat of each agent. */
+  runtime?: Readonly<Record<string, SwarmAgentRuntime>>;
+}
+
+/** A `swarm_status` push as an activity model, with the fields that the model has no place for. */
+export function normalizeSwarmPush(
+  raw: Record<string, unknown>,
+  rootSessionId?: string | null,
+): SwarmLiveModel | null {
+  const model = normalizeRawSwarmSnapshot(raw, rootSessionId);
+  if (!model) return null;
+  const runtime: Record<string, SwarmAgentRuntime> = {};
+  for (const entry of Array.isArray(raw.members) ? raw.members : []) {
+    const member = asRecord(entry);
+    const values = asRecord(member?.runtime);
+    const sessionId = asString(member?.session_id);
+    if (!values || !sessionId) continue;
+    runtime[sessionId] = {
+      stalledSecs: asNumber(values.stalled_secs),
+      contextTokens: asNumber(values.context_tokens),
+      contextLimit: asNumber(values.context_limit),
+      attentionKind: readAttentionKind(values.pending_attention),
+      pendingAttention: formatRustAgentAttention(values.pending_attention),
+    };
+  }
+  return { ...model, runtime };
+}
+
+/**
+ * The state of an agent when a push is newer than the last poll. Without it, an
+ * agent that is done would look busy until the next poll.
+ */
+function newerState(
+  known: SharedSwarmAgent,
+  node: SwarmAgentNode,
+  mapped: SharedSwarmAgent,
+): SharedSwarmAgentState {
+  const phase = node.liveStatus?.phase;
+  if (!phase || isCoordinatorAgent(known)) return known.state;
+  if (isActiveRustStatus(phase)) return "running";
+  if (mapped.state === "failed" || mapped.state === "stopped") return mapped.state;
+  return phase === "ready" && known.state === "running" ? "completed" : known.state;
+}
+
+function mergeAgent(
+  known: SharedSwarmAgent,
+  node: SwarmAgentNode,
+  mapped: SharedSwarmAgent,
+  isNewer: boolean,
+): SharedSwarmAgent {
+  // A helper runs once. Its chat knows that it is done before the next poll.
+  const isHelper = [known.kind, mapped.kind].some(
+    (kind) => kind === "subagent" || kind === "review" || kind === "judge",
+  );
+  const hasEnded = /^(?:completed|failed|stopped)$/.test(mapped.state);
+  const state =
+    isHelper && hasEnded && (known.state === "running" || known.state === "blocked")
+      ? mapped.state
+      : isNewer
+        ? newerState(known, node, mapped)
+        : known.state;
+  const isInTurn = isNewer ? (mapped.isInTurn ?? known.isInTurn) : (known.isInTurn ?? mapped.isInTurn);
+  const isActive = state === "running" || state === "blocked" || Boolean(isInTurn);
+  const files = [...new Set([...(known.readFiles ?? []), ...(mapped.readFiles ?? [])])];
+  const whileActive = <T,>(one: T | undefined, other: T | undefined) =>
+    isActive ? (one ?? other) : undefined;
+  return {
+    ...known,
+    state,
+    ...(isInTurn === undefined ? {} : { isInTurn }),
+    taskLabel: known.taskLabel ?? mapped.taskLabel,
+    // The chat has the whole task, the engine only its start.
+    prompt: mapped.prompt ?? known.prompt,
+    kind: known.kind ?? mapped.kind,
+    parentId: known.parentId ?? mapped.parentId,
+    livePhase: whileActive(known.livePhase, mapped.livePhase),
+    activeToolName: whileActive(known.activeToolName, mapped.activeToolName),
+    activeToolIntent: whileActive(known.activeToolIntent, mapped.activeToolIntent),
+    outputTps: whileActive(known.outputTps, mapped.outputTps),
+    stalledSecs: whileActive(known.stalledSecs, mapped.stalledSecs),
+    waitReason: whileActive(known.waitReason, mapped.waitReason),
+    readFiles: files.length > 0 ? files.slice(-MAX_FILES_PER_AGENT) : undefined,
+    elapsedSecs: known.elapsedSecs ?? mapped.elapsedSecs,
+    startedAtMs: known.startedAtMs ?? mapped.startedAtMs,
+    outputTail: known.outputTail ?? mapped.outputTail,
+    completionReport: known.completionReport ?? mapped.completionReport,
+    note: known.note ?? mapped.note,
+    todoLane: known.todoLane.length > 0 ? known.todoLane : mapped.todoLane,
+    progress: known.progress ?? mapped.progress,
+    toolIntents: known.toolIntents?.length ? known.toolIntents : mapped.toolIntents,
+  };
+}
+
+function withRuntime(agent: SharedSwarmAgent, runtime: SwarmAgentRuntime | undefined): SharedSwarmAgent {
+  if (!runtime) return agent;
+  const hasEnded = agent.state === "completed" || agent.state === "stopped";
+  return {
+    ...agent,
+    contextTokens: agent.contextTokens ?? runtime.contextTokens,
+    contextLimit: agent.contextLimit ?? runtime.contextLimit,
+    ...(hasEnded
+      ? {}
+      : {
+          stalledSecs: agent.stalledSecs ?? runtime.stalledSecs,
+          attentionKind: agent.attentionKind ?? runtime.attentionKind,
+          pendingAttention: agent.pendingAttention ?? runtime.pendingAttention,
+        }),
   };
 }
 
@@ -1642,11 +1869,13 @@ function mapDialogueToBoardMessage(
  * Merges a chat session's turn-extracted `SwarmActivityModel` (including in-process
  * subagents & live pushed inter-agent messages) into an existing `SharedSwarmState`
  * (or synthesizes a `SharedSwarmState` when only in-process subagents are running!).
+ * `live` is the last push of the engine, for hosts whose `base` comes from polls.
  */
 export function mergeSwarmActivityIntoSharedState(
   base: SharedSwarmState | null | undefined,
   activity: SwarmActivityModel | null | undefined,
   extraPushMessages?: readonly SwarmDialogueMessage[],
+  live?: SwarmLiveModel | null,
 ): SharedSwarmState | null {
   const hasActivity = Boolean(
     activity &&
@@ -1658,7 +1887,7 @@ export function mergeSwarmActivityIntoSharedState(
     return base ?? null;
   }
 
-  const agents: SharedSwarmAgent[] = base ? base.agents.map((a) => ({ ...a })) : [];
+  let agents: SharedSwarmAgent[] = base ? base.agents.map((a) => ({ ...a })) : [];
   const coordinatorId =
     agents.find((a) => isCoordinatorAgent(a))?.id ??
     activity?.agents.find((a) => a.kind === "coordinator")?.id ??
@@ -1671,6 +1900,8 @@ export function mergeSwarmActivityIntoSharedState(
         base.swarmId !== "idle" &&
         base.swarmId !== "session-subagents",
     );
+    const isNewer = Boolean(live && live.updatedAtMs > (base?.updatedAtMs ?? 0));
+    const seenAtMs = live?.updatedAtMs ?? activity.updatedAtMs;
     const baseWorkers = agents.filter(
       (a) => !isCoordinatorAgent(a) && (a.kind === "worker" || !a.kind),
     );
@@ -1682,13 +1913,12 @@ export function mergeSwarmActivityIntoSharedState(
     ).length;
 
     for (const node of activity.agents) {
-      const mapped = mapSwarmNodeToSharedAgent(node, coordinatorId);
-      const mappedIsCoord = isCoordinatorAgent(mapped);
+      const mapped = mapSwarmNodeToSharedAgent(node, coordinatorId, seenAtMs);
       const mappedIsPlaceholder =
         isPlaceholderSwarmAgentId(mapped.id) ||
         isPlaceholderSwarmAgentId(mapped.sessionId);
 
-      let existingIdx = mappedIsCoord
+      let existingIdx = isCoordinatorAgent(mapped)
         ? agents.findIndex((existing) => isCoordinatorAgent(existing))
         : -1;
       if (existingIdx === -1) {
@@ -1722,147 +1952,68 @@ export function mergeSwarmActivityIntoSharedState(
         // of an authoritative daemon swarm whose worker roster is already known
         // (e.g. when Rust named workers by animal while tool-call extraction used
         // the task label). Preserve genuinely in-flight `spawn` tool calls
-        // (`node.status === "spawned"`) until the daemon reports them.
-        const isInFlightSpawn = node.status === "spawned";
+        // (`node.status === "spawned"`) until the daemon reports them, and starts
+        // that went wrong: the daemon never hears of those agents.
         const isSuppressedGhostWorker =
           hasAuthoritativeDaemonSwarm &&
           mappedIsPlaceholder &&
           mapped.kind === "worker" &&
-          !isInFlightSpawn &&
+          node.status !== "spawned" &&
+          mapped.state !== "not_started" &&
           baseWorkers.length > 0 &&
           (mapped.id.startsWith("worker:") ||
             !baseHasRunningWorkers ||
             baseWorkers.length >= activityWorkerCount);
-        if (!isSuppressedGhostWorker) {
+        const ending = base ? endingOf(mapped.sessionId) : undefined;
+        if (ending) {
+          agents.push({ ...mapped, state: ending, hasLeft: true, canResume: false, canSalvage: false });
+        } else if (!isSuppressedGhostWorker) {
           agents.push(mapped);
         }
       } else {
-        const existing = agents[existingIdx]!;
-        // Enrich missing live telemetry from pushed SwarmActivityModel (since Rust
-        // `/swarm status` omits dynamic runtime telemetry that `SwarmStatus` pushes carry)
-        // without clobbering authoritative daemon lifecycle state or worktrees.
-        const mergedReadFiles = (() => {
-          const baseFiles = existing.readFiles ?? [];
-          const pushedFiles = mapped.readFiles ?? [];
-          if (pushedFiles.length === 0) return existing.readFiles;
-          if (baseFiles.length === 0) return pushedFiles;
-          return Array.from(new Set([...baseFiles, ...pushedFiles])).slice(
-            -MAX_FILES_PER_AGENT,
-          );
-        })();
-        const isSingleShotSubagent =
-          existing.kind === "subagent" ||
-          existing.kind === "review" ||
-          existing.kind === "judge" ||
-          mapped.kind === "subagent" ||
-          mapped.kind === "review" ||
-          mapped.kind === "judge";
-        const mappedIsTerminal =
-          mapped.state === "completed" ||
-          mapped.state === "failed" ||
-          mapped.state === "stopped";
-        const resolvedState: SharedSwarmAgentState =
-          isSingleShotSubagent &&
-          (existing.state === "running" || existing.state === "blocked") &&
-          mappedIsTerminal
-            ? mapped.state
-            : existing.state;
-        const resolvedActive =
-          resolvedState === "running" || resolvedState === "blocked";
-        agents[existingIdx] = {
-          ...existing,
-          state: resolvedState,
-          prompt: existing.prompt ?? mapped.prompt,
-          kind: existing.kind ?? mapped.kind,
-          parentId: existing.parentId ?? mapped.parentId,
-          livePhase: resolvedActive
-            ? existing.livePhase ?? mapped.livePhase
-            : undefined,
-          activeToolName: resolvedActive
-            ? existing.activeToolName ?? mapped.activeToolName
-            : undefined,
-          activeToolIntent: resolvedActive
-            ? existing.activeToolIntent ?? mapped.activeToolIntent
-            : undefined,
-          readFiles: mergedReadFiles,
-          outputTokens: existing.outputTokens ?? mapped.outputTokens,
-          outputTps: resolvedActive
-            ? existing.outputTps ?? mapped.outputTps
-            : undefined,
-          contextTokens: existing.contextTokens ?? mapped.contextTokens,
-          contextLimit: existing.contextLimit ?? mapped.contextLimit,
-          stalledSecs: resolvedActive
-            ? existing.stalledSecs ?? mapped.stalledSecs
-            : undefined,
-          pendingAttention: resolvedActive
-            ? existing.pendingAttention ?? mapped.pendingAttention
-            : undefined,
-          waitReason: resolvedActive
-            ? existing.waitReason ?? mapped.waitReason
-            : undefined,
-          elapsedSecs: existing.elapsedSecs ?? mapped.elapsedSecs,
-          outputTail: existing.outputTail ?? mapped.outputTail,
-          completionReport: existing.completionReport ?? mapped.completionReport,
-          todoLane:
-            existing.todoLane.length > 0 ? existing.todoLane : mapped.todoLane,
-          toolIntents:
-            existing.toolIntents && existing.toolIntents.length > 0
-              ? existing.toolIntents
-              : mapped.toolIntents,
-        };
+        agents[existingIdx] = mergeAgent(agents[existingIdx]!, node, mapped, isNewer);
       }
     }
   }
-
-  // Merge board messages + dialogue messages + live push messages (deduped by id/seq)
-  const messages: SharedSwarmBoardMessage[] = [...(base?.messages ?? [])];
-  const seenMsgKeys = new Set<string>(
-    messages.map((m) => (m.seq !== undefined ? `seq:${m.seq}` : `id:${m.id}`)),
-  );
-
-  const incomingDialogue = [
-    ...(activity?.messages ?? []),
-    ...(extraPushMessages ?? []),
-  ];
-  for (const msg of incomingDialogue) {
-    const key = msg.seq !== undefined ? `seq:${msg.seq}` : `id:${msg.id}`;
-    if (seenMsgKeys.has(key)) continue;
-    seenMsgKeys.add(key);
-    messages.push(mapDialogueToBoardMessage(msg));
+  if (live?.runtime) {
+    agents = agents.map((agent) => withRuntime(agent, live.runtime?.[agent.sessionId ?? agent.id]));
   }
 
-  // Keep bounded for speed & predictable memory (newest 80 messages)
-  const boundedMessages =
-    messages.length > MAX_BOARD_MESSAGES
-      ? messages.slice(messages.length - MAX_BOARD_MESSAGES)
-      : messages;
+  const messages: SharedSwarmBoardMessage[] = [...(base?.messages ?? [])];
+  const seenMsgKeys = new Set<string>(messages.map(messageKey));
+  for (const dialogue of [...(activity?.messages ?? []), ...(extraPushMessages ?? [])]) {
+    const message = mapDialogueToBoardMessage(dialogue);
+    const key = messageKey(message);
+    if (seenMsgKeys.has(key)) continue;
+    seenMsgKeys.add(key);
+    messages.push(message);
+  }
 
-  const conflicts = computeAgentFileConflicts(agents);
+  const computedConflicts = computeAgentFileConflicts(agents);
+  const conflicts = computedConflicts.length > 0 ? computedConflicts : (base?.conflicts ?? []);
+  const hasOwnTitle = Boolean(base?.title) && !isUnnamedSwarm(base?.title);
 
   return {
     swarmId:
       base?.swarmId && base.swarmId !== "idle"
         ? base.swarmId
         : activity?.swarmId || "session-subagents",
-    title:
-      base?.title && base.title !== "No active swarm"
-        ? base.title
-        : activity?.label || "Subagent Floor",
+    title: hasOwnTitle
+      ? base!.title
+      : isTechnicalName(activity?.label)
+        ? (base?.title ?? UNNAMED_SWARM)
+        : activity!.label!,
     planVersion:
       base?.planVersion ??
       (activity?.planVersion ? `plan v${activity.planVersion}` : "plan v1"),
     credits: base?.credits,
     kvCachePct: base?.kvCachePct,
     agents,
-    messages: boundedMessages,
+    messages: boundMessages(messages),
     planScopes: base?.planScopes ?? [],
     worktrees: base?.worktrees ?? [],
     pendingProposals: base?.pendingProposals,
-    ...(conflicts.length > 0
-      ? { conflicts, conflictCount: conflicts.length }
-      : base?.conflictCount !== undefined
-        ? { conflictCount: base.conflictCount }
-        : {}),
+    ...(conflicts.length > 0 ? { conflicts } : {}),
     available: base?.available ?? true,
     unavailableReason: base?.unavailableReason,
     updatedAtMs: Math.max(base?.updatedAtMs ?? 0, activity?.updatedAtMs ?? 0, Date.now()),
@@ -1937,7 +2088,10 @@ export function compactSwarmActivityForSync(
         ? truncateHead(agent.detail, MAX_SYNC_TEXT_CHARS)
         : undefined,
       completionReport: agent.completionReport
-        ? truncateHead(agent.completionReport, MAX_SYNC_TEXT_CHARS)
+        ? truncateHead(
+            readAgentReport(agent.completionReport).text || agent.completionReport,
+            MAX_SYNC_TEXT_CHARS,
+          )
         : undefined,
       outputTail: agent.outputTail
         ? truncateTail(agent.outputTail, MAX_SYNC_OUTPUT_TAIL_CHARS)
@@ -1950,7 +2104,10 @@ export function compactSwarmActivityForSync(
     messages: boundedMessages.map((msg) => ({
       ...msg,
       tldr: msg.tldr ? truncateHead(msg.tldr, MAX_TLDR_CHARS) : undefined,
-      body: truncateHead(msg.body, MAX_SYNC_TEXT_CHARS),
+      body: truncateHead(
+        msg.kind === "report" ? reportOnly(msg.body) : msg.body,
+        MAX_SYNC_TEXT_CHARS,
+      ),
     })),
   };
 }

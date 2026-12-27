@@ -1,16 +1,9 @@
 import * as React from "react"
 import { formatDaemonVersionLabel } from "@rayu-dev/rayucode-session-core/client"
-import {
-  ArrowDownToLine,
-  Check,
-  Copy,
-  Cpu,
-  RefreshCw,
-  RotateCw,
-  Terminal,
-} from "lucide-react"
+import { Check, Copy, Cpu, Terminal } from "lucide-react"
 import { toast } from "sonner"
 
+import { UpkeepButton } from "@/components/shell/UpkeepButton"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -49,8 +42,6 @@ export function AboutDialog({
   const [fetchedUpdaterState, setFetchedUpdaterState] =
     React.useState<DesktopUpdateState | null>(null)
   const [prevOpen, setPrevOpen] = React.useState(open)
-  const [checking, setChecking] = React.useState(false)
-  const [updatingEngine, setUpdatingEngine] = React.useState(false)
   const [copied, setCopied] = React.useState(false)
 
   if (open !== prevOpen) {
@@ -109,7 +100,9 @@ export function AboutDialog({
     managedEngine ??
     bundledEngine ??
     (!tracksLatestEngine && pinnedEngine !== "unknown" ? pinnedEngine : undefined)
-  const engineVersion = daemonStatus?.version
+  const engineVersion = daemonStatus?.blockedBy
+    ? "blocked by Windows"
+    : daemonStatus?.version
     ? formatDaemonVersionLabel(daemonStatus.version) || daemonStatus.version
     : fallbackEngineVersion
       ? `${fallbackEngineVersion} (${managedEngine ? "managed" : "bundled"})`
@@ -122,14 +115,6 @@ export function AboutDialog({
         : "latest (auto-update)"
     : pinnedEngine
   const engineUpdate = daemonStatus?.engineUpdate
-  const isEngineBusy =
-    updatingEngine ||
-    engineUpdate?.state === "checking" ||
-    engineUpdate?.state === "downloading" ||
-    engineUpdate?.state === "verifying" ||
-    engineUpdate?.state === "extracting" ||
-    engineUpdate?.state === "installing" ||
-    engineUpdate?.state === "restarting"
   const isEngineTransfer =
     engineUpdate?.state === "downloading" ||
     engineUpdate?.state === "verifying" ||
@@ -153,56 +138,6 @@ export function AboutDialog({
     0,
     Math.min(100, updaterState?.progressPct ?? 0)
   )
-
-  const handleCheckUpdates = async () => {
-    setChecking(true)
-    try {
-      const next = await ipcClient.updater.checkNow({ force: true })
-      setFetchedUpdaterState(next)
-      if (next.status === "error") {
-        toast.error(next.error ?? "Failed to check for updates")
-      } else if (next.status === "up-to-date") {
-        toast.success(`RayuCode Desktop v${next.currentVersion} is up to date`)
-      } else if (
-        next.status === "available" ||
-        next.status === "downloading" ||
-        next.status === "ready"
-      ) {
-        toast.success(
-          `Update ${next.latestVersion ?? ""} ${next.status === "ready" ? "ready to install" : "available"}`
-        )
-      }
-    } finally {
-      setChecking(false)
-    }
-  }
-
-  const handleUpdateEngine = async () => {
-    setUpdatingEngine(true)
-    try {
-      const res = await ipcClient.daemon.updateEngine({ force: true })
-      if (res.status) {
-        setFetchedDaemonStatus(res.status)
-      }
-      const nextInfo = await ipcClient.app.getVersionInfo().catch(() => null)
-      if (nextInfo) {
-        setFetchedVersionInfo(nextInfo)
-      }
-      if (res.error) {
-        toast.error(res.error)
-      } else if (res.updated || res.restarted || res.deferred) {
-        toast.success(res.message)
-      } else {
-        toast.success(res.message)
-      }
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Failed to check Rust engine updates"
-      )
-    } finally {
-      setUpdatingEngine(false)
-    }
-  }
 
   const handleCopyDiagnostics = async () => {
     const engineMetaSuffix = tracksLatestEngine
@@ -398,85 +333,12 @@ export function AboutDialog({
             )}
             <span>{copied ? "Copied" : "Copy diagnostics"}</span>
           </Button>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              data-testid="about-update-engine-btn"
-              disabled={isEngineBusy}
-              onClick={() => void handleUpdateEngine()}
-            >
-              <RefreshCw
-                className={isEngineBusy ? "size-3.5 animate-spin" : "size-3.5"}
-                aria-hidden="true"
-              />
-              <span>
-                {isEngineBusy ? "Updating engine..." : "Check & update engine"}
-              </span>
-            </Button>
-            {updaterState?.status === "available" ? (
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                data-testid="about-download-update-btn"
-                onClick={() => {
-                  void ipcClient.updater.downloadUpdate().then((next) => {
-                    setFetchedUpdaterState(next)
-                  })
-                }}
-              >
-                <ArrowDownToLine className="size-3.5" aria-hidden="true" />
-                <span>Download {updaterState.latestVersion ?? "update"}</span>
-              </Button>
-            ) : updaterState?.status === "ready" &&
-              updaterState.canSelfInstall ? (
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                data-testid="about-install-update-btn"
-                onClick={() => {
-                  void ipcClient.updater
-                    .installUpdate({ relaunch: true })
-                    .then((next) => {
-                      setFetchedUpdaterState(next)
-                    })
-                }}
-              >
-                <RotateCw className="size-3.5" aria-hidden="true" />
-                <span>Restart &amp; update</span>
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                variant="primary"
-                size="sm"
-                data-testid="about-check-updates-btn"
-                disabled={
-                  checking ||
-                  updaterState?.status === "checking" ||
-                  isDownloadingUpdate
-                }
-                onClick={() => void handleCheckUpdates()}
-              >
-                <RefreshCw
-                  className={
-                    checking || updaterState?.status === "checking"
-                      ? "size-3.5 animate-spin"
-                      : "size-3.5"
-                  }
-                  aria-hidden="true"
-                />
-                <span>
-                  {checking || updaterState?.status === "checking"
-                    ? "Checking..."
-                    : "Check for updates"}
-                </span>
-              </Button>
-            )}
-          </div>
+          <UpkeepButton
+            daemon={daemonStatus}
+            updater={updaterState}
+            onDaemon={setFetchedDaemonStatus}
+            onUpdater={setFetchedUpdaterState}
+          />
         </DialogFooter>
       </DialogContent>
     </Dialog>

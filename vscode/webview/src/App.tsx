@@ -32,7 +32,7 @@ import {
   BackgroundProcessDrawer,
 } from "@/features/processes";
 import { VscodeTelegramLinkObserver } from "@/features/remote";
-import { AppShell, AuthWelcomeScreen } from "@/features/shell";
+import { AppShell, AuthWelcomeScreen, EngineBlockedGate } from "@/features/shell";
 import {
   callRpc,
   isVsCodeWebview,
@@ -117,17 +117,19 @@ function SwarmTabApp() {
 
   if (authDialogOpen || isDaemonOffline) {
     return (
-      <div
-        data-testid={isDaemonOffline ? "rayu-offline-gate" : "rayu-auth-gate"}
-        className="h-screen w-screen overflow-hidden bg-canvas"
-      >
-        <AuthWelcomeScreen
-          onContinue={() => {
-            setAuthDialogOpen(false);
-            setAuthBypassed(true);
-          }}
-        />
-      </div>
+      <EngineBlockedGate>
+        <div
+          data-testid={isDaemonOffline ? "rayu-offline-gate" : "rayu-auth-gate"}
+          className="h-screen w-screen overflow-hidden bg-canvas"
+        >
+          <AuthWelcomeScreen
+            onContinue={() => {
+              setAuthDialogOpen(false);
+              setAuthBypassed(true);
+            }}
+          />
+        </div>
+      </EngineBlockedGate>
     );
   }
 
@@ -728,22 +730,24 @@ function WorkbenchApp() {
       <VscodeTelegramLinkObserver />
       <AgentMapDialog />
       {showAuthGate ? (
-        <div
-          data-testid={isDaemonOffline ? "rayu-offline-gate" : "rayu-auth-gate"}
-          className="h-screen w-screen overflow-hidden bg-canvas"
-        >
-          <AuthWelcomeScreen
-            onContinue={() => {
-              setAuthDialogOpen(false);
-              if (
-                !useAppStore.getState().accountStatus?.signedIn ||
-                isDaemonOffline
-              ) {
-                setAuthBypassed(true);
-              }
-            }}
-          />
-        </div>
+        <EngineBlockedGate>
+          <div
+            data-testid={isDaemonOffline ? "rayu-offline-gate" : "rayu-auth-gate"}
+            className="h-screen w-screen overflow-hidden bg-canvas"
+          >
+            <AuthWelcomeScreen
+              onContinue={() => {
+                setAuthDialogOpen(false);
+                if (
+                  !useAppStore.getState().accountStatus?.signedIn ||
+                  isDaemonOffline
+                ) {
+                  setAuthBypassed(true);
+                }
+              }}
+            />
+          </div>
+        </EngineBlockedGate>
       ) : (
         <AppShell
           backgroundDockSlot={

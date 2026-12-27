@@ -1,4 +1,8 @@
-export { createDesktopMessageHostAdapter } from "./adapter/desktop-message-adapter"
+export {
+  createDesktopMessageHostAdapter,
+  useDesktopMessageHostAdapter,
+} from "./adapter/desktop-message-adapter"
+export { answerPermission, type PermissionDecision } from "./api/permission-api"
 export {
   forkTurnFromHere,
   openDiffInVSCode,

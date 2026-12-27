@@ -4,19 +4,20 @@
 
 ### Added
 
+- **Swarm Board:** The Swarm view is new. The Board shows first what needs you, with the answer right there: questions of agents, changes to the plan, and agents that are silent or have failed. Below that you read what the agents tell each other, and you write to all of them or, with @, to one. Agents says what each one does right now, and Graph shows who waits for whom. It looks the same in the side bar and in a tab of its own. An answer on the board also closes the question in the chat, and the other way round.
 - **Chats and Agents in Tabs and Windows:** Open any chat or agent in an editor tab of its own, or in a window of its own, and look at it next to your main chat. Use the menu of a chat in the list, click it with Cmd or Ctrl, or run "RayuCode: New Chat in New Tab". Each tab keeps its own model and permission mode. Its icon shows when the chat needs you or has finished. The tabs come back after a reload.
-- **Connect a Phone:** See and steer your chats from the RayuCode app on your phone. Open Settings → Phone, or run "RayuCode: Connect a Phone" from the Command Palette, and scan the QR code. A phone gets in only after you have said yes to the number that it shows. In the same place you choose what each phone may do, remove one, or turn all of them off.
-
-This needs a Rayu engine that can connect phones. With an older engine nothing changes.
 
 ### Changed
 
-- **Your Chat Stays in View:** The Swarm tab no longer opens by itself when agents start. Open it from the chat when you want to see them. If you liked it the old way, switch on "Auto-open" in the Swarm view.
+- **Your Chat Stays in View:** The Swarm tab no longer opens by itself when agents start. Open it from the chat when you want to see them. If you liked it the old way, switch on "Open by itself when agents start" in the menu of the Swarm view.
 - **Tidy Project List:** Projects with chats come first. Folders without a chat share one line at the end, and a click on one starts a chat there. Projects with the same name show their folder, and long names have more room.
+- **One Button for the Engine:** "Reconnect", "Restart bridge", "Install / Update Engine" and "Retry" are one button now. It starts or installs the engine when it is off, and looks for a new version when it runs.
 
 ### Fixed
 
+- **When Windows Blocks the Engine:** On a PC with Smart App Control, RayuCode only said "Engine offline" and "spawn UNKNOWN". It now says what is wrong and what to do, and starts by itself as soon as Windows allows it. An update that Windows blocks no longer takes the place of an engine that works.
 - **Questions From Agents:** When agents asked for a permission and the main agent finished, their questions disappeared and the agents waited forever. The questions now stay until you answer them, and say which agent asks.
+- **Agents That Did Not Start:** An agent that could not be started, or that was stopped, was shown as completed. The Swarm view now says what happened, and why an agent could not start. It also no longer reports a file conflict when an agent only read a file.
 - **Lost Connection:** When the Rayu engine restarts while the AI works, the chat goes on by itself. This also holds for an update of the engine, which used to stop the AI in the middle of its work. The answer is completed, and nothing you have written gets lost or is sent twice. Only when the engine crashed after the AI had used tools, the chat asks you before it continues.
 - **Requests That Wait:** While the engine is starting again, whatever you click waits for it instead of failing.
 - **Errors You Can Read:** Errors are now one short sentence. The technical text is in the log.
@@ -26,6 +27,7 @@ This needs a Rayu engine that can connect phones. With an older engine nothing c
 
 ### Added
 
+- **Connect a Phone:** See and steer your chats from the RayuCode app on your phone. Open Settings → Phone, or run "RayuCode: Connect a Phone" from the Command Palette, and scan the QR code. A phone gets in only after you have said yes to the number that it shows. In the same place you choose what each phone may do, remove one, or turn all of them off.
 - **Context Circle:** A circle next to the input shows how full the context of the chat is. Click it, or type `/context`, to see what fills it: messages, files, tools, skills and instructions.
 - **Readable Summary:** After a compaction, the same panel shows the summary that the AI works from.
 - **Auto-Compact per Model:** Choose for each model when long chats are compacted, in the panel or with `/autocompact 300k`. The automatic size stays below the point where a model gets more expensive.

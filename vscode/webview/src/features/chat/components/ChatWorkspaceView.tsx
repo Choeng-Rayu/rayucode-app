@@ -4,14 +4,12 @@ import {
   computeSwarmActivityDigest,
   computeSwarmRunKey,
   deriveChatSwarmState,
-  resolveSwarmControlTarget,
+  readSwarmSnapshot,
   SharedChatSwarmDock,
   type SwarmTabOpenOptions,
 } from "@rayu-dev/rayucode-message-ui/swarm";
 import {
-  normalizeRawSwarmSnapshot,
   summarizeSwarmActivity,
-  type SwarmAgentNode,
   type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client";
 import {
@@ -32,7 +30,10 @@ import {
   type MidTurnMessageItem,
 } from "@/lib";
 
-import { describeAgentPermission } from "../../../../../../electron/shared/agent-permissions.js";
+import {
+  describeAgentPermission,
+  namesOfWaitingAgents,
+} from "../../../../../../electron/shared/agent-permissions.js";
 import {
   ChatStream,
   type ApprovalCardRequest,
@@ -88,7 +89,6 @@ export function ChatWorkspaceView({
 }: ChatWorkspaceViewProps) {
   const queryClient = useQueryClient();
   const setActiveSession = useAppStore((s) => s.setActiveSession);
-  const canControlSwarmLifecycle = useOperationAvailable("swarm.kill");
   const stream = useChatStream({
     sessionId,
     initialTurns,
@@ -111,15 +111,11 @@ export function ChatWorkspaceView({
         EMPTY_SWARM_PUSH_MESSAGES)
       : EMPTY_SWARM_PUSH_MESSAGES,
   );
-  const [isSwarmMutating, setIsSwarmMutating] = React.useState(false);
 
   const normalizedGlobalSwarm = React.useMemo(() => {
     if (!activeSwarmRaw) return null;
     if (!isSwarmOf(activeSwarmRaw, effectiveSessionId)) return null;
-    const normalized = normalizeRawSwarmSnapshot(
-      activeSwarmRaw,
-      effectiveSessionId,
-    );
+    const normalized = readSwarmSnapshot(activeSwarmRaw, effectiveSessionId);
     if (!normalized) return null;
     return activeSwarmRawUpdatedAtMs > 0
       ? { ...normalized, updatedAtMs: activeSwarmRawUpdatedAtMs }
@@ -142,71 +138,6 @@ export function ChatWorkspaceView({
         stream.turns,
       ],
     );
-
-  const handleStopSwarmAgent = React.useCallback(
-    async (agent: SwarmAgentNode) => {
-      const agentId = resolveSwarmControlTarget(agent);
-      if (!agentId) return;
-      setIsSwarmMutating(true);
-      try {
-        const res = await callRpc("swarm.kill", {
-          agentId,
-          ...(agent.swarmId ? { swarmId: agent.swarmId } : {}),
-          resume: false,
-        });
-        if (res.ok) {
-          toast(res.message || `Stopped ${agent.name}`);
-        } else {
-          toast.error(res.message || `Could not stop ${agent.name}`);
-        }
-      } catch (err) {
-        toast.error(
-          err instanceof Error ? err.message : `Failed to stop ${agent.name}`,
-        );
-      } finally {
-        setIsSwarmMutating(false);
-      }
-    },
-    [],
-  );
-
-  const handleResumeSwarmAgent = React.useCallback(
-    async (agent: SwarmAgentNode) => {
-      const agentId = resolveSwarmControlTarget(agent);
-      if (!agentId) return;
-      setIsSwarmMutating(true);
-      try {
-        const res = await callRpc("swarm.kill", {
-          agentId,
-          ...(agent.swarmId ? { swarmId: agent.swarmId } : {}),
-          resume: true,
-        });
-        if (res.ok) {
-          toast(res.message || `Resumed ${agent.name}`);
-        } else {
-          toast.error(res.message || `Could not resume ${agent.name}`);
-        }
-      } catch (err) {
-        toast.error(
-          err instanceof Error ? err.message : `Failed to resume ${agent.name}`,
-        );
-      } finally {
-        setIsSwarmMutating(false);
-      }
-    },
-    [],
-  );
-
-  const handleOpenSwarmFile = React.useCallback(
-    (filePath: string) => {
-      postToHost({
-        type: "rayucode.editor.openFile",
-        sessionId: effectiveSessionId,
-        path: filePath,
-      });
-    },
-    [effectiveSessionId],
-  );
 
   const syncedActivityDigestRef = React.useRef<string>("");
   const syncedActivitySessionRef = React.useRef<string | null>(null);
@@ -243,10 +174,6 @@ export function ChatWorkspaceView({
     },
     [effectiveSessionId, liveDockSwarmModel, mergedLatestSwarmActivity],
   );
-
-  const handleOpenSwarmView = React.useCallback(() => {
-    handleOpenSwarmTab({ preserveFocus: false });
-  }, [handleOpenSwarmTab]);
 
   // Auto-open, only for users who switched it on in the Swarm view: when subagents
   // or swarm workers become active in chat, open the dedicated native VS Code Editor Tab (`rayucode.swarm`) beside the
@@ -317,6 +244,20 @@ export function ChatWorkspaceView({
   React.useEffect(() => {
     latestLiveSwarmActivityRef.current = liveSwarmActivity;
   }, [liveSwarmActivity]);
+  // Only the chat knows which agents could not be started, and what those were
+  // told that ended early. The swarm page needs it too, when it takes this place.
+  React.useEffect(
+    () => () => {
+      const turnActivity = latestLiveSwarmActivityRef.current;
+      if (!effectiveSessionId || !turnActivity) return;
+      useAppStore.getState().setSwarmFocus({
+        swarmId: turnActivity.swarmId,
+        sessionId: effectiveSessionId,
+        turnActivity,
+      });
+    },
+    [effectiveSessionId],
+  );
 
   const liveSwarmDigest = React.useMemo(
     () =>
@@ -357,6 +298,17 @@ export function ChatWorkspaceView({
     return () => window.clearTimeout(timer);
   }, [effectiveSessionId, hasActiveSwarmWork, liveSwarmDigest]);
 
+  const pendingPermissions = useAppStore((s) => s.pendingPermissionsBySession);
+  const waitingAgents = React.useMemo(
+    () =>
+      namesOfWaitingAgents(
+        effectiveSessionId,
+        liveSwarmActivity?.agents ?? [],
+        pendingPermissions,
+      ),
+    [effectiveSessionId, liveSwarmActivity, pendingPermissions],
+  );
+
   const showBottomSwarmDock = Boolean(
     liveDockSwarmModel &&
       (!mergedLatestSwarmActivity ||
@@ -382,7 +334,7 @@ export function ChatWorkspaceView({
       ? {
           ...pendingPermission,
           description: agent.description,
-          agentName: agent.agent,
+          agentName: agent.agent || undefined,
         }
       : pendingPermission;
   }, [normalizedGlobalSwarm, pendingPermission]);
@@ -420,13 +372,8 @@ export function ChatWorkspaceView({
             }
             fileChangesSnapshot={stream.fileChangesSnapshot}
             latestSwarmActivityOverride={mergedLatestSwarmActivity}
-            canControlSwarmLifecycle={canControlSwarmLifecycle}
-            isSwarmMutating={isSwarmMutating}
-            onStopSwarmAgent={handleStopSwarmAgent}
-            onResumeSwarmAgent={handleResumeSwarmAgent}
-            onOpenSwarmFile={handleOpenSwarmFile}
+            waitingAgents={waitingAgents}
             onOpenSwarmTab={handleOpenSwarmTab}
-            onOpenSwarmView={handleOpenSwarmView}
             onFileChangesUpdated={stream.setFileChangesSnapshot}
             pendingPermission={effectivePermission}
             pendingPermissionQueueCount={
@@ -497,13 +444,8 @@ export function ChatWorkspaceView({
             <SharedChatSwarmDock
               sessionId={stream.sessionId}
               model={liveDockSwarmModel}
-              canControlLifecycle={canControlSwarmLifecycle}
-              isMutating={isSwarmMutating}
-              onStopAgent={handleStopSwarmAgent}
-              onResumeAgent={handleResumeSwarmAgent}
-              onOpenFile={handleOpenSwarmFile}
+              waitingAgents={waitingAgents}
               onOpenSwarmTab={handleOpenSwarmTab}
-              onOpenSwarmView={handleOpenSwarmView}
               slotName="chat-swarm-dock-slot"
               className="max-w-[732px] px-3 @min-[420px]/workspace:px-4 @min-[640px]/workspace:px-6"
             />
