@@ -216,6 +216,22 @@ describe("SettingsView v1.16 ~/.rayu/config.toml sync & local preference separat
     expect(screen.queryByTestId("mini-pet-switch")).not.toBeInTheDocument()
   })
 
+  it("leaves updates to the Microsoft Store when the app came from there", async () => {
+    vi.spyOn(ipcClient.updater, "getState").mockResolvedValue({
+      status: "idle",
+      currentVersion: "0.1.55",
+      channel: "stable",
+      autoUpdateEnabled: true,
+      installMode: "win-store",
+      canSelfInstall: false,
+    })
+    renderSettings("connections")
+
+    const card = within(await screen.findByTestId("desktop-updates-card"))
+    expect(await card.findByText(/The Microsoft Store keeps RayuCode/)).toBeInTheDocument()
+    expect(card.queryByRole("switch")).not.toBeInTheDocument()
+  })
+
   it("checks & updates the Rust engine and persists Auto-update Rust engine preference", async () => {
     const updateEngineSpy = vi
       .spyOn(ipcClient.daemon, "updateEngine")

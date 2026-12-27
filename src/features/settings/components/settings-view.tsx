@@ -2253,93 +2253,99 @@ export function SettingsView({
                     </div>
                   ) : null}
 
-                  <div className="mt-4 divide-y divide-hairline-soft border-t border-hairline-soft pt-2">
-                    <div className="flex items-center justify-between gap-6 py-2.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[13px] font-medium text-ink">
-                          Auto-update on launch
+                  {updaterState?.installMode === "win-store" ? (
+                    <p className="mt-3 text-xs text-muted-ink">
+                      The Microsoft Store keeps RayuCode and its engine up to date.
+                    </p>
+                  ) : (
+                    <div className="mt-4 divide-y divide-hairline-soft border-t border-hairline-soft pt-2">
+                      <div className="flex items-center justify-between gap-6 py-2.5">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px] font-medium text-ink">
+                            Auto-update on launch
+                          </div>
+                          <div className="mt-0.5 text-xs text-muted-ink">
+                            Check GitHub Releases, verify SHA-256, and stage updates in the background
+                          </div>
                         </div>
-                        <div className="mt-0.5 text-xs text-muted-ink">
-                          Check GitHub Releases, verify SHA-256, and stage updates in the background
-                        </div>
+                        <Switch
+                          aria-label="Auto-update on launch"
+                          checked={updaterState?.autoUpdateEnabled ?? true}
+                          onCheckedChange={(checked) => {
+                            void ipcClient.updater
+                              .setPreferences({ autoUpdateEnabled: checked })
+                              .then((next) => {
+                                setUpdaterState(next)
+                                toast(
+                                  checked
+                                    ? "Desktop auto-update enabled"
+                                    : "Desktop auto-update disabled"
+                                )
+                              })
+                          }}
+                        />
                       </div>
-                      <Switch
-                        aria-label="Auto-update on launch"
-                        checked={updaterState?.autoUpdateEnabled ?? true}
-                        onCheckedChange={(checked) => {
-                          void ipcClient.updater
-                            .setPreferences({ autoUpdateEnabled: checked })
-                            .then((next) => {
-                              setUpdaterState(next)
-                              toast(
-                                checked
-                                  ? "Desktop auto-update enabled"
-                                  : "Desktop auto-update disabled"
-                              )
-                            })
-                        }}
-                      />
-                    </div>
 
-                    <div className="flex items-center justify-between gap-6 py-2.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[13px] font-medium text-ink">
-                          Auto-update Rust engine
+                      <div className="flex items-center justify-between gap-6 py-2.5">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px] font-medium text-ink">
+                            Auto-update Rust engine
+                          </div>
+                          <div className="mt-0.5 text-xs text-muted-ink">
+                            Automatically download, verify SHA-256, and switch to the latest Rust engine release
+                          </div>
                         </div>
-                        <div className="mt-0.5 text-xs text-muted-ink">
-                          Automatically download, verify SHA-256, and switch to the latest Rust engine release
-                        </div>
+                        <Switch
+                          aria-label="Auto-update Rust engine"
+                          data-testid="auto-update-engine-switch"
+                          checked={preferences.autoUpdateEngine ?? true}
+                          onCheckedChange={(checked) => {
+                            handleUpdatePreferences(
+                              { autoUpdateEngine: checked },
+                              checked
+                                ? "Rust engine auto-update enabled"
+                                : "Rust engine auto-update disabled"
+                            )
+                          }}
+                        />
                       </div>
-                      <Switch
-                        aria-label="Auto-update Rust engine"
-                        data-testid="auto-update-engine-switch"
-                        checked={preferences.autoUpdateEngine ?? true}
-                        onCheckedChange={(checked) => {
-                          handleUpdatePreferences(
-                            { autoUpdateEngine: checked },
-                            checked
-                              ? "Rust engine auto-update enabled"
-                              : "Rust engine auto-update disabled"
-                          )
-                        }}
-                      />
-                    </div>
 
-                    <div className="flex items-center justify-between gap-6 pt-2.5">
-                      <div className="min-w-0 flex-1">
-                        <div className="text-[13px] font-medium text-ink">
-                          Desktop update channel
+                      <div className="flex items-center justify-between gap-6 pt-2.5">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[13px] font-medium text-ink">
+                            Desktop update channel
+                          </div>
+                          <div className="mt-0.5 text-xs text-muted-ink">
+                            Desktop app releases (stable or preview)
+                          </div>
                         </div>
-                        <div className="mt-0.5 text-xs text-muted-ink">
-                          Desktop app releases (stable or preview)
-                        </div>
-                      </div>
-                      <Select
-                        value={updaterState?.channel ?? "preview"}
-                        onValueChange={(value) => {
-                          const channel = value as DesktopUpdateChannel
-                          void ipcClient.updater
-                            .setPreferences({ updateChannel: channel })
-                            .then((next) => {
-                              setUpdaterState(next)
-                              toast(`Update channel set to ${channel}`)
-                            })
-                        }}
-                      >
-                        <SelectTrigger
-                          data-testid="update-channel-select"
-                          aria-label="Update channel"
-                          className="w-[150px]"
+                        <Select
+                          value={updaterState?.channel ?? "preview"}
+                          onValueChange={(value) => {
+                            const channel = value as DesktopUpdateChannel
+                            void ipcClient.updater
+                              .setPreferences({ updateChannel: channel })
+                              .then((next) => {
+                                setUpdaterState(next)
+                                toast(`Update channel set to ${channel}`)
+                              })
+                          }}
                         >
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent align="end">
-                          <SelectItem value="stable">Stable</SelectItem>
-                          <SelectItem value="preview">Preview</SelectItem>
-                        </SelectContent>
-                      </Select>
+                          <SelectTrigger
+                            data-testid="update-channel-select"
+                            aria-label="Update channel"
+                            className="w-[150px]"
+                          >
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent align="end">
+                            <SelectItem value="stable">Stable</SelectItem>
+                            <SelectItem value="preview">Preview</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
                     </div>
-                  </div>
+                  )}
                 </div>
 
                 {/* Live Services & MCP Status */}

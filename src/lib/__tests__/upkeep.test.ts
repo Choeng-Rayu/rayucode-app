@@ -33,6 +33,7 @@ describe("nextStep", () => {
     ["an update is ready", daemon(), app({ status: "ready", latestVersion: "0.1.56" }), "restart-app", "Restart to update"],
     ["an update is ready and the engine is off", daemon(offline), app({ status: "ready" }), "restart-app", "Restart to update"],
     ["there is an update to get", daemon(), app({ status: "available", latestVersion: "0.1.56" }), "get-app", "Get version 0.1.56"],
+    ["the Microsoft Store does the updates", daemon(), app({ installMode: "win-store", canSelfInstall: false }), "get-app", "Update in Microsoft Store"],
     ["an update that the user installs", daemon(), app({ status: "ready", canSelfInstall: false }), "check", "Check for updates"],
     ["the app is downloading", daemon(), app({ status: "downloading", progressPct: 41.6 }), "wait", "Downloading update 42%"],
     ["the engine is downloading", daemon({ ...offline, engineUpdate: { state: "downloading", percent: 7 } }), app(), "wait", "Downloading engine 7%"],

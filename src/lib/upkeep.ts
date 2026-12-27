@@ -66,5 +66,8 @@ export function nextStep(
   if (updater?.status === "available") {
     return { does: "get-app", label: `Get version ${updater.latestVersion ?? "now"}` }
   }
+  if (updater?.installMode === "win-store") {
+    return { does: "get-app", label: "Update in Microsoft Store" }
+  }
   return { does: "check", label: "Check for updates" }
 }

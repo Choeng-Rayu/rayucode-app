@@ -355,6 +355,11 @@ export async function openWindowsSecurity(): Promise<void> {
   await shell.openExternal(WINDOWS_SECURITY_URL)
 }
 
+/** Shows the page of the Microsoft Store that updates the apps of this PC. */
+export async function openStoreUpdates(): Promise<void> {
+  await shell.openExternal("ms-windows-store://downloadsandupdates")
+}
+
 export async function revealInFinder(
   targetPath: string
 ): Promise<{ ok: boolean }> {
