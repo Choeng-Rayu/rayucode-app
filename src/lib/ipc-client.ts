@@ -1,7 +1,11 @@
 import type { AgentProfileItem, AgentRoleId, AgentsState } from "../../electron/shared/agents-state.js"
 import type { SessionSlashRequest } from "../../electron/shared/session-slash-requests.js"
 import type { ReconnectProgress } from "../../electron/shared/reconnect.js"
-import { withUniqueProjectIds } from "../../electron/shared/session-list-window.js"
+import { withPlainErrors } from "../../electron/shared/plain-error.js"
+import {
+  isChatOfAnotherTool,
+  withUniqueProjectIds,
+} from "../../electron/shared/session-list-window.js"
 import {
   deriveWorkspaceFoldersFromFiles,
   type DroppedReference,
@@ -4323,9 +4327,16 @@ declare global {
   }
 }
 
+const plainBridges = new WeakMap<object, RayuBridgeApi>()
+
+/** The main process. What fails there arrives here in words for the user. */
 function getBridge(): RayuBridgeApi | undefined {
-  if (typeof window === "undefined") return undefined
-  return window.rayu
+  if (typeof window === "undefined" || !window.rayu) return undefined
+  const known = plainBridges.get(window.rayu)
+  if (known) return known
+  const plain = withPlainErrors(window.rayu)
+  plainBridges.set(window.rayu, plain)
+  return plain
 }
 
 const IS_TEST_ENV = import.meta.env.MODE === "test"
@@ -5918,6 +5929,7 @@ export const ipcClient = {
       if (
         bridge?.harness?.archiveSession &&
         !sessionId.startsWith("ses_") &&
+        !isChatOfAnotherTool(sessionId) &&
         !IS_TEST_ENV
       ) {
         await bridge.harness.archiveSession(sessionId)
@@ -5933,6 +5945,7 @@ export const ipcClient = {
       if (
         bridge?.harness?.restoreSession &&
         !sessionId.startsWith("ses_") &&
+        !isChatOfAnotherTool(sessionId) &&
         !IS_TEST_ENV
       ) {
         await bridge.harness.restoreSession(sessionId)
@@ -5952,6 +5965,7 @@ export const ipcClient = {
       if (
         bridge?.harness?.setSessionSaved &&
         !sessionId.startsWith("ses_") &&
+        !isChatOfAnotherTool(sessionId) &&
         !IS_TEST_ENV
       ) {
         await bridge.harness.setSessionSaved(sessionId, saved, label)

@@ -7,7 +7,7 @@ import {
   toModelAccessPromptPayload,
   type MessageTurnNotice,
 } from "@rayu-dev/rayucode-message-ui";
-import { reconcileChatTurns } from "@rayu-dev/rayucode-message-ui/helpers";
+import { nextHistorySlot, reconcileChatTurns } from "@rayu-dev/rayucode-message-ui/helpers";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -708,17 +708,6 @@ export function useChatStream(
       const settled =
         useLiveTraceStore.getState().completedTurnsBySession[targetSessionId] ??
         [];
-      const nextCompletedSlot = settled.reduce(
-        (count, turn) =>
-          Math.max(
-            count,
-            typeof turn.baseHistoryTurnCount === "number" &&
-              turn.baseHistoryTurnCount >= 0
-              ? turn.baseHistoryTurnCount + 1
-              : 0,
-          ),
-        settled.length,
-      );
       const submittedTurn = startSessionLiveTurn({
         sessionId: targetSessionId,
         userPrompt: trimmed,
@@ -726,9 +715,8 @@ export function useChatStream(
         userRefFiles: opts?.refFiles,
         userImages: opts?.images,
         baseHistoryTurnCount: Math.max(
-          visibleHistoryTurns.length,
-          turnsRef.current.length,
-          nextCompletedSlot,
+          nextHistorySlot(visibleHistoryTurns.length, settled),
+          nextHistorySlot(0, turnsRef.current),
         ),
       });
       if (useAppStore.getState().activeSessionId === targetSessionId) {

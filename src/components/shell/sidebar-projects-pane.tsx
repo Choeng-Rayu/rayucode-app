@@ -92,6 +92,7 @@ import { ImportSessionsDialog } from "./import-sessions-dialog"
 import { ProjectIconGlyph } from "./project-icon-picker"
 import {
   emptyProjectsLabel,
+  isChatOfAnotherTool,
   PROJECT_SESSIONS_SHOWN,
   projectFolderHints,
   PROJECTS_SHOWN,
@@ -1558,21 +1559,23 @@ export function SidebarProjectsPane({
         ) : null}
 
         <div className="hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex">
-          <button
-            type="button"
-            aria-label={`Rename chat ${chat.title}`}
-            data-testid={`chat-rename-btn-${chat.id}`}
-            onClick={(e) => {
-              e.stopPropagation()
-              setHoverCard(null)
-              setRenamingChatId(chat.id)
-              setRenamingInRecents(inRecents)
-              setRenamingTitle(chat.title)
-            }}
-            className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-active hover:text-ink"
-          >
-            <Pencil className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-          </button>
+          {isChatOfAnotherTool(chat.id) ? null : (
+            <button
+              type="button"
+              aria-label={`Rename chat ${chat.title}`}
+              data-testid={`chat-rename-btn-${chat.id}`}
+              onClick={(e) => {
+                e.stopPropagation()
+                setHoverCard(null)
+                setRenamingChatId(chat.id)
+                setRenamingInRecents(inRecents)
+                setRenamingTitle(chat.title)
+              }}
+              className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-active hover:text-ink"
+            >
+              <Pencil className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             aria-label={

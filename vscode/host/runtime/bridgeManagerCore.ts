@@ -836,7 +836,14 @@ export class BridgeManagerCore extends EventEmitter {
         this.reconnectLoop.reset();
         this.clearFatalCooldown();
       } else {
-        throw new HarnessError("disconnected", reconnectMessage(recovery));
+        // Wait in line instead of failing: most connections are back in a second.
+        await this.reconnectLoop.wait();
+        if (this.client) return this.client;
+        const still = this.reconnectLoop.progress;
+        if (still) {
+          throw new HarnessError("disconnected", reconnectMessage(still));
+        }
+        return this.ensureConnected(options);
       }
     }
 

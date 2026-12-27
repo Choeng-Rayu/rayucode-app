@@ -94,6 +94,7 @@ import {
 } from "./ProjectIconPicker";
 import {
   emptyProjectsLabel,
+  isChatOfAnotherTool,
   PROJECT_SESSIONS_SHOWN,
   projectFolderHints,
   PROJECTS_SHOWN,
@@ -1052,18 +1053,20 @@ export function SidebarProjectsPane({
             )}
 
             <div className="hidden shrink-0 items-center group-focus-within/session:flex group-hover/session:flex has-data-[state=open]:flex">
-              <button
-                type="button"
-                aria-label={`Rename chat ${session.title}`}
-                title="Rename"
-                onClick={() => {
-                  setRenameTitle(session.title);
-                  setRenaming({ sessionId: session.sessionId, inRecents });
-                }}
-                className={iconButton}
-              >
-                <Pencil className="size-3.5" strokeWidth={1.65} />
-              </button>
+              {isChatOfAnotherTool(session.sessionId) ? null : (
+                <button
+                  type="button"
+                  aria-label={`Rename chat ${session.title}`}
+                  title="Rename"
+                  onClick={() => {
+                    setRenameTitle(session.title);
+                    setRenaming({ sessionId: session.sessionId, inRecents });
+                  }}
+                  className={iconButton}
+                >
+                  <Pencil className="size-3.5" strokeWidth={1.65} />
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={`${isPinned ? "Unpin" : "Pin"} chat ${session.title}`}

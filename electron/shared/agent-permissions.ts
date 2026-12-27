@@ -66,7 +66,8 @@ export function hasAgentEnded(
 
 /** The engine does not know this question any more: it was answered elsewhere, or the agent has ended. */
 export function isPermissionGone(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? "")
+  const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error
+  const message = cause instanceof Error ? cause.message : String(cause ?? "")
   return /unknown or closed permission request|permission request was cancelled/i.test(message)
 }
 
