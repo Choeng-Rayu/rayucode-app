@@ -8,6 +8,8 @@ export * from "./shiki-highlighter";
 export * from "./harness-adapter";
 export * from "./rpc-client";
 export * from "./app-store";
+export * from "./surface-report";
+export * from "./swarm-owner";
 export * from "./external-session";
 export * from "./mock-vscode-bridge";
 export * from "./phone-control";

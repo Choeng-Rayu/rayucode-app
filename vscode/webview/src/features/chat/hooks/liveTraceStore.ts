@@ -19,7 +19,10 @@ import {
   normalizeRawSwarmSnapshot,
   shouldClearStaleLiveTurn,
 } from "@rayu-dev/rayucode-session-core/client";
-import { fromHarnessPermissionMode } from "@shared/vscodeProtocol";
+import {
+  fromHarnessPermissionMode,
+  type RunningTurnView,
+} from "@shared/vscodeProtocol";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { create } from "zustand";
@@ -32,6 +35,7 @@ import {
   makeTurnDurationKey,
   mapHarnessFrameToLiveEvents,
   onHarnessFrame,
+  onHostMessage,
   postToHost,
   useAppStore,
   type HarnessStreamTracker,
@@ -1458,6 +1462,24 @@ export function processHarnessFrame(
   }
 }
 
+/** Shows a turn that was running before this page was there. */
+export function replayRunningTurn(
+  turn: RunningTurnView,
+  queryClient: QueryClient,
+): void {
+  const { prompt, refFiles } = extractActiveEditorSelectionFromPrompt(
+    turn.prompt ?? "",
+  );
+  clearSessionLiveTurn(turn.sessionId);
+  startSessionLiveTurn({
+    sessionId: turn.sessionId,
+    userPrompt: prompt,
+    ...(refFiles ? { userRefFiles: refFiles } : {}),
+    startedAtMs: turn.startedAtMs,
+  });
+  for (const frame of turn.frames) processHarnessFrame(frame, queryClient);
+}
+
 export function useLiveTraceBridge(fallbackSessionId?: string | null): void {
   const queryClient = useQueryClient();
   const activeSessionId = useAppStore((s) => s.activeSessionId);
@@ -1473,7 +1495,7 @@ export function useLiveTraceBridge(fallbackSessionId?: string | null): void {
     activeBridgeQueryClient = queryClient;
     controllerMountCount += 1;
     if (!activeHarnessUnsub) {
-      activeHarnessUnsub = onHarnessFrame((frame) => {
+      const stopFrames = onHarnessFrame((frame) => {
         if (!activeBridgeQueryClient) return;
         processHarnessFrame(
           frame,
@@ -1481,6 +1503,15 @@ export function useLiveTraceBridge(fallbackSessionId?: string | null): void {
           useAppStore.getState().activeSessionId ?? undefined,
         );
       });
+      const stopMessages = onHostMessage((msg) => {
+        if (msg.type === "rayucode.turn.replay" && activeBridgeQueryClient) {
+          replayRunningTurn(msg.turn, activeBridgeQueryClient);
+        }
+      });
+      activeHarnessUnsub = () => {
+        stopFrames();
+        stopMessages();
+      };
     }
     return () => {
       controllerMountCount = Math.max(0, controllerMountCount - 1);

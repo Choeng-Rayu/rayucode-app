@@ -17,12 +17,14 @@ import {
   mapHistoryMessagesToTurns,
   onHostMessage,
   requestHarnessAck,
+  RpcError,
   useAppStore,
   type ExecutionTurn,
   type HarnessHistoryMessageLike,
   type InlineDiffCardData,
   type MappedLiveTraceEvent,
   type MidTurnMessageItem,
+  type TraceTimelineItem,
 } from "@/lib";
 import type {
   FileChangesSnapshotView,
@@ -260,7 +262,59 @@ function toChatTurnViews(
   }));
 }
 
+function stepsOf(turn: ChatTurnView): TraceTimelineItem[] {
+  if (turn.timeline?.length) return turn.timeline;
+  const { notes, groups } = turn;
+  return Array.from({ length: Math.max(notes.length, groups.length) }).flatMap(
+    (_, index): TraceTimelineItem[] => [
+      ...(notes[index]
+        ? [{ type: "note" as const, id: `note_${index + 1}`, text: notes[index] }]
+        : []),
+      ...(groups[index]
+        ? [{ type: "group" as const, group: groups[index] }]
+        : []),
+    ],
+  );
+}
+
+/**
+ * A page that comes while the chat works gets the steps so far as a saved turn, and
+ * the rest as a live turn without a prompt. To the user it is one turn.
+ */
+export function joinRunningTurn(turns: ChatTurnView[]): ChatTurnView[] {
+  const live = turns.at(-1);
+  const saved = turns.at(-2);
+  if (!live?.startedAtMs || live.userPrompt.trim()) return turns;
+  // Only a turn that has ended knows how long it took.
+  if (!saved || saved.startedAtMs || saved.workedDuration) return turns;
+  const text = saved.answerIntro.trim();
+  const savedSteps = stepsOf(saved).map((step) =>
+    step.type === "group" ? step : { ...step, id: `saved_${step.id}` },
+  );
+  return [
+    ...turns.slice(0, -2),
+    {
+      ...live,
+      userPrompt: saved.userPrompt,
+      userRefFiles: saved.userRefFiles,
+      userImages: saved.userImages,
+      userMessageIndex: saved.userMessageIndex,
+      notes: [...saved.notes, ...(text ? [text] : []), ...live.notes],
+      groups: [...saved.groups, ...live.groups],
+      timeline: [
+        ...savedSteps,
+        ...(text ? [{ type: "note" as const, id: "saved_text", text }] : []),
+        ...stepsOf(live),
+      ],
+      swarmActivity: live.swarmActivity ?? saved.swarmActivity,
+    },
+  ];
+}
+
 const EMPTY_MIDTURN_MESSAGES: MidTurnMessageItem[] = [];
+
+const isChatMissing = (error: unknown): boolean =>
+  error instanceof RpcError && error.code === "SESSION_NOT_FOUND";
 
 export interface UseChatStreamOptions {
   sessionId?: string | null;
@@ -287,6 +341,8 @@ export interface UseChatStreamResult {
   isHistoryLoading: boolean;
   /** Saved messages could not be loaded and none are cached. */
   isHistoryError: boolean;
+  /** The engine does not have this chat any more. */
+  isMissing: boolean;
   retryHistory: () => void;
   rewoundTurnId: string | null;
   sendPrompt: (
@@ -526,6 +582,7 @@ export function useChatStream(
       Boolean(sessionId) &&
       !isMockDemoSession,
     staleTime: 15_000,
+    retry: (failures, error) => !isChatMissing(error) && failures < 2,
   });
   const [pinnedOverrides, setPinnedOverrides] = React.useState<
     Record<string, boolean>
@@ -1154,7 +1211,7 @@ export function useChatStream(
         : completedTurns.map(toReconcilable),
       baseHistoryTurnCount,
     });
-    return reconciled.map((t) =>
+    return joinRunningTurn(reconciled).map((t) =>
       pinnedOverrides[t.id] !== undefined
         ? { ...t, pinned: pinnedOverrides[t.id]! }
         : t,
@@ -1190,6 +1247,7 @@ export function useChatStream(
       historyQuery.data === undefined &&
       historyQuery.isError &&
       !historyQuery.isFetching,
+    isMissing: isChatMissing(historyQuery.error),
     retryHistory: () => void historyQuery.refetch(),
     sendPrompt,
     pushLiveEvents,

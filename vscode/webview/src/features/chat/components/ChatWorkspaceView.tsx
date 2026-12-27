@@ -21,10 +21,11 @@ import {
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
-import { ChatSkeleton, SectionErrorBoundary } from "@/components/ui";
+import { Button, ChatSkeleton, SectionErrorBoundary } from "@/components/ui";
 import {
   callRpc,
   cn,
+  isSwarmOf,
   postToHost,
   useAppStore,
   useOperationAvailable,
@@ -39,6 +40,29 @@ import {
 import { useChatStream, type ChatTurnView } from "../hooks/useChatStream";
 
 const EMPTY_SWARM_PUSH_MESSAGES: SwarmDialogueMessage[] = [];
+
+function MissingChat() {
+  const isTab = useAppStore((s) => s.surface === "chatTab");
+  return (
+    <div
+      role="alert"
+      data-testid="missing-chat"
+      className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-[13px] text-muted-ink"
+    >
+      This chat no longer exists.
+      {isTab ? (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => postToHost({ type: "rayucode.ui.closeTab" })}
+        >
+          Close tab
+        </Button>
+      ) : null}
+    </div>
+  );
+}
 
 export interface ChatWorkspaceViewProps {
   sessionId?: string | null;
@@ -90,6 +114,7 @@ export function ChatWorkspaceView({
 
   const normalizedGlobalSwarm = React.useMemo(() => {
     if (!activeSwarmRaw) return null;
+    if (!isSwarmOf(activeSwarmRaw, effectiveSessionId)) return null;
     const normalized = normalizeRawSwarmSnapshot(
       activeSwarmRaw,
       effectiveSessionId,
@@ -226,7 +251,10 @@ export function ChatWorkspaceView({
   // open the dedicated native VS Code Editor Tab (`rayucode.swarm`) beside the
   // sidebar with `preserveFocus: true` (never steals typing focus) once per run
   // unless disabled or dismissed via closing the tab.
-  const autoOpenSwarmTab = useAppStore((s) => s.autoOpenSwarmTab);
+  // The tab of a chat, or of an agent, opens no other tab by itself.
+  const autoOpenSwarmTab = useAppStore(
+    (s) => s.autoOpenSwarmTab && s.surface !== "chatTab",
+  );
   const dismissedSwarmRunKey = useAppStore((s) => s.dismissedSwarmRunKey);
   const lastAutoOpenedRunRef = React.useRef<string | null>(null);
   const activeRunKey = React.useMemo(
@@ -347,6 +375,8 @@ export function ChatWorkspaceView({
     pendingQuestionOverride !== undefined
       ? pendingQuestionOverride
       : stream.pendingQuestion;
+
+  if (stream.isMissing) return <MissingChat />;
 
   return (
     <SectionErrorBoundary title="Chat workspace failed to render">
