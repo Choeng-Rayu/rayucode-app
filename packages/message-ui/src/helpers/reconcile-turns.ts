@@ -2,7 +2,10 @@ export interface ReconcilableTurnLike {
   id: string;
   userPrompt: string;
   userRefFiles?: string;
+  userImages?: readonly unknown[];
   answerMarkdown?: string;
+  /** What the agent said before its answer. */
+  notes?: readonly string[];
   workedDuration?: string;
   credits?: string;
   creditsExact?: string;
@@ -139,6 +142,50 @@ function answersMatchForDedup(
     );
   }
   return false;
+}
+
+/** Everything that the agent has said in a turn, in order. */
+function textsForDedup(turn: ReconcilableTurnLike): string[] {
+  return [...(turn.notes ?? []), turn.answerMarkdown].map(normalizeAnswerForDedup);
+}
+
+/**
+ * An answer can go on without a new message: after an update of the engine, or
+ * when agents are done. The history adds that to the turn before.
+ */
+function hasOwnMessage(
+  turn: Pick<ReconcilableTurnLike, "userPrompt" | "userImages">
+): boolean {
+  return turn.userPrompt.trim() !== "" || Boolean(turn.userImages?.length);
+}
+
+/** Where the history will put the next message of the user. */
+export function nextHistorySlot(
+  historyTurnCount: number,
+  settledTurns: readonly Pick<
+    ReconcilableTurnLike,
+    "userPrompt" | "userImages" | "baseHistoryTurnCount"
+  >[]
+): number {
+  const withMessage = settledTurns.filter(hasOwnMessage);
+  return withMessage.reduce(
+    (slot, turn) => Math.max(slot, (turn.baseHistoryTurnCount ?? -1) + 1),
+    Math.max(historyTurnCount, withMessage.length)
+  );
+}
+
+function isInTurnBefore<TTurn extends ReconcilableTurnLike>(
+  historyTurns: readonly TTurn[],
+  turn: TTurn
+): boolean {
+  const text = normalizeAnswerForDedup(turn.answerMarkdown);
+  if (turn.isLive || !text || hasOwnMessage(turn)) return false;
+  const slot = Math.min(
+    turn.baseHistoryTurnCount ?? historyTurns.length,
+    historyTurns.length
+  );
+  const before = historyTurns[slot - 1];
+  return before !== undefined && textsForDedup(before).some((saved) => saved.endsWith(text));
 }
 
 function hasAssistantContent(turn: ReconcilableTurnLike): boolean {
@@ -299,7 +346,9 @@ function findMatchingHistoryIndex<TTurn extends ReconcilableTurnLike>(
       promptsMatchForDedup(slotTurn.userPrompt, candidatePrompt) &&
       (!hasAssistantContent(slotTurn) ||
         !candidateAnswer ||
-        answersMatchForDedup(slotTurn.answerMarkdown, candidate.answerMarkdown))
+        answersMatchForDedup(slotTurn.answerMarkdown, candidate.answerMarkdown) ||
+        // The connection broke in the middle: the history has more of the same answer.
+        textsForDedup(slotTurn).some((saved) => saved.startsWith(candidateAnswer)))
     ) {
       return effectiveSlot;
     }
@@ -446,11 +495,13 @@ export function reconcileChatTurns<TTurn extends ReconcilableTurnLike>(
     matchIdx: number;
   }
 
-  const localEntries: LocalEntry[] = completedList.map((turn) => ({
-    turn,
-    isInputLive: false,
-    matchIdx: -1,
-  }));
+  const localEntries: LocalEntry[] = completedList
+    .filter((turn) => !isInTurnBefore(historyTurns, turn))
+    .map((turn) => ({
+      turn,
+      isInputLive: false,
+      matchIdx: -1,
+    }));
   if (live) {
     localEntries.push({
       turn: live,

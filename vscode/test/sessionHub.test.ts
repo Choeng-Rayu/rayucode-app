@@ -2941,6 +2941,98 @@ test("SessionHubCore setSessionArchivedLedger stores archive/restore locally in 
   assert.equal(bridge.dialedClients.length, 0);
 });
 
+test("archives a chat of another tool in our own list, because the engine does not know it", async (t) => {
+  const tmpDir = createTempDir("rayu-vscode-hub-archive-other-");
+  const registry = new WorkspaceRegistry({
+    filePath: path.join(tmpDir, "workspaces.json"),
+    enableWatch: false,
+  });
+  const bridge = new FakeBridgeManager({ capabilities: ["session_archive"] });
+  const { adapter } = createHostAdapter({
+    folders: [{ name: "ws", fsPath: tmpDir }],
+  });
+  const hub = new SessionHubCore(adapter, bridge, { workspaceRegistry: registry });
+  t.after(() => {
+    hub.dispose();
+    registry.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+  for (const client of [bridge.controlClient, ...bridge.dialedClients]) {
+    client.archiveSession = async () => {
+      throw new HarnessError("unknown_session", "session does not exist");
+    };
+  }
+  const archived = await hub.setSessionArchivedLedger("codex:0199-ab", true);
+  assert.ok(archived.archivedSessionIds.includes("codex:0199-ab"));
+  const restored = await hub.setSessionArchivedLedger("codex:0199-ab", false);
+  assert.equal(restored.archivedSessionIds.includes("codex:0199-ab"), false);
+});
+
+test("has a message answered after the connection broke, and leaves the rest to the user", async (t) => {
+  const tmpDir = createTempDir("rayu-vscode-hub-resend-");
+  const registry = new WorkspaceRegistry({
+    filePath: path.join(tmpDir, "workspaces.json"),
+    enableWatch: false,
+  });
+  const bridge = new FakeBridgeManager({
+    sessionsById: new Map<string, SessionInfo>([
+      ["sess_a", { session_id: "sess_a", title: "A", working_dir: tmpDir, status: "idle" }],
+    ]),
+  });
+  const { adapter } = createHostAdapter({
+    folders: [{ name: "ws", fsPath: tmpDir }],
+  });
+  const hub = new SessionHubCore(adapter, bridge, { workspaceRegistry: registry });
+  t.after(() => {
+    hub.dispose();
+    registry.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+  await hub.attachSession("sess_a");
+  const frames: unknown[] = [];
+  hub.registerSurface("page", "sidebar", (msg) => {
+    if (msg.type === "rayucode.harness.frame") frames.push(msg.frame.ev);
+  });
+  const last = () => bridge.dialedClients[bridge.dialedClients.length - 1]!;
+  const send = async (content: string) => {
+    const replies: string[] = [];
+    await hub.handleHarnessRequest(
+      { id: 1, req: "send_message", session_id: "sess_a", content },
+      (reply) => replies.push(String(reply.ev)),
+    );
+    // The chat is asked again after the request, without holding it up.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return replies;
+  };
+  const breaksWhileSending = (client: FakeRayucodeClient) => {
+    client.sendMessage = async () => {
+      client.emit("close");
+      throw new HarnessError("disconnected", "harness connection closed");
+    };
+  };
+
+  breaksWhileSending(last());
+  assert.deepEqual(await send("Fix the tests"), ["ok"]);
+  assert.equal(bridge.dialedClients.length, 2);
+  assert.deepEqual(
+    last().sentMessages.map(({ content }) => content),
+    ["Fix the tests"],
+  );
+  // The page has not heard of it: for the user the chat just goes on.
+  assert.equal(frames.includes("turn_stopped"), false);
+
+  // Once the agent has acted, only the user decides.
+  last().emitFrame({ v: 1, ev: "tool_start", session_id: "sess_a", name: "bash" });
+  const before = last();
+  before.emit("close");
+  for (let i = 0; i < 100 && !frames.includes("turn_stopped"); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(frames.includes("turn_stopped"), true);
+  assert.equal(before.sentMessages.length, 1);
+  assert.equal(last().sentMessages.length, last() === before ? 1 : 0);
+});
+
 test("StatusBarBridge formats negotiated protocol version and engine fallback without hardcoding v1.14", () => {
   assert.equal(
     formatStatusBarVersionLabel({ version: "rayu-3.2.0", protocolVersion: "1.16" }),
