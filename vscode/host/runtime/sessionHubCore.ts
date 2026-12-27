@@ -39,6 +39,7 @@ import {
 } from "../../../electron/shared/session-pool-compat.js";
 import { HostDeltaCoalescer } from "../../../electron/shared/host-delta-coalescer.js";
 import { assertRayuProviderId } from "../../../electron/shared/rayu-product-auth.js";
+import { readableSessionTitle } from "../../../electron/shared/session-list-window.js";
 import {
   EffortLevelSchema,
   fromHarnessPermissionMode,
@@ -47,6 +48,7 @@ import {
   type AppletStateView,
   type BackgroundProcessView,
   type CacheTtl,
+  type ChatInfoView,
   type DaemonStatusView,
   type EffortLevel,
   type ExternalProjectView,
@@ -63,6 +65,7 @@ import {
   type PermissionModeId,
   type ProjectIconView,
   type RiskTier,
+  type RunningTurnView,
   type ServiceTier,
   type SessionHistoryView,
   type SessionPrefsPatch,
@@ -86,7 +89,9 @@ import {
   mapRawSwarmStatus,
   normalizeHarnessRequestFrame,
   normalizeImageAttachments,
+  type RpcCaller,
 } from "./featureRouters.js";
+import { RunningTurns } from "./runningTurns.js";
 
 export const PINNED_SESSIONS_KEY = "rayucode.sessions.pinned";
 export const ARCHIVED_SESSIONS_KEY = "rayucode.sessions.archived";
@@ -158,6 +163,26 @@ interface RegisteredSurface {
   id: string;
   surface: SurfaceKind;
   postMessage: (message: HostToWebviewMessage) => void;
+  /** The chat it shows: `null` on a new chat, `undefined` until it has told. */
+  chatId?: string | null;
+  newChat?: RpcCaller["newChat"];
+}
+
+/** What the engine sends once it has a prompt. */
+const PROMPT_ACCEPTED = /^(message_accepted|turn_start|\w+_delta|tool_\w+)$/;
+
+const isChatSurface = (surface: RegisteredSurface): boolean =>
+  surface.surface !== "swarmTab";
+
+/** Agents of one swarm can share a title. Their label tells them apart. */
+function sessionTitle(info: SessionInfo, unnamed = "Untitled session"): string {
+  return (
+    info.save_label ||
+    (info.parent_session_id?.trim() && info.agent_label) ||
+    info.title ||
+    info.agent_label ||
+    unnamed
+  );
 }
 
 const FILE_EDIT_TOOL_NAMES = new Set([
@@ -392,7 +417,21 @@ export class SessionHubCore extends EventEmitter {
   private folderWatchDisposable: { dispose(): void } | null = null;
   private readonly workspacesReadyPromise: Promise<WorkspaceLedgerView>;
 
+  /** The chat of the surface that was used last. What exists only once follows it. */
   private activeSessionId: string | undefined;
+  /** The active chat before a new chat took its place. */
+  private lastChatId: string | undefined;
+  private lastUsedSurfaceId: string | undefined;
+  private readonly runningTurns = new RunningTurns();
+  /** The side bar gets a new page when the user moves it. It keeps its chat. */
+  private sidebarChatId?: string | null;
+  /** Prompts on their way, and the page they come from. */
+  private readonly sendingPrompts = new Map<
+    string,
+    { content: string; surfaceId?: string }
+  >();
+  /** Connections that are kept because their chat is on a page. */
+  private readonly shownClients = new Map<string, RayucodeClient>();
   private activeModel: string | undefined;
   private activeProvider: string | undefined;
   private activePermissionMode: PermissionModeId;
@@ -439,6 +478,7 @@ export class SessionHubCore extends EventEmitter {
     this.activePermissionMode = this.getDefaultPermissionMode();
     this.frameCoalescer = new HostDeltaCoalescer<Record<string, unknown>>(
       (coalescedFrame) => {
+        this.runningTurns.note(coalescedFrame);
         // Never flood dedicated Swarm tabs with 60Hz chat text/tool delta frames;
         // swarmTab receives typed `rayucode.swarm.snapshot` and `rayucode.swarm.message`.
         this.broadcastToSurfaces(
@@ -471,6 +511,7 @@ export class SessionHubCore extends EventEmitter {
       onSessionClosed: (sessionId) => {
         if (sessionId) {
           this.streamingBySession.set(sessionId, false);
+          this.runningTurns.end(sessionId);
           this.appliedModelBySession.delete(sessionId);
           this.appliedEffortBySession.delete(sessionId);
           this.appliedPermissionBySession.delete(sessionId);
@@ -536,6 +577,7 @@ export class SessionHubCore extends EventEmitter {
       if (livePerSession.size === 0) {
         this.socketPool.closeAll();
         this.streamingBySession.clear();
+        this.runningTurns.clear();
         this.appliedModelBySession.clear();
         this.appliedEffortBySession.clear();
         this.appliedPermissionBySession.clear();
@@ -561,6 +603,11 @@ export class SessionHubCore extends EventEmitter {
     this.bridgeManager.on("connected", () => {
       if (this.activeSessionId && !this.socketPool.has(this.activeSessionId)) {
         void this.attachSession(this.activeSessionId).catch(() => {});
+      }
+      for (const { chatId } of this.surfaces.values()) {
+        if (!chatId || chatId === this.activeSessionId) continue;
+        if (this.socketPool.has(chatId)) continue;
+        void this.attachSession(chatId, { keepActive: true }).catch(() => {});
       }
     });
 
@@ -736,7 +783,6 @@ export class SessionHubCore extends EventEmitter {
 
   async setDefaultPermissionMode(
     mode: PermissionModeId,
-    options?: { applyToActiveSession?: boolean },
   ): Promise<{ ok: boolean; mode: PermissionModeId; deferred?: boolean }> {
     await this.host.setDefaultPermissionMode?.(mode);
     if (!this.activeSessionId) {
@@ -748,9 +794,6 @@ export class SessionHubCore extends EventEmitter {
       isDefault: true,
     });
     this.emit("stateChanged");
-    if (options?.applyToActiveSession && this.activeSessionId) {
-      return this.setPermissionMode(this.activeSessionId, mode);
-    }
     return { ok: true, mode };
   }
 
@@ -895,6 +938,10 @@ export class SessionHubCore extends EventEmitter {
 
   getActiveSessionId(): string | undefined {
     return this.activeSessionId;
+  }
+
+  getLastChatId(): string | undefined {
+    return this.activeSessionId ?? this.lastChatId;
   }
 
   getSessionWorkingDirForSession(sessionId: string): string | undefined {
@@ -1479,12 +1526,192 @@ export class SessionHubCore extends EventEmitter {
     surface: SurfaceKind,
     postMessage: (message: HostToWebviewMessage) => void,
   ): { dispose(): void } {
-    this.surfaces.set(id, { id, surface, postMessage });
+    const chatId = surface === "sidebar" ? this.sidebarChatId : undefined;
+    this.surfaces.set(id, {
+      id,
+      surface,
+      postMessage,
+      chatId,
+      newChat: chatId === null ? {} : undefined,
+    });
     return {
       dispose: () => {
         this.surfaces.delete(id);
+        if (this.lastUsedSurfaceId === id) this.lastUsedSurfaceId = undefined;
+        this.keepShownChatsConnected();
       },
     };
+  }
+
+  /** The chat that a surface shows: `null` on a new chat, `undefined` until it has told. */
+  getSurfaceChat(surfaceId: string): string | null | undefined {
+    return this.surfaces.get(surfaceId)?.chatId;
+  }
+
+  setSurfaceChat(surfaceId: string, chatId: string | null): void {
+    const surface = this.surfaces.get(surfaceId);
+    if (!surface || !isChatSurface(surface) || surface.chatId === chatId) return;
+    surface.chatId = chatId;
+    surface.newChat = chatId === null ? {} : undefined;
+    if (surface.surface === "sidebar") this.sidebarChatId = chatId;
+    this.keepShownChatsConnected();
+    const chat = chatId ? this.getChatInfo(chatId) : undefined;
+    if (chat) this.postToSurface(surfaceId, { type: "rayucode.chat.changed", chat });
+    if (surfaceId === this.lastUsedSurfaceId) this.setActiveChat(chatId ?? undefined);
+    this.syncBackgroundPollTimer();
+  }
+
+  /** The page behind a call. One that has not told its chat yet counts as the active chat. */
+  getCaller(surfaceId: string): RpcCaller | undefined {
+    const surface = this.surfaces.get(surfaceId);
+    if (!surface || surface.chatId === undefined) return undefined;
+    return { chatId: surface.chatId ?? undefined, newChat: surface.newChat };
+  }
+
+  getLastUsedSurfaceId(): string | undefined {
+    return this.lastUsedSurfaceId;
+  }
+
+  /** The user works in this surface now. */
+  useSurface(surfaceId: string): void {
+    const surface = this.surfaces.get(surfaceId);
+    if (!surface || !isChatSurface(surface)) return;
+    this.lastUsedSurfaceId = surfaceId;
+    if (surface.chatId !== undefined) this.setActiveChat(surface.chatId ?? undefined);
+  }
+
+  private isShown(chatId: string): boolean {
+    for (const surface of this.surfaces.values()) {
+      if (surface.chatId === chatId) return true;
+    }
+    return false;
+  }
+
+  private setActiveChat(chatId: string | undefined): void {
+    if (this.activeSessionId === chatId) return;
+    if (!chatId) this.lastChatId = this.activeSessionId;
+    this.activeSessionId = chatId;
+    this.socketPool.setFocusedSession(chatId ?? null);
+    const prefs = chatId ? this.buildAcknowledgedPrefs(chatId) : {};
+    this.activeModel = prefs.model;
+    this.activeProvider = prefs.provider;
+    this.activePermissionMode =
+      prefs.permissionMode ?? this.getDefaultPermissionMode();
+    this.isTurnStreaming = chatId ? this.isSessionTurnActive(chatId) : false;
+    if (chatId) {
+      void Promise.resolve(
+        this.host.workspaceState.update(ACTIVE_SESSION_KEY, chatId),
+      ).catch(() => {});
+    }
+    this.emit("stateChanged");
+  }
+
+  /** Chats that are on a page stay connected, also while nothing happens in them. */
+  private keepShownChatsConnected(): void {
+    for (const [chatId, client] of this.shownClients) {
+      if (this.isShown(chatId) && this.socketPool.get(chatId) === client) continue;
+      this.socketPool.unpinClient(client);
+      this.shownClients.delete(chatId);
+    }
+    for (const { chatId } of this.surfaces.values()) {
+      const client = chatId ? this.socketPool.get(chatId) : undefined;
+      if (!chatId || !client || this.shownClients.has(chatId)) continue;
+      this.socketPool.pinClient(client);
+      this.shownClients.set(chatId, client);
+    }
+  }
+
+  getRunningTurn(chatId: string): RunningTurnView | undefined {
+    return this.runningTurns.view(chatId);
+  }
+
+  private showRunningTurn(chatId: string): void {
+    const turn = this.runningTurns.view(chatId);
+    if (!turn) return;
+    this.broadcastToSurfaces(
+      { type: "rayucode.turn.replay", turn },
+      (surface) => surface.chatId === chatId,
+    );
+  }
+
+  /** The chat waits for the user: for a permission or for an answer. */
+  needsAnswer(chatId: string): boolean {
+    return (
+      (this.pendingPermissionsBySession.get(chatId)?.length ?? 0) > 0 ||
+      this.runningTurns.hasQuestion(chatId)
+    );
+  }
+
+  isAnyChatWorking(): boolean {
+    return [...this.streamingBySession.values()].some(Boolean);
+  }
+
+  getPermissionModeOf(chatId: string | undefined): PermissionModeId {
+    return (
+      (chatId ? this.buildAcknowledgedPrefs(chatId).permissionMode : undefined) ??
+      this.getDefaultPermissionMode()
+    );
+  }
+
+  getChatInfo(chatId: string): ChatInfoView | undefined {
+    const info = this.sessionInfoCache.get(chatId);
+    if (!info) return undefined;
+    const mainChatId = this.mainChatOf(info);
+    return {
+      sessionId: chatId,
+      title: readableSessionTitle(sessionTitle(info, "New chat")),
+      ...(mainChatId ? { mainChatId } : {}),
+    };
+  }
+
+  /** An agent can be started by an agent. The main chat is the one above all of them. */
+  private mainChatOf(info: SessionInfo): string | undefined {
+    const passed = new Set([info.session_id]);
+    let above = info.parent_session_id?.trim();
+    let main: string | undefined;
+    while (above && !passed.has(above)) {
+      passed.add(above);
+      main = above;
+      above = this.sessionInfoCache.get(above)?.parent_session_id?.trim();
+    }
+    return main;
+  }
+
+  private rememberSessionInfo(info: SessionInfo): void {
+    const before = this.getChatInfo(info.session_id);
+    this.sessionInfoCache.set(info.session_id, info);
+    if (info.working_dir) {
+      this.sessionWorkingDirs.set(info.session_id, info.working_dir);
+    }
+    const chat = this.getChatInfo(info.session_id);
+    if (
+      !chat ||
+      (before?.title === chat.title && before.mainChatId === chat.mainChatId)
+    ) {
+      return;
+    }
+    this.broadcastToSurfaces(
+      { type: "rayucode.chat.changed", chat },
+      (surface) => surface.chatId === chat.sessionId,
+    );
+    this.emit("chatChanged", chat);
+  }
+
+  /** The engine names a chat after its first message, and tells nobody. */
+  async refreshChatInfo(chatId: string): Promise<void> {
+    const client = this.socketPool.get(chatId);
+    if (!client) return;
+    const newest = await client.listSessions({ includeArchived: true, limit: 20 });
+    for (const info of newest) this.rememberSessionInfo(info);
+  }
+
+  /** An answer from one page closes the question on all of them. */
+  questionAnswered(chatId: string, requestId: string): void {
+    this.ingestFrame({
+      ev: "question_closed",
+      session_id: chatId,
+      request_id: requestId,
+    } as unknown as ServerFrame);
   }
 
   broadcast(message: HostToWebviewMessage): void {
@@ -1613,6 +1840,19 @@ export class SessionHubCore extends EventEmitter {
     return this.bridgeManager.ensureConnected();
   }
 
+  /** A chat got a connection of its own. */
+  private chatConnected(info: SessionInfo): void {
+    this.rememberSessionInfo(info);
+    this.keepShownChatsConnected();
+    const status = (info.status ?? "").toLowerCase();
+    const isRunning =
+      status === "running" || status === "processing" || status === "busy";
+    this.streamingBySession.set(info.session_id, isRunning);
+    if (!isRunning) return;
+    this.runningTurns.join(info.session_id);
+    this.showRunningTurn(info.session_id);
+  }
+
   private async ensureSessionClient(sessionId: string): Promise<RayucodeClient> {
     const resolvedId = await this.resolveAttachableSessionId(sessionId);
     const existing = this.socketPool.get(resolvedId);
@@ -1626,10 +1866,7 @@ export class SessionHubCore extends EventEmitter {
         try {
           const attached = await client.attachSession(resolvedId);
           this.socketPool.register(attached.session_id, client);
-          this.sessionInfoCache.set(attached.session_id, attached);
-          if (attached.working_dir) {
-            this.sessionWorkingDirs.set(attached.session_id, attached.working_dir);
-          }
+          this.chatConnected(attached);
           const savedPrefs = this.getSessionPrefs(attached.session_id);
           const desiredMode =
             savedPrefs?.permissionMode ?? this.getDefaultPermissionMode();
@@ -1723,9 +1960,12 @@ export class SessionHubCore extends EventEmitter {
     this.emit("harnessFrame", frame);
 
     const isFocusedSession =
-      !this.activeSessionId ||
       !resolvedSessionId ||
-      resolvedSessionId === this.activeSessionId;
+      resolvedSessionId === this.activeSessionId ||
+      // No chat is known yet. A new chat on a page is something else.
+      (!this.activeSessionId && !this.lastUsedSurfaceId);
+
+    this.tellOtherPages(resolvedSessionId, frame);
 
     switch (frame.ev) {
       case "message_accepted":
@@ -2129,10 +2369,8 @@ export class SessionHubCore extends EventEmitter {
           ...mapped,
           sessionId: frameSessionId,
         });
-        if (frameSessionId === this.activeSessionId) {
-          this.broadcastProcessesSnapshot();
-          this.syncBackgroundPollTimer();
-        }
+        this.broadcastProcessesSnapshot(frameSessionId);
+        this.syncBackgroundPollTimer();
         if (frame.done === true) {
           void this.refreshBackgroundProcesses(frameSessionId).catch(() => {});
         }
@@ -2205,6 +2443,14 @@ export class SessionHubCore extends EventEmitter {
         }
         break;
       }
+      case "session_renamed": {
+        const info = this.sessionInfoCache.get(resolvedSessionId);
+        const title = frame.display_title ?? frame.title;
+        if (info && typeof title === "string") {
+          this.rememberSessionInfo({ ...info, title });
+        }
+        break;
+      }
       case "config_changed": {
         const changedKeys = Array.isArray(frame.changed_keys)
           ? frame.changed_keys.filter((k): k is string => typeof k === "string")
@@ -2255,6 +2501,26 @@ export class SessionHubCore extends EventEmitter {
     }
 
     this.frameCoalescer.push(frame as Record<string, unknown>);
+    if (/question/.test(String(frame.ev))) this.emit("stateChanged");
+  }
+
+  /** The pages that did not send a prompt show it too, once the engine has it. */
+  private tellOtherPages(sessionId: string, frame: ServerFrame): void {
+    const prompt = this.sendingPrompts.get(sessionId);
+    if (!prompt || !PROMPT_ACCEPTED.test(String(frame.ev))) return;
+    this.sendingPrompts.delete(sessionId);
+    if (!prompt.surfaceId) return;
+    this.broadcastToSurfaces(
+      {
+        type: "rayucode.harness.frame",
+        frame: {
+          ev: "peer_user_message",
+          session_id: sessionId,
+          content: prompt.content,
+        },
+      },
+      (surface) => isChatSurface(surface) && surface.id !== prompt.surfaceId,
+    );
   }
 
   mapTodoSnapshot(snapshot: TodoSnapshot | unknown): TodoItemView[] {
@@ -2406,7 +2672,8 @@ export class SessionHubCore extends EventEmitter {
     const rawStatus = (info.status ?? "idle").toLowerCase();
     const status = hasPendingPermission
       ? "waiting"
-      : rawStatus === "running" ||
+      : this.isSessionTurnActive(info.session_id) ||
+          rawStatus === "running" ||
           rawStatus === "processing" ||
           rawStatus === "busy"
         ? "running"
@@ -2441,13 +2708,7 @@ export class SessionHubCore extends EventEmitter {
 
     return {
       sessionId: info.session_id,
-      // Agents of one swarm can share a title. Their label tells them apart.
-      title:
-        info.save_label ||
-        (parentSessionId && info.agent_label) ||
-        info.title ||
-        info.agent_label ||
-        "Untitled session",
+      title: sessionTitle(info),
       workingDir: info.working_dir,
       status,
       ...(parentSessionId
@@ -2510,12 +2771,7 @@ export class SessionHubCore extends EventEmitter {
       ...(includeExternal ? { includeExternal: true } : {}),
       ...(includeExternal && sources ? { sources } : {}),
     });
-    for (const info of rawList) {
-      this.sessionInfoCache.set(info.session_id, info);
-      if (info.working_dir) {
-        this.sessionWorkingDirs.set(info.session_id, info.working_dir);
-      }
-    }
+    for (const info of rawList) this.rememberSessionInfo(info);
     const summaries = rawList
       .map((info) => this.mapSessionInfoToSummary(info))
       .filter((s) => includeArchived || !s.archived)
@@ -2584,10 +2840,7 @@ export class SessionHubCore extends EventEmitter {
       forkOnConflict: options?.forkOnConflict,
     });
     for (const info of result.sessions) {
-      this.sessionInfoCache.set(info.session_id, info);
-      if (info.working_dir) {
-        this.sessionWorkingDirs.set(info.session_id, info.working_dir);
-      }
+      this.rememberSessionInfo(info);
       // Evict any idle pooled socket for a newly imported / re-synced session
       // so the next attach reloads fresh history from disk instead of serving
       // stale in-memory turns.
@@ -2622,6 +2875,8 @@ export class SessionHubCore extends EventEmitter {
       serviceTier?: ServiceTier;
       cacheTtl?: CacheTtl;
       deferSettings?: boolean;
+      /** The page that asked tells itself which chat it shows. */
+      keepActive?: boolean;
     } = {},
   ): Promise<SessionSummaryView> {
     return this.socketPool.runSerialized(async () => {
@@ -2642,20 +2897,22 @@ export class SessionHubCore extends EventEmitter {
         throw err;
       }
       this.socketPool.register(info.session_id, client);
-      this.socketPool.setFocusedSession(info.session_id);
       this.sessionInfoCache.set(info.session_id, info);
       this.sessionWorkingDirs.set(info.session_id, info.working_dir || defaultDir);
       this.newlyCreatedSessions.add(info.session_id);
-
-      this.activeSessionId = info.session_id;
       this.streamingBySession.set(info.session_id, false);
-      this.setTurnStreaming(false);
       this.backgroundTasksBySession.set(info.session_id, new Map());
-      this.broadcastProcessesSnapshot();
+      if (!options.keepActive) {
+        this.socketPool.setFocusedSession(info.session_id);
+        this.activeSessionId = info.session_id;
+        this.setTurnStreaming(false);
+        void Promise.resolve(
+          this.host.workspaceState.update(ACTIVE_SESSION_KEY, info.session_id),
+        ).catch(() => {});
+      }
+      const isActive = () => this.activeSessionId === info.session_id;
+      this.broadcastProcessesSnapshot(info.session_id);
       this.syncBackgroundPollTimer();
-      void Promise.resolve(
-        this.host.workspaceState.update(ACTIVE_SESSION_KEY, info.session_id),
-      ).catch(() => {});
 
       if (!options.deferSettings) {
         await this.applyNextTurnSettings(info.session_id, client, {
@@ -2684,14 +2941,17 @@ export class SessionHubCore extends EventEmitter {
         if (actualSpec && !this.appliedModelBySession.has(info.session_id)) {
           this.appliedModelBySession.set(info.session_id, actualSpec);
         }
-        this.activeModel = runtimeInfo.model;
+        if (isActive()) this.activeModel = runtimeInfo.model;
       } else if (
+        isActive() &&
         options.model &&
         this.appliedModelBySession.has(info.session_id)
       ) {
         this.activeModel = options.model;
       }
-      if (runtimeInfo?.provider) {
+      if (!isActive()) {
+        // The status bar shows another chat.
+      } else if (runtimeInfo?.provider) {
         this.activeProvider = runtimeInfo.provider;
       } else if (
         options.provider &&
@@ -2710,7 +2970,10 @@ export class SessionHubCore extends EventEmitter {
     });
   }
 
-  async clearSession(sessionId: string): Promise<SessionSummaryView> {
+  async clearSession(
+    sessionId: string,
+    options: { keepActive?: boolean } = {},
+  ): Promise<SessionSummaryView> {
     const replacementId = await this.socketPool.runSerialized(async () => {
       const client = await this.socketPool.dialFreshClient();
       try {
@@ -2724,10 +2987,14 @@ export class SessionHubCore extends EventEmitter {
         throw error;
       }
     });
-    return this.attachSession(replacementId);
+    return this.attachSession(replacementId, options);
   }
 
-  async attachSession(sessionId: string): Promise<SessionSummaryView> {
+  /** `keepActive`: the page that shows the chat decides whether it is the active one. */
+  async attachSession(
+    sessionId: string,
+    options: { keepActive?: boolean } = {},
+  ): Promise<SessionSummaryView> {
     const resolvedSessionId = await this.resolveAttachableSessionId(sessionId);
     return this.runSessionOperation(resolvedSessionId, async () => {
       const { client, reused } =
@@ -2760,38 +3027,37 @@ export class SessionHubCore extends EventEmitter {
           throw err;
         }
         this.socketPool.register(info.session_id, client);
+        this.chatConnected(info);
       }
 
-      this.sessionInfoCache.set(info.session_id, info);
-      if (info.working_dir) {
-        this.sessionWorkingDirs.set(info.session_id, info.working_dir);
+      if (reused) this.rememberSessionInfo(info);
+      if (!options.keepActive) {
+        this.socketPool.setFocusedSession(info.session_id);
+        this.activeSessionId = info.session_id;
+        void Promise.resolve(
+          this.host.workspaceState.update(ACTIVE_SESSION_KEY, info.session_id),
+        ).catch(() => {});
       }
-      this.socketPool.setFocusedSession(info.session_id);
-      this.activeSessionId = info.session_id;
-      if (!reused) {
-        const rawStatus = (info.status ?? "").toLowerCase();
-        const isRunning =
-          rawStatus === "running" ||
-          rawStatus === "processing" ||
-          rawStatus === "busy";
-        this.streamingBySession.set(info.session_id, isRunning);
+      const isActive = () => this.activeSessionId === info.session_id;
+      if (isActive()) {
+        this.setTurnStreaming(
+          this.streamingBySession.get(info.session_id) ?? false,
+        );
       }
-      this.setTurnStreaming(this.streamingBySession.get(info.session_id) ?? false);
-      this.broadcastProcessesSnapshot();
+      this.broadcastProcessesSnapshot(info.session_id);
       this.syncBackgroundPollTimer();
       void this.refreshBackgroundProcesses(info.session_id).catch(() => {});
-      void Promise.resolve(
-        this.host.workspaceState.update(ACTIVE_SESSION_KEY, info.session_id),
-      ).catch(() => {});
 
       const savedPrefs = this.getSessionPrefs(info.session_id);
       const savedMode = savedPrefs?.permissionMode;
       const desiredMode = savedMode ?? this.getDefaultPermissionMode();
-      this.activePermissionMode = desiredMode;
-      if (savedPrefs?.model) {
-        this.activeModel = savedPrefs.model;
-        if (savedPrefs.provider) {
-          this.activeProvider = savedPrefs.provider;
+      if (isActive()) {
+        this.activePermissionMode = desiredMode;
+        if (savedPrefs?.model) {
+          this.activeModel = savedPrefs.model;
+          if (savedPrefs.provider) {
+            this.activeProvider = savedPrefs.provider;
+          }
         }
       }
 
@@ -2849,10 +3115,14 @@ export class SessionHubCore extends EventEmitter {
               }
             }
           }
-          this.activeModel =
-            savedPrefs?.model ?? runtimeInfo.model ?? this.activeModel;
-          this.activeProvider =
-            savedPrefs?.provider ?? runtimeInfo.provider ?? this.activeProvider;
+          if (isActive()) {
+            this.activeModel =
+              savedPrefs?.model ?? runtimeInfo.model ?? this.activeModel;
+            this.activeProvider =
+              savedPrefs?.provider ??
+              runtimeInfo.provider ??
+              this.activeProvider;
+          }
         }
       }
 
@@ -3056,13 +3326,14 @@ export class SessionHubCore extends EventEmitter {
       }),
     );
 
+    const savedCount = this.runningTurns.savedCount(resolvedId, rawMessages);
     this.lastUserMsgCountBySession.set(resolvedId, userOrdinalToIndex.length);
     const lastUserIdx = userOrdinalToIndex[userOrdinalToIndex.length - 1];
     if (lastUserIdx !== undefined && messages[lastUserIdx]) {
       this.lastUserPromptBySession.set(resolvedId, messages[lastUserIdx].content);
     }
 
-    return { sessionId: resolvedId, messages };
+    return { sessionId: resolvedId, messages: messages.slice(0, savedCount) };
   }
 
   async runtimeCommand(
@@ -3158,6 +3429,7 @@ export class SessionHubCore extends EventEmitter {
   async handleHarnessRequest(
     rawFrame: Record<string, unknown>,
     replyCallback: (replyFrame: Record<string, unknown>) => void,
+    surfaceId?: string,
   ): Promise<void> {
     const id = typeof rawFrame.id === "number" ? rawFrame.id : undefined;
     const replyMeta =
@@ -3409,7 +3681,11 @@ export class SessionHubCore extends EventEmitter {
           // multi-MB session transcript synchronously before every send_message.
           const beforeCount = this.lastUserMsgCountBySession.get(sessionId);
           const beforePrompt = this.lastUserPromptBySession.get(sessionId);
-          if (!noReply) this.socketPool.markTurnActive(sessionId);
+          if (!noReply) {
+            this.socketPool.markTurnActive(sessionId);
+            this.runningTurns.setSentPrompt(sessionId, content);
+            this.sendingPrompts.set(sessionId, { content, surfaceId });
+          }
           sendDispatched = true;
           try {
             if (reminder && !noReply) {
@@ -3454,6 +3730,9 @@ export class SessionHubCore extends EventEmitter {
             }
             if (!noReply) this.socketPool.markTurnSettled(sessionId);
             throw error;
+          } finally {
+            this.runningTurns.setSentPrompt(sessionId, undefined);
+            this.sendingPrompts.delete(sessionId);
           }
         });
         replyCallback({ ...replyMeta, ev: "ok" });
@@ -3696,10 +3975,8 @@ export class SessionHubCore extends EventEmitter {
         }
       }
       this.backgroundTasksBySession.set(targetSessionId, nextMap);
-      if (targetSessionId === this.activeSessionId) {
-        this.broadcastProcessesSnapshot();
-        this.syncBackgroundPollTimer();
-      }
+      this.broadcastProcessesSnapshot(targetSessionId);
+      this.syncBackgroundPollTimer();
     } catch {
       // keep existing snapshot if bridge is offline
     }
@@ -3725,10 +4002,8 @@ export class SessionHubCore extends EventEmitter {
         }
       }
     }
-    if (targetSessionId === this.activeSessionId) {
-      this.broadcastProcessesSnapshot();
-      this.syncBackgroundPollTimer();
-    }
+    this.broadcastProcessesSnapshot(targetSessionId);
+    this.syncBackgroundPollTimer();
     return removed;
   }
 
@@ -4066,8 +4341,9 @@ export class SessionHubCore extends EventEmitter {
     }
   }
 
-  private broadcastProcessesSnapshot(): void {
-    const sessionId = this.activeSessionId;
+  private broadcastProcessesSnapshot(sessionId = this.activeSessionId): void {
+    const isActive = sessionId === this.activeSessionId;
+    if (!isActive && !(sessionId && this.isShown(sessionId))) return;
     const tasks = this.getBackgroundTasks(sessionId);
     this.broadcastToSurfaces(
       {
@@ -4077,18 +4353,28 @@ export class SessionHubCore extends EventEmitter {
       },
       (surface) => surface.surface !== "swarmTab",
     );
+    if (!isActive) return;
     this.emit("processesChanged", tasks);
     this.emit("stateChanged");
   }
 
-  private syncBackgroundPollTimer(): void {
-    const hasRunning = this.getBackgroundTasks(this.activeSessionId).some(
-      (t) => t.status === "running" || t.status === "stalled",
+  /** The chats that are on a page and have a background task at work. */
+  private chatsWithRunningTasks(): string[] {
+    return [...this.backgroundTasksBySession.keys()].filter(
+      (chatId) =>
+        (chatId === this.activeSessionId || this.isShown(chatId)) &&
+        this.getBackgroundTasks(chatId).some(
+          (task) => task.status === "running" || task.status === "stalled",
+        ),
     );
+  }
+
+  private syncBackgroundPollTimer(): void {
+    const hasRunning = this.chatsWithRunningTasks().length > 0;
     if (hasRunning && !this.backgroundPollTimer) {
       this.backgroundPollTimer = setInterval(() => {
-        if (this.activeSessionId) {
-          void this.refreshBackgroundProcesses(this.activeSessionId);
+        for (const chatId of this.chatsWithRunningTasks()) {
+          void this.refreshBackgroundProcesses(chatId);
         }
       }, 3_000);
       this.backgroundPollTimer.unref?.();
@@ -4121,6 +4407,9 @@ export class SessionHubCore extends EventEmitter {
       this.swarmEventRefreshTimer = null;
     }
     this.streamingBySession.clear();
+    this.runningTurns.clear();
+    this.sendingPrompts.clear();
+    this.shownClients.clear();
     this.pendingModelBySession.clear();
     this.pendingEffortBySession.clear();
     this.pendingPermissionModeBySession.clear();

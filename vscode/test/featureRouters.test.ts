@@ -29,6 +29,7 @@ import {
   reconcileAuthConsistentRoutes,
   type FeatureRouterAuthManager,
   type FeatureRouterDeps,
+  type RpcCaller,
 } from "../host/runtime/featureRouters.js";
 
 interface TestRouterOptions {
@@ -6595,4 +6596,59 @@ test("settings.agents.setSubagentEffort gates on engine capability, routes sessi
   assert.deepEqual(writes().at(-1)?.args, ["global", "effort", "default"]);
   assert.equal(configuredEffort, null);
   assert.equal(model, "rayu:model-a");
+});
+
+test("a call from a page is about the chat of that page, and a new chat has none yet", async () => {
+  const { router, runtimeCommandsCalled } = createTestFeatureRouter();
+  const call = async (method: string, params: unknown, caller?: RpcCaller) => {
+    const reply = await router.dispatch(1, method, params, caller);
+    assert.ok(reply.ok, method);
+    return reply.data as Record<string, unknown>;
+  };
+  const chatsAsked = async (caller?: RpcCaller) => {
+    runtimeCommandsCalled.length = 0;
+    await call("background.cleanup", undefined, caller);
+    return [...new Set(runtimeCommandsCalled.map((command) => command.sessionId))];
+  };
+
+  assert.deepEqual(await chatsAsked({ chatId: "sess_tab" }), ["sess_tab"]);
+  assert.deepEqual(await chatsAsked({ newChat: {} }), [undefined]);
+
+  // A command must not run in the chat of another page.
+  runtimeCommandsCalled.length = 0;
+  const refused = await call(
+    "sessions.runtimeCommand",
+    { command: "compact", args: [] },
+    { newChat: {} },
+  );
+  assert.equal(refused.ok, false);
+  assert.equal(refused.message, "/compact needs an open chat.");
+  assert.deepEqual(runtimeCommandsCalled, []);
+});
+
+test("a new chat keeps the model it was opened with", async () => {
+  const { router } = createTestFeatureRouter({
+    runtimeInfoRoutes: ["claude-opus-4-6", "claude-sonnet-4-6"].map((model) => ({
+      model,
+      provider: "rayu",
+      api_method: "messages",
+      available: true,
+      detail: "Rayu Cloud",
+    })),
+  });
+  const modelOf = async (caller: RpcCaller) => {
+    const reply = await router.dispatch(1, "settings.models.get", {}, caller);
+    assert.ok(reply.ok);
+    return (reply.data as { defaultModel?: string }).defaultModel;
+  };
+  const newChat: RpcCaller["newChat"] = {};
+  const first = await modelOf({ newChat });
+  assert.equal(newChat.model, first);
+
+  // Another page may choose another model meanwhile.
+  assert.equal(
+    await modelOf({ newChat: { model: "rayu:claude-sonnet-4-6" } }),
+    "rayu:claude-sonnet-4-6",
+  );
+  assert.equal(await modelOf({ newChat }), first);
 });
