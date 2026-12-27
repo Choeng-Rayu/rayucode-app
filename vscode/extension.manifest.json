@@ -286,6 +286,12 @@
         "icon": "$(settings-gear)"
       },
       {
+        "command": "rayucode.connectPhone",
+        "title": "Connect a Phone",
+        "category": "RayuCode",
+        "icon": "$(device-mobile)"
+      },
+      {
         "command": "rayucode.sendSelection",
         "title": "Add Selection to RayuCode Context",
         "category": "RayuCode",
@@ -530,6 +536,10 @@
         {
           "command": "rayucode.explainDiagnostic",
           "when": "false"
+        },
+        {
+          "command": "rayucode.connectPhone",
+          "when": "rayucode.canConnectPhone"
         }
       ]
     },

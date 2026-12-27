@@ -132,6 +132,7 @@ describe("runtime-commands, telegram-constants & engine-compat", () => {
     expect(isGlobalRuntimeCommand("doctor")).toBe(true)
     expect(isGlobalRuntimeCommand("logout")).toBe(true)
     expect(isGlobalRuntimeCommand("ambient")).toBe(true)
+    expect(isGlobalRuntimeCommand("phone")).toBe(true)
     // Session-scoped commands must NEVER be routed over global_runtime_command
     expect(isGlobalRuntimeCommand("background")).toBe(false)
     expect(isGlobalRuntimeCommand("context")).toBe(false)

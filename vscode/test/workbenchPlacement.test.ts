@@ -651,6 +651,35 @@ test("extension.manifest.json enforces Tier 1 + Tier 2 workbench placement and c
   }
 });
 
+test("Connect a Phone is in the palette only with an engine that can do it", () => {
+  const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8")) as {
+    contributes: {
+      commands: Array<{ command: string; title: string; category?: string }>;
+      menus: Record<string, Array<{ command?: string; when?: string }>>;
+    };
+  };
+  const command = manifest.contributes.commands.find(
+    (entry) => entry.command === "rayucode.connectPhone",
+  );
+  assert.equal(`${command?.category}: ${command?.title}`, "RayuCode: Connect a Phone");
+  const when = manifest.contributes.menus.commandPalette?.find(
+    (entry) => entry.command === "rayucode.connectPhone",
+  )?.when;
+  assert.equal(when, "rayucode.canConnectPhone");
+
+  // The same name, set from what the engine tells.
+  const hostEntry = fs.readFileSync(
+    path.resolve(__dirname, "../host/harnessExtension.ts"),
+    "utf8",
+  );
+  assert.match(
+    hostEntry,
+    new RegExp(
+      `"setContext",\\s*"${when!.replaceAll(".", "\\.")}",\\s*status\\.capabilities\\.includes\\(PHONE_CAPABILITY\\)`,
+    ),
+  );
+});
+
 test("rayucode.openChanges and rayucode.scmOpenChanges are declared, registered, and both route to workbench.view.scm", () => {
   const manifest = JSON.parse(fs.readFileSync(MANIFEST_PATH, "utf8")) as {
     contributes: {

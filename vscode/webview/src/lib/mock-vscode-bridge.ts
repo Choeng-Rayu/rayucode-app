@@ -1,4 +1,5 @@
 import { deriveWorkspaceFoldersFromFiles } from "../../../../electron/shared/composer-context.js";
+import { createPhoneStandIn } from "@rayu-dev/rayucode-message-ui";
 import type {
   AccentPreference,
   AccountStatusView,
@@ -371,6 +372,7 @@ const mockState: MockBridgeState = {
       "voice",
       "codemode",
       "file_changes",
+      "phone_v1",
     ],
     isRayuRepo: true,
   },
@@ -3271,6 +3273,9 @@ export async function handleMockRpcCall<M extends RpcMethod>(
       if (p?.command === "context" || p?.command === "autocompact") {
         return mockContextAnswer(p.command, p.args ?? []) as RpcResult<M>;
       }
+      if (p?.command === "phone") {
+        return mockPhoneAnswer(p.args ?? []) as RpcResult<M>;
+      }
       return {
         ok: true,
         command: p?.command ?? "",
@@ -3364,6 +3369,27 @@ function mockContextAnswer(command: string, args: string[]) {
       },
     },
   };
+}
+
+/** Also for tests, to set what the engine says. */
+export const mockPhone = createPhoneStandIn();
+
+/** Here is no phone, so one scans the code by itself after a moment. */
+function mockPhoneAnswer(args: string[]) {
+  try {
+    const data = mockPhone.answer(args);
+    if (args[0] === "pair") {
+      setTimeout(() => mockPhone.scan("Galaxy S24", "4821"), 8_000);
+    }
+    return { ok: true, command: "phone", message: "", data };
+  } catch (error) {
+    return {
+      ok: false,
+      command: "phone",
+      code: "invalid_request",
+      message: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 export function handleMockHostMessage(

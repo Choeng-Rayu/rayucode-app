@@ -117,7 +117,7 @@ description: Calm, high-performance mission-control desktop workspace for RayuCo
    * **Plugins (`plugins.html`):** Customize sidebar (`Plugins`, `Skills`, `Memory`), interactive RayuCode Featured Showcase banner, live search + Installed sync, 16 real multi-color SVG brand logos.
    * **Changes (`changes.html`):** Flat changed-files list, syntax diffs, VS Code handoff, explicit `Create PR` approval guardrail.
    * **Telegram Remote (`telegram.html`):** Connected / Rayu Shared Bot QR / `@BotFather` token modes, live Pending Approvals Approve/Deny, remote uninstall safety toggle.
-   * **Settings (`settings.html`):** Full-page shell with Account, Appearance (Dark/Light + Rayu Green / Ocean Blue), Models, Voice, Connections, Shortcuts.
+   * **Settings (`settings.html`):** Full-page shell with Account, Appearance (Dark/Light + Rayu Green / Ocean Blue), Models, Voice, Phone, Connections, Shortcuts. `Phone` is the shared `PhonePanel` (`packages/message-ui/src/phone`), only with an engine that has `phone_v1`: one step at a time in one card (QR code, the number to compare, connected; the picture keeps its place), below it the phones with what each may do, and one switch for all.
 
 ---
 

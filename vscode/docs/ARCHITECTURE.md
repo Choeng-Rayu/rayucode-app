@@ -58,7 +58,7 @@ flowchart TB
 ### 2.2 Tier 2 — VS Code Extension Host (`vscode/host/`)
 Bundled as CommonJS for Node 22 via `esbuild` (`vscode/build.mjs`), keeping Host APIs cleanly separated from browser code:
 
-- **`vscode/host/harnessExtension.ts`:** Activation entrypoint (`onAuthenticationRequest:rayu`, `onStartupFinished`) registering all **35** contributed commands, `RayuCodeActionProvider`, `RayuAuthProvider`, `rayucode.chat`, `vscode://rayucode.rayucode/auth` URI handler, notifications, and lifecycle disposables.
+- **`vscode/host/harnessExtension.ts`:** Activation entrypoint (`onAuthenticationRequest:rayu`, `onStartupFinished`) registering all **36** contributed commands, `RayuCodeActionProvider`, `RayuAuthProvider`, `rayucode.chat`, `vscode://rayucode.rayucode/auth` URI handler, notifications, and lifecycle disposables.
 - **`vscode/host/runtime/bridgeManager.ts` & `bridgeManagerCore.ts` + `binaryInstaller.ts` + `bridgeSocketGuard.ts`:** Resolves `rayu` binary (`rayucode.binaryPath` -> `RAYU_BINARY` -> `preferManaged` store -> trusted `rayucode-v2` `./target/{selfdev,release,debug}/rayu` -> `~/.local/bin`, `~/.rayu/builds/{current,stable}` / Windows equivalents -> `PATH` -> bundled -> cargo/homebrew/usr-local), auto-downloads missing releases verified against `SHA256SUMS`, checks GitHub Releases every **1 hour** (`BACKGROUND_UPDATE_CHECK_INTERVAL_MS`), and spawns shared `rayu --no-update api-bridge` (reusing `electron/shared/engine-binary-installer.ts` & `electron/shared/shared-bridge-spawn.ts`).
 - **`vscode/host/runtime/sessionHub.ts` & `sessionHubCore.ts`:** Manages `@rayu-dev/rayucode-sdk` connections (`product: "vscode"`, `clientName: "rayucode-vscode/<ver>"`), session socket pooling, and live `ApiEvent`/peer fanout across all open surfaces (`rayucode.chat`, `rayucode.workspace`, `rayucode.swarm`).
 - **`vscode/host/runtime/featureRouters.ts`:** Validates and routes all **200** `RpcContractSchemas` methods (`vscodeProtocol.ts`) across 14 domains (`daemon`, `workspace`, `sessions`, `background`, `swarm`, `automations`, `plugins`, `changes`, `remote`, `settings`, `inspector`, `capabilities`, `config`, `notifications`).
@@ -84,7 +84,7 @@ Bundled by **Vite 6** with **React 19 + TypeScript + Tailwind CSS v4 + Radix UI 
 vscode/
 ├── VSCODE_DESIGN.md                # Visual & interaction contract
 ├── package.json                    # Scripts, Vite/Vitest/esbuild/vsce config (@rayu-dev/rayucode-vscode)
-├── extension.manifest.json         # VS Code Marketplace manifest (35 commands, 11 settings, 9 menus, 5 keybindings)
+├── extension.manifest.json         # VS Code Marketplace manifest (36 commands, 11 settings, 9 menus, 5 keybindings)
 ├── vite.config.ts                  # Webview Vite 6 build -> dist/extension/media/
 ├── vitest.config.ts                # Webview + shared unit test runner
 ├── build.mjs                       # Stages dist/extension/ (esbuild host CJS + Vite + icons + manifest + docs)
@@ -108,7 +108,7 @@ vscode/
 │   ├── VSCODE_RPC_TEST_MATRIX.md
 │   └── pages/00..09-*.md           # Page design & wiring specifications
 ├── host/
-│   ├── harnessExtension.ts         # Extension activation & 35 command handlers
+│   ├── harnessExtension.ts         # Extension activation & 36 command handlers
 │   ├── harnessSession.ts           # Session helper class
 │   ├── auth/                       # RayuHostAuthManager, RayuAuthProvider, authProviderCore
 │   ├── bridges/                    # EditorBridge, GitChangesBridge, ReversePatch, CodeActionBridge, TerminalBridge, StatusBarBridge, ComposerDrop
@@ -129,7 +129,7 @@ vscode/
 │       ├── plugins/                # PluginsView (3 tabs: MCP Connectors, Skills, Memory Graph)
 │       ├── processes/              # BackgroundDockBar, BackgroundProcessDrawer, ProcessOutputTail
 │       ├── remote/                 # Telegram QR/BotFather + Mobile/SSH Gateway (embedded in Settings -> Remote)
-│       ├── settings/               # SettingsView (11 sections, 9 hooks, Runtime Doctor, Shortcuts)
+│       ├── settings/               # SettingsView (12 sections, 9 hooks, Runtime Doctor, Shortcuts)
 │       ├── shell/                  # AppShell, LeftSidebar, SidebarProjectsPane, TopBar, CompactTopBar, AuthWelcomeScreen, Modals
 │       └── swarm/                  # SwarmView, Virtual Floor tab adapter, useSwarm
 └── test/                           # 12 test suites (host integration, live-rust contract, swarm parity, placement)

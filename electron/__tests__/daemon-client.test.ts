@@ -10,6 +10,7 @@ import {
   SHARED_DAEMON_CAPABILITY,
   sharedApiSocketPath,
   UPGRADE_RUNTIME_CAPABILITY,
+  type RuntimeCommand,
   type SdkTool,
   type Transport,
 } from "@rayu-dev/rayucode-sdk"
@@ -1545,6 +1546,13 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     )
     expect(tgRes.command).toBe("telegram")
     expect(globalRuntimeCommandSpy).toHaveBeenCalledWith("telegram", ["status"])
+    // The SDK before `phone_v1` does not know the name of this command yet.
+    await daemon.runRuntimeCommandOnAnySession(
+      "phone" as RuntimeCommand,
+      ["pair"],
+      "/repo"
+    )
+    expect(globalRuntimeCommandSpy).toHaveBeenLastCalledWith("phone", ["pair"])
     expect(createSessionSpy).not.toHaveBeenCalled()
 
     await daemon.forkSession("sess_parent", {

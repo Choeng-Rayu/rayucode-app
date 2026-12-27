@@ -35,11 +35,14 @@ import type {
 import { useAppStore } from "@/lib/app-store";
 import { callRpc, onHostMessage } from "@/lib/rpc-client";
 
+import { PHONE_CAPABILITY } from "../../../../../../electron/shared/engine-compat.js";
+
 export type SettingsSectionId =
   | "account"
   | "appearance"
   | "models"
   | "features"
+  | "phone"
   | "agents"
   | "swarm"
   | "automations"
@@ -94,6 +97,14 @@ export const SETTINGS_SECTIONS: ReadonlyArray<SettingsSectionMeta> = [
       "All 11 Rust runtime [features] flags, Codemode QuickJS sandbox, integration tools, streaming voice dictation & TTS",
     keywords:
       "features voice memory swarm mermaid auto_poke todo_gate_digest todo_gate_diagnostics message_timestamps persist_memory_injections kv_cache_miss_notices check_updates update_channel codemode integration_tools microphone dictation noise suppression",
+  },
+  {
+    id: "phone",
+    group: "App",
+    label: "Phone",
+    description: "Connect a phone with a QR code and choose what it may do",
+    keywords:
+      "phone mobile android iphone qr code scan pair remote wifi tailscale",
   },
   {
     id: "agents",
@@ -569,12 +580,15 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
   const [activeSection, setActiveSectionState] =
     React.useState<SettingsSectionId>(resolvedInitialSection);
   const prevStoreSectionRef = React.useRef(storeSettingsSection);
+  const [searchQuery, setSearchQuery] = React.useState("");
 
   React.useEffect(() => {
     if (prevStoreSectionRef.current === storeSettingsSection) return;
     prevStoreSectionRef.current = storeSettingsSection;
     if (isSettingsSectionId(storeSettingsSection)) {
       setActiveSectionState(storeSettingsSection);
+      // The page has to open, also if the filter does not have it.
+      setSearchQuery("");
     }
   }, [storeSettingsSection]);
 
@@ -587,7 +601,6 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
     [setStoreSettingsSection],
   );
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
-  const [searchQuery, setSearchQuery] = React.useState("");
   const [analyticsRange, setAnalyticsRange] = React.useState<"7d" | "30d">(
     "7d",
   );
@@ -1827,16 +1840,25 @@ export function useSettings(initialSection: SettingsSectionId = "account") {
     setStatusMessage(`Default reasoning effort set to ${effort ?? "default"}.`);
   }, [activeSessionId, availableEffortKey, configSupported, patchConfig, queryClient]);
 
+  // Engines before `phone_v1` have no page for phones. An open page stays while
+  // the engine restarts.
+  const hasPhonePage =
+    daemonStatusFromStore.state === "connected"
+      ? daemonStatusFromStore.capabilities.includes(PHONE_CAPABILITY)
+      : activeSection === "phone";
   const filteredSections = React.useMemo(() => {
+    const sections = SETTINGS_SECTIONS.filter(
+      (sec) => sec.id !== "phone" || hasPhonePage,
+    );
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return SETTINGS_SECTIONS;
-    return SETTINGS_SECTIONS.filter(
+    if (!q) return sections;
+    return sections.filter(
       (sec) =>
         sec.label.toLowerCase().includes(q) ||
         sec.description.toLowerCase().includes(q) ||
         sec.keywords.toLowerCase().includes(q),
     );
-  }, [searchQuery]);
+  }, [hasPhonePage, searchQuery]);
 
   return {
     activeSection,

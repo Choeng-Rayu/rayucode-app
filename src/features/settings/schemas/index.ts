@@ -87,6 +87,7 @@ export const daemonStatusSchema = z.object({
   socketPath: z.string().min(1),
   version: z.string(),
   latencyMs: z.number().nonnegative(),
+  capabilities: z.array(z.string()).optional(),
   lastError: z.string().nullable().optional(),
   engineSource: z.enum(["env", "dev", "managed", "bundled", "local"]).optional(),
   managedEngineVersion: z.string().optional(),
@@ -129,6 +130,13 @@ export const SETTINGS_SECTIONS: readonly SettingsSectionMeta[] = [
     group: "App",
     description: "Permission defaults, context compaction, and desktop alerts",
     keywords: "models inference permissions ask auto-edit plan compact notifications",
+  },
+  {
+    id: "phone",
+    label: "Phone",
+    group: "App",
+    description: "Connect a phone with a QR code and choose what it may do",
+    keywords: "phone mobile android iphone qr code scan pair remote wifi tailscale",
   },
   {
     id: "connections",

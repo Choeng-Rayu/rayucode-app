@@ -149,6 +149,14 @@ export {
 } from "./context/use-context-usage";
 export { usePanelFocus } from "./context/use-panel-focus";
 export {
+  PHONE_INTRO,
+  PhonePanel,
+  type PhonePanelComponents,
+  type PhonePanelProps,
+} from "./phone/PhonePanel";
+export { createPhoneControl, type PhoneControl } from "./phone/phone-control";
+export { createPhoneStandIn } from "./phone/phone-stand-in";
+export {
   dismissCompactionNotice,
   forgetRunningCompactions,
   readCompactionFrame,
