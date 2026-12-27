@@ -37,6 +37,11 @@ import {
   evictPooledSession,
   listPooledClients,
 } from "../../../electron/shared/session-pool-compat.js";
+import {
+  hasAgentEnded,
+  isAgentPermission,
+  isPermissionGone,
+} from "../../../electron/shared/agent-permissions.js";
 import { HostDeltaCoalescer } from "../../../electron/shared/host-delta-coalescer.js";
 import { assertRayuProviderId } from "../../../electron/shared/rayu-product-auth.js";
 import {
@@ -87,6 +92,9 @@ import {
   normalizeHarnessRequestFrame,
   normalizeImageAttachments,
 } from "./featureRouters.js";
+
+/** A snapshot of the agents can be older than a question that has just arrived. */
+const AGENT_SNAPSHOT_LAG_MS = 3_000;
 
 export const PINNED_SESSIONS_KEY = "rayucode.sessions.pinned";
 export const ARCHIVED_SESSIONS_KEY = "rayucode.sessions.archived";
@@ -421,6 +429,7 @@ export class SessionHubCore extends EventEmitter {
     string,
     PendingPermissionView[]
   >();
+  private readonly permissionAskedAtMs = new Map<string, number>();
   private readonly resolvedExternalSessionIds = new Map<string, string>();
   private readonly resolvingExternalSessionPromises = new Map<
     string,
@@ -540,7 +549,9 @@ export class SessionHubCore extends EventEmitter {
         this.appliedEffortBySession.clear();
         this.appliedPermissionBySession.clear();
         this.appliedTierBySession.clear();
-        this.pendingPermissionsBySession.clear();
+        for (const [sessionId, open] of [...this.pendingPermissionsBySession]) {
+          for (const { requestId } of open) this.closePermission(sessionId, requestId);
+        }
         this.isTurnStreaming = false;
       } else {
         // Evict idle pooled sockets so they re-dial cleanly against the new
@@ -787,6 +798,7 @@ export class SessionHubCore extends EventEmitter {
         ? existing.map((item, i) => (i === idx ? perm : item))
         : [...existing, perm];
     this.pendingPermissionsBySession.set(sid, next);
+    this.permissionAskedAtMs.set(perm.requestId, Date.now());
     this.socketPool.markPermissionPending(sid, true);
     this.emit("stateChanged");
   }
@@ -816,6 +828,45 @@ export class SessionHubCore extends EventEmitter {
     if (this.pendingPermissionsBySession.has(sessionId)) {
       this.pendingPermissionsBySession.delete(sessionId);
       this.socketPool.markPermissionPending(sessionId, false);
+    }
+  }
+
+  /**
+   * The turn of the main agent has ended. Its agents may still wait for
+   * answers: keep these questions, and the connection that the engine needs.
+   */
+  private endTurnPermissions(sessionId: string): void {
+    const open = this.pendingPermissionsBySession.get(sessionId) ?? [];
+    const waiting = open.filter(isAgentPermission);
+    if (waiting.length === 0) {
+      this.clearPendingPermissionsForSession(sessionId);
+      return;
+    }
+    this.pendingPermissionsBySession.set(sessionId, waiting);
+    this.socketPool.markPermissionPending(sessionId, true);
+  }
+
+  /** Nobody waits for these answers any more: take them off every page. */
+  private closePermission(sessionId: string, requestId: string): void {
+    this.removePendingPermission(sessionId, requestId);
+    this.permissionAskedAtMs.delete(requestId);
+    this.broadcast({
+      type: "rayucode.permission.resolved",
+      sessionId,
+      requestId,
+      decision: "deny",
+    });
+  }
+
+  private closePermissionsOfEndedAgents(agents: SwarmStatusView["agents"]): void {
+    const askedBefore = Date.now() - AGENT_SNAPSHOT_LAG_MS;
+    for (const [sessionId, open] of [...this.pendingPermissionsBySession]) {
+      for (const permission of open) {
+        const askedAtMs = this.permissionAskedAtMs.get(permission.requestId) ?? 0;
+        if (askedAtMs <= askedBefore && hasAgentEnded(permission, agents)) {
+          this.closePermission(sessionId, permission.requestId);
+        }
+      }
     }
   }
 
@@ -1873,7 +1924,7 @@ export class SessionHubCore extends EventEmitter {
           resolvedSessionId && this.swarmToolSessions.delete(resolvedSessionId),
         );
         if (resolvedSessionId) {
-          this.clearPendingPermissionsForSession(resolvedSessionId);
+          this.endTurnPermissions(resolvedSessionId);
         }
         this.setSessionTurnStreaming(resolvedSessionId, isFocusedSession, false);
         const wasMetered =
@@ -1934,7 +1985,7 @@ export class SessionHubCore extends EventEmitter {
               this.swarmToolSessions.delete(resolvedSessionId),
           );
           if (resolvedSessionId) {
-            this.clearPendingPermissionsForSession(resolvedSessionId);
+            this.endTurnPermissions(resolvedSessionId);
             this.meteredTurnSessions.delete(resolvedSessionId);
           }
           this.meteredTurnSessions.delete("__active__");
@@ -2986,12 +3037,20 @@ export class SessionHubCore extends EventEmitter {
         : options.decision === "allow_always"
           ? "allow_always"
           : "deny";
-    await client.respondToPermission(
-      options.sessionId,
-      options.requestId,
-      wireDecision,
-    );
+    try {
+      await client.respondToPermission(
+        options.sessionId,
+        options.requestId,
+        wireDecision,
+      );
+    } catch (error) {
+      if (isPermissionGone(error)) {
+        this.closePermission(options.sessionId, options.requestId);
+      }
+      throw error;
+    }
     this.removePendingPermission(options.sessionId, options.requestId);
+    this.permissionAskedAtMs.delete(options.requestId);
     this.broadcast({
       type: "rayucode.permission.resolved",
       sessionId: options.sessionId,
@@ -3965,6 +4024,7 @@ export class SessionHubCore extends EventEmitter {
           : null;
     const digest = this.computeSwarmDigest(next, nextRaw);
     const changed = digest !== this.activeSwarmDigest;
+    if (next) this.closePermissionsOfEndedAgents(next.agents);
     this.activeSwarm = next;
     this.activeSwarmRaw = nextRaw;
     this.activeSwarmDigest = digest;

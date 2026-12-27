@@ -46,6 +46,16 @@ describe("AttentionTracker", () => {
     expect(alerts).toEqual([])
   })
 
+  it("still alerts for an agent when the turn of the main agent ends", () => {
+    const ask = (request_id: string, description: string) =>
+      tracker.handleFrame({ ev: "permission_request", session_id: S, request_id, description })
+    ask("own", "Run `ls`")
+    ask("agent", "Worker otter: Run `ls`")
+    tracker.handleFrame({ ev: "turn_done", session_id: S })
+    vi.advanceTimersByTime(5_000)
+    expect(kinds()).toEqual(["permission"])
+  })
+
   it("resolving one request keeps the alert of another", () => {
     tracker.handleFrame({ ev: "permission_request", session_id: S, request_id: "r1" })
     tracker.handleFrame({ ev: "question_request", session_id: S, request_id: "q1" })

@@ -41,6 +41,7 @@ import {
 } from "@/lib/app-store"
 import { HistorySupersededError, ipcClient } from "@/lib/ipc-client"
 
+import { isPermissionGone } from "../../../../electron/shared/agent-permissions.js"
 import {
   toMessageApprovalRequest,
   toMessageClarifyingQuestionRequest,
@@ -335,6 +336,11 @@ export function ChatStream({
               : `Allowed ${req.toolName} once`
         )
       } catch (err) {
+        if (isPermissionGone(err)) {
+          clearPendingPermission(req.sessionId, req.requestId)
+          toast("This question is no longer open.")
+          return
+        }
         toast.error(
           err instanceof Error && err.message
             ? err.message
@@ -720,9 +726,9 @@ export function ChatStream({
     handleOpenSwarmTab()
   }, [handleOpenSwarmTab])
 
-  // Smart auto-open: when subagents or swarm workers start working, automatically
-  // open the dedicated Swarm tab (Split Beside Chat by default) once per run unless
-  // disabled via the Auto-open toggle or already dismissed by the user for this run.
+  // Auto-open, only for users who switched it on in the Swarm view: when subagents or
+  // swarm workers start working, open the Swarm tab once per run, unless the user
+  // has already closed it for this run.
   const autoOpenSwarmTab = useAppStore((s) => s.autoOpenSwarmTab)
   const dismissedSwarmRunKey = useAppStore((s) => s.dismissedSwarmRunKey)
   const lastAutoOpenedRunRef = React.useRef<string | null>(null)
@@ -857,8 +863,11 @@ export function ChatStream({
     ) {
       return null
     }
-    return toMessageApprovalRequest(pendingPermission)
-  }, [effectiveSessionId, pendingPermission])
+    return toMessageApprovalRequest(
+      pendingPermission,
+      sessionSwarmSnapshot?.agents
+    )
+  }, [effectiveSessionId, pendingPermission, sessionSwarmSnapshot])
 
   const activeQuestion = React.useMemo(() => {
     if (

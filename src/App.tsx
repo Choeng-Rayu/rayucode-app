@@ -560,6 +560,7 @@ export function App() {
       useAppStore
         .getState()
         .setDaemonMode(status.connected && status.mode !== "demo" ? "live" : "demo")
+      if (!status.connected) useAppStore.getState().dropAllPendingPermissions()
     })
     const unsubHarness = ipcClient.harness.onEvent((frame) => {
       if (frame.ev === "permission_request") {
@@ -670,7 +671,7 @@ export function App() {
         const sid =
           typeof frame.session_id === "string" ? frame.session_id.trim() : ""
         if (sid) {
-          useAppStore.getState().clearPendingPermission(sid)
+          useAppStore.getState().endTurnPermissions(sid)
           useAppStore.getState().clearPendingQuestion(sid)
         }
       }

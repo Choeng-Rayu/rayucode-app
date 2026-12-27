@@ -1079,7 +1079,7 @@ function getOrCreateBatcher(
         finalTurn.swarmActivity,
         wasAbnormalStop ? "stopped" : "completed"
       )
-      useAppStore.getState().clearPendingPermission(sessionId)
+      useAppStore.getState().endTurnPermissions(sessionId)
       useAppStore.getState().clearPendingQuestion(sessionId)
       clearSessionLiveTurn(sessionId)
       settleSessionTurnQueue(
@@ -1650,7 +1650,7 @@ export function processHarnessFrame(
       },
     }))
     patchCachedSessionStatus(queryClient, targetSessionId, "idle")
-    useAppStore.getState().clearPendingPermission(targetSessionId)
+    useAppStore.getState().endTurnPermissions(targetSessionId)
     useAppStore.getState().clearPendingQuestion(targetSessionId)
     settleSessionTurnQueue(
       targetSessionId,

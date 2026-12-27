@@ -367,7 +367,7 @@ export class WorkspacePanelManager
         cfg.get<boolean>("showEditorTitleIcon", true),
       ),
       autoOpenSwarmTab:
-        this.context.globalState.get<boolean>(AUTO_OPEN_SWARM_TAB_KEY) ?? true,
+        this.context.globalState.get<boolean>(AUTO_OPEN_SWARM_TAB_KEY) ?? false,
     };
   }
 
