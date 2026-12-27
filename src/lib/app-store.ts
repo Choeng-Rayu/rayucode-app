@@ -6,6 +6,7 @@ import {
   type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client"
 import { toOpenableLocalUrl } from "@rayu-dev/rayucode-message-ui/helpers"
+import { endedAgents, type SwarmLiveModel } from "@rayu-dev/rayucode-message-ui/swarm"
 import { create } from "zustand"
 
 import { hasAgentEnded, isAgentPermission } from "../../electron/shared/agent-permissions.js"
@@ -64,6 +65,8 @@ export interface SwarmTabState {
   sessionId?: string
   focusAgentId?: string
   focusSeq?: number
+  /** Counts the requests for the form that adds an agent. */
+  addSeq?: number
   label?: string
   runKey?: string | null
 }
@@ -272,7 +275,7 @@ export interface AppStoreState {
   activeDiagram: ActiveDiagramState
   sessionFileChangesBySession: Record<string, FileChangesSnapshot>
   sessionTodosBySession: Record<string, SessionTodoItem[]>
-  sessionSwarmSnapshotBySession: Record<string, SwarmActivityModel | null>
+  sessionSwarmSnapshotBySession: Record<string, SwarmLiveModel | null>
   sessionSwarmPushMessagesBySession: Record<string, SwarmDialogueMessage[]>
   sessionTokenUsageBySession: Record<string, SessionTokenUsageSnapshot>
   sessionModelInfoBySession: Record<string, SessionModelInfoSnapshot>
@@ -352,7 +355,7 @@ export interface AppStoreState {
   setSessionTodos: (sessionId: string, todos: SessionTodoItem[]) => void
   setSessionSwarmSnapshot: (
     sessionId: string,
-    snapshot: SwarmActivityModel | null,
+    snapshot: SwarmLiveModel | null,
     source?: "poll" | "push"
   ) => void
   pushSessionSwarmMessage: (
@@ -425,6 +428,12 @@ export interface AppStoreState {
     activity: SwarmActivityModel | null
   ) => void
   closeSwarmTab: (dismissRunKey?: string | null) => void
+  /** Keeps what a chat knows about its agents when the Swarm page takes its place. */
+  keepSwarmOfChat: (sessionId: string, activity: SwarmActivityModel) => void
+  /** Shows the details of an agent in the Swarm view, wherever that is open. */
+  focusSwarmAgent: (agentId: string) => void
+  /** Opens the form for one more agent in the Swarm view. */
+  requestSwarmAgent: () => void
   setSwarmTabMode: (mode: SwarmTabDisplayMode) => void
   setActiveWorkspaceTab: (tab: "chat" | "swarm") => void
   setAutoOpenSwarmTab: (enabled: boolean) => void
@@ -1465,16 +1474,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set((state) => {
       const open = state.pendingPermissionsBySession[sessionId] ?? []
       const askedBefore = Date.now() - AGENT_SNAPSHOT_LAG_MS
+      const agents = open.length > 0 ? [...(snapshot?.agents ?? []), ...endedAgents()] : []
       const waiting = open.filter(
-        (item) =>
-          (item.askedAtMs ?? 0) > askedBefore ||
-          !hasAgentEnded(item, snapshot?.agents ?? [])
+        (item) => (item.askedAtMs ?? 0) > askedBefore || !hasAgentEnded(item, agents)
       )
+      // Only pushes know how full the context of an agent is and whether it is silent.
+      const runtime =
+        snapshot?.runtime ??
+        state.sessionSwarmSnapshotBySession[sessionId]?.runtime
       return {
         sessionSwarmSnapshotBySession: upsertBoundedSessionRecord(
           state.sessionSwarmSnapshotBySession,
           sessionId,
-          snapshot
+          snapshot && runtime ? { ...snapshot, runtime } : snapshot
         ),
         ...(source === "push" ? { swarmPushSeq: state.swarmPushSeq + 1 } : {}),
         ...(waiting.length < open.length
@@ -1961,6 +1973,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       ? (state.swarmTab.focusSeq ?? 0) + 1
       : (state.swarmTab.focusSeq ?? 0)
     const nextSwarmTab: SwarmTabState = {
+      ...state.swarmTab,
       open: true,
       mode: nextMode,
       swarmId: options?.swarmId ?? state.swarmTab.swarmId,
@@ -2043,9 +2056,38 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     })
   },
 
+  keepSwarmOfChat: (sessionId, activity) => {
+    set((state) =>
+      state.swarmTab.open
+        ? state
+        : {
+            swarmTab: {
+              ...state.swarmTab,
+              sessionId,
+              swarmId: activity.swarmId,
+              focusAgentId: undefined,
+            },
+            swarmTabTurnActivity: activity,
+          }
+    )
+  },
+
+  focusSwarmAgent: (focusAgentId) => {
+    set(({ swarmTab }) => ({
+      swarmTab: { ...swarmTab, focusAgentId, focusSeq: (swarmTab.focusSeq ?? 0) + 1 },
+    }))
+  },
+
+  requestSwarmAgent: () => {
+    set(({ swarmTab }) => ({
+      swarmTab: { ...swarmTab, addSeq: (swarmTab.addSeq ?? 0) + 1 },
+    }))
+  },
+
   setSwarmTabTurnActivity: (sessionId, activity) => {
     set((state) => {
-      if (!state.swarmTab.open) return state
+      // Without a tab, the Swarm page can still show what this chat has left.
+      if (!state.swarmTab.open && !state.swarmTabTurnActivity) return state
       if (state.swarmTab.sessionId && state.swarmTab.sessionId !== sessionId) {
         return state
       }

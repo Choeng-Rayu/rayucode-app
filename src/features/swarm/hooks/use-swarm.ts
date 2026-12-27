@@ -2,13 +2,21 @@ import * as React from "react"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   mergeSwarmActivityIntoSharedState,
+  swarmTitle,
   type SharedSwarmCapabilities,
   type SharedSwarmState,
+  type SharedSwarmSummary,
 } from "@rayu-dev/rayucode-message-ui/swarm"
-import { mergeSwarmActivityModels } from "@rayu-dev/rayucode-session-core/client"
-import { toast } from "sonner"
+import {
+  mergeSwarmActivityModels,
+  type SwarmActivityModel,
+} from "@rayu-dev/rayucode-session-core/client"
 
-import { capabilitiesQueryOptions } from "@/features/sessions"
+import { useLiveTraceStore } from "@/features/execution-trace"
+import {
+  capabilitiesQueryOptions,
+  sessionsQueryOptions,
+} from "@/features/sessions"
 import type { ActionResult } from "@/lib/action-result"
 import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
@@ -17,34 +25,31 @@ import { toSharedSwarmState } from "../adapter/desktop-swarm-adapter"
 import {
   broadcastSwarmMessage,
   decideSwarmPlanProposal,
-  prefetchSwarmState,
   renameSwarmLabel,
   resumeAllSwarmWorkers,
   salvageSwarmAgent,
   sendSwarmAgentDm,
   spawnSwarmWorker,
+  stopAllSwarmWorkers,
   swarmKeys,
   swarmStateQueryOptions,
-  toggleAllSwarmWorkers,
   toggleSwarmAgentState,
 } from "../api/swarm-api"
 import type { SpawnWorkerInput, SwarmAgent, SwarmState } from "../types"
 
-function areAllWorkersWakeable(agents: readonly SwarmAgent[]): boolean {
-  const runningCount = agents.filter((a) => a.state === "running").length
-  const wakeableCount = agents.filter((a) => {
-    if (a.id === "coordinator" || a.state === "coordinating") return false
-    return a.canResume !== undefined
-      ? a.canResume
-      : a.state === "paused" || a.state === "failed"
-  }).length
-  return runningCount === 0 && wakeableCount > 0
+type SwarmAction = Promise<ActionResult<SwarmState>>
+type Activity = SwarmActivityModel | null | undefined
+
+function joinActivity(known: Activity, latest: Activity): SwarmActivityModel | null {
+  return known && latest
+    ? mergeSwarmActivityModels(known, latest)
+    : (latest ?? known ?? null)
 }
 
 export interface UseSwarmResult {
-  swarm: SwarmState | undefined
   sharedSwarm: SharedSwarmState | undefined
-  selectedSwarmId: string | undefined
+  /** All swarms of the engine, for the menu. */
+  swarms: SharedSwarmSummary[]
   selectSwarm: (swarmId: string) => void
   showLaunchpad: boolean
   setShowLaunchpad: (show: boolean) => void
@@ -53,32 +58,17 @@ export interface UseSwarmResult {
   isError: boolean
   error: Error | null
   refetch: () => void
-  selectedAgentId: string
-  selectedAgent: SwarmAgent | undefined
-  selectAgent: (agentId: string) => void
-  prefetchSwarm: () => void
-  spawnWorker: (input: SpawnWorkerInput) => Promise<ActionResult<SwarmState>>
+  spawnWorker: (input: SpawnWorkerInput) => SwarmAction
   isSpawning: boolean
-  toggleAgentState: (agentId: string) => Promise<ActionResult<SwarmState>>
-  stopAgent: (agentId: string) => Promise<ActionResult<SwarmState>>
-  salvageAgent: (agentId: string) => Promise<ActionResult<SwarmState>>
-  isTogglingAgent: boolean
-  sendDm: (
-    agentId: string,
-    message: string
-  ) => Promise<ActionResult<SwarmState>>
-  isSendingDm: boolean
-  broadcastPlan: (message: string) => Promise<ActionResult<SwarmState>>
-  isBroadcasting: boolean
-  togglePauseAll: () => Promise<ActionResult<SwarmState>>
-  resumeAll: () => Promise<ActionResult<SwarmState>>
-  isTogglingAll: boolean
-  decidePlan: (
-    proposalId: string,
-    decision: "approve" | "reject"
-  ) => Promise<ActionResult<SwarmState>>
-  isDecidingPlan: boolean
-  renameSwarm: (label: string) => Promise<ActionResult<SwarmState>>
+  resumeAgent: (agentId: string) => SwarmAction
+  stopAgent: (agentId: string) => SwarmAction
+  salvageAgent: (agentId: string) => SwarmAction
+  sendDm: (agentId: string, message: string) => SwarmAction
+  broadcastPlan: (message: string) => SwarmAction
+  stopAll: () => SwarmAction
+  resumeAll: () => SwarmAction
+  decidePlan: (proposalId: string, decision: "approve" | "reject") => SwarmAction
+  renameSwarm: (label: string) => SwarmAction
 }
 
 export function useSwarm(): UseSwarmResult {
@@ -86,8 +76,6 @@ export function useSwarm(): UseSwarmResult {
   const activeSessionId = useAppStore((s) => s.activeSessionId)
   const swarmTabSessionId = useAppStore((s) => s.swarmTab.sessionId)
   const swarmTabSwarmId = useAppStore((s) => s.swarmTab.swarmId)
-  const swarmTabFocusAgentId = useAppStore((s) => s.swarmTab.focusAgentId)
-  const swarmTabFocusSeq = useAppStore((s) => s.swarmTab.focusSeq ?? 0)
   const swarmTabTurnActivity = useAppStore((s) => s.swarmTabTurnActivity)
   const swarmPushSeq = useAppStore((s) => s.swarmPushSeq)
   const effectiveSessionId = swarmTabSessionId ?? activeSessionId
@@ -96,6 +84,12 @@ export function useSwarm(): UseSwarmResult {
     effectiveSessionId
       ? (s.sessionSwarmSnapshotBySession[effectiveSessionId] ?? null)
       : null
+  )
+  // The turn of the chat goes on while this view has taken its place.
+  const liveTurnActivity = useLiveTraceStore((s) =>
+    effectiveSessionId
+      ? s.liveTurnsBySession[effectiveSessionId]?.swarmActivity
+      : undefined
   )
   const sessionPushMessages = useAppStore((s) =>
     effectiveSessionId
@@ -119,25 +113,6 @@ export function useSwarm(): UseSwarmResult {
   )
 
   const [showLaunchpad, setShowLaunchpad] = React.useState(false)
-
-  const agentFocusKey = `${swarmTabFocusAgentId ?? ""}:${swarmTabFocusSeq}`
-  const [agentSelection, setAgentSelection] = React.useState<{
-    tabFocusKey: string
-    value: string
-  }>({
-    tabFocusKey: agentFocusKey,
-    value: swarmTabFocusAgentId || "worker-1",
-  })
-  const selectedAgentId =
-    agentSelection.tabFocusKey === agentFocusKey
-      ? agentSelection.value
-      : swarmTabFocusAgentId || agentSelection.value
-  const setSelectedAgentId = React.useCallback(
-    (next: string) => {
-      setAgentSelection({ tabFocusKey: agentFocusKey, value: next })
-    },
-    [agentFocusKey]
-  )
 
   const capabilitiesQuery = useQuery(
     capabilitiesQueryOptions(effectiveSessionId ?? undefined)
@@ -174,34 +149,49 @@ export function useSwarm(): UseSwarmResult {
       if (data?.available === false) return false
       const hasActive = Boolean(
         data?.agents?.some(
-          (a) => a.state === "running" || a.state === "coordinating"
+          (a) => a.state === "running" || a.state === "blocked" || a.isInTurn
         ) || sessionSwarmSnapshot?.hasActiveWork
       )
       return hasActive ? 4_000 : false
     },
   })
 
-  // Coalesced 1s live push sync: ONLY daemon-pushed swarm_status / swarm_message
-  // frames advance `swarmPushSeq` (never ChatStream's own polls), breaking the
-  // circular triple-polling IPC storm while staying responsive to live events.
+  // Pushes of the engine come up to ten times a second. They say what each agent
+  // does, but not what is new in the plan or on the board: ask for that, at most
+  // every two seconds and only while somebody can see it.
+  const refetchTimerRef = React.useRef<number | null>(null)
   React.useEffect(() => {
-    if (import.meta.env.MODE === "test") return
-    if (swarmPushSeq === 0) return
-    const timer = window.setTimeout(() => {
+    if (import.meta.env.MODE === "test" || swarmPushSeq === 0) return
+    refetchTimerRef.current ??= window.setTimeout(() => {
+      refetchTimerRef.current = null
+      if (document.hidden) return
       ipcClient.swarm.invalidateCache?.()
-      void queryClient.invalidateQueries({
-        queryKey: swarmKeys.state(selectedSwarmId),
-      })
-    }, 1_000)
-    return () => window.clearTimeout(timer)
-  }, [queryClient, selectedSwarmId, swarmPushSeq])
+      void queryClient.invalidateQueries({ queryKey: swarmKeys.all })
+    }, 2_000)
+  }, [queryClient, swarmPushSeq])
+  React.useEffect(
+    () => () => {
+      if (refetchTimerRef.current !== null) {
+        window.clearTimeout(refetchTimerRef.current)
+        refetchTimerRef.current = null
+      }
+    },
+    []
+  )
+
+  const sessionsQuery = useQuery(sessionsQueryOptions())
+  const titleOf = React.useCallback(
+    (sessionId: string | undefined) =>
+      sessionsQuery.data?.find((session) => session.id === sessionId)?.title,
+    [sessionsQuery.data]
+  )
 
   const sharedSwarm = React.useMemo<SharedSwarmState | undefined>(() => {
     const base = query.data ? toSharedSwarmState(query.data) : null
-    const combinedActivity =
-      swarmTabTurnActivity && sessionSwarmSnapshot
-        ? mergeSwarmActivityModels(swarmTabTurnActivity, sessionSwarmSnapshot)
-        : (sessionSwarmSnapshot ?? swarmTabTurnActivity ?? null)
+    const combinedActivity = joinActivity(
+      joinActivity(swarmTabTurnActivity, liveTurnActivity),
+      sessionSwarmSnapshot
+    )
     // Never bleed Session A's turn activity onto a different swarm selected in the switcher.
     const isAuthoritativeBase = Boolean(
       base && base.swarmId && base.swarmId !== "idle"
@@ -219,10 +209,12 @@ export function useSwarm(): UseSwarmResult {
     const merged = mergeSwarmActivityIntoSharedState(
       base,
       combinedActivity,
-      sessionPushMessages
+      sessionPushMessages,
+      sessionSwarmSnapshot
     )
     return merged ?? base ?? undefined
   }, [
+    liveTurnActivity,
     query.data,
     selectedSwarmId,
     sessionPushMessages,
@@ -231,242 +223,54 @@ export function useSwarm(): UseSwarmResult {
     swarmTabTurnActivity,
   ])
 
-  const allWorkersWakeable = React.useMemo(
-    () => areAllWorkersWakeable(query.data?.agents ?? []),
-    [query.data?.agents]
+  const namedSwarm = React.useMemo(() => {
+    if (!sharedSwarm) return undefined
+    const main = sharedSwarm.agents.find((agent) => agent.isCoordinator)
+    return {
+      ...sharedSwarm,
+      title: swarmTitle(sharedSwarm.title, titleOf(main?.sessionId)),
+    }
+  }, [sharedSwarm, titleOf])
+  const swarms = React.useMemo(
+    () =>
+      (query.data?.swarms ?? []).map((item) => ({
+        ...item,
+        title: swarmTitle(item.title, titleOf(item.mainSessionId)),
+      })),
+    [query.data?.swarms, titleOf]
   )
-
-  const selectedAgent = React.useMemo(() => {
-    const agents = query.data?.agents ?? []
-    if (agents.length === 0) return undefined
-    return (
-      agents.find((agent) => agent.id === selectedAgentId) ??
-      agents.find((agent) => agent.name === selectedAgentId) ??
-      agents.find((agent) => agent.id === "worker-1") ??
-      agents[0]
-    )
-  }, [query.data, selectedAgentId])
-
-  const resolvedSelectedId = React.useMemo(() => {
-    const agents = sharedSwarm?.agents ?? query.data?.agents ?? []
-    const matched =
-      agents.find((agent) => agent.id === selectedAgentId) ??
-      agents.find((agent) => agent.sessionId === selectedAgentId) ??
-      agents.find((agent) => agent.name === selectedAgentId) ??
-      agents.find((agent) => agent.id === "worker-1") ??
-      agents[0]
-    return matched?.id ?? selectedAgentId
-  }, [query.data?.agents, selectedAgentId, sharedSwarm?.agents])
 
   const spawnMutation = useMutation({
     mutationFn: (input: SpawnWorkerInput) => spawnSwarmWorker(input),
-    onSuccess: (result, variables) => {
-      if (!result.ok) {
-        toast.error(result.error)
-        return
-      }
+    onSuccess: (result) => {
+      if (!result.ok) return
       const nextSwarmId =
         result.data.swarmId && result.data.swarmId !== "idle"
           ? result.data.swarmId
           : selectedSwarmId
-      if (nextSwarmId && nextSwarmId !== selectedSwarmId) {
-        setSelectedSwarmId(nextSwarmId)
-      }
+      setSelectedSwarmId(nextSwarmId)
       queryClient.setQueryData<SwarmState>(
         swarmKeys.state(nextSwarmId),
         result.data
       )
-      if (selectedSwarmId === nextSwarmId) {
+      setShowLaunchpad(false)
+    },
+  })
+
+  /** Runs an action and shows the state that the engine answers with. */
+  const act = React.useCallback(
+    async (action: SwarmAction): SwarmAction => {
+      const result = await action
+      if (result.ok) {
         queryClient.setQueryData<SwarmState>(
           swarmKeys.state(selectedSwarmId),
           result.data
         )
       }
-      const spawned =
-        result.data.agents.find(
-          (a) =>
-            a.name === variables.name.trim() || a.id === variables.name.trim()
-        ) ?? result.data.agents[result.data.agents.length - 1]
-      setSelectedAgentId(spawned?.id ?? variables.name.trim())
-      setShowLaunchpad(false)
-      const modelLabel =
-        variables.model === "__inherit__" ? "Inherited" : variables.model
-      toast(`Spawned ${variables.name.trim()} (${modelLabel})`)
+      return result
     },
-  })
-
-  const toggleAgentMutation = useMutation({
-    mutationFn: ({
-      agentId,
-      currentState,
-      canResume,
-    }: {
-      agentId: string
-      currentState?: SwarmAgent["state"]
-      canResume?: boolean
-    }) =>
-      toggleSwarmAgentState(agentId, currentState, {
-        swarmId: selectedSwarmId,
-        canResume,
-      }),
-    onSuccess: (result, variables) => {
-      if (!result.ok) {
-        toast.error(result.error)
-        return
-      }
-      queryClient.setQueryData<SwarmState>(
-        swarmKeys.state(selectedSwarmId),
-        result.data
-      )
-      const updated = result.data.agents.find((a) => a.id === variables.agentId)
-      if (updated) {
-        toast(
-          updated.state === "stopped"
-            ? `Stopped ${updated.name} cleanly`
-            : `Woke ${updated.name}`
-        )
-      }
-    },
-  })
-
-  const salvageMutation = useMutation({
-    mutationFn: (agentId: string) => salvageSwarmAgent(agentId, selectedSwarmId),
-    onSuccess: (result) => {
-      if (!result.ok) {
-        toast.error(result.error)
-        return
-      }
-      queryClient.setQueryData<SwarmState>(
-        swarmKeys.state(selectedSwarmId),
-        result.data
-      )
-      toast("Salvaged stranded plan assignments back to queue")
-    },
-  })
-
-  const sendDmMutation = useMutation({
-    mutationFn: ({ agentId, message }: { agentId: string; message: string }) =>
-      sendSwarmAgentDm(agentId, message, selectedSwarmId),
-    onSuccess: (result, variables) => {
-      if (!result.ok) {
-        toast.error(result.error)
-        return
-      }
-      queryClient.setQueryData<SwarmState>(
-        swarmKeys.state(selectedSwarmId),
-        result.data
-      )
-      toast(`Sent steering DM to @${variables.agentId}`)
-    },
-  })
-
-  const broadcastMutation = useMutation({
-    mutationFn: (message: string) =>
-      broadcastSwarmMessage(message, selectedSwarmId),
-    onSuccess: (result) => {
-      if (!result.ok) {
-        toast.error(result.error)
-        return
-      }
-      queryClient.setQueryData<SwarmState>(
-        swarmKeys.state(selectedSwarmId),
-        result.data
-      )
-      toast(`Broadcasted update to all workers in ${result.data.swarmId}`)
-    },
-  })
-
-  const toggleAllMutation = useMutation({
-    mutationFn: ({
-      agents,
-      shouldStop,
-      isMultiSwarm,
-      targetSwarmId,
-    }: {
-      agents: SwarmAgent[]
-      shouldStop: boolean
-      isMultiSwarm: boolean
-      targetSwarmId?: string
-    }) =>
-      toggleAllSwarmWorkers(agents, shouldStop, {
-        swarmId: targetSwarmId,
-        isMultiSwarm,
-      }),
-    onSuccess: (result, variables) => {
-      if (!result.ok) {
-        toast.error(result.error)
-        return
-      }
-      queryClient.setQueryData<SwarmState>(
-        swarmKeys.state(selectedSwarmId),
-        result.data
-      )
-      toast(
-        variables.shouldStop
-          ? `Stopped running workers in ${result.data.swarmId}`
-          : `Woke idle workers in ${result.data.swarmId}`
-      )
-    },
-  })
-
-  const resumeAllMutation = useMutation({
-    mutationFn: () => resumeAllSwarmWorkers(selectedSwarmId),
-    onSuccess: (result) => {
-      if (!result.ok) {
-        toast.error(result.error)
-        return
-      }
-      queryClient.setQueryData<SwarmState>(
-        swarmKeys.state(selectedSwarmId),
-        result.data
-      )
-      toast(`Woke idle workers in ${result.data.swarmId}`)
-    },
-  })
-
-  const decidePlanMutation = useMutation({
-    mutationFn: ({
-      proposalId,
-      decision,
-    }: {
-      proposalId: string
-      decision: "approve" | "reject"
-    }) => decideSwarmPlanProposal(proposalId, decision, selectedSwarmId),
-    onSuccess: (result, variables) => {
-      if (!result.ok) {
-        toast.error(result.error)
-        return
-      }
-      queryClient.setQueryData<SwarmState>(
-        swarmKeys.state(selectedSwarmId),
-        result.data
-      )
-      toast(
-        variables.decision === "approve"
-          ? "Approved plan proposal"
-          : "Rejected plan proposal"
-      )
-    },
-  })
-
-  const renameMutation = useMutation({
-    mutationFn: (label: string) => renameSwarmLabel(label, selectedSwarmId),
-    onSuccess: (result) => {
-      if (!result.ok) {
-        toast.error(result.error)
-        return
-      }
-      queryClient.setQueryData<SwarmState>(
-        swarmKeys.state(selectedSwarmId),
-        result.data
-      )
-      toast(`Renamed swarm to "${result.data.title}"`)
-    },
-  })
-
-  const prefetchSwarm = React.useCallback(() => {
-    void prefetchSwarmState(queryClient, selectedSwarmId)
-  }, [queryClient, selectedSwarmId])
+    [queryClient, selectedSwarmId]
+  )
 
   const selectSwarm = React.useCallback(
     (swarmId: string) => {
@@ -487,98 +291,80 @@ export function useSwarm(): UseSwarmResult {
     [selectedSwarmId, showLaunchpad, spawnMutation]
   )
 
-  const findControlAgent = React.useCallback(
-    (agentId: string) =>
-      query.data?.agents.find(
-        (a) => a.id === agentId || a.sessionId === agentId || a.name === agentId
-      ) ??
-      sharedSwarm?.agents.find(
-        (a) => a.id === agentId || a.sessionId === agentId || a.name === agentId
-      ),
-    [query.data?.agents, sharedSwarm?.agents]
-  )
-
-  const toggleAgentState = React.useCallback(
+  const findAgent = React.useCallback(
     (agentId: string) => {
-      const target = findControlAgent(agentId)
-      return toggleAgentMutation.mutateAsync({
-        agentId: target?.sessionId || target?.id || agentId,
-        currentState: target?.state,
-        canResume: target?.canResume,
-      })
-    },
-    [findControlAgent, toggleAgentMutation]
-  )
-
-  const stopAgent = React.useCallback(
-    (agentId: string) => {
-      const target = findControlAgent(agentId)
-      return toggleAgentMutation.mutateAsync({
-        agentId: target?.sessionId || target?.id || agentId,
-        currentState: target?.state,
-        canResume: false,
-      })
-    },
-    [findControlAgent, toggleAgentMutation]
-  )
-
-  const salvageAgent = React.useCallback(
-    (agentId: string) => {
-      const target = findControlAgent(agentId)
-      return salvageMutation.mutateAsync(
-        target?.sessionId || target?.id || agentId
+      const isMatch = (agent: SwarmAgent) =>
+        agent.id === agentId ||
+        agent.sessionId === agentId ||
+        agent.name === agentId
+      return (
+        query.data?.agents.find(isMatch) ?? sharedSwarm?.agents.find(isMatch)
       )
     },
-    [findControlAgent, salvageMutation]
+    [query.data?.agents, sharedSwarm?.agents]
   )
-
-  const sendDm = React.useCallback(
-    (agentId: string, message: string) => {
-      const target = findControlAgent(agentId)
-      return sendDmMutation.mutateAsync({
-        agentId: target?.sessionId || target?.id || agentId,
-        message,
-      })
+  const controlId = React.useCallback(
+    (agentId: string) => {
+      const target = findAgent(agentId)
+      return target?.sessionId || target?.id || agentId
     },
-    [findControlAgent, sendDmMutation]
+    [findAgent]
   )
-
+  const setAgentState = React.useCallback(
+    (agentId: string, canResume: boolean) =>
+      act(
+        toggleSwarmAgentState(controlId(agentId), findAgent(agentId)?.state, {
+          swarmId: selectedSwarmId,
+          canResume,
+        })
+      ),
+    [act, controlId, findAgent, selectedSwarmId]
+  )
+  const resumeAgent = React.useCallback(
+    (agentId: string) => setAgentState(agentId, true),
+    [setAgentState]
+  )
+  const stopAgent = React.useCallback(
+    (agentId: string) => setAgentState(agentId, false),
+    [setAgentState]
+  )
+  const salvageAgent = React.useCallback(
+    (agentId: string) =>
+      act(salvageSwarmAgent(controlId(agentId), selectedSwarmId)),
+    [act, controlId, selectedSwarmId]
+  )
+  const sendDm = React.useCallback(
+    (agentId: string, message: string) =>
+      act(sendSwarmAgentDm(controlId(agentId), message, selectedSwarmId)),
+    [act, controlId, selectedSwarmId]
+  )
   const broadcastPlan = React.useCallback(
-    (message: string) => broadcastMutation.mutateAsync(message),
-    [broadcastMutation]
+    (message: string) => act(broadcastSwarmMessage(message, selectedSwarmId)),
+    [act, selectedSwarmId]
   )
-
-  const togglePauseAll = React.useCallback(async () => {
-    const agents = query.data?.agents ?? []
-    const shouldStop = !allWorkersWakeable
+  const stopAll = React.useCallback(() => {
     const isMultiSwarm = (query.data?.swarms?.length ?? 0) > 1
-    const targetSwarmId =
+    const swarmId =
       selectedSwarmId ??
-      (isMultiSwarm && query.data?.swarmId && query.data.swarmId !== "idle"
-        ? query.data.swarmId
+      (isMultiSwarm && query.data?.swarmId !== "idle"
+        ? query.data?.swarmId
         : undefined)
-    return toggleAllMutation.mutateAsync({
-      agents,
-      shouldStop,
-      isMultiSwarm,
-      targetSwarmId,
-    })
-  }, [allWorkersWakeable, query.data, selectedSwarmId, toggleAllMutation])
-
+    return act(
+      stopAllSwarmWorkers(query.data?.agents ?? [], { swarmId, isMultiSwarm })
+    )
+  }, [act, query.data, selectedSwarmId])
   const resumeAll = React.useCallback(
-    () => resumeAllMutation.mutateAsync(),
-    [resumeAllMutation]
+    () => act(resumeAllSwarmWorkers(selectedSwarmId)),
+    [act, selectedSwarmId]
   )
-
   const decidePlan = React.useCallback(
     (proposalId: string, decision: "approve" | "reject") =>
-      decidePlanMutation.mutateAsync({ proposalId, decision }),
-    [decidePlanMutation]
+      act(decideSwarmPlanProposal(proposalId, decision, selectedSwarmId)),
+    [act, selectedSwarmId]
   )
-
   const renameSwarm = React.useCallback(
-    (label: string) => renameMutation.mutateAsync(label),
-    [renameMutation]
+    (label: string) => act(renameSwarmLabel(label, selectedSwarmId)),
+    [act, selectedSwarmId]
   )
 
   const refetch = React.useCallback(() => {
@@ -587,9 +373,8 @@ export function useSwarm(): UseSwarmResult {
   }, [query])
 
   return {
-    swarm: query.data,
-    sharedSwarm,
-    selectedSwarmId,
+    sharedSwarm: namedSwarm,
+    swarms,
     selectSwarm,
     showLaunchpad,
     setShowLaunchpad,
@@ -598,27 +383,16 @@ export function useSwarm(): UseSwarmResult {
     isError: query.isError,
     error: query.error instanceof Error ? query.error : null,
     refetch,
-    selectedAgentId: resolvedSelectedId,
-    selectedAgent,
-    selectAgent: setSelectedAgentId,
-    prefetchSwarm,
     spawnWorker,
     isSpawning: spawnMutation.isPending,
-    toggleAgentState,
+    resumeAgent,
     stopAgent,
     salvageAgent,
-    isTogglingAgent:
-      toggleAgentMutation.isPending || salvageMutation.isPending,
     sendDm,
-    isSendingDm: sendDmMutation.isPending,
     broadcastPlan,
-    isBroadcasting: broadcastMutation.isPending,
-    togglePauseAll,
+    stopAll,
     resumeAll,
-    isTogglingAll:
-      toggleAllMutation.isPending || resumeAllMutation.isPending,
     decidePlan,
-    isDecidingPlan: decidePlanMutation.isPending,
     renameSwarm,
   }
 }

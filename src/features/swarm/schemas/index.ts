@@ -10,6 +10,7 @@ export const swarmAgentStateSchema = z.enum([
   "stopped",
   "blocked",
   "failed",
+  "not_started",
 ])
 
 export const swarmToolIntentSchema = z.object({
@@ -40,9 +41,6 @@ export const swarmAgentSchema = z.object({
   state: swarmAgentStateSchema,
   task: z.string(),
   model: z.string().min(1),
-  laneProgressLabel: z.string(),
-  duration: z.string(),
-  reportsTo: z.string().optional(),
   todoLane: z.array(swarmTodoItemSchema),
   commands: z.array(shellCommandStepSchema),
   readFiles: z.array(z.string()).optional(),
@@ -50,6 +48,8 @@ export const swarmAgentSchema = z.object({
   kind: z
     .enum(["coordinator", "worker", "subagent", "review", "judge"])
     .optional(),
+  taskLabel: z.string().optional(),
+  progress: z.object({ done: z.number(), total: z.number() }).optional(),
   parentId: z.string().optional(),
   prompt: z.string().optional(),
   livePhase: z.string().optional(),
@@ -58,13 +58,19 @@ export const swarmAgentSchema = z.object({
   toolIntents: z.array(swarmToolIntentSchema).optional(),
   elapsedSecs: z.number().optional(),
   startedAtMs: z.number().optional(),
-  outputTokens: z.number().optional(),
   outputTps: z.number().optional(),
   contextTokens: z.number().optional(),
   contextLimit: z.number().optional(),
   stalledSecs: z.number().optional(),
   pendingAttention: z.string().optional(),
+  attentionKind: z
+    .enum(["permission", "question", "stdin", "stalled", "failed"])
+    .optional(),
   waitReason: z.string().optional(),
+  waitsFor: z.array(z.string()).optional(),
+  comesAfter: z.array(z.string()).optional(),
+  changedFiles: z.array(z.string()).optional(),
+  isInTurn: z.boolean().optional(),
   completionReport: z.string().optional(),
   effort: z.string().optional(),
   isCoordinator: z.boolean().optional(),
@@ -78,7 +84,6 @@ export const swarmAgentSchema = z.object({
 
 export const swarmBoardMessageSchema = z.object({
   id: z.string().min(1),
-  time: z.string(),
   from: z.string().min(1),
   to: z.string().min(1),
   text: z.string(),
@@ -103,6 +108,7 @@ export const swarmBoardMessageSchema = z.object({
   tldr: z.string().optional(),
   channel: z.string().optional(),
   timestampMs: z.number().optional(),
+  source: z.enum(["board", "push", "turn"]).optional(),
 })
 
 export const swarmPlanProposalSchema = z.object({
@@ -110,7 +116,6 @@ export const swarmPlanProposalSchema = z.object({
   summary: z.string(),
   proposedBy: z.string(),
   status: z.enum(["pending", "approved", "rejected"]),
-  createdAt: z.string().optional(),
   rationale: z.string().optional(),
 })
 
@@ -118,16 +123,14 @@ export const swarmConflictSchema = z.object({
   id: z.string().min(1),
   file: z.string().min(1),
   agentIds: z.array(z.string()),
-  agentNames: z.array(z.string()),
 })
 
 export const swarmPlanScopeSchema = z.object({
   id: z.string().min(1),
-  scopeLabel: z.string().min(1),
   ownerRoute: z.string().min(1),
   description: z.string(),
   statusTag: z.string(),
-  isOk: z.boolean().optional(),
+  blockedBy: z.array(z.string()).optional(),
 })
 
 export const swarmWorktreeSchema = z.object({
@@ -145,6 +148,7 @@ export const swarmSummarySchema = z.object({
   swarmId: z.string().min(1),
   title: z.string().min(1),
   memberCount: z.number().int().min(0),
+  mainSessionId: z.string().optional(),
 })
 
 export const swarmStateSchema = z.object({
@@ -153,7 +157,6 @@ export const swarmStateSchema = z.object({
   planVersion: z.string().min(1),
   credits: z.string().optional(),
   kvCachePct: z.number().optional(),
-  conflictCount: z.number().int().min(0).optional(),
   conflicts: z.array(swarmConflictSchema).optional(),
   pendingProposals: z.array(swarmPlanProposalSchema).optional(),
   swarms: z.array(swarmSummarySchema).optional(),

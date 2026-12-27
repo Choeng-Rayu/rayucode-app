@@ -23,11 +23,12 @@ import {
 } from "@rayu-dev/rayucode-session-core/client"
 import {
   normalizeRustSwarmStatus,
-  type SharedSwarmAgentKind,
-  type SharedSwarmBoardKind,
-  type SharedSwarmConflict,
-  type SharedSwarmPlanProposal,
-  type SharedSwarmToolIntent,
+  type SharedSwarmAgent,
+  type SharedSwarmBoardMessage,
+  type SharedSwarmPlanScope,
+  type SharedSwarmState,
+  type SharedSwarmSummary,
+  type SharedSwarmWorktree,
 } from "@rayu-dev/rayucode-message-ui/swarm"
 import type { MessageTurnNotice } from "@rayu-dev/rayucode-message-ui"
 
@@ -907,120 +908,13 @@ export interface PreviewsState {
   }
 }
 
-export interface SwarmAgent {
-  id: string
-  name: string
-  role: string
-  worktree: string
-  state:
-    | "coordinating"
-    | "running"
-    | "completed"
-    | "paused"
-    | "stopped"
-    | "blocked"
-    | "failed"
-  task: string
-  model: string
-  laneProgressLabel: string
-  duration: string
-  reportsTo?: string
-  todoLane: Array<{
-    id: string
-    text: string
-    status: "done" | "now" | "pending"
-    toolIntents?: SharedSwarmToolIntent[]
-  }>
-  commands: ShellCommandStep[]
-  readFiles?: string[]
-  note?: string
-  kind?: SharedSwarmAgentKind
-  parentId?: string
-  prompt?: string
-  livePhase?: string
-  activeToolName?: string
-  activeToolIntent?: string
-  toolIntents?: SharedSwarmToolIntent[]
-  elapsedSecs?: number
-  startedAtMs?: number
-  outputTokens?: number
-  outputTps?: number
-  contextTokens?: number
-  contextLimit?: number
-  stalledSecs?: number
-  pendingAttention?: string
-  waitReason?: string
-  completionReport?: string
-  effort?: string
-  isCoordinator?: boolean
-  sessionId?: string
-  branch?: string
-  worktreePath?: string
-  outputTail?: string
-  canSalvage?: boolean
-  canResume?: boolean
-}
+export type SwarmAgent = SharedSwarmAgent
+export type SwarmBoardMessage = SharedSwarmBoardMessage
+export type SwarmPlanScope = SharedSwarmPlanScope
+export type SwarmWorktree = SharedSwarmWorktree
 
-export interface SwarmSummary {
-  swarmId: string
-  title: string
-  memberCount: number
-}
-
-export interface SwarmBoardMessage {
-  id: string
-  time: string
-  from: string
-  to: string
-  text: string
-  tag: string
-  isOk?: boolean
-  kind?: SharedSwarmBoardKind
-  seq?: number
-  fromId?: string
-  toId?: string
-  tldr?: string
-  channel?: string
-  timestampMs?: number
-}
-
-export interface SwarmPlanScope {
-  id: string
-  scopeLabel: string
-  ownerRoute: string
-  description: string
-  statusTag: string
-  isOk?: boolean
-}
-
-export interface SwarmWorktree {
-  id: string
-  label: string
-  branch: string
-  owner: string
-  file: string
-  path?: string
-  additions: number
-  deletions: number
-}
-
-export interface SwarmState {
-  swarmId: string
-  title: string
-  planVersion: string
-  credits?: string
-  kvCachePct?: number
-  conflictCount?: number
-  conflicts?: SharedSwarmConflict[]
-  pendingProposals?: SharedSwarmPlanProposal[]
-  swarms?: SwarmSummary[]
-  agents: SwarmAgent[]
-  messages: SwarmBoardMessage[]
-  planScopes: SwarmPlanScope[]
-  worktrees: SwarmWorktree[]
-  available?: boolean
-  unavailableReason?: string
-  updatedAtMs?: number
+export interface SwarmState extends SharedSwarmState {
+  swarms?: SharedSwarmSummary[]
 }
 
 export interface OvernightRun {
@@ -2455,8 +2349,6 @@ let mockSwarm: SwarmState = {
       state: "coordinating",
       task: "Owns VersionedPlan v3 · waiting on worker-1 & worker-2",
       model: "Claude Opus 5.5",
-      laneProgressLabel: "3 scopes",
-      duration: "2m 14s",
       todoLane: [
         {
           id: "c1",
@@ -2485,9 +2377,6 @@ let mockSwarm: SwarmState = {
       state: "running",
       task: "Fix streaming_midflight_retry_dedup in src/retry/stream.rs",
       model: "Claude Sonnet 5",
-      laneProgressLabel: "2 / 3 lane items",
-      duration: "48s",
-      reportsTo: "coordinator",
       readFiles: ["src/retry/stream.rs:42-118"],
       todoLane: [
         {
@@ -2540,9 +2429,6 @@ let mockSwarm: SwarmState = {
       state: "running",
       task: "Benchmark ShardStore::lookup p99 under 50k active keys",
       model: "GPT-6.1 Sol",
-      laneProgressLabel: "1 / 2 lane items",
-      duration: "34s",
-      reportsTo: "coordinator",
       todoLane: [
         {
           id: "w2_1",
@@ -2577,9 +2463,6 @@ let mockSwarm: SwarmState = {
       state: "completed",
       task: "Verified 14/14 session:: unit tests · auto-reported to root",
       model: "DeepSeek V4 Flash",
-      laneProgressLabel: "2 / 2 lane items",
-      duration: "19s",
-      reportsTo: "coordinator",
       todoLane: [
         {
           id: "v1",
@@ -2609,7 +2492,7 @@ let mockSwarm: SwarmState = {
   messages: [
     {
       id: "msg_1",
-      time: "01:49:18",
+      timestampMs: Date.now() - 20_000,
       from: "worker-1",
       to: "coordinator",
       text: "Fixed mid-flight retry dedup in src/retry/stream.rs:78 — 6/6 retry_budget tests green.",
@@ -2618,7 +2501,7 @@ let mockSwarm: SwarmState = {
     },
     {
       id: "msg_2",
-      time: "01:48:52",
+      timestampMs: Date.now() - 46_000,
       from: "verifier",
       to: "coordinator",
       text: "Completed read-only check: 14/14 session:: tests pass, zero cross-worktree conflicts.",
@@ -2627,7 +2510,7 @@ let mockSwarm: SwarmState = {
     },
     {
       id: "msg_3",
-      time: "01:48:10",
+      timestampMs: Date.now() - 88_000,
       from: "coordinator",
       to: "@all",
       text: "Approved VersionedPlan v3: isolated wt/retry-budget and wt/session-shards scopes.",
@@ -2637,30 +2520,24 @@ let mockSwarm: SwarmState = {
   planScopes: [
     {
       id: "sc_1",
-      scopeLabel: "Scope 1",
       ownerRoute: "worker-1 · wt/retry-budget",
       description:
         "Deduplicate streaming mid-flight retries in rayu-gateway and verify 6 unit tests.",
       statusTag: "6/6 green",
-      isOk: true,
     },
     {
       id: "sc_2",
-      scopeLabel: "Scope 2",
       ownerRoute: "worker-2 · wt/session-shards",
       description:
         "Benchmark ShardStore::lookup p99 under 50k keys (-30.2% latency confirmed).",
       statusTag: "running",
-      isOk: true,
     },
     {
       id: "sc_3",
-      scopeLabel: "Scope 3",
       ownerRoute: "verifier · read-only",
       description:
         "Validate workspace session regression suite and report conflicts to root.",
       statusTag: "done",
-      isOk: true,
     },
   ],
   worktrees: [
@@ -7459,9 +7336,6 @@ export const ipcClient = {
         state: "running",
         task: input.task,
         model: input.model === "__inherit__" ? "Inherited" : input.model,
-        laneProgressLabel: "0 / 2 lane items",
-        duration: "1s",
-        reportsTo: "coordinator",
         todoLane: [
           { id: `${input.name}_1`, text: input.task, status: "now" },
           {
@@ -7506,7 +7380,7 @@ export const ipcClient = {
         messages: [
           {
             id: `msg_${Date.now()}`,
-            time: "Just now",
+            timestampMs: Date.now(),
             from: "coordinator",
             to: input.name,
             text: `Spawned ${input.name} (${worker.model}) in ${input.worktree}: ${input.task}`,
@@ -7632,7 +7506,7 @@ export const ipcClient = {
         messages: [
           {
             id: `dm_${Date.now()}`,
-            time: "Just now",
+            timestampMs: Date.now(),
             from: "you",
             to: input.agentId,
             text: input.message,
@@ -7674,7 +7548,7 @@ export const ipcClient = {
         messages: [
           {
             id: `bcast_${Date.now()}`,
-            time: "Just now",
+            timestampMs: Date.now(),
             from: "coordinator",
             to: "@all",
             text: message,

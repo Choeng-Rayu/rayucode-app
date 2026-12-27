@@ -42,13 +42,18 @@ function agentsNamed(name: string, agents: readonly KnownAgent[]): KnownAgent[] 
 /**
  * Who asks, in words that the user knows: the task of the agent, such as
  * "Login page", or else its name. `null` for a question of the main agent.
+ * When its agents have woken it, the main agent asks as if it was one of them.
+ * The name is empty then.
  */
 export function describeAgentPermission(
-  permission: { description: string },
+  permission: { description: string; sessionId?: string },
   agents: readonly KnownAgent[]
 ): AgentPermission | null {
   const asked = readAgentPermission(permission.description)
   if (!asked) return null
+  if (sessionName(permission.sessionId ?? "") === asked.agent.toLowerCase()) {
+    return { ...asked, agent: "" }
+  }
   const task = agentsNamed(asked.agent, agents)[0]?.taskLabel?.trim()
   return task && task.length <= 40 ? { ...asked, agent: task } : asked
 }
@@ -62,6 +67,60 @@ export function hasAgentEnded(
   if (!asked) return false
   const known = agentsNamed(asked.agent, agents)
   return known.length > 0 && known.every((agent) => ENDED_AGENT.has(agent.status))
+}
+
+interface OpenPermission {
+  requestId: string
+  sessionId: string
+  toolName: string
+  description: string
+  askedAtMs?: number
+}
+
+type OpenBySession = Readonly<Record<string, readonly OpenPermission[] | undefined>>
+
+/**
+ * The open questions of a team, oldest first, for the swarm board. Its agents ask
+ * in the chat of the main agent, or in their own chat while that is open.
+ */
+export function permissionsOfTeam(
+  agents: ReadonlyArray<{ id: string; sessionId?: string }>,
+  open: OpenBySession
+): Array<OpenPermission & { agentName?: string }> {
+  const sessionIds = new Set(agents.map((agent) => agent.sessionId ?? agent.id))
+  return [...sessionIds]
+    .flatMap((sessionId) => open[sessionId] ?? [])
+    .map(({ requestId, sessionId, toolName, description, askedAtMs }) => {
+      const asked = readAgentPermission(description)
+      return {
+        requestId,
+        sessionId,
+        toolName,
+        description: asked?.description ?? description,
+        ...(asked ? { agentName: asked.agent } : {}),
+        ...(askedAtMs ? { askedAtMs } : {}),
+      }
+    })
+    .sort((a, b) => (a.askedAtMs ?? 0) - (b.askedAtMs ?? 0))
+}
+
+/**
+ * The names of the agents that wait for an answer of the user, for a chat of
+ * their team. This can also be the chat of one of them.
+ */
+export function namesOfWaitingAgents(
+  sessionId: string | undefined,
+  agents: ReadonlyArray<{ sessionId: string; name: string }>,
+  open: OpenBySession
+): string[] {
+  const nameOf = new Map(agents.map((agent) => [agent.sessionId, agent.name]))
+  // The questions of this chat itself are right there. Its card is about the others.
+  if (sessionId) nameOf.set(sessionId, "")
+  return [...nameOf].flatMap(([chat, name]) =>
+    (open[chat] ?? []).flatMap(
+      (permission) => readAgentPermission(permission.description)?.agent || name || []
+    )
+  )
 }
 
 /** The engine does not know this question any more: it was answered elsewhere, or the agent has ended. */

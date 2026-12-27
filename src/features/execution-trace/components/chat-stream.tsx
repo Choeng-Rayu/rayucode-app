@@ -16,32 +16,28 @@ import {
   computeSwarmActivityDigest,
   computeSwarmRunKey,
   deriveChatSwarmState,
-  resolveSwarmControlTarget,
+  readSwarmSnapshot,
   SharedChatSwarmDock,
+  swarmTitle,
   type SwarmTabOpenOptions,
 } from "@rayu-dev/rayucode-message-ui/swarm"
 import {
-  normalizeRawSwarmSnapshot,
   summarizeSwarmActivity,
   type SessionTodoItem,
-  type SwarmAgentNode,
   type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
 import { ChatSkeleton } from "@/components/ui/page-skeletons"
-import {
-  capabilitiesQueryOptions,
-  sessionsQueryOptions,
-} from "@/features/sessions"
+import { sessionsQueryOptions } from "@/features/sessions"
 import {
   useAppStore,
   type MidTurnMessageItem,
 } from "@/lib/app-store"
 import { HistorySupersededError, ipcClient } from "@/lib/ipc-client"
 
-import { isPermissionGone } from "../../../../electron/shared/agent-permissions.js"
+import { namesOfWaitingAgents } from "../../../../electron/shared/agent-permissions.js"
 import {
   toMessageApprovalRequest,
   toMessageClarifyingQuestionRequest,
@@ -50,6 +46,7 @@ import {
   toMessageTurn,
   useDesktopMessageHostAdapter,
 } from "../adapter/desktop-message-adapter"
+import { answerPermission } from "../api/permission-api"
 import { traceTurnsQueryOptions } from "../api/trace-api"
 import {
   cancelMidTurnMessage,
@@ -144,12 +141,12 @@ export function ChatStream({
     ...sessionsQueryOptions(),
     enabled: effectiveSessionId.length > 0,
   })
-  const activeSessionStatus = React.useMemo(
-    () =>
-      sessionsQuery.data?.find((s) => s.id === effectiveSessionId)?.status ??
-      null,
+  const activeSession = React.useMemo(
+    () => sessionsQuery.data?.find((s) => s.id === effectiveSessionId),
     [effectiveSessionId, sessionsQuery.data]
   )
+  const activeSessionStatus = activeSession?.status ?? null
+  const chatTitle = activeSession?.title
   const isStreaming = Boolean(liveTurn?.isLive)
 
   const pendingPermission = useAppStore((s) =>
@@ -162,7 +159,6 @@ export function ChatStream({
       ? (s.pendingPermissionsBySession[effectiveSessionId]?.length ?? 1)
       : 1
   )
-  const clearPendingPermission = useAppStore((s) => s.clearPendingPermission)
   const pendingQuestion = useAppStore((s) =>
     effectiveSessionId
       ? (s.pendingQuestionsBySession[effectiveSessionId]?.[0] ?? null)
@@ -202,7 +198,6 @@ export function ChatStream({
         EMPTY_SWARM_PUSH_MESSAGES)
       : EMPTY_SWARM_PUSH_MESSAGES
   )
-  const [isSwarmMutating, setIsSwarmMutating] = React.useState(false)
   const swarmPollInFlightRef = React.useRef(false)
 
   // Hydrate persisted/session file changes AFTER history finishes loading so
@@ -308,51 +303,33 @@ export function ChatStream({
     ) => {
       if (submittingPermissionId === req.requestId) return
       setSubmittingPermissionId(req.requestId)
-      const daemonDecision = decision === "allow_once" ? "allow" : decision
-
-      try {
-        const res = await ipcClient.trace.respondToPermission(
-          req.sessionId,
-          req.requestId,
-          daemonDecision
-        )
-        if (res && res.ok === false) {
-          throw new Error("Permission decision was rejected by daemon")
-        }
-        clearPendingPermission(req.sessionId, req.requestId)
-        if (
-          daemonDecision !== "deny" &&
-          /powerpoint|presentation|slide/i.test(
-            `${req.toolName} ${req.description}`
-          )
-        ) {
-          useAppStore.getState().openDocPreview("slide", "Slide")
-        }
-        toast(
-          daemonDecision === "deny"
-            ? `Denied ${req.toolName}`
-            : daemonDecision === "allow_always"
-              ? `Allowed ${req.toolName} for this session`
-              : `Allowed ${req.toolName} once`
-        )
-      } catch (err) {
-        if (isPermissionGone(err)) {
-          clearPendingPermission(req.sessionId, req.requestId)
-          toast("This question is no longer open.")
-          return
-        }
-        toast.error(
-          err instanceof Error && err.message
-            ? err.message
-            : "Failed to send permission decision to daemon"
-        )
-      } finally {
-        setSubmittingPermissionId((prev) =>
-          prev === req.requestId ? null : prev
-        )
+      const result = await answerPermission(req, decision)
+      setSubmittingPermissionId((prev) => (prev === req.requestId ? null : prev))
+      if (!result.ok) {
+        toast.error(result.error)
+        return
       }
+      if (result.data === "gone") {
+        toast("This question is no longer open.")
+        return
+      }
+      if (
+        decision !== "deny" &&
+        /powerpoint|presentation|slide/i.test(
+          `${req.toolName} ${req.description}`
+        )
+      ) {
+        useAppStore.getState().openDocPreview("slide", "Slide")
+      }
+      toast(
+        decision === "deny"
+          ? `Denied ${req.toolName}`
+          : decision === "allow_always"
+            ? `Allowed ${req.toolName} for this session`
+            : `Allowed ${req.toolName} once`
+      )
     },
-    [clearPendingPermission, submittingPermissionId]
+    [submittingPermissionId]
   )
 
   const handleDeclineQuestion = React.useCallback(async () => {
@@ -615,7 +592,7 @@ export function ChatStream({
     try {
       const raw = await ipcClient.swarm.getRawSnapshot()
       if (!raw) return
-      const normalized = normalizeRawSwarmSnapshot(raw, effectiveSessionId)
+      const normalized = readSwarmSnapshot(raw, effectiveSessionId)
       setSessionSwarmSnapshot(effectiveSessionId, normalized, "poll")
     } catch {
       // Gracefully ignore when daemon does not expose swarm status
@@ -653,57 +630,6 @@ export function ChatStream({
     swarmTabOpen,
   ])
 
-  const handleStopSwarmAgent = React.useCallback(
-    async (agent: SwarmAgentNode) => {
-      const targetId = resolveSwarmControlTarget(agent)
-      if (!targetId) return
-      setIsSwarmMutating(true)
-      try {
-        await ipcClient.swarm.toggleAgentState(targetId, "running")
-        toast(`Stopped ${agent.name}`)
-        await refreshSwarmSnapshot()
-      } catch (err) {
-        toast.error(
-          err instanceof Error ? err.message : `Failed to stop ${agent.name}`
-        )
-      } finally {
-        setIsSwarmMutating(false)
-      }
-    },
-    [refreshSwarmSnapshot]
-  )
-
-  const handleResumeSwarmAgent = React.useCallback(
-    async (agent: SwarmAgentNode) => {
-      if (agent.status === "stopped") {
-        toast.error(`${agent.name} is closed and cannot be resumed`)
-        return
-      }
-      const targetId = resolveSwarmControlTarget(agent)
-      if (!targetId) return
-      setIsSwarmMutating(true)
-      try {
-        await ipcClient.swarm.toggleAgentState(targetId, "paused", {
-          swarmId: agent.swarmId,
-          canResume: true,
-        })
-        toast(`Resumed ${agent.name}`)
-        await refreshSwarmSnapshot()
-      } catch (err) {
-        toast.error(
-          err instanceof Error ? err.message : `Failed to resume ${agent.name}`
-        )
-      } finally {
-        setIsSwarmMutating(false)
-      }
-    },
-    [refreshSwarmSnapshot]
-  )
-
-  const handleOpenSwarmFile = React.useCallback((filePath: string) => {
-    useAppStore.getState().openCodeFile(filePath, 1)
-  }, [])
-
   const handleOpenSwarmTab = React.useCallback(
     (options?: SwarmTabOpenOptions) => {
       const store = useAppStore.getState()
@@ -714,17 +640,13 @@ export function ChatStream({
         swarmId: options?.swarmId ?? activeModel?.swarmId,
         sessionId: options?.sessionId ?? effectiveSessionId,
         focusAgentId: options?.focusAgentId,
-        label: activeModel?.label || "Swarm",
+        label: swarmTitle(activeModel?.label, chatTitle),
         runKey,
         activity: activeModel ? compactSwarmActivityForSync(activeModel) : null,
       })
     },
-    [effectiveSessionId, liveDockSwarmModel, mergedLatestSwarmActivity]
+    [chatTitle, effectiveSessionId, liveDockSwarmModel, mergedLatestSwarmActivity]
   )
-
-  const handleOpenSwarmView = React.useCallback(() => {
-    handleOpenSwarmTab()
-  }, [handleOpenSwarmTab])
 
   // Auto-open, only for users who switched it on in the Swarm view: when subagents or
   // swarm workers start working, open the Swarm tab once per run, unless the user
@@ -760,13 +682,14 @@ export function ChatStream({
     useAppStore.getState().openSwarmTab({
       swarmId: activeModel?.swarmId,
       sessionId: effectiveSessionId,
-      label: activeModel?.label || "Swarm",
+      label: swarmTitle(activeModel?.label, chatTitle),
       runKey: activeRunKey,
       activity: activeModel ? compactSwarmActivityForSync(activeModel) : null,
     })
   }, [
     activeRunKey,
     autoOpenSwarmTab,
+    chatTitle,
     dismissedSwarmRunKey,
     effectiveSessionId,
     liveDockSwarmModel,
@@ -778,10 +701,35 @@ export function ChatStream({
   // gated by semantic digest (ignoring volatile updatedAtMs) + 400ms trailing
   // debounce so 60Hz chat token streaming never causes store/render cascades.
   const liveSwarmActivity = liveDockSwarmModel ?? mergedLatestSwarmActivity
+  const openPermissions = useAppStore((s) => s.pendingPermissionsBySession)
+  const waitingAgents = React.useMemo(
+    () =>
+      namesOfWaitingAgents(
+        effectiveSessionId,
+        liveSwarmActivity?.agents ?? [],
+        openPermissions
+      ),
+    [effectiveSessionId, liveSwarmActivity, openPermissions]
+  )
   const latestLiveSwarmActivityRef = React.useRef(liveSwarmActivity)
   React.useEffect(() => {
     latestLiveSwarmActivityRef.current = liveSwarmActivity
   }, [liveSwarmActivity])
+  // Only the chat knows which agents could not be started, and what those were
+  // told that ended early. The Swarm page needs it too, when it takes this place.
+  React.useEffect(
+    () => () => {
+      const activity = latestLiveSwarmActivityRef.current
+      if (!effectiveSessionId || !activity) return
+      useAppStore
+        .getState()
+        .keepSwarmOfChat(
+          effectiveSessionId,
+          compactSwarmActivityForSync(activity)
+        )
+    },
+    [effectiveSessionId]
+  )
 
   const liveSwarmDigest = React.useMemo(
     () =>
@@ -885,21 +833,6 @@ export function ChatStream({
     [midTurnMessages]
   )
 
-  const capabilitiesQuery = useQuery(
-    capabilitiesQueryOptions(effectiveSessionId || undefined)
-  )
-  const canControlSwarmLifecycle = React.useMemo(() => {
-    const caps = capabilitiesQuery.data
-    if (!caps) return true
-    const swarmFlag = caps.features.find(
-      (f) => f.key === "swarm" || f.key === "features.swarm"
-    )
-    const hasSwarmCommand =
-      caps.commands.length === 0 ||
-      caps.commands.some((c) => c.name === "swarm")
-    return hasSwarmCommand && (swarmFlag ? swarmFlag.enabled : true)
-  }, [capabilitiesQuery.data])
-
   const showBottomSwarmDock = Boolean(
     liveDockSwarmModel &&
       (!mergedLatestSwarmActivity ||
@@ -916,13 +849,8 @@ export function ChatStream({
         <SharedChatSwarmDock
           sessionId={effectiveSessionId}
           model={liveDockSwarmModel}
-          canControlLifecycle={canControlSwarmLifecycle}
-          isMutating={isSwarmMutating}
-          onStopAgent={handleStopSwarmAgent}
-          onResumeAgent={handleResumeSwarmAgent}
-          onOpenFile={handleOpenSwarmFile}
+          waitingAgents={waitingAgents}
           onOpenSwarmTab={handleOpenSwarmTab}
-          onOpenSwarmView={handleOpenSwarmView}
           slotName="chat-stream-swarm-dock-slot"
           className="max-w-[780px] px-6"
         />
@@ -965,13 +893,8 @@ export function ChatStream({
         }
         fileChangesSnapshot={sharedFileChanges}
         latestSwarmActivityOverride={mergedLatestSwarmActivity}
-        canControlSwarmLifecycle={canControlSwarmLifecycle}
-        isSwarmMutating={isSwarmMutating}
-        onStopSwarmAgent={handleStopSwarmAgent}
-        onResumeSwarmAgent={handleResumeSwarmAgent}
-        onOpenSwarmFile={handleOpenSwarmFile}
+        waitingAgents={waitingAgents}
         onOpenSwarmTab={handleOpenSwarmTab}
-        onOpenSwarmView={handleOpenSwarmView}
         pendingPermission={activePermission}
         pendingPermissionQueueCount={pendingPermissionQueueCount}
         isPermissionSubmitting={Boolean(
