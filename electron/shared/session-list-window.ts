@@ -5,6 +5,17 @@ export const PROJECT_SESSIONS_SHOWN = 5
 export const SESSIONS_PER_STEP = 20
 export const PROJECTS_SHOWN = 8
 
+/**
+ * A chat of another tool that is only listed here, such as "codex:0199-...". The
+ * engine does not know it until it is opened: pin and archive are kept in our
+ * own list, and its name belongs to the other tool.
+ */
+export function isChatOfAnotherTool(id: string): boolean {
+  return /^(claude_code|claude_desktop|codex|codex_desktop|cursor|opencode|pi|antigravity):./.test(
+    id.trim()
+  )
+}
+
 /** Chats without a title of their own: never used, or started by a task notice. */
 export function hasPlaceholderTitle(title: string): boolean {
   return /^(untitled (chat|session)$|\*\*background task\*\*)/i.test(title.trim())

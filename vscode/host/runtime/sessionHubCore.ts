@@ -43,6 +43,7 @@ import {
   isPermissionGone,
 } from "../../../electron/shared/agent-permissions.js";
 import { HostDeltaCoalescer } from "../../../electron/shared/host-delta-coalescer.js";
+import { isChatOfAnotherTool } from "../../../electron/shared/session-list-window.js";
 import { assertRayuProviderId } from "../../../electron/shared/rayu-product-auth.js";
 import {
   EffortLevelSchema,
@@ -2408,7 +2409,7 @@ export class SessionHubCore extends EventEmitter {
   ): Promise<WorkspaceLedgerView> {
     await this.workspacesReadyPromise;
     const caps = this.bridgeManager.getStatus().capabilities;
-    if (caps.includes("session_archive")) {
+    if (caps.includes("session_archive") && !isChatOfAnotherTool(sessionId)) {
       const client = await this.getClient(sessionId).catch(() => null);
       if (client) {
         if (archived && typeof client.archiveSession === "function") {

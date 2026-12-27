@@ -1,6 +1,8 @@
 import * as React from "react"
 import { createRoot } from "react-dom/client"
+import { toast } from "sonner"
 
+import { installPlainToasts } from "../electron/shared/plain-error.js"
 import { App } from "./App"
 import { installWindowChrome } from "./lib/window-chrome"
 import "./styles/globals.css"
@@ -12,6 +14,7 @@ if (!rootElement) {
 }
 
 installWindowChrome()
+installPlainToasts(toast)
 
 createRoot(rootElement).render(
   <React.StrictMode>

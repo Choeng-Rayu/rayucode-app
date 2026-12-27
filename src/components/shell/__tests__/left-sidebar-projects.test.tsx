@@ -557,6 +557,49 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
     })
   })
 
+  it("offers no new name for a chat of another tool", async () => {
+    const chat = (id: string, title: string) => ({
+      id,
+      title,
+      project: "shop",
+      workingDir: "/Users/dev/shop",
+      checkout: "Local Checkout",
+      branch: "main",
+      updatedAt: "Now",
+      updatedAtMs: Date.now(),
+      connection: "local" as const,
+      modelId: "claude-opus-5-5",
+      modelLabel: "Claude Opus 5.5",
+      effort: "Medium" as const,
+      permissionMode: "default" as const,
+      kvWarmPct: 0,
+      creditsUsed: 0,
+    })
+    vi.spyOn(ipcClient.sidebar, "getState").mockResolvedValue({
+      projects: [],
+      sections: [],
+      pinnedChatIds: [],
+      archivedChatIds: [],
+      organizeBy: "project",
+      sortBy: "updated",
+      showProjectChatsInRecents: true,
+      manualProjectOrder: [],
+    })
+    vi.spyOn(ipcClient.sessions, "listProjects").mockResolvedValue([])
+    vi.spyOn(ipcClient.sessions, "listRecents").mockResolvedValue([])
+    vi.spyOn(ipcClient.sessions, "list").mockResolvedValue([
+      chat("session_otter_1798366835633_aa", "Our own chat"),
+      chat("codex:0199-ab", "A chat of another tool"),
+    ] as never)
+    renderPane()
+    await screen.findAllByText("A chat of another tool")
+    expect(screen.queryAllByTestId("chat-rename-btn-codex:0199-ab")).toHaveLength(0)
+    expect(screen.queryAllByTestId("chat-archive-btn-codex:0199-ab").length).toBeGreaterThan(0)
+    expect(
+      screen.queryAllByTestId("chat-rename-btn-session_otter_1798366835633_aa").length
+    ).toBeGreaterThan(0)
+  })
+
   it("shows the folder of projects that have the same name", async () => {
     const now = Date.now()
     const folders = ["/Users/dev/work/plan", "/Users/dev/school/plan", "/Users/dev/shop"]

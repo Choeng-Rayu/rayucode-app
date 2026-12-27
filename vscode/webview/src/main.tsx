@@ -1,8 +1,9 @@
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { Toaster } from "sonner";
+import { toast, Toaster } from "sonner";
 import type { SurfaceKind } from "@shared/vscodeProtocol";
+import { installPlainToasts } from "../../../electron/shared/plain-error.js";
 
 import "./styles/globals.css";
 
@@ -25,6 +26,8 @@ declare global {
     __RAYU_INITIAL_SURFACE__?: SurfaceKind;
   }
 }
+
+installPlainToasts(toast);
 
 function resolveInitialSurface(): SurfaceKind {
   if (typeof window !== "undefined") {
