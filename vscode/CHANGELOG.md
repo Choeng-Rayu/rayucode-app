@@ -8,6 +8,10 @@
 
 This needs a Rayu engine that can connect phones. With an older engine nothing changes.
 
+### Changed
+
+- **One Button for the Engine:** "Reconnect", "Restart bridge", "Install / Update Engine" and "Retry" are one button now. It starts or installs the engine when it is off, and looks for a new version when it runs.
+
 ### Fixed
 
 - **When Windows Blocks the Engine:** On a PC with Smart App Control, RayuCode only said "Engine offline" and "spawn UNKNOWN". It now says what is wrong and what to do, and starts by itself as soon as Windows allows it. An update that Windows blocks no longer takes the place of an engine that works.

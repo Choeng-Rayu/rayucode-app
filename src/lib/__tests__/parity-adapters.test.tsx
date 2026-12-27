@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { AboutDialog } from "@/components/shell/AboutDialog"
 import { applyAppearancePreferences } from "@/lib/appearance-prefs"
+import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
 
 describe("Desktop <-> Rust parity utilities & AboutDialog", () => {
@@ -123,16 +124,16 @@ describe("Desktop <-> Rust parity utilities & AboutDialog", () => {
       expect(screen.getByTestId("about-engine-version")).toHaveTextContent(
         "v3.0.13 (bundled)"
       )
-      expect(screen.getByTestId("about-install-update-btn")).toBeInTheDocument()
+      expect(screen.getByTestId("upkeep-btn")).toBeInTheDocument()
     })
 
-    fireEvent.click(screen.getByTestId("about-install-update-btn"))
+    fireEvent.click(screen.getByTestId("upkeep-btn"))
     await waitFor(() => {
       expect(installSpy).toHaveBeenCalledWith({ relaunch: true })
     })
   })
 
-  it("displays latest engine channel and triggers on-demand Check & update engine in AboutDialog", async () => {
+  it("shows the engine channel, and looks for updates of the app and the engine with one button", async () => {
     vi.spyOn(ipcClient.app, "getVersionInfo").mockResolvedValue({
       appVersion: "0.1.11",
       pinnedEngineVersion: "latest",
@@ -185,22 +186,54 @@ describe("Desktop <-> Rust parity utilities & AboutDialog", () => {
         },
       })
 
+    const checkAppSpy = vi.spyOn(ipcClient.updater, "checkNow").mockResolvedValue({
+      status: "up-to-date",
+      currentVersion: "0.1.11",
+      channel: "stable",
+      autoUpdateEnabled: true,
+      installMode: "linux-appimage",
+      canSelfInstall: true,
+    })
+
     render(<AboutDialog open onOpenChange={vi.fn()} />)
 
     await waitFor(() => {
       expect(screen.getByTestId("about-engine-channel")).toHaveTextContent(
         "latest · managed v3.0.52"
       )
-      expect(screen.getByTestId("about-update-engine-btn")).toBeInTheDocument()
+      expect(screen.getByTestId("upkeep-btn")).toHaveTextContent("Check for updates")
     })
 
-    fireEvent.click(screen.getByTestId("about-update-engine-btn"))
+    fireEvent.click(screen.getByTestId("upkeep-btn"))
     await waitFor(() => {
+      expect(checkAppSpy).toHaveBeenCalledWith({ force: true })
       expect(updateEngineSpy).toHaveBeenCalledWith({ force: true })
       expect(screen.getByTestId("about-engine-version")).toHaveTextContent(
         "v3.0.53"
       )
     })
+  })
+
+  it("leads from the About window to what to do when Windows blocks the engine", () => {
+    useAppStore.setState({ engineBlockSkipped: true })
+    render(
+      <AboutDialog
+        open
+        onOpenChange={vi.fn()}
+        daemonStatus={{
+          connected: false,
+          reconnecting: false,
+          socketPath: "",
+          version: "offline (Windows Smart App Control blocks the Rayu engine.)",
+          latencyMs: 0,
+          managedEngineVersion: "v3.0.138",
+          blockedBy: "smart-app-control",
+        }}
+      />
+    )
+    expect(screen.getByTestId("about-engine-version")).toHaveTextContent(/^blocked by Windows$/)
+    fireEvent.click(screen.getByText("Show what to do"))
+    expect(useAppStore.getState().engineBlockSkipped).toBe(false)
   })
 
   it("clears stale local daemon status when AboutDialog closes and reopens with fresher props", async () => {

@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react"
 import {
   afterEach,
@@ -239,8 +240,8 @@ describe("SettingsView v1.16 ~/.rayu/config.toml sync & local preference separat
 
     renderSettings("connections")
 
-    const updateBtn = await screen.findByTestId("check-engine-updates-btn")
-    fireEvent.click(updateBtn)
+    const card = within(await screen.findByTestId("desktop-updates-card"))
+    fireEvent.click(card.getByTestId("upkeep-btn"))
     await waitFor(() => {
       expect(updateEngineSpy).toHaveBeenCalledWith({ force: true })
     })

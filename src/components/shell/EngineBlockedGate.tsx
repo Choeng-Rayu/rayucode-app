@@ -2,6 +2,7 @@ import * as React from "react"
 import { EngineBlockedPanel } from "@rayu-dev/rayucode-message-ui"
 
 import { Button } from "@/components/ui/button"
+import { useAppStore } from "@/lib/app-store"
 import { ipcClient, type DaemonStatus } from "@/lib/ipc-client"
 
 const COMPONENTS = { Button }
@@ -10,7 +11,8 @@ const COMPONENTS = { Button }
 export function EngineBlockedGate({ children }: { children: React.ReactNode }) {
   const [status, setStatus] = React.useState<DaemonStatus | null>(null)
   const [isTrying, setTrying] = React.useState(false)
-  const [isSkipped, setSkipped] = React.useState(false)
+  const isSkipped = useAppStore((s) => s.engineBlockSkipped)
+  const setSkipped = useAppStore((s) => s.setEngineBlockSkipped)
 
   React.useEffect(() => ipcClient.daemon.onStatusChange(setStatus), [])
 

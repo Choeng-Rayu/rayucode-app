@@ -223,6 +223,8 @@ export interface AppStoreState {
   authLoaded: boolean
   authBypassed: boolean
   authDialogOpen: boolean
+  /** The user has left the page about an engine that Windows blocks. */
+  engineBlockSkipped: boolean
   modelAccessPrompt: ModelAccessPromptState | null
   pendingPermission: PendingPermission | null
   pendingPermissionsBySession: Record<string, PendingPermission[]>
@@ -304,6 +306,7 @@ export interface AppStoreState {
   setAuthLoaded: (loaded: boolean) => void
   setAuthBypassed: (bypassed: boolean) => void
   setAuthDialogOpen: (open: boolean) => void
+  setEngineBlockSkipped: (skipped: boolean) => void
   openModelAccessPrompt: (prompt: ModelAccessPromptState) => void
   clearModelAccessPrompt: () => void
   setPendingPermission: (permission: PendingPermission | null) => void
@@ -674,6 +677,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   authLoaded: false,
   authBypassed: false,
   authDialogOpen: false,
+  engineBlockSkipped: false,
   modelAccessPrompt: null,
   pendingPermission: null,
   pendingPermissionsBySession: {},
@@ -933,6 +937,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setAuthBypassed: (authBypassed) => {
     set({ authBypassed })
+  },
+
+  setEngineBlockSkipped: (engineBlockSkipped) => {
+    set({ engineBlockSkipped })
   },
 
   setAuthDialogOpen: (authDialogOpen) => {

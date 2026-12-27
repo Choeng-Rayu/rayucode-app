@@ -2,6 +2,7 @@ export * from "./components/AppShell";
 export * from "./components/AuthWelcomeScreen";
 export * from "./components/CompactTopBar";
 export * from "./components/EngineBlockedGate";
+export * from "./components/EngineButton";
 export * from "./components/ImportSessionsDialog";
 export * from "./components/LeftSidebar";
 export * from "./components/ProjectIconPicker";
