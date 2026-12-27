@@ -57,9 +57,4 @@ describe("open questions of agents", () => {
     store().setSessionSwarmSnapshot(S, null)
     expect(open()).toEqual(["own", "panda"])
   })
-
-  it("go when the engine is gone", () => {
-    store().dropAllPendingPermissions()
-    expect([open(), store().pendingPermission]).toEqual([[], null])
-  })
 })

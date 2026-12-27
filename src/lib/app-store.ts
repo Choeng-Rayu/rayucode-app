@@ -313,8 +313,6 @@ export interface AppStoreState {
   clearPendingPermission: (sessionId: string, requestId?: string) => void
   /** The turn of the main agent has ended. Its agents may still wait for answers. */
   endTurnPermissions: (sessionId: string) => void
-  /** Without the engine nobody waits for an answer. */
-  dropAllPendingPermissions: () => void
   setPendingQuestion: (question: PendingQuestion | null) => void
   clearPendingQuestion: (sessionId: string, requestId?: string) => void
   setPendingStreamPrompt: (prompt: PendingStreamPrompt | null) => void
@@ -1046,10 +1044,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     else if (waiting.length < open.length) {
       set((state) => withPendingPermissions(state, sessionId, waiting))
     }
-  },
-
-  dropAllPendingPermissions: () => {
-    set({ pendingPermission: null, pendingPermissionsBySession: {} })
   },
 
   setPendingQuestion: (pendingQuestion) => {

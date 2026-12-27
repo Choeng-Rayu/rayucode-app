@@ -1042,13 +1042,13 @@ export class RayuDaemonClient extends EventEmitter {
         }
       },
       onClientEvicted: (sessionId: string) => {
-        this.openPermissions.forget(sessionId)
+        this.closePermissions(sessionId)
         this.knownSessionIds.delete(sessionId)
         this.configuredToolSessions.delete(sessionId)
         this.syncedPermissionModeBySession.delete(sessionId)
       },
       onSessionClosed: (sessionId: string, client: RayucodeClient) => {
-        this.openPermissions.forget(sessionId)
+        this.closePermissions(sessionId)
         this.knownSessionIds.delete(sessionId)
         this.configuredToolSessions.delete(sessionId)
         this.syncedPermissionModeBySession.delete(sessionId)
@@ -3953,6 +3953,18 @@ export class RayuDaemonClient extends EventEmitter {
     this.openPermissions.close(sessionId, requestId)
     this.pool.markPermissionPending(sessionId, this.openPermissions.has(sessionId))
     await target.respondToPermission(sessionId, requestId, decision)
+  }
+
+  /** The engine denies open questions when the connection of their chat closes. */
+  private closePermissions(sessionId: string): void {
+    for (const requestId of this.openPermissions.forget(sessionId)) {
+      this.emit("harness-event", {
+        ev: "permission_resolved",
+        session_id: sessionId,
+        request_id: requestId,
+        decision: "deny",
+      } as unknown as ServerFrame)
+    }
   }
 
   /**

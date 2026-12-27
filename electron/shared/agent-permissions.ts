@@ -93,8 +93,11 @@ export class OpenPermissions {
     this.keep(sessionId, ([, permission]) => isAgentPermission(permission))
   }
 
-  forget(sessionId: string): void {
+  /** The connection of this chat is gone. Returns the questions that end with it. */
+  forget(sessionId: string): string[] {
+    const requestIds = [...(this.bySession.get(sessionId)?.keys() ?? [])]
     this.bySession.delete(sessionId)
+    return requestIds
   }
 
   private keep(

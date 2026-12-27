@@ -560,7 +560,6 @@ export function App() {
       useAppStore
         .getState()
         .setDaemonMode(status.connected && status.mode !== "demo" ? "live" : "demo")
-      if (!status.connected) useAppStore.getState().dropAllPendingPermissions()
     })
     const unsubHarness = ipcClient.harness.onEvent((frame) => {
       if (frame.ev === "permission_request") {

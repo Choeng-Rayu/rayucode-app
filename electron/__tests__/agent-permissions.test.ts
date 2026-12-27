@@ -106,7 +106,9 @@ describe("OpenPermissions", () => {
   it("forgets a chat whose connection is gone, and ignores requests without an id", () => {
     const open = new OpenPermissions()
     open.ask("main", "p1", "Worker otter: Run `ls`")
-    open.forget("main")
+    open.ask("main", "p2", "Run `ls`")
+    expect(open.forget("main")).toEqual(["p1", "p2"])
+    expect(open.forget("main")).toEqual([])
     open.ask("main", "", "Worker otter: Run `ls`")
     open.ask("", "p2", "Worker otter: Run `ls`")
     open.close("unknown", "p1")
