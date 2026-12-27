@@ -174,18 +174,46 @@ export function nextHistorySlot(
   );
 }
 
-function isInTurnBefore<TTurn extends ReconcilableTurnLike>(
-  historyTurns: readonly TTurn[],
-  turn: TTurn
+/**
+ * The history has the answer of this turn. Once it has gone on after its place,
+ * it is complete there, and what the page has kept does not matter.
+ */
+function isSavedAt(
+  historyTurns: readonly ReconcilableTurnLike[],
+  slot: number,
+  turn: ReconcilableTurnLike
 ): boolean {
-  const text = normalizeAnswerForDedup(turn.answerMarkdown);
-  if (turn.isLive || !text || hasOwnMessage(turn)) return false;
-  const slot = Math.min(
-    turn.baseHistoryTurnCount ?? historyTurns.length,
-    historyTurns.length
+  const saved = historyTurns[slot];
+  const answer = normalizeAnswerForDedup(turn.answerMarkdown);
+  // An error is only on the page.
+  if (!saved || !answer || turn.turnNotice) return false;
+  return (
+    slot < historyTurns.length - 1 ||
+    textsForDedup(saved).some((text) => text.startsWith(answer) || text.endsWith(answer))
   );
-  const before = historyTurns[slot - 1];
-  return before !== undefined && textsForDedup(before).some((saved) => saved.endsWith(text));
+}
+
+function isInTurnBefore(
+  historyTurns: readonly ReconcilableTurnLike[],
+  turn: ReconcilableTurnLike
+): boolean {
+  if (turn.isLive || hasOwnMessage(turn)) return false;
+  const slot = Math.min(turn.baseHistoryTurnCount ?? historyTurns.length, historyTurns.length);
+  return isSavedAt(historyTurns, slot - 1, turn);
+}
+
+/** The same, when the page has started the rest of the answer under the same message. */
+function isInSameTurn(
+  historyTurns: readonly ReconcilableTurnLike[],
+  turn: ReconcilableTurnLike,
+  earlier: readonly ReconcilableTurnLike[]
+): boolean {
+  const { baseHistoryTurnCount: slot } = turn;
+  if (turn.isLive || slot === undefined) return false;
+  return (
+    earlier.some((other) => other.baseHistoryTurnCount === slot && other.userPrompt === turn.userPrompt) &&
+    isSavedAt(historyTurns, slot, turn)
+  );
 }
 
 function hasAssistantContent(turn: ReconcilableTurnLike): boolean {
@@ -348,7 +376,7 @@ function findMatchingHistoryIndex<TTurn extends ReconcilableTurnLike>(
         !candidateAnswer ||
         answersMatchForDedup(slotTurn.answerMarkdown, candidate.answerMarkdown) ||
         // The connection broke in the middle: the history has more of the same answer.
-        textsForDedup(slotTurn).some((saved) => saved.startsWith(candidateAnswer)))
+        isSavedAt(historyTurns, effectiveSlot, candidate))
     ) {
       return effectiveSlot;
     }
@@ -496,7 +524,11 @@ export function reconcileChatTurns<TTurn extends ReconcilableTurnLike>(
   }
 
   const localEntries: LocalEntry[] = completedList
-    .filter((turn) => !isInTurnBefore(historyTurns, turn))
+    .filter(
+      (turn, index) =>
+        !isInTurnBefore(historyTurns, turn) &&
+        !isInSameTurn(historyTurns, turn, completedList.slice(0, index))
+    )
     .map((turn) => ({
       turn,
       isInputLive: false,
