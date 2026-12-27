@@ -1,3 +1,5 @@
+import { isAgentPermission } from "./shared/agent-permissions.js"
+
 export interface EngineFrame {
   ev?: unknown
   session_id?: unknown
@@ -46,9 +48,6 @@ const MAX_TURN_FRAMES = 6_000
 const MAX_TURN_SIZE = 8_000_000
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "")
-
-/** An agent asks through its main chat, as "Worker <name>: ...", and goes on after the turn of that chat. */
-const isOfAgent = (request: EngineFrame) => /^Worker [^\s:]/.test(text(request.description))
 
 /**
  * The engine says everything once, to all windows that are open. A window that
@@ -139,9 +138,9 @@ export class WindowCatchUp {
   private endTurn(sessionId: string): void {
     this.turns.delete(sessionId)
     for (const [key, request] of this.requests) {
-      if (text(request.session_id) === sessionId && !isOfAgent(request)) {
-        this.requests.delete(key)
-      }
+      // The question of an agent stays: it goes on after the turn of its main chat.
+      const isOfAgent = isAgentPermission({ description: text(request.description) })
+      if (text(request.session_id) === sessionId && !isOfAgent) this.requests.delete(key)
     }
   }
 
