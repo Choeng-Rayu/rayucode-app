@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils";
 
 import { useShellFormFactor } from "../hooks/useShellNavigation";
 import { AuthWelcomeScreen } from "./AuthWelcomeScreen";
+import { ChatTabBar } from "./ChatTabBar";
 import { CompactTopBar } from "./CompactTopBar";
 import { IconRail, LeftSidebar } from "./LeftSidebar";
 import { PopMessagesModal } from "./PopMessagesModal";
@@ -43,6 +44,8 @@ export function AppShell({
   const setAuthDialogOpen = useAppStore((s) => s.setAuthDialogOpen);
   const goBack = useAppStore((s) => s.goBack);
   const goForward = useAppStore((s) => s.goForward);
+  // An editor tab with one chat has no list of chats, at no width.
+  const isChatTab = surface === "chatTab";
 
   // Global keyboard shortcuts (⇧⌘S, ⌘[, ⌘])
   React.useEffect(() => {
@@ -50,6 +53,7 @@ export function AppShell({
       const mod = event.metaKey || event.ctrlKey;
       if (mod && event.shiftKey && event.key.toLowerCase() === "s") {
         event.preventDefault();
+        if (isChatTab) return;
         if (formFactor === "wide") {
           toggleSidebar();
         } else {
@@ -69,9 +73,17 @@ export function AppShell({
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [formFactor, goBack, goForward, setMobileSidebarOpen, toggleSidebar]);
+  }, [
+    formFactor,
+    goBack,
+    goForward,
+    isChatTab,
+    setMobileSidebarOpen,
+    toggleSidebar,
+  ]);
 
   const isFullPageSettings = activeRoute === "settings" && formFactor === "wide";
+  const hasLeftPane = !isFullPageSettings && !isChatTab;
   const routeManagesOwnScroll =
     activeRoute === "home" ||
     activeRoute === "workspace" ||
@@ -89,13 +101,15 @@ export function AppShell({
       data-width={width}
       className={cn(
         "@container/app relative flex h-screen w-screen max-w-full overflow-hidden",
-        !isFullPageSettings && sidebarCollapsed ? "bg-canvas" : "bg-chrome",
+        isChatTab || (!isFullPageSettings && sidebarCollapsed)
+          ? "bg-canvas"
+          : "bg-chrome",
       )}
     >
       {/* Persistent Left Chrome Slot — keeps main stage fiber stable across 560px / 960px */}
-      {!isFullPageSettings && formFactor === "wide" ? (
+      {hasLeftPane && formFactor === "wide" ? (
         <LeftSidebar />
-      ) : !isFullPageSettings && formFactor === "medium" ? (
+      ) : hasLeftPane && formFactor === "medium" ? (
         <IconRail
           onOpenSessionsDrawer={() => setMobileSidebarOpen(!mobileSidebarOpen)}
         />
@@ -104,7 +118,7 @@ export function AppShell({
       {/* Persistent Main Stage — never unmounts {children} across form factors */}
       <div
         data-slot={
-          !isFullPageSettings && formFactor === "wide"
+          hasLeftPane && formFactor === "wide"
             ? "workspace-split-stage"
             : "app-main-stage"
         }
@@ -113,14 +127,16 @@ export function AppShell({
         <main
           className={cn(
             "@container/main relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-canvas",
-            !isFullPageSettings &&
+            hasLeftPane &&
               formFactor === "wide" &&
               !sidebarCollapsed &&
               "rounded-tl-[14px] border-t border-l border-hairline",
           )}
         >
           <DaemonBanner />
-          {!isFullPageSettings && formFactor === "compact" ? (
+          {isChatTab ? (
+            <ChatTabBar />
+          ) : !isFullPageSettings && formFactor === "compact" ? (
             <CompactTopBar
               onOpenSessionsDrawer={() => setMobileSidebarOpen(true)}
             />
@@ -141,7 +157,7 @@ export function AppShell({
       </div>
 
       {/* Slide-Over Sessions & Projects Drawer for Compact & Medium Form Factors */}
-      {formFactor !== "wide" && mobileSidebarOpen && (
+      {!isChatTab && formFactor !== "wide" && mobileSidebarOpen && (
         <div
           data-testid="slide-over-sessions-drawer"
           className="fixed inset-0 z-50 flex"
@@ -189,8 +205,10 @@ export function AppShell({
       {/* Restricted Model Terms & Access Governance Modal */}
       <ModelAccessModal />
 
-      {/* System Admin Pop Messages Modal */}
-      <PopMessagesModal blocked={authDialogOpen || modelAccessPromptOpen} />
+      {/* System Admin Pop Messages Modal: once, not in every chat tab */}
+      {isChatTab ? null : (
+        <PopMessagesModal blocked={authDialogOpen || modelAccessPromptOpen} />
+      )}
     </div>
   );
 }

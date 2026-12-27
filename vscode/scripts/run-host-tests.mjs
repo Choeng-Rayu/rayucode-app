@@ -15,6 +15,7 @@ const testEntries = isLiveRust
       "test/binaryInstaller.test.ts",
       "test/bridgeManager.test.ts",
       "test/chatPages.test.ts",
+      "test/chatTabs.test.ts",
       "test/editorBridgeOpenFile.test.ts",
       "test/featureRouters.test.ts",
       "test/harnessSession.test.ts",

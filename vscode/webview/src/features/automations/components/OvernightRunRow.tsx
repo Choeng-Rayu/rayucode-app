@@ -88,7 +88,7 @@ export function OvernightRunRow({
   onRunNow,
   onCancel,
 }: OvernightRunRowProps) {
-  const setActiveSession = useAppStore((s) => s.setActiveSession);
+  const openChat = useAppStore((s) => s.openChat);
   const setActiveRoute = useAppStore((s) => s.setActiveRoute);
   const { data: logLines, isLoading: logLoading } = useOvernightEventLog(
     run.runId,
@@ -111,7 +111,7 @@ export function OvernightRunRow({
 
   const handleInspectCoordinator = () => {
     if (run.coordinatorSessionId) {
-      setActiveSession(run.coordinatorSessionId, run.mission);
+      openChat(run.coordinatorSessionId, run.mission);
     } else {
       setActiveRoute("swarm");
     }

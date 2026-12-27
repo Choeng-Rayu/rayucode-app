@@ -3,6 +3,7 @@ import { requestCompaction } from "@rayu-dev/rayucode-message-ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
+  Bot,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -11,6 +12,7 @@ import {
   Folder,
   GitFork,
   Globe,
+  MessageSquare,
   MoreHorizontal,
   Palette,
   Pencil,
@@ -170,30 +172,18 @@ export function MoreOptionsMenu({
   );
 }
 
-export function TopBar() {
+/** The name of the open chat, and what can be done with the chat. */
+export function SessionTitleMenu({ isAgent = false }: { isAgent?: boolean }) {
   const queryClient = useQueryClient();
   const surface = useAppStore((s) => s.surface);
-  const activeRoute = useAppStore((s) => s.activeRoute);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
   const activeSessionTitle = useAppStore((s) => s.activeSessionTitle);
   const activeProjectPath = useAppStore((s) => s.activeProjectPath);
-  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
-  const navHistory = useAppStore((s) => s.navHistory);
-  const navHistoryIndex = useAppStore((s) => s.navHistoryIndex);
   const setActiveSession = useAppStore((s) => s.setActiveSession);
   const openNewChatDraft = useAppStore((s) => s.openNewChatDraft);
   const requestComposerFocus = useAppStore((s) => s.requestComposerFocus);
-  const goBack = useAppStore((s) => s.goBack);
-  const goForward = useAppStore((s) => s.goForward);
-
-  const canGoBack = navHistoryIndex > 0;
-  const canGoForward = navHistoryIndex < navHistory.length - 1;
-
-  const routeMeta = SHELL_ROUTES[activeRoute] ?? SHELL_ROUTES.home;
-  const displayTitle =
-    activeRoute === "workspace"
-      ? activeSessionTitle || "Active session"
-      : routeMeta.title;
+  const isTab = surface === "chatTab";
+  const TitleIcon = isAgent ? Bot : isTab ? MessageSquare : Folder;
 
   const handleForkCurrent = async () => {
     if (!activeSessionId) return;
@@ -247,6 +237,86 @@ export function TopBar() {
       toast.error(err instanceof Error ? err.message : "Failed to export session.");
     }
   };
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          data-testid="topbar-session-title"
+          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-[13.5px] font-medium tracking-tight text-ink transition-colors hover:bg-hover"
+        >
+          <TitleIcon
+            className="size-[15px] shrink-0 text-muted-ink"
+            strokeWidth={1.6}
+            aria-hidden="true"
+          />
+          <span className="truncate">{activeSessionTitle || "Active session"}</span>
+          <ChevronDown className="size-3 shrink-0 text-muted-ink" />
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent
+        align="start"
+        className="w-[min(13rem,calc(100vw-16px))]"
+      >
+        <DropdownMenuItem
+          onClick={() => {
+            // The tab keeps its chat.
+            if (isTab) {
+              postToHost({ type: "rayucode.ui.openChatTab" });
+              return;
+            }
+            openNewChatDraft({ workingDir: activeProjectPath });
+            requestComposerFocus();
+          }}
+        >
+          <Plus className="size-3.5" />
+          <span>{isTab ? "New chat in new tab" : "New chat"}</span>
+        </DropdownMenuItem>
+        {activeSessionId && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onClick={() => void handleForkCurrent()}>
+              <GitFork className="size-3.5" />
+              <span>Fork session</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => void handleCompactCurrent()}>
+              <Sparkles className="size-3.5" />
+              <span>Compact context</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem onClick={() => void handleExportCurrent()}>
+              <FileDown className="size-3.5" />
+              <span>Copy Markdown export</span>
+            </DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+export function TopBar() {
+  const surface = useAppStore((s) => s.surface);
+  const activeRoute = useAppStore((s) => s.activeRoute);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const activeSessionTitle = useAppStore((s) => s.activeSessionTitle);
+  const activeProjectPath = useAppStore((s) => s.activeProjectPath);
+  const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
+  const navHistory = useAppStore((s) => s.navHistory);
+  const navHistoryIndex = useAppStore((s) => s.navHistoryIndex);
+  const openNewChatDraft = useAppStore((s) => s.openNewChatDraft);
+  const requestComposerFocus = useAppStore((s) => s.requestComposerFocus);
+  const goBack = useAppStore((s) => s.goBack);
+  const goForward = useAppStore((s) => s.goForward);
+
+  const canGoBack = navHistoryIndex > 0;
+  const canGoForward = navHistoryIndex < navHistory.length - 1;
+
+  const routeMeta = SHELL_ROUTES[activeRoute] ?? SHELL_ROUTES.home;
+  const displayTitle =
+    activeRoute === "workspace"
+      ? activeSessionTitle || "Active session"
+      : routeMeta.title;
 
   return (
     <header
@@ -324,54 +394,7 @@ export function TopBar() {
       )}
 
       {activeRoute === "workspace" && activeSessionId ? (
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <button
-              type="button"
-              data-testid="topbar-session-title"
-              className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-[7px] px-1.5 py-1 text-[13.5px] font-medium tracking-tight text-ink transition-colors hover:bg-hover"
-            >
-              <Folder
-                className="size-[15px] shrink-0 text-muted-ink"
-                strokeWidth={1.6}
-                aria-hidden="true"
-              />
-              <span className="truncate">{displayTitle}</span>
-              <ChevronDown className="size-3 shrink-0 text-muted-ink" />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            align="start"
-            className="w-[min(13rem,calc(100vw-16px))]"
-          >
-            <DropdownMenuItem
-              onClick={() => {
-                openNewChatDraft({ workingDir: activeProjectPath });
-                requestComposerFocus();
-              }}
-            >
-              <Plus className="size-3.5" />
-              <span>New chat</span>
-            </DropdownMenuItem>
-            {activeSessionId && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => void handleForkCurrent()}>
-                  <GitFork className="size-3.5" />
-                  <span>Fork session</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => void handleCompactCurrent()}>
-                  <Sparkles className="size-3.5" />
-                  <span>Compact context</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onClick={() => void handleExportCurrent()}>
-                  <FileDown className="size-3.5" />
-                  <span>Copy Markdown export</span>
-                </DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <SessionTitleMenu />
       ) : (
         <span className="min-w-0 truncate px-1.5 text-[13.5px] font-medium tracking-tight text-ink">
           {displayTitle}
