@@ -32,13 +32,39 @@ describe("Electron IPC origin security & native-bridge guards", () => {
     expect(isTrustedRendererUrl(indexFileUrl, options)).toBe(true)
     expect(isTrustedRendererUrl(pathToFileURL(path.join(distDir, "other.html")).href, options)).toBe(false)
     expect(isTrustedRendererUrl("https://example.com", options)).toBe(false)
-    expect(() => assertTrustedSender({ sender, senderFrame: mainFrame }, options, sender)).not.toThrow()
+    expect(() => assertTrustedSender({ sender, senderFrame: mainFrame }, options, [sender])).not.toThrow()
     expect(() => assertTrustedSender(
-      { sender, senderFrame: { url: indexFileUrl } as WebFrameMain }, options, sender
+      { sender, senderFrame: { url: indexFileUrl } as WebFrameMain }, options, [sender]
     )).toThrow(/untrusted renderer frame/i)
     expect(() => assertTrustedSender(
-      { sender: { mainFrame } as WebContents, senderFrame: mainFrame }, options, sender
+      { sender: { mainFrame } as WebContents, senderFrame: mainFrame }, options, [sender]
     )).toThrow(/untrusted renderer frame/i)
+    expect(() => assertTrustedSender({ sender, senderFrame: mainFrame }, options, [])).toThrow(
+      /untrusted renderer frame/i
+    )
+  })
+
+  it("accepts every window of the app, each only with its own frame", () => {
+    const distDir = "/app/desktop/dist"
+    const options = { distDir }
+    const page = () => {
+      const url = `${pathToFileURL(path.join(distDir, "index.html"))}`
+      const mainFrame = { url } as WebFrameMain
+      return { mainFrame } as WebContents
+    }
+    const [first, second, foreign] = [page(), page(), page()]
+    const call = (sender: WebContents, senderFrame: WebFrameMain) => () =>
+      assertTrustedSender({ sender, senderFrame }, options, [first, second])
+
+    expect(call(first, first.mainFrame)).not.toThrow()
+    expect(call(second, second.mainFrame)).not.toThrow()
+    // A frame of the other window, a page that is not ours, and a page that left our file.
+    expect(call(first, second.mainFrame)).toThrow(/untrusted/i)
+    expect(call(foreign, foreign.mainFrame)).toThrow(/untrusted/i)
+    const moved = { mainFrame: { url: "https://example.com/" } as WebFrameMain } as WebContents
+    expect(() =>
+      assertTrustedSender({ sender: moved, senderFrame: moved.mainFrame }, options, [first, moved])
+    ).toThrow(/untrusted/i)
   })
 
   it("restricts webview navigation URLs and native.openExternal to safe HTTP(S) schemes", async () => {

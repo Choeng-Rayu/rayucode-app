@@ -860,6 +860,32 @@ export const TitleRowZoomPayloadSchema = z.object({
   zoom: z.number().min(0.1).max(10),
 })
 
+const TabChatSchema = z.object({
+  sessionId: z.string().trim().min(1).max(256),
+  title: z.string().max(4096),
+  folder: z.string().max(4096).optional(),
+  main: z
+    .object({
+      sessionId: z.string().trim().min(1).max(256),
+      title: z.string().max(4096),
+    })
+    .optional(),
+})
+
+/** Missing `chat`: the new window starts with a new chat. */
+export const WindowOpenPayloadSchema = z
+  .object({ chat: TabChatSchema.optional() })
+  .optional()
+
+export const WindowReportPayloadSchema = z.object({
+  tabs: z.object({
+    tabs: z.array(TabChatSchema.nullable()).min(1).max(500),
+    active: z.number().int().min(0),
+  }),
+  shownSessionId: z.string().trim().min(1).max(256).nullable(),
+  canCloseTab: z.boolean(),
+})
+
 export const QuitReplyPayloadSchema = z.object({
   id: z.number().int().positive(),
   action: z.enum(["shown", "stay", "quit"]),

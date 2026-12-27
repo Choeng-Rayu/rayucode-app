@@ -27,6 +27,7 @@ import {
   screen,
   session,
   systemPreferences,
+  type IpcMainInvokeEvent,
   type WebContents,
 } from "electron"
 import type { RuntimeCommand, ServerFrame } from "@rayu-dev/rayucode-sdk"
@@ -43,8 +44,18 @@ import {
 } from "./shared/rayu-product-auth.js"
 import { RayuNotificationsBridge } from "./notifications-bridge.js"
 import type { PopMessagesSnapshot } from "./shared/rayu-pop-messages.js"
+import { appMenuTemplate } from "./app-menu.js"
 import { BrowserCdpController } from "./browser-cdp.js"
 import { QuitFlow } from "./quit-flow.js"
+import type {
+  TabChat,
+  WindowCommand,
+  WindowReport,
+  WindowStart,
+} from "./shared/window-tabs.js"
+import { WindowCatchUp, type EngineFrame } from "./window-catch-up.js"
+import { placeBeside } from "./window-place.js"
+import { WindowRegistry, type AppWindow } from "./window-registry.js"
 import {
   getDesktopManagedEngineDir,
   RayuDaemonClient,
@@ -159,6 +170,8 @@ import {
   NotificationsMarkSeenPayloadSchema,
   QuitReplyPayloadSchema,
   TitleRowZoomPayloadSchema,
+  WindowOpenPayloadSchema,
+  WindowReportPayloadSchema,
   TelegramConnectBotTokenSchema,
   TelegramDisconnectSchema,
   TelegramResolveApprovalSchema,
@@ -227,6 +240,7 @@ import {
   readRecentWorkspaces,
   readSidebarState,
   readWindowBounds,
+  readWindowTabs,
   recordRecentWorkspace,
   removeLocalMcpServer,
   saveCustomTemplate,
@@ -238,6 +252,7 @@ import {
   writeDesktopSessionStore,
   writeSidebarState,
   writeWindowBounds,
+  writeWindowTabs,
 } from "./storage-bridge.js"
 import { RayuAgentsManager } from "./agents-bridge.js"
 import {
@@ -342,9 +357,6 @@ const daemonClient = new RayuDaemonClient({
 const authManager = new RayuAuthManager()
 const notificationsBridge = new RayuNotificationsBridge(authManager)
 const terminalPty = new TerminalPtyManager()
-const browserCdp = new BrowserCdpController({
-  getBlockedLoopbackPorts: () => authManager.getActiveLoopbackPorts(),
-})
 const desktopUpdater = new RayuDesktopUpdater({
   appVersion: app.getVersion(),
   electronVersion: process.versions.electron,
@@ -392,22 +404,90 @@ protocol.registerSchemesAsPrivileged([
   },
 ])
 
-let activeWorkspaceDir =
+type DesktopWindow = AppWindow<BrowserWindow>
+
+/** The project of a window until the user picks one. */
+const startFolder =
   process.env.RAYU_WORKSPACE_DIR ?? path.resolve(__dirname, "..", "..")
-const telegramManager = new RayuTelegramManager(
-  daemonClient,
-  () => activeWorkspaceDir
-)
-const agentsManager = new RayuAgentsManager(
-  daemonClient,
-  () => activeWorkspaceDir
-)
-let mainWindow: BrowserWindow | null = null
+const windows = new WindowRegistry<BrowserWindow>()
+/** For work that no window asked for, such as connecting to the engine. */
+const currentFolder = () => windows.lastUsed?.folder ?? startFolder
+
+const telegramManager = new RayuTelegramManager(daemonClient, currentFolder)
 let keepAwakeBlockerId: number | null = null
 
+function bringToFront({ win }: DesktopWindow): void {
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+
+const browsers = new WeakMap<DesktopWindow, BrowserCdpController>()
+
+/** The in-app browser of a window. */
+function browserOf(appWindow: DesktopWindow): BrowserCdpController {
+  let browser = browsers.get(appWindow)
+  if (!browser) {
+    browser = new BrowserCdpController({
+      getBlockedLoopbackPorts: () => authManager.getActiveLoopbackPorts(),
+      page: appWindow.contents,
+    })
+    browser.setEnsureBrowserOpen((url?: string) => {
+      appWindow.send("rayu:browser:ensure-open", { url })
+    })
+    browsers.set(appWindow, browser)
+  }
+  return browser
+}
+
+/** Where the work of a chat is shown: in its window, or else where the user is. */
+const windowForChat = (sessionId?: string) =>
+  (sessionId ? windows.withChat(sessionId) : undefined) ?? windows.lastUsed
+
 function emitDesktopArtifact(artifact: DesktopArtifactEvent): void {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("rayu:desktop:artifact", artifact)
+  windowForChat(artifact.sessionId)?.send("rayu:desktop:artifact", artifact)
+}
+
+const catchUp = new WindowCatchUp()
+
+/** Engine events go to every window. One that is still loading catches up later. */
+function sendToListeningWindows(frame: object, except?: DesktopWindow): void {
+  for (const appWindow of windows.all) {
+    if (appWindow.ready && appWindow !== except) {
+      appWindow.send("rayu:harness:event", frame)
+    }
+  }
+}
+
+/** Messages on their way to the engine, which only their own window shows so far. */
+const unconfirmedMessages = new Map<string, { content: string; from: DesktopWindow }>()
+/** The same for messages into a running turn, by their id. */
+const unconfirmedSteers = new Map<string, { content: string; from: DesktopWindow }>()
+
+function sendEngineFrame(frame: object): void {
+  const { ev, session_id: sessionId, client_ids: steerIds } = frame as {
+    ev?: string
+    session_id?: string
+    client_ids?: string[]
+  }
+  /** What another window sent, as the engine would tell a second program. */
+  const tellOthers = (sent: { content: string; from: DesktopWindow } | undefined) => {
+    if (!sent) return
+    const message = { v: 1, ev: "peer_user_message", session_id: sessionId, content: sent.content }
+    catchUp.record(message)
+    sendToListeningWindows(message, sent.from)
+  }
+  if (ev === "message_accepted" && sessionId) {
+    tellOthers(unconfirmedMessages.get(sessionId))
+    unconfirmedMessages.delete(sessionId)
+  }
+  catchUp.record(frame as EngineFrame)
+  sendToListeningWindows(frame)
+  if (ev === "soft_interrupt_injected") {
+    for (const id of steerIds ?? []) {
+      tellOthers(unconfirmedSteers.get(id))
+      unconfirmedSteers.delete(id)
+    }
   }
 }
 
@@ -415,8 +495,8 @@ function emitDesktopArtifact(artifact: DesktopArtifactEvent): void {
 const shownAttentionNotifications = new Map<string, Notification>()
 
 function showAttentionNotification(alert: AttentionAlert): void {
-  if (!mainWindow || mainWindow.isDestroyed()) return
-  if (mainWindow.isFocused() || !Notification.isSupported()) return
+  if (windows.all.length === 0 || !Notification.isSupported()) return
+  if (windows.all.some(({ win }) => win.isFocused())) return
   // One notification per session: a newer state replaces the older one.
   shownAttentionNotifications.get(alert.sessionId)?.close()
   const notification = new Notification({ title: alert.title, body: alert.body })
@@ -427,13 +507,10 @@ function showAttentionNotification(alert: AttentionAlert): void {
   }
   notification.on("click", () => {
     forget()
-    if (!mainWindow || mainWindow.isDestroyed()) return
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
-    mainWindow.webContents.send("rayu:desktop:open-session", {
-      sessionId: alert.sessionId,
-    })
+    const appWindow = windowForChat(alert.sessionId)
+    if (!appWindow) return
+    bringToFront(appWindow)
+    appWindow.send("rayu:desktop:open-session", { sessionId: alert.sessionId })
   })
   notification.on("close", forget)
   shownAttentionNotifications.set(alert.sessionId, notification)
@@ -441,6 +518,11 @@ function showAttentionNotification(alert: AttentionAlert): void {
 }
 
 const attentionTracker = new AttentionTracker({ onAlert: showAttentionNotification })
+
+/** The window that asks whether to quit. */
+let quitPromptWindow: DesktopWindow | undefined
+/** While the app quits, the windows close one by one, but this one stays the first. */
+let firstAtQuit: DesktopWindow | undefined
 
 const quitFlow = new QuitFlow({
   runningSessionIds: () => attentionTracker.runningSessionIds,
@@ -451,11 +533,10 @@ const quitFlow = new QuitFlow({
   restarts: () => desktopUpdater.isRestartRequested,
   onStay: () => desktopUpdater.cancelRestart(),
   showInApp: (prompt) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return false
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
-    mainWindow.webContents.send("rayu:desktop:confirm-quit", prompt)
+    quitPromptWindow = windows.lastUsed
+    if (!quitPromptWindow) return false
+    bringToFront(quitPromptWindow)
+    quitPromptWindow.send("rayu:desktop:confirm-quit", prompt)
     return true
   },
   askNative: async ({ sessionIds, stopsWork, restarts }) => {
@@ -471,14 +552,15 @@ const quitFlow = new QuitFlow({
       cancelId: 0,
       noLink: true,
     }
-    const { response } =
-      mainWindow && !mainWindow.isDestroyed()
-        ? await dialog.showMessageBox(mainWindow, options)
-        : await dialog.showMessageBox(options)
+    const parent = windows.lastUsed?.win
+    const { response } = parent
+      ? await dialog.showMessageBox(parent, options)
+      : await dialog.showMessageBox(options)
     return response === 1
   },
   // Nothing in the window works while the engine connection closes.
   closeWindows: () => {
+    firstAtQuit = windows.first
     for (const win of BrowserWindow.getAllWindows()) win.close()
   },
   cleanup: async () => {
@@ -486,7 +568,6 @@ const quitFlow = new QuitFlow({
     terminalPty.killAll()
     notificationsBridge.stop()
     authManager.dispose()
-    browserCdp.detachAll()
     const updatingDesktopApp = desktopUpdater.willApplyUpdateOnQuit()
     await Promise.race([
       daemonClient.shutdown({ stopExternalDesktopInstance: updatingDesktopApp }),
@@ -506,18 +587,15 @@ const quitFlow = new QuitFlow({
   forceExit: () => app.exit(0),
 })
 
-browserCdp.setEnsureBrowserOpen(async (url?: string) => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("rayu:browser:ensure-open", { url })
-  }
-})
-
-daemonClient.setWorkingDir(activeWorkspaceDir)
+daemonClient.setWorkingDir(startFolder)
 daemonClient.configureDesktopRuntime({
-  getWorkspaceDir: () => activeWorkspaceDir,
+  getWorkspaceDir: currentFolder,
   getWorkspaceDirForSession: (sessionId?: string) =>
     daemonClient.getWorkingDirForSession(sessionId),
-  browserCdp,
+  getBrowserCdp: (sessionId?: string) => {
+    const appWindow = windowForChat(sessionId)
+    return appWindow && browserOf(appWindow)
+  },
   onArtifact: emitDesktopArtifact,
 })
 
@@ -526,21 +604,54 @@ const trustedOriginOptions = {
   distDir: path.join(__dirname, "..", "dist"),
 }
 
-function resolveSessionExtraRoots(sessionId?: string): string[] {
+/** Two windows can use the same id for a terminal. */
+const terminalId = (appWindow: DesktopWindow, id: string) => `${appWindow.id}:${id}`
+
+function resolveSessionExtraRoots(folder: string, sessionId?: string): string[] {
   const sessionDir = sessionId
-    ? daemonClient.getWorkingDirForSession(sessionId)?.trim()
+    ? daemonClient.getWorkingDirForSession(sessionId, folder).trim()
     : undefined
   if (!sessionDir) return []
-  if (path.resolve(sessionDir) === path.resolve(activeWorkspaceDir)) return []
+  if (path.resolve(sessionDir) === path.resolve(folder)) return []
   return [sessionDir]
 }
 
+/** The user works on another project in this window. */
+function pickFolder(appWindow: DesktopWindow, folder: string): void {
+  appWindow.folder = folder
+  appWindow.folderPicked = true
+  daemonClient.setWorkingDir(folder)
+  recordRecentWorkspace(folder)
+}
+
+/** The display stays on while one of the windows wants it. */
+function syncKeepAwake(): void {
+  const wanted = windows.all.some(({ keepAwake }) => keepAwake)
+  const started =
+    keepAwakeBlockerId !== null && powerSaveBlocker.isStarted(keepAwakeBlockerId)
+  if (wanted && !started) {
+    keepAwakeBlockerId = powerSaveBlocker.start("prevent-display-sleep")
+  } else if (!wanted && started) {
+    powerSaveBlocker.stop(keepAwakeBlockerId!)
+    keepAwakeBlockerId = null
+  }
+}
+
 function registerIpcHandlers(): void {
+  const assertOwnWindow = (event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">) =>
+    assertTrustedSender(
+      event,
+      trustedOriginOptions,
+      windows.all.map(({ win }) => win.webContents)
+    )
   const handleTrusted: typeof ipcMain.handle = (channel, listener) =>
     ipcMain.handle(channel, (event, ...args) => {
-      assertTrustedSender(event, trustedOriginOptions, mainWindow?.webContents)
+      assertOwnWindow(event)
       return listener(event, ...args)
     })
+  /** The window that asks. `handleTrusted` has checked that it is one of ours. */
+  const windowOf = ({ sender }: { sender: WebContents }) => windows.of(sender)!
+  const folderOf = (event: { sender: WebContents }) => windowOf(event).folder
 
   // App metadata & version info
   handleTrusted("rayu:app:version-info", async () => {
@@ -563,12 +674,12 @@ function registerIpcHandlers(): void {
   })
 
   // Daemon lifecycle
-  handleTrusted("rayu:daemon:status", async () => {
-    return daemonClient.getOrProbeStatus(activeWorkspaceDir)
+  handleTrusted("rayu:daemon:status", async (event) => {
+    return daemonClient.getOrProbeStatus(folderOf(event))
   })
 
-  handleTrusted("rayu:daemon:launch", async () => {
-    return daemonClient.launchOrRetry(activeWorkspaceDir)
+  handleTrusted("rayu:daemon:launch", async (event) => {
+    return daemonClient.launchOrRetry(folderOf(event))
   })
 
   handleTrusted("rayu:daemon:update-engine", async (_event, rawPayload: unknown) => {
@@ -587,9 +698,9 @@ function registerIpcHandlers(): void {
   // Real RayuCode Harness API (@rayu-dev/rayucode-sdk)
   handleTrusted(
     "rayu:harness:list-sessions",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = HarnessListSessionsPayloadSchema.parse(rawPayload)
-      const status = await daemonClient.getOrProbeStatus(activeWorkspaceDir)
+      const status = await daemonClient.getOrProbeStatus(folderOf(event))
       if (!status.connected) {
         return []
       }
@@ -602,9 +713,9 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:harness:list-external-projects",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = HarnessListExternalProjectsPayloadSchema.parse(rawPayload)
-      const status = await daemonClient.getOrProbeStatus(activeWorkspaceDir)
+      const status = await daemonClient.getOrProbeStatus(folderOf(event))
       if (!status.connected) {
         throw new Error(status.lastError || "Rayu daemon is offline.")
       }
@@ -614,9 +725,9 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:harness:import-external-sessions",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = HarnessImportExternalSessionsPayloadSchema.parse(rawPayload)
-      const status = await daemonClient.getOrProbeStatus(activeWorkspaceDir)
+      const status = await daemonClient.getOrProbeStatus(folderOf(event))
       if (!status.connected) {
         return { sessions: [], skipped: [] }
       }
@@ -629,10 +740,10 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:harness:create-session",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = HarnessCreateSessionSchema.parse(rawPayload ?? {})
       return daemonClient.createSession(
-        parsed.workingDir ?? activeWorkspaceDir,
+        parsed.workingDir ?? folderOf(event),
         parsed.title
       )
     }
@@ -640,20 +751,28 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:harness:session-slash-request",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const { sessionId } = HarnessSessionIdSchema.parse(rawPayload)
       const request = SessionSlashRequestSchema.parse(
         (rawPayload as { request?: unknown }).request
       )
-      return daemonClient.runSessionSlashRequest(sessionId, request)
+      const appWindow = windowOf(event)
+      const result = await daemonClient.runSessionSlashRequest(sessionId, request)
+      windows.sendToOthers(appWindow, "rayu:window:chat-changed", { sessionId })
+      return result
     }
   )
 
   handleTrusted(
     "rayu:harness:rename-session",
-    async (_event, rawPayload: unknown) => {
-      const parsed = HarnessRenameSessionSchema.parse(rawPayload)
-      await daemonClient.renameSession(parsed.sessionId, parsed.title)
+    async (event, rawPayload: unknown) => {
+      const { sessionId, title } = HarnessRenameSessionSchema.parse(rawPayload)
+      const appWindow = windowOf(event)
+      await daemonClient.renameSession(sessionId, title)
+      sendToListeningWindows(
+        { v: 1, ev: "session_renamed", session_id: sessionId, title },
+        appWindow
+      )
       return { ok: true }
     }
   )
@@ -718,41 +837,61 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:harness:get-history",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = HarnessSessionIdSchema.parse(rawPayload)
       if (!parsed.sessionId || parsed.sessionId.startsWith("ses_")) {
         return { messages: [], images: [] }
       }
-      const status = await daemonClient.getOrProbeStatus(activeWorkspaceDir)
+      const status = await daemonClient.getOrProbeStatus(folderOf(event))
       if (!status.connected) {
         return { messages: [], images: [] }
       }
-      return await daemonClient.getHistory(parsed.sessionId)
+      return await daemonClient.getHistory(
+        parsed.sessionId,
+        String(windowOf(event).id)
+      )
     }
   )
 
   handleTrusted(
     "rayu:harness:send-message",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = HarnessSendMessageSchema.parse(rawPayload)
-      await daemonClient.sendMessage(
-        parsed.sessionId,
-        parsed.content,
-        parsed.images
-      )
+      unconfirmedMessages.set(parsed.sessionId, {
+        content: parsed.content,
+        from: windowOf(event),
+      })
+      try {
+        await daemonClient.sendMessage(
+          parsed.sessionId,
+          parsed.content,
+          parsed.images
+        )
+      } finally {
+        unconfirmedMessages.delete(parsed.sessionId)
+      }
       return { ok: true }
     }
   )
 
   handleTrusted(
     "rayu:harness:soft-interrupt",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = HarnessSoftInterruptSchema.parse(rawPayload)
-      return daemonClient.softInterrupt(parsed.sessionId, parsed.content, {
-        urgent: parsed.urgent,
-        clientId: parsed.clientId,
-        images: parsed.images,
-      })
+      const { clientId = "" } = parsed
+      if (clientId) {
+        unconfirmedSteers.set(clientId, {
+          content: parsed.content,
+          from: windowOf(event),
+        })
+      }
+      const result = await daemonClient.softInterrupt(
+        parsed.sessionId,
+        parsed.content,
+        { urgent: parsed.urgent, clientId: parsed.clientId, images: parsed.images }
+      )
+      if (!result.ok) unconfirmedSteers.delete(clientId)
+      return result
     }
   )
 
@@ -782,6 +921,16 @@ function registerIpcHandlers(): void {
         parsed.requestId,
         parsed.decision
       )
+      // The engine does not tell the program that gave the answer.
+      const resolved = {
+        v: 1,
+        ev: "permission_resolved",
+        session_id: parsed.sessionId,
+        request_id: parsed.requestId,
+      }
+      catchUp.record(resolved)
+      attentionTracker.handleFrame(resolved)
+      sendToListeningWindows(resolved)
       return { ok: true }
     }
   )
@@ -894,12 +1043,12 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:harness:global-runtime-command",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = HarnessGlobalRuntimeCommandSchema.parse(rawPayload)
       return daemonClient.runGlobalRuntimeCommand(
         parsed.command as RuntimeCommand,
         parsed.args ?? [],
-        activeWorkspaceDir
+        folderOf(event)
       )
     }
   )
@@ -938,12 +1087,13 @@ function registerIpcHandlers(): void {
   })
 
   // Real local Workspace & File Reader
-  handleTrusted("rayu:workspace:info", async () => {
-    recordRecentWorkspace(activeWorkspaceDir)
-    return getWorkspaceInfo(activeWorkspaceDir)
+  handleTrusted("rayu:workspace:info", async (event) => {
+    const folder = folderOf(event)
+    recordRecentWorkspace(folder)
+    return getWorkspaceInfo(folder)
   })
 
-  handleTrusted("rayu:workspace:set", async (_event, rawPayload: unknown) => {
+  handleTrusted("rayu:workspace:set", async (event, rawPayload: unknown) => {
     const parsed = WorkspaceSetPayloadSchema.parse(rawPayload)
     const candidate = path.resolve(parsed.path)
     let stat: fs.Stats
@@ -955,11 +1105,9 @@ function registerIpcHandlers(): void {
     if (!stat.isDirectory()) {
       throw new Error(`Workspace path is not a directory: ${candidate}`)
     }
-    activeWorkspaceDir = candidate
-    daemonClient.setWorkingDir(activeWorkspaceDir)
-    recordRecentWorkspace(activeWorkspaceDir)
-    void ensureRegisteredWorkspace(activeWorkspaceDir).catch(() => {})
-    return getWorkspaceInfo(activeWorkspaceDir)
+    pickFolder(windowOf(event), candidate)
+    void ensureRegisteredWorkspace(candidate).catch(() => {})
+    return getWorkspaceInfo(candidate)
   })
 
   handleTrusted(
@@ -984,23 +1132,23 @@ function registerIpcHandlers(): void {
     }
   )
 
-  handleTrusted("rayu:workspace:pick-folder", async () => {
-    const chosen = await pickWorkspaceFolder(mainWindow)
+  handleTrusted("rayu:workspace:pick-folder", async (event) => {
+    const appWindow = windowOf(event)
+    const chosen = await pickWorkspaceFolder(appWindow.win)
     if (!chosen) return null
-    activeWorkspaceDir = path.resolve(chosen)
-    daemonClient.setWorkingDir(activeWorkspaceDir)
-    recordRecentWorkspace(activeWorkspaceDir)
-    void ensureRegisteredWorkspace(activeWorkspaceDir).catch(() => {})
-    return getWorkspaceInfo(activeWorkspaceDir)
+    const folder = path.resolve(chosen)
+    pickFolder(appWindow, folder)
+    void ensureRegisteredWorkspace(folder).catch(() => {})
+    return getWorkspaceInfo(folder)
   })
 
-  handleTrusted("rayu:workspace:pick-files", async () => {
-    return pickWorkspaceFiles(mainWindow, activeWorkspaceDir)
+  handleTrusted("rayu:workspace:pick-files", async (event) => {
+    const { win, folder } = windowOf(event)
+    return pickWorkspaceFiles(win, folder)
   })
 
-  handleTrusted("rayu:workspace:capture-appshot", async () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return null
-    const image = await mainWindow.webContents.capturePage()
+  handleTrusted("rayu:workspace:capture-appshot", async (event) => {
+    const image = await event.sender.capturePage()
     const resized = image.resize({ width: 960 })
     return {
       name: `appshot-${new Date().toISOString().slice(11, 19).replace(/:/g, "")}.png`,
@@ -1010,23 +1158,23 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:workspace:read-file",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = WorkspaceReadFilePayloadSchema.parse(rawPayload)
       return readWorkspaceFile(
-        activeWorkspaceDir,
+        folderOf(event),
         parsed.filePath,
         parsed.maxBytes,
-        resolveSessionExtraRoots(parsed.sessionId)
+        resolveSessionExtraRoots(folderOf(event), parsed.sessionId)
       )
     }
   )
 
   handleTrusted(
     "rayu:workspace:write-file",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = WorkspaceWriteFilePayloadSchema.parse(rawPayload)
       return writeWorkspaceFile(
-        activeWorkspaceDir,
+        folderOf(event),
         parsed.filePath,
         parsed.content,
         {
@@ -1037,12 +1185,13 @@ function registerIpcHandlers(): void {
     }
   )
 
-  handleTrusted("rayu:workspace:list-files", async (_event, payload?: unknown) => {
-    if (payload === undefined) return listWorkspaceFiles(activeWorkspaceDir)
+  handleTrusted("rayu:workspace:list-files", async (event, payload?: unknown) => {
+    const folder = folderOf(event)
+    if (payload === undefined) return listWorkspaceFiles(folder)
     const { query, sessionId } = WorkspaceFindMentionsPayloadSchema.parse(payload)
     const root =
       (sessionId ? daemonClient.getWorkingDirForSession(sessionId) : undefined) ||
-      activeWorkspaceDir
+      folder
     const [folders, directFiles] = await Promise.all([
       findWorkspaceFolders(root, query, 20),
       findDirectWorkspaceFiles(root, query),
@@ -1081,9 +1230,10 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:storage:update-preferences",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = StoragePreferencesPatchSchema.parse(rawPayload)
       const saved = writeDesktopPreferences(parsed)
+      windows.sendToOthers(windowOf(event), "rayu:storage:preferences-changed", saved)
       if (parsed.autoUpdateEngine !== undefined) {
         daemonClient.setAutoUpdateEngineEnabled(parsed.autoUpdateEngine)
       }
@@ -1129,22 +1279,26 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:storage:save-sidebar-state",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = StorageSidebarStateSchema.parse(rawPayload)
-      return writeSidebarState(parsed)
+      const appWindow = windowOf(event)
+      const saved = await writeSidebarState(parsed)
+      windows.sendToOthers(appWindow, "rayu:storage:sidebar-changed", saved)
+      return saved
     }
   )
 
   // Real Local Extensions (MCP servers, Skills, Memory files)
-  handleTrusted("rayu:extensions:list", async () => {
-    return listLocalExtensions(activeWorkspaceDir)
+  handleTrusted("rayu:extensions:list", async (event) => {
+    return listLocalExtensions(folderOf(event))
   })
 
   handleTrusted(
     "rayu:extensions:upsert-mcp",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
+      const folder = folderOf(event)
       const parsed = ExtensionUpsertMcpSchema.parse(rawPayload)
-      const snapshot = upsertLocalMcpServer(activeWorkspaceDir, parsed)
+      const snapshot = upsertLocalMcpServer(folder, parsed)
       await daemonClient.notifyAuthChanged("rayu").catch(() => {})
       let daemonReloaded = false
       let reloadError: string | undefined
@@ -1152,7 +1306,7 @@ function registerIpcHandlers(): void {
         await daemonClient.runGlobalRuntimeCommand(
           "mcp",
           ["reload"],
-          activeWorkspaceDir
+          folder
         )
         daemonReloaded = true
       } catch (err) {
@@ -1169,10 +1323,11 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:extensions:remove-mcp",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
+      const folder = folderOf(event)
       const parsed = ExtensionRemoveMcpSchema.parse(rawPayload)
       const snapshot = removeLocalMcpServer(
-        activeWorkspaceDir,
+        folder,
         parsed.id,
         parsed.scope
       )
@@ -1183,7 +1338,7 @@ function registerIpcHandlers(): void {
         await daemonClient.runGlobalRuntimeCommand(
           "mcp",
           ["reload"],
-          activeWorkspaceDir
+          folder
         )
         daemonReloaded = true
       } catch (err) {
@@ -1200,11 +1355,12 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:extensions:create-skill",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
+      const folder = folderOf(event)
       const parsed = ExtensionCreateSkillSchema.parse(rawPayload)
-      const snapshot = createLocalSkill(activeWorkspaceDir, parsed)
+      const snapshot = createLocalSkill(folder, parsed)
       await daemonClient
-        .runGlobalRuntimeCommand("skills", ["reload"], activeWorkspaceDir)
+        .runGlobalRuntimeCommand("skills", ["reload"], folder)
         .catch(() => {})
       return snapshot
     }
@@ -1212,7 +1368,8 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:extensions:install-skill",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
+      const folder = folderOf(event)
       const parsed = ExtensionInstallSkillSchema.parse(rawPayload)
       const scope = parsed.scope === "project" ? "project" : "global"
       const engineArgs = ["install", parsed.source]
@@ -1229,7 +1386,7 @@ function registerIpcHandlers(): void {
         const res = await daemonClient.runGlobalRuntimeCommand(
           "skills",
           engineArgs,
-          activeWorkspaceDir
+          folder
         )
         const dataObj =
           res.data && typeof res.data === "object"
@@ -1248,7 +1405,7 @@ function registerIpcHandlers(): void {
           message:
             res.message ||
             `Installed ${installed.length} skill${installed.length === 1 ? "" : "s"}.`,
-          snapshot: listLocalExtensions(activeWorkspaceDir),
+          snapshot: listLocalExtensions(folder),
         }
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
@@ -1267,43 +1424,43 @@ function registerIpcHandlers(): void {
         source: parsed.source,
         skills: parsed.skills,
         scope,
-        workspaceDir: activeWorkspaceDir,
+        workspaceDir: folder,
       })
       await daemonClient
-        .runGlobalRuntimeCommand("skills", ["reload"], activeWorkspaceDir)
+        .runGlobalRuntimeCommand("skills", ["reload"], folder)
         .catch(() => {})
       return {
         ok: true,
         source: outcome.source,
         installedCount: outcome.installed.length,
         message: `Installed ${outcome.installed.length} skill${outcome.installed.length === 1 ? "" : "s"} from ${outcome.source}.`,
-        snapshot: listLocalExtensions(activeWorkspaceDir),
+        snapshot: listLocalExtensions(folder),
       }
     }
   )
 
   handleTrusted(
     "rayu:extensions:toggle-skill",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = ExtensionToggleSkillSchema.parse(rawPayload)
-      return toggleLocalSkill(activeWorkspaceDir, parsed.skillId)
+      return toggleLocalSkill(folderOf(event), parsed.skillId)
     }
   )
 
   handleTrusted(
     "rayu:extensions:read-instruction",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = ExtensionReadInstructionSchema.parse(rawPayload)
-      return readInstructionFile(activeWorkspaceDir, parsed.filePath)
+      return readInstructionFile(folderOf(event), parsed.filePath)
     }
   )
 
   handleTrusted(
     "rayu:extensions:write-instruction",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = ExtensionWriteInstructionSchema.parse(rawPayload)
       return writeInstructionFile(
-        activeWorkspaceDir,
+        folderOf(event),
         parsed.filePath,
         parsed.content
       )
@@ -1311,144 +1468,137 @@ function registerIpcHandlers(): void {
   )
 
   // Real Git Changes & Diff Engine
-  handleTrusted("rayu:git:changes", async () => {
-    return getGitChanges(activeWorkspaceDir)
+  handleTrusted("rayu:git:changes", async (event) => {
+    return getGitChanges(folderOf(event))
   })
 
   handleTrusted(
     "rayu:git:file-diff",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = GitFileDiffPayloadSchema.parse(rawPayload)
-      return getGitFileDiff(activeWorkspaceDir, parsed.filePath)
+      return getGitFileDiff(folderOf(event), parsed.filePath)
     }
   )
 
   handleTrusted(
     "rayu:git:toggle-stage",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = GitToggleStagePayloadSchema.parse(rawPayload)
-      return toggleGitStage(activeWorkspaceDir, parsed.filePath, parsed.staged)
+      return toggleGitStage(folderOf(event), parsed.filePath, parsed.staged)
     }
   )
 
-  handleTrusted("rayu:git:stage-all", async (_event, rawPayload: unknown) => {
+  handleTrusted("rayu:git:stage-all", async (event, rawPayload: unknown) => {
     const parsed = GitStageAllPayloadSchema.parse(rawPayload)
-    return setAllGitStaged(activeWorkspaceDir, parsed.staged)
+    return setAllGitStaged(folderOf(event), parsed.staged)
   })
 
   handleTrusted(
     "rayu:git:discard-file",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = GitDiscardFilePayloadSchema.parse(rawPayload)
-      return discardGitFile(activeWorkspaceDir, parsed.filePath)
+      return discardGitFile(folderOf(event), parsed.filePath)
     }
   )
 
-  handleTrusted("rayu:git:commit", async (_event, rawPayload: unknown) => {
+  handleTrusted("rayu:git:commit", async (event, rawPayload: unknown) => {
     const parsed = GitCommitPayloadSchema.parse(rawPayload)
-    return commitGitStaged(activeWorkspaceDir, parsed.message)
+    return commitGitStaged(folderOf(event), parsed.message)
   })
 
-  handleTrusted("rayu:git:create-pr", async (_event, rawPayload: unknown) => {
+  handleTrusted("rayu:git:create-pr", async (event, rawPayload: unknown) => {
     const parsed = GitCreatePrPayloadSchema.parse(rawPayload)
-    return createGitPullRequest(activeWorkspaceDir, parsed)
+    return createGitPullRequest(folderOf(event), parsed)
   })
 
-  handleTrusted("rayu:git:commits", async () => {
-    return getGitCommits(activeWorkspaceDir, 30)
+  handleTrusted("rayu:git:commits", async (event) => {
+    return getGitCommits(folderOf(event), 30)
   })
 
-  handleTrusted("rayu:git:branches", async () => {
-    return listGitBranches(activeWorkspaceDir)
+  handleTrusted("rayu:git:branches", async (event) => {
+    return listGitBranches(folderOf(event))
   })
 
   handleTrusted(
     "rayu:git:checkout",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = GitCheckoutBranchPayloadSchema.parse(rawPayload)
-      return checkoutGitBranch(activeWorkspaceDir, parsed.branch)
+      return checkoutGitBranch(folderOf(event), parsed.branch)
     }
   )
 
   handleTrusted(
     "rayu:git:create-branch",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = GitCreateBranchPayloadSchema.parse(rawPayload)
       return createGitBranch(
-        activeWorkspaceDir,
+        folderOf(event),
         parsed.branch,
         parsed.checkout ?? true
       )
     }
   )
 
-  handleTrusted("rayu:git:fetch", async () => {
-    return fetchGitOrigin(activeWorkspaceDir)
+  handleTrusted("rayu:git:fetch", async (event) => {
+    return fetchGitOrigin(folderOf(event))
   })
 
-  handleTrusted("rayu:git:pull", async () => {
-    return pullGitBranch(activeWorkspaceDir)
+  handleTrusted("rayu:git:pull", async (event) => {
+    return pullGitBranch(folderOf(event))
   })
 
-  handleTrusted("rayu:git:push", async (_event, rawPayload: unknown) => {
+  handleTrusted("rayu:git:push", async (event, rawPayload: unknown) => {
     const parsed = GitPushPayloadSchema.parse(rawPayload)
-    return pushGitBranch(activeWorkspaceDir, parsed?.setUpstream ?? true)
+    return pushGitBranch(folderOf(event), parsed?.setUpstream ?? true)
   })
 
-  handleTrusted("rayu:git:init", async () => {
-    return initGitRepo(activeWorkspaceDir)
+  handleTrusted("rayu:git:init", async (event) => {
+    return initGitRepo(folderOf(event))
   })
 
   handleTrusted(
     "rayu:git:create-worktree",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = GitCreateWorktreePayloadSchema.parse(rawPayload ?? {})
-      const created = await createGitWorktree(
-        activeWorkspaceDir,
-        parsed.baseBranch
-      )
+      const appWindow = windowOf(event)
+      const created = await createGitWorktree(appWindow.folder, parsed.baseBranch)
       // Only switch the active Desktop workspace when explicitly requested
       // (default true for the workspace switcher; false for swarm worker isolation).
       if (created.ok && created.path && parsed.switchWorkspace !== false) {
-        activeWorkspaceDir = path.resolve(created.path)
-        daemonClient.setWorkingDir(activeWorkspaceDir)
-        recordRecentWorkspace(activeWorkspaceDir)
+        pickFolder(appWindow, path.resolve(created.path))
       }
       return created
     }
   )
 
   // Real Local Shell Terminal Runner & Interactive OS PTY Sessions
-  handleTrusted("rayu:terminal:run", async (_event, rawPayload: unknown) => {
+  handleTrusted("rayu:terminal:run", async (event, rawPayload: unknown) => {
     const parsed = TerminalRunPayloadSchema.parse(rawPayload)
-    return runTerminalCommand(activeWorkspaceDir, parsed.command)
+    return runTerminalCommand(folderOf(event), parsed.command)
   })
 
   handleTrusted(
     "rayu:terminal:pty-create",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = TerminalPtyCreatePayloadSchema.parse(rawPayload)
+      const appWindow = windowOf(event)
       return terminalPty.create({
-        sessionId: parsed.sessionId,
+        sessionId: terminalId(appWindow, parsed.sessionId),
         cwd: parsed.cwd,
-        fallbackCwd: activeWorkspaceDir,
+        fallbackCwd: appWindow.folder,
         cols: parsed.cols,
         rows: parsed.rows,
         onData: (data) => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send("rayu:terminal:pty-data", {
-              sessionId: parsed.sessionId,
-              data,
-            })
-          }
+          appWindow.send("rayu:terminal:pty-data", {
+            sessionId: parsed.sessionId,
+            data,
+          })
         },
         onExit: (exitCode) => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send("rayu:terminal:pty-exit", {
-              sessionId: parsed.sessionId,
-              exitCode,
-            })
-          }
+          appWindow.send("rayu:terminal:pty-exit", {
+            sessionId: parsed.sessionId,
+            exitCode,
+          })
         },
       })
     }
@@ -1456,25 +1606,32 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:terminal:pty-write",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = TerminalPtyWritePayloadSchema.parse(rawPayload)
-      return terminalPty.write(parsed.sessionId, parsed.data)
+      return terminalPty.write(
+        terminalId(windowOf(event), parsed.sessionId),
+        parsed.data
+      )
     }
   )
 
   handleTrusted(
     "rayu:terminal:pty-resize",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = TerminalPtyResizePayloadSchema.parse(rawPayload)
-      return terminalPty.resize(parsed.sessionId, parsed.cols, parsed.rows)
+      return terminalPty.resize(
+        terminalId(windowOf(event), parsed.sessionId),
+        parsed.cols,
+        parsed.rows
+      )
     }
   )
 
   handleTrusted(
     "rayu:terminal:pty-kill",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = TerminalPtyKillPayloadSchema.parse(rawPayload)
-      return terminalPty.kill(parsed.sessionId)
+      return terminalPty.kill(terminalId(windowOf(event), parsed.sessionId))
     }
   )
 
@@ -1565,33 +1722,28 @@ function registerIpcHandlers(): void {
   // Direct Rayu Cloud Gateway Streaming (works immediately after sign-in even before Rust daemon starts)
   handleTrusted(
     "rayu:cloud:stream-chat",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = CloudStreamChatPayloadSchema.parse(rawPayload)
+      const appWindow = windowOf(event)
       void authManager
         .streamCloudChat({
           sessionId: parsed.sessionId,
           model: parsed.model,
           reasoningEffort: parsed.reasoningEffort,
           messages: parsed.messages,
-          workspaceDir: activeWorkspaceDir,
-          browserCdp,
+          workspaceDir: appWindow.folder,
+          browserCdp: browserOf(appWindow),
           onArtifact: emitDesktopArtifact,
-          onEvent: (frame) => {
-            if (mainWindow && !mainWindow.isDestroyed()) {
-              mainWindow.webContents.send("rayu:harness:event", frame)
-            }
-          },
+          onEvent: sendEngineFrame,
         })
         .catch((err: unknown) => {
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send("rayu:harness:event", {
-              ev: "turn_stopped",
-              session_id: parsed.sessionId,
-              reason: "failure",
-              message:
-                err instanceof Error ? err.message : "Rayu Cloud stream failed",
-            })
-          }
+          sendEngineFrame({
+            ev: "turn_stopped",
+            session_id: parsed.sessionId,
+            reason: "failure",
+            message:
+              err instanceof Error ? err.message : "Rayu Cloud stream failed",
+          })
         })
       return { ok: true }
     }
@@ -1609,45 +1761,45 @@ function registerIpcHandlers(): void {
   // Native OS Actions
   handleTrusted(
     "rayu:native:open-excel",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = OpenInExcelPayloadSchema.parse(rawPayload)
       return openInExcel(
         parsed.filePath,
-        activeWorkspaceDir,
-        resolveSessionExtraRoots(parsed.sessionId)
+        folderOf(event),
+        resolveSessionExtraRoots(folderOf(event), parsed.sessionId)
       )
     }
   )
 
   handleTrusted(
     "rayu:native:open-word",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = OpenInWordPayloadSchema.parse(rawPayload)
       return openInWord(
         parsed.filePath,
-        activeWorkspaceDir,
-        resolveSessionExtraRoots(parsed.sessionId)
+        folderOf(event),
+        resolveSessionExtraRoots(folderOf(event), parsed.sessionId)
       )
     }
   )
 
   handleTrusted(
     "rayu:native:open-powerpoint",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = OpenInPowerPointPayloadSchema.parse(rawPayload)
-      return openInPowerPoint(parsed, activeWorkspaceDir)
+      return openInPowerPoint(parsed, folderOf(event))
     }
   )
 
   handleTrusted(
     "rayu:native:open-vscode",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = OpenInVSCodePayloadSchema.parse(rawPayload)
       return openInVSCode(
         parsed.targetPath,
         parsed.line,
-        activeWorkspaceDir,
-        resolveSessionExtraRoots(parsed.sessionId)
+        folderOf(event),
+        resolveSessionExtraRoots(folderOf(event), parsed.sessionId)
       )
     }
   )
@@ -1670,203 +1822,158 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:native:open-path",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = OpenPathPayloadSchema.parse(rawPayload)
       return openPathInDefaultApp(
         parsed.filePath,
-        activeWorkspaceDir,
-        resolveSessionExtraRoots(parsed.sessionId)
+        folderOf(event),
+        resolveSessionExtraRoots(folderOf(event), parsed.sessionId)
       )
     }
   )
 
   handleTrusted(
     "rayu:native:keep-awake",
-    async (_event, rawPayload: unknown) => {
-      const parsed = KeepAwakePayloadSchema.parse(rawPayload)
-      if (parsed.enabled) {
-        if (
-          keepAwakeBlockerId === null ||
-          !powerSaveBlocker.isStarted(keepAwakeBlockerId)
-        ) {
-          keepAwakeBlockerId = powerSaveBlocker.start("prevent-display-sleep")
-        }
-        return { ok: true, enabled: true }
-      }
-      if (
-        keepAwakeBlockerId !== null &&
-        powerSaveBlocker.isStarted(keepAwakeBlockerId)
-      ) {
-        powerSaveBlocker.stop(keepAwakeBlockerId)
-      }
-      keepAwakeBlockerId = null
-      return { ok: true, enabled: false }
+    async (event, rawPayload: unknown) => {
+      const { enabled } = KeepAwakePayloadSchema.parse(rawPayload)
+      windowOf(event).keepAwake = enabled
+      syncKeepAwake()
+      return { ok: true, enabled }
     }
   )
 
   // Real Microsoft Office (.xlsx / .csv / .tsv / .pptx / .docx) Engine
-  handleTrusted("rayu:office:pick-excel", async () => {
-    const win = mainWindow ?? undefined
-    const result = win
-      ? await dialog.showOpenDialog(win, {
-          title: "Open Spreadsheet",
-          properties: ["openFile"],
-          filters: [
-            {
-              name: "Spreadsheets & Delimited Data",
-              extensions: ["xlsx", "xlsm", "csv", "tsv"],
-            },
-          ],
-        })
-      : await dialog.showOpenDialog({
-          title: "Open Spreadsheet",
-          properties: ["openFile"],
-          filters: [
-            {
-              name: "Spreadsheets & Delimited Data",
-              extensions: ["xlsx", "xlsm", "csv", "tsv"],
-            },
-          ],
-        })
+  handleTrusted("rayu:office:pick-excel", async (event) => {
+    const { win, folder } = windowOf(event)
+    const result = await dialog.showOpenDialog(win, {
+      title: "Open Spreadsheet",
+      properties: ["openFile"],
+      filters: [
+        {
+          name: "Spreadsheets & Delimited Data",
+          extensions: ["xlsx", "xlsm", "csv", "tsv"],
+        },
+      ],
+    })
     if (result.canceled || result.filePaths.length === 0) {
       return null
     }
     allowExternalOfficePath(result.filePaths[0])
-    return readRealExcelWorkbook(activeWorkspaceDir, result.filePaths[0])
+    return readRealExcelWorkbook(folder, result.filePaths[0])
   })
 
   handleTrusted(
     "rayu:office:read-excel",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = OfficeReadExcelPayloadSchema.parse(rawPayload)
       return readRealExcelWorkbook(
-        activeWorkspaceDir,
+        folderOf(event),
         parsed.filePath,
-        resolveSessionExtraRoots(parsed.sessionId)
+        resolveSessionExtraRoots(folderOf(event), parsed.sessionId)
       )
     }
   )
 
   handleTrusted(
     "rayu:office:write-excel",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = OfficeWriteExcelPayloadSchema.parse(rawPayload)
-      return writeRealExcelWorkbook(activeWorkspaceDir, parsed)
+      return writeRealExcelWorkbook(folderOf(event), parsed)
     }
   )
 
-  handleTrusted("rayu:office:pick-pptx", async () => {
-    const win = mainWindow ?? undefined
-    const result = win
-      ? await dialog.showOpenDialog(win, {
-          title: "Open PowerPoint Presentation",
-          properties: ["openFile"],
-          filters: [{ name: "PowerPoint Decks", extensions: ["pptx"] }],
-        })
-      : await dialog.showOpenDialog({
-          title: "Open PowerPoint Presentation",
-          properties: ["openFile"],
-          filters: [{ name: "PowerPoint Decks", extensions: ["pptx"] }],
-        })
+  handleTrusted("rayu:office:pick-pptx", async (event) => {
+    const { win, folder } = windowOf(event)
+    const result = await dialog.showOpenDialog(win, {
+      title: "Open PowerPoint Presentation",
+      properties: ["openFile"],
+      filters: [{ name: "PowerPoint Decks", extensions: ["pptx"] }],
+    })
     if (result.canceled || result.filePaths.length === 0) {
       return null
     }
     allowExternalOfficePath(result.filePaths[0])
-    return readRealPowerPointDeck(activeWorkspaceDir, result.filePaths[0])
+    return readRealPowerPointDeck(folder, result.filePaths[0])
   })
 
   handleTrusted(
     "rayu:office:read-pptx",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = OfficeReadPptxPayloadSchema.parse(rawPayload)
       return readRealPowerPointDeck(
-        activeWorkspaceDir,
+        folderOf(event),
         parsed.filePath,
-        resolveSessionExtraRoots(parsed.sessionId)
+        resolveSessionExtraRoots(folderOf(event), parsed.sessionId)
       )
     }
   )
 
   handleTrusted(
     "rayu:office:create-pptx",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = OfficeCreatePptxPayloadSchema.parse(rawPayload)
-      return createRealPowerPointDeck(activeWorkspaceDir, parsed)
+      return createRealPowerPointDeck(folderOf(event), parsed)
     }
   )
 
-  handleTrusted("rayu:office:pick-word", async () => {
-    const win = mainWindow ?? undefined
-    const result = win
-      ? await dialog.showOpenDialog(win, {
-          title: "Open Word Document",
-          properties: ["openFile"],
-          filters: [{ name: "Word Documents", extensions: ["docx"] }],
-        })
-      : await dialog.showOpenDialog({
-          title: "Open Word Document",
-          properties: ["openFile"],
-          filters: [{ name: "Word Documents", extensions: ["docx"] }],
-        })
+  handleTrusted("rayu:office:pick-word", async (event) => {
+    const { win, folder } = windowOf(event)
+    const result = await dialog.showOpenDialog(win, {
+      title: "Open Word Document",
+      properties: ["openFile"],
+      filters: [{ name: "Word Documents", extensions: ["docx"] }],
+    })
     if (result.canceled || result.filePaths.length === 0) {
       return null
     }
     allowExternalOfficePath(result.filePaths[0])
-    return readRealWordDocument(activeWorkspaceDir, result.filePaths[0])
+    return readRealWordDocument(folder, result.filePaths[0])
   })
 
   handleTrusted(
     "rayu:office:read-word",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = OfficeReadWordPayloadSchema.parse(rawPayload)
       return readRealWordDocument(
-        activeWorkspaceDir,
+        folderOf(event),
         parsed.filePath,
-        resolveSessionExtraRoots(parsed.sessionId)
+        resolveSessionExtraRoots(folderOf(event), parsed.sessionId)
       )
     }
   )
 
   handleTrusted(
     "rayu:office:write-word",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = OfficeWriteWordPayloadSchema.parse(rawPayload)
-      return writeRealWordDocument(activeWorkspaceDir, parsed)
+      return writeRealWordDocument(folderOf(event), parsed)
     }
   )
 
-  handleTrusted("rayu:office:pick-markdown", async () => {
-    const win = mainWindow ?? undefined
-    const result = win
-      ? await dialog.showOpenDialog(win, {
-          title: "Open Markdown Document",
-          properties: ["openFile"],
-          filters: [
-            { name: "Markdown Documents", extensions: ["md", "mdx", "markdown"] },
-          ],
-        })
-      : await dialog.showOpenDialog({
-          title: "Open Markdown Document",
-          properties: ["openFile"],
-          filters: [
-            { name: "Markdown Documents", extensions: ["md", "mdx", "markdown"] },
-          ],
-        })
+  handleTrusted("rayu:office:pick-markdown", async (event) => {
+    const { win, folder } = windowOf(event)
+    const result = await dialog.showOpenDialog(win, {
+      title: "Open Markdown Document",
+      properties: ["openFile"],
+      filters: [
+        { name: "Markdown Documents", extensions: ["md", "mdx", "markdown"] },
+      ],
+    })
     if (result.canceled || result.filePaths.length === 0) {
       return null
     }
     allowExternalOfficePath(result.filePaths[0])
-    return readRealMarkdownFile(activeWorkspaceDir, result.filePaths[0])
+    return readRealMarkdownFile(folder, result.filePaths[0])
   })
 
   handleTrusted(
     "rayu:office:read-markdown",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = OfficeReadMarkdownPayloadSchema.parse(rawPayload)
       return readRealMarkdownFile(
-        activeWorkspaceDir,
+        folderOf(event),
         parsed.filePath,
-        resolveSessionExtraRoots(parsed.sessionId)
+        resolveSessionExtraRoots(folderOf(event), parsed.sessionId)
       )
     }
   )
@@ -1874,19 +1981,19 @@ function registerIpcHandlers(): void {
   // Local Media & PDF Streaming Bridge (rayu-media://)
   handleTrusted(
     "rayu:media:inspect",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = MediaInspectPayloadSchema.parse(rawPayload)
       return inspectMediaFile(
-        activeWorkspaceDir,
+        folderOf(event),
         parsed.filePath,
-        resolveSessionExtraRoots(parsed.sessionId)
+        resolveSessionExtraRoots(folderOf(event), parsed.sessionId)
       )
     }
   )
 
   handleTrusted(
     "rayu:media:pick",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = MediaPickPayloadSchema.parse(rawPayload)
       const category = parsed?.category ?? "any"
       const filters = MEDIA_PICKER_FILTERS[category] ?? MEDIA_PICKER_FILTERS.any
@@ -1897,57 +2004,51 @@ function registerIpcHandlers(): void {
         pdf: "Open PDF Document",
         any: "Open Media or Document",
       }
-      const win = mainWindow ?? undefined
-      const result = win
-        ? await dialog.showOpenDialog(win, {
-            title: titleMap[category] ?? "Open File",
-            properties: ["openFile"],
-            filters,
-          })
-        : await dialog.showOpenDialog({
-            title: titleMap[category] ?? "Open File",
-            properties: ["openFile"],
-            filters,
-          })
+      const { win, folder } = windowOf(event)
+      const result = await dialog.showOpenDialog(win, {
+        title: titleMap[category] ?? "Open File",
+        properties: ["openFile"],
+        filters,
+      })
       if (result.canceled || result.filePaths.length === 0) {
         return null
       }
       allowExternalMediaPath(result.filePaths[0])
-      return inspectMediaFile(activeWorkspaceDir, result.filePaths[0])
+      return inspectMediaFile(folder, result.filePaths[0])
     }
   )
 
   // Native Electron CDP Browser Automation (controls the live right-sidebar <webview>)
   handleTrusted(
     "rayu:browser:cdp-navigate",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = BrowserCdpNavigateSchema.parse(rawPayload)
-      return browserCdp.navigate(parsed.url)
+      return browserOf(windowOf(event)).navigate(parsed.url)
     }
   )
 
-  handleTrusted("rayu:browser:cdp-snapshot", async () => {
-    return browserCdp.snapshot()
+  handleTrusted("rayu:browser:cdp-snapshot", async (event) => {
+    return browserOf(windowOf(event)).snapshot()
   })
 
   handleTrusted(
     "rayu:browser:cdp-click",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = BrowserCdpClickSchema.parse(rawPayload)
-      return browserCdp.click(parsed.ref)
+      return browserOf(windowOf(event)).click(parsed.ref)
     }
   )
 
   handleTrusted(
     "rayu:browser:cdp-type",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = BrowserCdpTypeSchema.parse(rawPayload)
-      return browserCdp.type(parsed.ref, parsed.text, parsed.submit)
+      return browserOf(windowOf(event)).type(parsed.ref, parsed.text, parsed.submit)
     }
   )
 
-  handleTrusted("rayu:browser:cdp-screenshot", async () => {
-    return browserCdp.screenshot()
+  handleTrusted("rayu:browser:cdp-screenshot", async (event) => {
+    return browserOf(windowOf(event)).screenshot()
   })
 
   // Real Telegram Remote (backed by Rust rayu daemon telegram_remote & telegram_bridge)
@@ -2008,48 +2109,52 @@ function registerIpcHandlers(): void {
   })
 
   // Real Subagent Models & Agent Personas (backed by Rust daemon `agents` + `subagent_model`)
-  handleTrusted("rayu:agents:state", async (_event, rawPayload: unknown) => {
+  const agentsOf = (event: { sender: WebContents }) => {
+    const appWindow = windowOf(event)
+    return new RayuAgentsManager(daemonClient, () => appWindow.folder)
+  }
+  handleTrusted("rayu:agents:state", async (event, rawPayload: unknown) => {
     const parsed = AgentsGetStateSchema.parse(rawPayload ?? undefined)
-    return agentsManager.getState(parsed?.sessionId)
+    return agentsOf(event).getState(parsed?.sessionId)
   })
 
   handleTrusted(
     "rayu:agents:set-role-model",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = AgentsSetRoleModelSchema.parse(rawPayload)
-      return agentsManager.setRoleModel(parsed)
+      return agentsOf(event).setRoleModel(parsed)
     }
   )
 
   handleTrusted(
     "rayu:agents:set-subagent-model",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = AgentsSetSubagentModelSchema.parse(rawPayload)
-      return agentsManager.setSubagentModel(parsed)
+      return agentsOf(event).setSubagentModel(parsed)
     }
   )
 
   handleTrusted(
     "rayu:agents:set-subagent-effort",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = AgentsSetSubagentEffortSchema.parse(rawPayload)
-      return agentsManager.setSubagentEffort(parsed)
+      return agentsOf(event).setSubagentEffort(parsed)
     }
   )
 
   handleTrusted(
     "rayu:agents:upsert-profile",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = AgentsUpsertProfileSchema.parse(rawPayload)
-      return agentsManager.upsertProfile(parsed)
+      return agentsOf(event).upsertProfile(parsed)
     }
   )
 
   handleTrusted(
     "rayu:agents:delete-profile",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const parsed = AgentsDeleteProfileSchema.parse(rawPayload)
-      return agentsManager.deleteProfile(parsed)
+      return agentsOf(event).deleteProfile(parsed)
     }
   )
 
@@ -2100,9 +2205,7 @@ function registerIpcHandlers(): void {
   )
 
   desktopUpdater.on("state-changed", (updateState: DesktopUpdateState) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("rayu:updater:state-changed", updateState)
-    }
+    windows.sendToAll("rayu:updater:state-changed", updateState)
   })
 
   // Admin Pop Messages / Cross-product Notifications
@@ -2123,9 +2226,7 @@ function registerIpcHandlers(): void {
   )
 
   notificationsBridge.on("changed", (snapshot: PopMessagesSnapshot) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("rayu:notifications:changed", snapshot)
-    }
+    windows.sendToAll("rayu:notifications:changed", snapshot)
   })
 
   handleTrusted("rayu:desktop:quit-reply", async (_event, rawPayload: unknown) => {
@@ -2135,21 +2236,55 @@ function registerIpcHandlers(): void {
 
   handleTrusted(
     "rayu:desktop:title-row-zoom",
-    async (_event, rawPayload: unknown) => {
+    async (event, rawPayload: unknown) => {
       const { zoom } = TitleRowZoomPayloadSchema.parse(rawPayload)
       if (process.platform !== "darwin") return
-      if (!mainWindow || mainWindow.isDestroyed()) return
-      mainWindow.setWindowButtonPosition(windowButtonPosition(zoom))
+      windowOf(event).win.setWindowButtonPosition(windowButtonPosition(zoom))
     }
   )
+
+  // Windows and their tabs
+  ipcMain.on("rayu:window:start", (event) => {
+    // The page waits for an answer in any case, and gets the first value set here.
+    let start: WindowStart | null = null
+    try {
+      assertOwnWindow(event)
+      const { tabs, folder, folderPicked } = windowOf(event)
+      start = { tabs, folder: folderPicked ? folder : null }
+    } catch {
+      // Not one of our windows.
+    }
+    event.returnValue = start
+  })
+
+  handleTrusted("rayu:window:ready", async (event) => {
+    const appWindow = windowOf(event)
+    if (appWindow.ready) return
+    for (const frame of catchUp.frames()) appWindow.send("rayu:harness:event", frame)
+    appWindow.ready = true
+  })
+
+  handleTrusted("rayu:window:open", async (event, rawPayload: unknown) => {
+    const parsed = WindowOpenPayloadSchema.parse(rawPayload)
+    await openWindow({ from: windowOf(event), chat: parsed?.chat })
+  })
+
+  handleTrusted("rayu:window:report", async (event, rawPayload: unknown) => {
+    const report: WindowReport = WindowReportPayloadSchema.parse(rawPayload)
+    Object.assign(windowOf(event), report)
+    daemonClient.setOpenSessions(windows.openSessionIds)
+    nameWindows()
+    saveTabsOfFirstWindow()
+  })
 
   // Push events -> Renderer
   let syncingIsolation = false
   daemonClient.on("status", (status) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("rayu:daemon:status-changed", status)
+    windows.sendToAll("rayu:daemon:status-changed", status)
+    if (status && !status.connected) {
+      attentionTracker.reset()
+      catchUp.clear()
     }
-    if (status && !status.connected) attentionTracker.reset()
     let isolationChanged: boolean
     syncingIsolation = true
     try {
@@ -2172,11 +2307,7 @@ function registerIpcHandlers(): void {
   })
 
   const harnessEventCoalescer = new HostDeltaCoalescer<ServerFrame>(
-    (frame) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("rayu:harness:event", frame)
-      }
-    },
+    sendEngineFrame,
     { windowMs: 16 }
   )
 
@@ -2192,24 +2323,17 @@ function registerIpcHandlers(): void {
   })
 
   subscribeExternalWorkspaceChanges((state) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("rayu:storage:sidebar-changed", state)
-    }
+    windows.sendToAll("rayu:storage:sidebar-changed", state)
   })
 
   let wasSignedIn = authManager.getState().signedIn
   authManager.on("auth-changed", (state: RayuAuthState) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("rayu:auth:changed", state)
-      if (!syncingIsolation && state.signedIn && !wasSignedIn) {
-        mainWindow.show()
-        mainWindow.focus()
-      }
-    }
+    windows.sendToAll("rayu:auth:changed", state)
     if (!syncingIsolation && state.signedIn && !wasSignedIn) {
+      if (windows.lastUsed) bringToFront(windows.lastUsed)
       void daemonClient.notifyAuthChanged("rayu").then(() => {
         if (!daemonClient.getStatus().connected) {
-          void daemonClient.checkConnection(activeWorkspaceDir)
+          void daemonClient.checkConnection(currentFolder())
         }
       })
     }
@@ -2222,16 +2346,38 @@ function windowButtonPosition(zoom: number): { x: number; y: number } {
   return { x: 16, y: Math.max(4, Math.round((46 * zoom - 14) / 2)) }
 }
 
-async function createMainWindow(): Promise<void> {
-  const iconPath = resolveAppIconPath()
-  const windowIcon = nativeImage.createFromPath(iconPath)
+/** The system lists windows by name, so several of them say which chat they show. */
+function nameWindows(): void {
+  const several = windows.all.length > 1
+  for (const { win, tabs } of windows.all) {
+    const title = several ? tabs?.tabs[tabs.active]?.title : ""
+    win.setTitle(title ? `${title} - RayuCode` : "RayuCode")
+  }
+}
 
-  const preloadCandidates = [
-    path.join(__dirname, "preload.cjs"),
-    path.join(__dirname, "..", "electron", "preload.cjs"),
-  ]
-  const preloadPath =
-    preloadCandidates.find((p) => fs.existsSync(p)) ?? preloadCandidates[0]
+/** The project of an old chat can be gone. */
+function isFolder(candidate: string): boolean {
+  return fs.statSync(candidate, { throwIfNoEntry: false })?.isDirectory() ?? false
+}
+
+/** Its place and its tabs come back after a restart. */
+const firstWindow = () => firstAtQuit ?? windows.first
+let savedTabs = ""
+
+function saveTabsOfFirstWindow(): void {
+  const tabs = firstWindow()?.tabs
+  if (!tabs || JSON.stringify(tabs) === savedTabs) return
+  savedTabs = JSON.stringify(tabs)
+  writeWindowTabs(tabs)
+}
+
+/** The first window comes back where it was. Others open beside the one they come from. */
+function windowBounds(from?: DesktopWindow) {
+  if (from) {
+    const { win } = from
+    const bounds = win.getNormalBounds()
+    return placeBeside(bounds, screen.getDisplayMatching(bounds).workArea)
+  }
 
   const primaryWorkArea = screen.getPrimaryDisplay().workArea
   const defaultWidth = Math.min(
@@ -2257,19 +2403,45 @@ async function createMainWindow(): Promise<void> {
       )
     })
 
-  const initialWidth = savedBounds
-    ? Math.min(primaryWorkArea.width, Math.max(1024, savedBounds.width))
-    : Math.min(primaryWorkArea.width, defaultWidth)
-  const initialHeight = savedBounds
-    ? Math.min(primaryWorkArea.height, Math.max(680, savedBounds.height))
-    : Math.min(primaryWorkArea.height, defaultHeight)
-
-  mainWindow = new BrowserWindow({
-    width: initialWidth,
-    height: initialHeight,
+  return {
+    width: savedBounds
+      ? Math.min(primaryWorkArea.width, Math.max(1024, savedBounds.width))
+      : Math.min(primaryWorkArea.width, defaultWidth),
+    height: savedBounds
+      ? Math.min(primaryWorkArea.height, Math.max(680, savedBounds.height))
+      : Math.min(primaryWorkArea.height, defaultHeight),
     ...(isSavedBoundsVisible && savedBounds
       ? { x: savedBounds.x, y: savedBounds.y }
       : {}),
+    isMaximized: savedBounds?.isMaximized,
+  }
+}
+
+/**
+ * Opens a window, with this chat or with a new one. It starts in the project of
+ * the chat, or else of the window it comes from. The first window also gets back
+ * the tabs of the last time.
+ */
+async function openWindow({
+  from,
+  chat,
+}: { from?: DesktopWindow; chat?: TabChat } = {}): Promise<void> {
+  if (quitFlow.isClosing) return
+  const isFirst = windows.all.length === 0
+  const windowIcon = nativeImage.createFromPath(resolveAppIconPath())
+  const preloadCandidates = [
+    path.join(__dirname, "preload.cjs"),
+    path.join(__dirname, "..", "electron", "preload.cjs"),
+  ]
+  const preloadPath =
+    preloadCandidates.find((p) => fs.existsSync(p)) ?? preloadCandidates[0]
+  const { isMaximized, ...bounds } = {
+    isMaximized: false,
+    ...windowBounds(isFirst ? undefined : (from ?? windows.lastUsed)),
+  }
+
+  const win = new BrowserWindow({
+    ...bounds,
     minWidth: 1024,
     minHeight: 680,
     title: "RayuCode",
@@ -2290,15 +2462,26 @@ async function createMainWindow(): Promise<void> {
     },
   })
 
-  if (savedBounds?.isMaximized) {
-    mainWindow.maximize()
+  const chatFolder = chat?.folder && isFolder(chat.folder) ? chat.folder : undefined
+  const appWindow = windows.add(win, chatFolder ?? from?.folder ?? startFolder)
+  appWindow.folderPicked = Boolean(chatFolder ?? from?.folderPicked)
+  if (chat) {
+    appWindow.tabs = { tabs: [chat], active: 0 }
+  } else if (isFirst) {
+    const lastTime = readWindowTabs()
+    if (lastTime && lastTime.tabs.length > 1) appWindow.tabs = lastTime
+  }
+  win.on("focus", () => windows.use(appWindow))
+
+  if (isMaximized) {
+    win.maximize()
   }
 
   let saveBoundsTimer: ReturnType<typeof setTimeout> | null = null
   const persistCurrentBounds = () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return
-    const isMaximized = mainWindow.isMaximized()
-    const normal = isMaximized ? mainWindow.getNormalBounds() : mainWindow.getBounds()
+    if (win.isDestroyed() || firstWindow() !== appWindow) return
+    const isMaximized = win.isMaximized()
+    const normal = isMaximized ? win.getNormalBounds() : win.getBounds()
     writeWindowBounds({
       width: normal.width,
       height: normal.height,
@@ -2317,22 +2500,26 @@ async function createMainWindow(): Promise<void> {
     }, 250)
   }
   const sendFullScreen = () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return
-    mainWindow.webContents.send("rayu:desktop:full-screen", {
-      fullScreen: mainWindow.isFullScreen(),
+    if (win.isDestroyed()) return
+    appWindow.send("rayu:desktop:full-screen", {
+      fullScreen: win.isFullScreen(),
     })
   }
-  mainWindow.on("enter-full-screen", sendFullScreen)
-  mainWindow.on("leave-full-screen", sendFullScreen)
-  mainWindow.webContents.on("did-finish-load", sendFullScreen)
-  mainWindow.on("resize", schedulePersistBounds)
-  mainWindow.on("move", schedulePersistBounds)
-  mainWindow.on("maximize", schedulePersistBounds)
-  mainWindow.on("unmaximize", schedulePersistBounds)
-  mainWindow.on("close", (event) => {
+  win.on("enter-full-screen", sendFullScreen)
+  win.on("leave-full-screen", sendFullScreen)
+  win.webContents.on("did-finish-load", sendFullScreen)
+  win.on("resize", schedulePersistBounds)
+  win.on("move", schedulePersistBounds)
+  win.on("maximize", schedulePersistBounds)
+  win.on("unmaximize", schedulePersistBounds)
+  win.on("close", (event) => {
     // Closing the last window quits everywhere except macOS. Ask first, while
     // there is still a window to ask in.
-    if (process.platform !== "darwin" && !quitFlow.isClosing) {
+    if (
+      process.platform !== "darwin" &&
+      !quitFlow.isClosing &&
+      windows.all.length === 1
+    ) {
       event.preventDefault()
       app.quit()
       return
@@ -2343,14 +2530,30 @@ async function createMainWindow(): Promise<void> {
     }
     persistCurrentBounds()
   })
-  mainWindow.on("closed", () => quitFlow.windowGone())
+  win.on("closed", () => {
+    windows.remove(appWindow)
+    terminalPty.killAll(terminalId(appWindow, ""))
+    browsers.get(appWindow)?.detachAll()
+    syncKeepAwake()
+    daemonClient.setOpenSessions(windows.openSessionIds)
+    nameWindows()
+    saveTabsOfFirstWindow()
+    if (appWindow === quitPromptWindow) quitFlow.windowGone()
+  })
+  // The page is reloaded: nobody listens for a moment, and its terminals are gone.
+  win.webContents.on("did-start-navigation", ({ isMainFrame, isSameDocument }) => {
+    if (!isMainFrame || isSameDocument) return
+    appWindow.ready = false
+    terminalPty.killAll(terminalId(appWindow, ""))
+  })
+  win.on("page-title-updated", (event) => event.preventDefault())
 
-  mainWindow.webContents.on("preload-error", (_event, scriptPath, error) => {
+  win.webContents.on("preload-error", (_event, scriptPath, error) => {
     console.error("[RayuCode] Preload script failed:", scriptPath, error)
   })
 
   const devServerUrl = process.env.VITE_DEV_SERVER_URL
-  const isAllowedMainWindowUrl = (targetUrl: string): boolean => {
+  const isAllowedWindowUrl = (targetUrl: string): boolean => {
     try {
       const parsed = new URL(targetUrl)
       if (devServerUrl) {
@@ -2365,21 +2568,21 @@ async function createMainWindow(): Promise<void> {
       return false
     }
   }
-  mainWindow.webContents.on("will-navigate", (navEvent, targetUrl) => {
-    if (!isAllowedMainWindowUrl(targetUrl)) {
+  win.webContents.on("will-navigate", (navEvent, targetUrl) => {
+    if (!isAllowedWindowUrl(targetUrl)) {
       navEvent.preventDefault()
     }
   })
-  mainWindow.webContents.on("will-redirect", (navEvent, targetUrl) => {
-    if (!isAllowedMainWindowUrl(targetUrl)) {
+  win.webContents.on("will-redirect", (navEvent, targetUrl) => {
+    if (!isAllowedWindowUrl(targetUrl)) {
       navEvent.preventDefault()
     }
   })
 
   if (devServerUrl) {
-    await mainWindow.loadURL(devServerUrl)
+    await win.loadURL(devServerUrl)
   } else {
-    await mainWindow.loadFile(path.join(__dirname, "..", "dist", "index.html"))
+    await win.loadFile(path.join(__dirname, "..", "dist", "index.html"))
   }
 }
 
@@ -2391,13 +2594,7 @@ if (!hasSingleInstanceLock) {
   app.quit()
 } else {
   app.on("second-instance", () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      if (mainWindow.isMinimized()) {
-        mainWindow.restore()
-      }
-      mainWindow.show()
-      mainWindow.focus()
-    }
+    if (windows.lastUsed) bringToFront(windows.lastUsed)
   })
 }
 
@@ -2422,62 +2619,44 @@ app.whenReady().then(async () => {
     iconPath,
   })
 
-  if (process.platform === "darwin") {
-    const template: Electron.MenuItemConstructorOptions[] = [
-      {
-        label: "RayuCode",
-        submenu: [
-          { role: "about", label: "About RayuCode" },
-          {
-            label: "Check for Updates...",
-            click: () => {
-              if (mainWindow && !mainWindow.isDestroyed()) {
-                mainWindow.show()
-                mainWindow.focus()
-              }
-              void desktopUpdater.checkForUpdates({ force: true })
-            },
+  const newWindow = () => void openWindow({ from: windows.lastUsed })
+  /** The keys only count in one of our windows, not in the developer tools. */
+  const focusedWindow = () => windows.all.find(({ win }) => win.isFocused())
+  const command = (name: WindowCommand) => () =>
+    focusedWindow()?.send("rayu:window:command", name)
+  Menu.setApplicationMenu(
+    Menu.buildFromTemplate(
+      appMenuTemplate(
+        {
+          newTab: () => {
+            if (windows.lastUsed) {
+              bringToFront(windows.lastUsed)
+              windows.lastUsed.send("rayu:window:command", "new-tab" satisfies WindowCommand)
+            } else {
+              newWindow()
+            }
           },
-          { type: "separator" },
-          { role: "services" },
-          { type: "separator" },
-          { role: "hide", label: "Hide RayuCode" },
-          { role: "hideOthers" },
-          { role: "unhide" },
-          { type: "separator" },
-          { role: "quit", label: "Quit RayuCode" },
-        ],
-      },
-      { role: "editMenu" },
-      { role: "viewMenu" },
-      { role: "windowMenu" },
-    ]
-    Menu.setApplicationMenu(Menu.buildFromTemplate(template))
-  } else {
-    const template: Electron.MenuItemConstructorOptions[] = [
-      {
-        label: "File",
-        submenu: [
-          {
-            label: "Check for Updates...",
-            click: () => {
-              if (mainWindow && !mainWindow.isDestroyed()) {
-                mainWindow.show()
-                mainWindow.focus()
-              }
-              void desktopUpdater.checkForUpdates({ force: true })
-            },
+          newWindow,
+          closeTab: () => {
+            const appWindow = focusedWindow()
+            if (appWindow?.canCloseTab) command("close-tab")()
+            else appWindow?.win.close()
           },
-          { type: "separator" },
-          { role: "quit", label: "Exit" },
-        ],
-      },
-      { role: "editMenu" },
-      { role: "viewMenu" },
-      { role: "windowMenu" },
-    ]
-    Menu.setApplicationMenu(Menu.buildFromTemplate(template))
-  }
+          closeWindow: () => focusedWindow()?.win.close(),
+          nextTab: command("next-tab"),
+          previousTab: command("previous-tab"),
+          checkForUpdates: () => {
+            if (windows.lastUsed) bringToFront(windows.lastUsed)
+            void desktopUpdater.checkForUpdates({ force: true })
+          },
+        },
+        process.platform === "darwin"
+      )
+    )
+  )
+  app.dock?.setMenu(
+    Menu.buildFromTemplate([{ label: "New window", click: newWindow }])
+  )
 
   const SAFE_APP_PERMISSIONS = new Set([
     "clipboard-read",
@@ -2495,7 +2674,7 @@ app.whenReady().then(async () => {
     url: string | undefined
   ) =>
     contents !== null &&
-    contents === mainWindow?.webContents &&
+    windows.of(contents) !== undefined &&
     isMainFrame &&
     isTrustedRendererUrl(url ?? "", trustedOriginOptions)
 
@@ -2519,7 +2698,7 @@ app.whenReady().then(async () => {
 
       const request = process.platform === "darwin"
         ? systemPreferences.askForMediaAccess("microphone")
-        : dialog.showMessageBox(mainWindow!, {
+        : dialog.showMessageBox(windows.of(contents)!.win, {
             type: "question",
             message: "Allow microphone access for RayuCode dictation?",
             buttons: ["Allow", "Cancel"],
@@ -2583,18 +2762,17 @@ app.whenReady().then(async () => {
 
   protocol.handle(RAYU_MEDIA_SCHEME, handleMediaProtocolRequest)
   registerIpcHandlers()
-  await createMainWindow()
+  await openWindow()
   // Probe local rayu api-bridge, refresh Rayu Cloud session, and check desktop & engine updates in background
-  void daemonClient.checkConnection(activeWorkspaceDir)
+  void daemonClient.checkConnection(currentFolder())
   daemonClient.startEngineAutoUpdater()
   void authManager.refreshAccountDetails()
   desktopUpdater.start()
   notificationsBridge.start()
 
   app.on("activate", async () => {
-    if (quitFlow.isClosing) return
-    if (BrowserWindow.getAllWindows().length === 0) {
-      await createMainWindow()
+    if (windows.all.length === 0) {
+      await openWindow()
     }
   })
 })

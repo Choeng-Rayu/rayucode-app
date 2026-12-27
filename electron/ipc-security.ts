@@ -50,16 +50,20 @@ export function isTrustedRendererUrl(
   return false
 }
 
+/**
+ * Only the main frame of one of our own windows may call the main process.
+ * `ownContents` is the page of every open window.
+ */
 export function assertTrustedSender(
   event: Pick<IpcMainInvokeEvent, "sender" | "senderFrame">,
   options: TrustedRendererOptions,
-  trustedContents: WebContents | undefined
+  ownContents: Iterable<WebContents>
 ): void {
   const frameUrl = event.senderFrame?.url ?? ""
+  const own = [...ownContents].find((contents) => contents === event.sender)
   if (
-    !trustedContents ||
-    event.sender !== trustedContents ||
-    event.senderFrame !== trustedContents.mainFrame ||
+    !own ||
+    event.senderFrame !== own.mainFrame ||
     !isTrustedRendererUrl(frameUrl, options)
   ) {
     throw new Error(

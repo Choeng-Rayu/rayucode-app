@@ -55,12 +55,19 @@ describe("Electron Main <-> Preload <-> Matrix contract coverage", () => {
 
     expect(missingInPreload).toEqual([])
     expect(missingInMain).toEqual([])
-    expect(mainChannels.size).toBe(151)
+    expect(mainChannels.size).toBe(154)
 
     const undocumentedChannels = [...mainChannels].filter(
       (channel) => !matrixSrc.includes(`\`${channel}\``)
     )
     expect(undocumentedChannels).toEqual([])
+  })
+
+  it("answers a page that asks for its tabs only once", () => {
+    const mainSrc = fs.readFileSync(path.join(DESKTOP_ROOT, "electron", "main.ts"), "utf8")
+    const [handler = ""] = /ipcMain\.on\("rayu:window:start"[\s\S]*?\n {2}\}\)/.exec(mainSrc) ?? []
+    // Electron sends the first value that is set, and drops a later one.
+    expect(handler.match(/returnValue = /g)).toHaveLength(1)
   })
 
   it("preserves DESIGN.md sidebar width token and removes unused dead shell files", () => {

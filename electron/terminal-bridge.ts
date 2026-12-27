@@ -576,9 +576,10 @@ export class TerminalPtyManager {
     return { ok: true }
   }
 
-  killAll(): void {
+  /** Ends all terminals, or only those whose id starts with `prefix`. */
+  killAll(prefix = ""): void {
     for (const sessionId of Array.from(this.sessions.keys())) {
-      this.kill(sessionId)
+      if (sessionId.startsWith(prefix)) this.kill(sessionId)
     }
   }
 }
