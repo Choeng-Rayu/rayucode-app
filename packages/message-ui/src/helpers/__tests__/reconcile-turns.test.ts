@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   extractActiveEditorSelectionFromPrompt,
+  nextHistorySlot,
   reconcileChatTurns,
   shouldClearStaleLiveTurn,
   type ReconcilableTurnLike,
@@ -117,6 +118,89 @@ describe("reconcileChatTurns (shared message-ui helper)", () => {
 
     expect(result.map((t) => t.id)).toEqual(["hist_1", "hist_2"]);
     expect(result[0]?.workedDuration).toBe("2s");
+  });
+
+  describe("when the connection broke in the middle of an answer", () => {
+    const turn = (fields: Partial<TestTurn>): TestTurn => ({
+      id: "",
+      userPrompt: "",
+      answerMarkdown: "",
+      isLive: false,
+      ...fields,
+    });
+    const first = turn({ id: "hist_1", userPrompt: "hi", answerMarkdown: "Hello!" });
+    const ids = (historyTurns: TestTurn[], completedLiveTurns: TestTurn[]) =>
+      reconcileChatTurns({ historyTurns, completedLiveTurns, liveTurn: null }).map((t) => t.id);
+    // What the page saw until then, however little, and how the answer went on.
+    const cut = turn({
+      id: "live_cut",
+      userPrompt: "fix it",
+      answerMarkdown: "I look",
+      baseHistoryTurnCount: 1,
+    });
+    const rest = turn({ id: "live_rest", answerMarkdown: "Done.", baseHistoryTurnCount: 2 });
+
+    it("shows the parts one below the other until the history has them", () => {
+      const saved = turn({ id: "hist_2", userPrompt: "fix it", answerMarkdown: "I look" });
+      expect(ids([first], [cut, rest])).toEqual(["hist_1", "live_cut", "live_rest"]);
+      expect(ids([first, saved], [cut, rest])).toEqual(["hist_1", "hist_2", "live_rest"]);
+    });
+
+    it("shows them once when the history has joined them", () => {
+      for (const joined of [
+        { answerMarkdown: "I look\n\nDone." },
+        { answerMarkdown: "Done.", notes: ["I look"] },
+      ]) {
+        const saved = turn({ id: "hist_2", userPrompt: "fix it", ...joined });
+        expect(ids([first, saved], [cut, rest])).toEqual(["hist_1", "hist_2"]);
+        // After a reload of the page only the second part is known.
+        expect(ids([first, saved], [rest])).toEqual(["hist_1", "hist_2"]);
+      }
+    });
+
+    it("shows them once when the page put the rest under the same message", () => {
+      const again = { ...rest, userPrompt: "fix it", baseHistoryTurnCount: 1 };
+      const saved = (answerMarkdown: string) =>
+        turn({ id: "hist_2", userPrompt: "fix it", answerMarkdown });
+      // The history does not have the rest yet.
+      expect(ids([first, saved("I look")], [cut, again])).toEqual(["hist_1", "hist_2", "live_rest"]);
+      expect(ids([first, saved("I look\n\nDone.")], [cut, again])).toEqual(["hist_1", "hist_2"]);
+
+      // The agent took up a second message right after that: a turn of its own in the history.
+      const both = { ...again, answerMarkdown: "Done.Hello!" };
+      const second = turn({ id: "hist_3", userPrompt: "hi again", answerMarkdown: "Hello!" });
+      expect(ids([first, saved("I look\n\nDone."), second], [cut, both])).toEqual([
+        "hist_1",
+        "hist_2",
+        "hist_3",
+      ]);
+    });
+
+    it("never hides an error", () => {
+      const saved = turn({ id: "hist_2", userPrompt: "fix it", answerMarkdown: "I look" });
+      const second = turn({ id: "hist_3", userPrompt: "hi again", answerMarkdown: "Hello!" });
+      const failed = { ...rest, answerMarkdown: "Do", turnNotice: { title: "Limit reached" } };
+      expect(ids([first, saved, second], [cut, failed])).toContain("live_rest");
+    });
+
+    it("expects the next message right after them", () => {
+      expect(nextHistorySlot(1, [cut, rest])).toBe(2);
+      expect(nextHistorySlot(2, [cut, rest])).toBe(2);
+      expect(nextHistorySlot(0, [first, first, first])).toBe(3);
+      const picture = { ...rest, userImages: [{}] };
+      expect(nextHistorySlot(2, [cut, picture])).toBe(3);
+    });
+
+    it("keeps the same question with another answer", () => {
+      const again = turn({
+        id: "live_again",
+        userPrompt: "fix it",
+        answerMarkdown: "Which one?",
+        baseHistoryTurnCount: 2,
+      });
+      const saved = turn({ id: "hist_2", userPrompt: "fix it", answerMarkdown: "I look" });
+      expect(ids([first, saved], [cut, again])).toEqual(["hist_1", "hist_2", "live_again"]);
+    });
   });
 
   it("strips engine swarm reminders alongside [Active Editor Selection: ...]", () => {

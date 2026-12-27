@@ -42,6 +42,7 @@ import {
   shouldClearSharedApiKeyOnSignOut,
 } from "./shared/rayu-product-auth.js"
 import { RayuNotificationsBridge } from "./notifications-bridge.js"
+import { runAgainWhenBack } from "./shared/reconnect.js"
 import type { PopMessagesSnapshot } from "./shared/rayu-pop-messages.js"
 import { BrowserCdpController } from "./browser-cdp.js"
 import { QuitFlow } from "./quit-flow.js"
@@ -443,6 +444,26 @@ function showAttentionNotification(alert: AttentionAlert): void {
 
 const attentionTracker = new AttentionTracker({ onAlert: showAttentionNotification })
 
+/** Reading, and changes that are the same when they are made twice. */
+const REPEATABLE_REQUESTS = new Set([
+  "rayu:harness:archive-session",
+  "rayu:harness:attach-session",
+  "rayu:harness:get-capabilities",
+  "rayu:harness:get-config",
+  "rayu:harness:get-history",
+  "rayu:harness:list-external-projects",
+  "rayu:harness:list-sessions",
+  "rayu:harness:patch-config",
+  "rayu:harness:rename-session",
+  "rayu:harness:restore-session",
+  "rayu:harness:runtime-info",
+  "rayu:harness:set-effort",
+  "rayu:harness:set-model",
+  "rayu:harness:set-permission-mode",
+  "rayu:harness:set-session-saved",
+  "rayu:todos:get",
+])
+
 const quitFlow = new QuitFlow({
   runningSessionIds: () => attentionTracker.runningSessionIds,
   stopsWork: () =>
@@ -540,7 +561,8 @@ function registerIpcHandlers(): void {
   const handleTrusted: typeof ipcMain.handle = (channel, listener) =>
     ipcMain.handle(channel, (event, ...args) => {
       assertTrustedSender(event, trustedOriginOptions, mainWindow?.webContents)
-      return listener(event, ...args)
+      const run = async () => listener(event, ...args)
+      return REPEATABLE_REQUESTS.has(channel) ? runAgainWhenBack(run) : run()
     })
 
   // App metadata & version info

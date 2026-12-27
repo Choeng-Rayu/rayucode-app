@@ -185,8 +185,10 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
       await daemon.attachSession("resume_me")
       first.emit("close")
       expect(daemon.getStatus().reconnect).toEqual({ attempt: 1, exhausted: false })
-      await expect(daemon.connect()).rejects.toMatchObject({ code: "disconnected" })
+      // A request waits in line, and hears the reason when it takes too long.
+      const waited = expect(daemon.connect()).rejects.toMatchObject({ code: "disconnected" })
       await vi.advanceTimersByTimeAsync(180_000)
+      await waited
       expect(connect).toHaveBeenCalledTimes(11)
       expect(legacy.close).toHaveBeenCalledOnce()
       expect(connect.mock.calls.every(([options]) => options.socketPath === socketPath)).toBe(true)
@@ -210,6 +212,135 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
       await daemon.shutdown()
       vi.useRealTimers()
     }
+  })
+
+  describe("a message while the connection breaks", () => {
+    const lost = () => new HarnessError("disconnected", "harness connection closed")
+    const createClient = (chat: { status: string; history?: string[] }) =>
+      Object.assign(new EventEmitter(), {
+        server: "rayu",
+        capabilities: [SHARED_DAEMON_CAPABILITY, "product:desktop"],
+        close: vi.fn().mockResolvedValue(undefined),
+        attachSession: vi.fn().mockResolvedValue({ session_id: "chat", status: chat.status }),
+        getHistory: vi
+          .fn()
+          .mockResolvedValue((chat.history ?? []).map((content) => ({ role: "user", content }))),
+        sendMessage: vi.fn().mockResolvedValue(undefined),
+        sendMessageWithReminder: vi.fn().mockResolvedValue(undefined),
+      })
+    /** What was sent after the break: the text, or "" when the chat has it already. */
+    const askedAgain = (client: ReturnType<typeof createClient>) =>
+      client.sendMessageWithReminder.mock.calls.map(([, text]) => text as string)
+    const stops = (daemon: RayuDaemonClient) => {
+      const frames: unknown[] = []
+      daemon.on("harness-event", (frame: Record<string, unknown>) => {
+        if (frame.ev === "turn_stopped") frames.push(frame.message)
+      })
+      return frames
+    }
+    const start = async (...clients: ReturnType<typeof createClient>[]) => {
+      vi.useFakeTimers()
+      // A chat may dial a connection of its own after the first one is back.
+      const connect = vi.spyOn(RayucodeClient, "connect")
+      connect.mockResolvedValue(clients[clients.length - 1] as unknown as RayucodeClient)
+      connect.mockResolvedValueOnce(clients[0] as unknown as RayucodeClient)
+      const daemon = new RayuDaemonClient("/tmp/rayu-message-test.sock", {
+        resolveBinary: () => "/usr/local/bin/rayu",
+      })
+      await daemon.attachSession("chat")
+      return daemon
+    }
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    it("waits in line and is sent once, in order", async () => {
+      const [first, second] = [createClient({ status: "idle" }), createClient({ status: "idle" })]
+      const daemon = await start(first, second)
+      first.emit("close")
+      const sent = Promise.all([daemon.sendMessage("chat", "one"), daemon.sendMessage("chat", "two")])
+      await vi.advanceTimersByTimeAsync(1_500)
+      await sent
+      expect(first.sendMessage).not.toHaveBeenCalled()
+      expect(second.sendMessage.mock.calls.map(([, text]) => text)).toEqual(["one", "two"])
+      await daemon.shutdown()
+    })
+
+    it.each([
+      { name: "is sent again when the engine does not have it", status: "idle", history: [], again: ["hi"] },
+      { name: "is answered when it has arrived", status: "idle", history: ["hi"], again: [""] },
+      { name: "is left alone when the engine works on it", status: "running", history: ["hi"], again: [] },
+    ])("$name", async ({ status, history, again }) => {
+      const [first, second] = [createClient({ status: "idle" }), createClient({ status, history })]
+      const daemon = await start(first, second)
+      const stopped = stops(daemon)
+      first.sendMessage.mockImplementation(async () => {
+        first.emit("close")
+        throw lost()
+      })
+      const message = daemon.sendMessage("chat", "hi")
+      await vi.advanceTimersByTimeAsync(1_500)
+      await message
+      expect(first.sendMessage).toHaveBeenCalledTimes(1)
+      expect(askedAgain(second)).toEqual(again)
+      // The chat does not even notice.
+      expect(stopped).toEqual([])
+      await daemon.shutdown()
+    })
+
+    it("is asked again only once, and not when the answer has begun", async () => {
+      const [first, second] = [createClient({ status: "idle" }), createClient({ status: "idle" })]
+      const daemon = await start(first, second)
+      const stopped = stops(daemon)
+      await daemon.sendMessage("chat", "hi")
+      first.emit("event", { ev: "message_accepted", session_id: "chat" })
+      first.emit("close")
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(askedAgain(second)).toEqual(["hi"])
+      second.emit("close")
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(askedAgain(second)).toEqual(["hi"])
+      expect(stopped).toEqual(["Connection to Rayu daemon lost."])
+      await daemon.shutdown()
+    })
+
+    it("goes on by itself after an update of the engine in the middle of the answer", async () => {
+      const [first, second] = [
+        createClient({ status: "idle" }),
+        createClient({ status: "idle", history: ["hi"] }),
+      ]
+      const daemon = await start(first, second)
+      const errors: unknown[] = []
+      daemon.on("harness-event", (frame: Record<string, unknown>) => {
+        if (frame.ev === "error" || frame.ev === "turn_stopped") errors.push(frame)
+      })
+      first.close.mockImplementation(async () => void first.emit("close"))
+      second.attachSession.mockImplementation(async () => {
+        second.emit("event", { ev: "session_recovery", session_id: "chat", continuation_message: "Go on." })
+        return { session_id: "chat", status: "idle" }
+      })
+      await daemon.sendMessage("chat", "hi")
+      for (const ev of ["message_accepted", "tool_start", "text_delta", "turn_done"]) {
+        first.emit("event", { ev, session_id: "chat" })
+      }
+      await vi.advanceTimersByTimeAsync(2_000)
+      // The bridge has no reply for anybody here, it only says that the engine is gone.
+      first.emit("event", { ev: "error", code: "internal", message: "daemon connection closed" })
+      await vi.advanceTimersByTimeAsync(1_500)
+      expect(first.close).toHaveBeenCalled()
+      expect(second.sendMessageWithReminder.mock.calls.map(([, text, , note]) => [text, note])).toEqual([["", "Go on."]])
+      expect(errors).toEqual([])
+      await daemon.shutdown()
+    })
+
+    it("keeps the reason when the engine says no", async () => {
+      const first = createClient({ status: "idle" })
+      const daemon = await start(first)
+      first.sendMessage.mockRejectedValue(new HarnessError("busy", "Session is busy"))
+      await expect(daemon.sendMessage("chat", "hi")).rejects.toMatchObject({ code: "busy" })
+      expect(first.sendMessage).toHaveBeenCalledTimes(1)
+      await daemon.shutdown()
+    })
   })
 
   it("restarts the default shared runtime after disconnect and reattaches the session", async () => {
@@ -417,6 +548,57 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     await daemon.attachSession("sess_attached")
     expect(configureTools).toHaveBeenCalledTimes(2)
     expect(configureTools.mock.calls[1]?.[0]).toBe("sess_attached")
+  })
+
+  it("keeps the connection of a chat while one of its agents waits for an answer", async () => {
+    const respondToPermission = vi.fn().mockResolvedValue(undefined)
+    const client = Object.assign(new EventEmitter(), {
+      server: "rayu-harness-v1",
+      capabilities: ["permissions"],
+      supports: () => false,
+      ping: vi.fn().mockResolvedValue(undefined),
+      attachSession: vi.fn().mockResolvedValue({
+        session_id: "sess_main",
+        working_dir: "/tmp/ws",
+        status: "idle",
+      }),
+      request: vi.fn().mockResolvedValue({ v: 1, ev: "ok" }),
+      respondToPermission,
+      close: vi.fn(),
+    }) as unknown as RayucodeClient
+    vi.spyOn(RayucodeClient, "connect").mockResolvedValue(client)
+    const daemon = new RayuDaemonClient("/tmp/agent-questions-rayu.sock")
+    const closed: unknown[] = []
+    daemon.on("harness-event", (frame: Record<string, unknown>) => {
+      if (frame.ev === "permission_resolved") closed.push(frame.request_id)
+    })
+    await daemon.attachSession("sess_main")
+
+    const pool = (
+      daemon as unknown as { pool: { getPendingPermissionSessionIds(): string[] } }
+    ).pool
+    const isProtected = () => pool.getPendingPermissionSessionIds().includes("sess_main")
+    const send = (frame: Record<string, unknown>) =>
+      (client as unknown as EventEmitter).emit("event", { v: 1, session_id: "sess_main", ...frame })
+    const ask = (request_id: string, description: string) =>
+      send({ ev: "permission_request", request_id, tool_name: "bash", description })
+
+    ask("own", "Run `ls`")
+    ask("otter", "Worker otter: Run `ls`")
+    ask("panda", "Worker panda: Run `ls`")
+    send({ ev: "turn_done" })
+    expect(isProtected()).toBe(true)
+    await daemon.respondToPermission("sess_main", "otter", "allow")
+    expect(isProtected()).toBe(true)
+    await daemon.respondToPermission("sess_main", "panda", "allow")
+    expect(isProtected()).toBe(false)
+    expect(closed).toEqual([])
+
+    // Without its connection the engine denies the question: the page has to know.
+    ask("whale", "Worker whale: Run `ls`")
+    ;(client as unknown as EventEmitter).emit("close")
+    expect(closed).toEqual(["whale"])
+    await daemon.shutdown()
   })
 
   it("syncs setPermissionMode, retries busy sessions on turn_done, and re-syncs on attach", async () => {
@@ -1181,7 +1363,10 @@ describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
     await daemon.sendMessage("sess_drop_1", "Run long task")
 
     // Socket closes mid-turn without turn_done -> SessionSocketPool synthesizes turn_stopped
+    client.emit("event", { ev: "tool_start", session_id: "sess_drop_1", name: "bash" })
     client.emit("close")
+    // First it connects again, to see whether the engine still works.
+    await vi.waitFor(() => expect(receivedFrames.at(-1)?.ev).toBe("turn_stopped"), 5_000)
 
     expect(receivedFrames).toContainEqual(
       expect.objectContaining({

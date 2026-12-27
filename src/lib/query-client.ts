@@ -8,7 +8,8 @@ export function createQueryClient(): QueryClient {
         gcTime: 600_000,
         refetchOnWindowFocus: false,
         retry: (failureCount, error) => {
-          if (error instanceof Error && /validation|40[0-4]/i.test(error.message)) {
+          const raw = error instanceof Error && error.cause instanceof Error ? error.cause : error
+          if (raw instanceof Error && /validation|40[0-4]/i.test(raw.message)) {
             return false
           }
           return failureCount < 2

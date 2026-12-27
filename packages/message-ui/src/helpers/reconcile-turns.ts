@@ -2,7 +2,10 @@ export interface ReconcilableTurnLike {
   id: string;
   userPrompt: string;
   userRefFiles?: string;
+  userImages?: readonly unknown[];
   answerMarkdown?: string;
+  /** What the agent said before its answer. */
+  notes?: readonly string[];
   workedDuration?: string;
   credits?: string;
   creditsExact?: string;
@@ -139,6 +142,78 @@ function answersMatchForDedup(
     );
   }
   return false;
+}
+
+/** Everything that the agent has said in a turn, in order. */
+function textsForDedup(turn: ReconcilableTurnLike): string[] {
+  return [...(turn.notes ?? []), turn.answerMarkdown].map(normalizeAnswerForDedup);
+}
+
+/**
+ * An answer can go on without a new message: after an update of the engine, or
+ * when agents are done. The history adds that to the turn before.
+ */
+function hasOwnMessage(
+  turn: Pick<ReconcilableTurnLike, "userPrompt" | "userImages">
+): boolean {
+  return turn.userPrompt.trim() !== "" || Boolean(turn.userImages?.length);
+}
+
+/** Where the history will put the next message of the user. */
+export function nextHistorySlot(
+  historyTurnCount: number,
+  settledTurns: readonly Pick<
+    ReconcilableTurnLike,
+    "userPrompt" | "userImages" | "baseHistoryTurnCount"
+  >[]
+): number {
+  const withMessage = settledTurns.filter(hasOwnMessage);
+  return withMessage.reduce(
+    (slot, turn) => Math.max(slot, (turn.baseHistoryTurnCount ?? -1) + 1),
+    Math.max(historyTurnCount, withMessage.length)
+  );
+}
+
+/**
+ * The history has the answer of this turn. Once it has gone on after its place,
+ * it is complete there, and what the page has kept does not matter.
+ */
+function isSavedAt(
+  historyTurns: readonly ReconcilableTurnLike[],
+  slot: number,
+  turn: ReconcilableTurnLike
+): boolean {
+  const saved = historyTurns[slot];
+  const answer = normalizeAnswerForDedup(turn.answerMarkdown);
+  // An error is only on the page.
+  if (!saved || !answer || turn.turnNotice) return false;
+  return (
+    slot < historyTurns.length - 1 ||
+    textsForDedup(saved).some((text) => text.startsWith(answer) || text.endsWith(answer))
+  );
+}
+
+function isInTurnBefore(
+  historyTurns: readonly ReconcilableTurnLike[],
+  turn: ReconcilableTurnLike
+): boolean {
+  if (turn.isLive || hasOwnMessage(turn)) return false;
+  const slot = Math.min(turn.baseHistoryTurnCount ?? historyTurns.length, historyTurns.length);
+  return isSavedAt(historyTurns, slot - 1, turn);
+}
+
+/** The same, when the page has started the rest of the answer under the same message. */
+function isInSameTurn(
+  historyTurns: readonly ReconcilableTurnLike[],
+  turn: ReconcilableTurnLike,
+  earlier: readonly ReconcilableTurnLike[]
+): boolean {
+  const { baseHistoryTurnCount: slot } = turn;
+  if (turn.isLive || slot === undefined) return false;
+  return (
+    earlier.some((other) => other.baseHistoryTurnCount === slot && other.userPrompt === turn.userPrompt) &&
+    isSavedAt(historyTurns, slot, turn)
+  );
 }
 
 function hasAssistantContent(turn: ReconcilableTurnLike): boolean {
@@ -299,7 +374,9 @@ function findMatchingHistoryIndex<TTurn extends ReconcilableTurnLike>(
       promptsMatchForDedup(slotTurn.userPrompt, candidatePrompt) &&
       (!hasAssistantContent(slotTurn) ||
         !candidateAnswer ||
-        answersMatchForDedup(slotTurn.answerMarkdown, candidate.answerMarkdown))
+        answersMatchForDedup(slotTurn.answerMarkdown, candidate.answerMarkdown) ||
+        // The connection broke in the middle: the history has more of the same answer.
+        isSavedAt(historyTurns, effectiveSlot, candidate))
     ) {
       return effectiveSlot;
     }
@@ -446,11 +523,17 @@ export function reconcileChatTurns<TTurn extends ReconcilableTurnLike>(
     matchIdx: number;
   }
 
-  const localEntries: LocalEntry[] = completedList.map((turn) => ({
-    turn,
-    isInputLive: false,
-    matchIdx: -1,
-  }));
+  const localEntries: LocalEntry[] = completedList
+    .filter(
+      (turn, index) =>
+        !isInTurnBefore(historyTurns, turn) &&
+        !isInSameTurn(historyTurns, turn, completedList.slice(0, index))
+    )
+    .map((turn) => ({
+      turn,
+      isInputLive: false,
+      matchIdx: -1,
+    }));
   if (live) {
     localEntries.push({
       turn: live,

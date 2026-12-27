@@ -7,6 +7,7 @@ import {
   type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client";
 import { create } from "zustand";
+import { isAgentPermission } from "../../../../electron/shared/agent-permissions.js";
 import type {
   AccentPreference,
   AccountStatusView,
@@ -342,6 +343,8 @@ export interface AppStoreState {
     sessionId?: string,
   ) => void;
   clearPendingPermission: (sessionId: string, requestId?: string) => void;
+  /** The turn of the main agent has ended. Its agents may still wait for answers. */
+  endTurnPermissions: (sessionId: string) => void;
   setDefaultPermissionMode: (mode: PermissionModeId) => void;
   setIsStreamActive: (active: boolean) => void;
   setKeepAwake: (keepAwake: boolean) => void;
@@ -490,11 +493,12 @@ function detectInitialSurface(): SurfaceKind {
 }
 
 function readInitialAutoOpenSwarmTab(): boolean {
-  if (typeof window === "undefined") return true;
+  // Off unless chosen: the Swarm tab takes half of the editor.
+  if (typeof window === "undefined") return false;
   try {
-    return window.localStorage.getItem("rayu-vscode-swarm-auto-open") !== "false";
+    return window.localStorage.getItem("rayu-vscode-swarm-auto-open") === "true";
   } catch {
-    return true;
+    return false;
   }
 }
 
@@ -1513,6 +1517,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           : {}),
       };
     }),
+
+  endTurnPermissions: (sessionId) => {
+    const open = get().pendingPermissionsBySession[sessionId] ?? [];
+    if (!open.some(isAgentPermission)) {
+      get().clearPendingPermission(sessionId);
+      return;
+    }
+    for (const permission of open) {
+      if (!isAgentPermission(permission)) {
+        get().clearPendingPermission(sessionId, permission.requestId);
+      }
+    }
+  },
 
   setDefaultPermissionMode: (defaultPermissionMode) =>
     set({ defaultPermissionMode }),

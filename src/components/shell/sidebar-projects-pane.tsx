@@ -91,7 +91,10 @@ import { EditProjectDialog } from "./edit-project-dialog"
 import { ImportSessionsDialog } from "./import-sessions-dialog"
 import { ProjectIconGlyph } from "./project-icon-picker"
 import {
+  emptyProjectsLabel,
+  isChatOfAnotherTool,
   PROJECT_SESSIONS_SHOWN,
+  projectFolderHints,
   PROJECTS_SHOWN,
   readableSessionTitle,
   readSectionCollapsed,
@@ -255,6 +258,9 @@ export function SidebarProjectsPane({
     readSectionCollapsed("recents")
   )
   const [projectsCollapsed, setProjectsCollapsed] = React.useState(false)
+  const [emptyProjectsShown, setEmptyProjectsShown] = React.useState(false)
+  // Empty projects that stay in the list until this window closes.
+  const [createdFolders, setCreatedFolders] = React.useState<readonly string[]>([])
   const [editingProject, setEditingProject] =
     React.useState<SidebarProjectMeta | null>(null)
   const [creatingProject, setCreatingProject] = React.useState(false)
@@ -879,6 +885,7 @@ export function SidebarProjectsPane({
     const normNewFolders = new Set(
       project.folders.map((f) => normalizePathForMatch(f)).filter(Boolean)
     )
+    setCreatedFolders((prev) => [...prev, ...normNewFolders])
     persistSidebarState((prev) => {
       const remaining = prev.projects.filter(
         (existing) =>
@@ -1552,21 +1559,23 @@ export function SidebarProjectsPane({
         ) : null}
 
         <div className="hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex">
-          <button
-            type="button"
-            aria-label={`Rename chat ${chat.title}`}
-            data-testid={`chat-rename-btn-${chat.id}`}
-            onClick={(e) => {
-              e.stopPropagation()
-              setHoverCard(null)
-              setRenamingChatId(chat.id)
-              setRenamingInRecents(inRecents)
-              setRenamingTitle(chat.title)
-            }}
-            className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-active hover:text-ink"
-          >
-            <Pencil className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-          </button>
+          {isChatOfAnotherTool(chat.id) ? null : (
+            <button
+              type="button"
+              aria-label={`Rename chat ${chat.title}`}
+              data-testid={`chat-rename-btn-${chat.id}`}
+              onClick={(e) => {
+                e.stopPropagation()
+                setHoverCard(null)
+                setRenamingChatId(chat.id)
+                setRenamingInRecents(inRecents)
+                setRenamingTitle(chat.title)
+              }}
+              className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-active hover:text-ink"
+            >
+              <Pencil className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
+            </button>
+          )}
           <button
             type="button"
             aria-label={
@@ -1692,12 +1701,26 @@ export function SidebarProjectsPane({
     )
   }
 
+  // The projects arrive before their chats. Until then none of them is empty.
+  const chatsLoaded = sessionsQuery.data !== undefined
+  const folderHints = React.useMemo(
+    () =>
+      projectFolderHints(
+        mergedProjects.map(({ id, name, folders }) => ({ id, name, path: folders[0] }))
+      ),
+    [mergedProjects]
+  )
+
   const renderProjectBlock = (proj: MergedProject) => {
     const { visible: visibleSessions, hidden: hiddenCount } = windowChats(
       proj.id,
       proj.sessions,
       PROJECT_SESSIONS_SHOWN
     )
+    // Nothing to open: a click starts the first chat there.
+    const isEmpty = chatsLoaded && proj.sessions.length === 0 && !proj.hasDraft
+    const isExpanded = proj.expanded && !isEmpty
+    const folderHint = folderHints.get(proj.id)
 
     return (
       <div key={proj.id} className="mb-0.5" data-testid="sidebar-project-group">
@@ -1714,9 +1737,9 @@ export function SidebarProjectsPane({
             })
           }}
           onMouseLeave={scheduleHideHoverCard}
-          className="group relative flex w-full items-center gap-1 rounded-[8px] pr-1 text-body transition-colors hover:bg-hover hover:text-ink"
+          className="group relative flex w-full items-center rounded-[8px] text-body transition-colors hover:bg-hover hover:text-ink"
         >
-          {proj.expanded
+          {isExpanded
             ? null
             : renderRunningBadge(
                 countRunning(proj.sessions),
@@ -1726,21 +1749,29 @@ export function SidebarProjectsPane({
               )}
           <button
             type="button"
-            aria-expanded={proj.expanded}
-            onClick={() => handleToggleProjectExpanded(proj)}
-            className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-[6px] pl-2.5 text-left text-[13.5px] leading-[1.38]"
+            aria-expanded={isEmpty ? undefined : isExpanded}
+            title={isEmpty ? `New chat in ${proj.name}` : undefined}
+            onClick={() => {
+              if (isEmpty) void handleStartNewChatInProject(proj)
+              else handleToggleProjectExpanded(proj)
+            }}
+            // The buttons need their place only while the row is in use.
+            className={cn(
+              "flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-[6px] pr-2 pl-2.5 text-left text-[13.5px] leading-[1.38] group-focus-within:pr-[58px] group-hover:pr-[58px]",
+              isEmpty && "text-muted-ink"
+            )}
           >
             <ProjectIconGlyph
               iconKind={proj.iconKind}
               iconValue={proj.iconValue}
               iconColor={proj.iconColor}
-              expanded={proj.expanded}
+              expanded={isExpanded}
             />
             <span
               className={cn(
                 "truncate font-normal",
                 // Where the open chat is, when its row is folded away.
-                !proj.expanded &&
+                !isExpanded &&
                   activeRoute === "workspace" &&
                   proj.sessions.some((chat) => chat.id === activeSessionId) &&
                   "font-medium text-ink"
@@ -1748,6 +1779,14 @@ export function SidebarProjectsPane({
             >
               {proj.name}
             </span>
+            {folderHint ? (
+              <span
+                data-testid="sidebar-project-folder-hint"
+                className="max-w-[45%] shrink-0 truncate text-[12px] text-faint"
+              >
+                {folderHint}
+              </span>
+            ) : null}
             {proj.pinned ? (
               <Pin
                 className="ml-0.5 size-3 shrink-0 text-muted-ink group-hover:hidden"
@@ -1757,7 +1796,7 @@ export function SidebarProjectsPane({
           </button>
 
           {/* Hover Mini Actions: ... Overflow Menu + New Chat in Project */}
-          <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+          <div className="absolute right-1 flex items-center gap-0.5 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
             <DropdownMenu onOpenChange={handleMenuOpenChange}>
               <DropdownMenuTrigger asChild>
                 <button
@@ -1893,35 +1932,31 @@ export function SidebarProjectsPane({
           </div>
         </div>
 
-        {proj.expanded ? (
-          proj.sessions.length > 0 || proj.hasDraft ? (
-            <div className="mt-0.5 flex flex-col gap-px pl-[18px]">
-              {proj.hasDraft ? (
-                <button
-                  type="button"
-                  data-testid="sidebar-draft-row"
-                  onClick={() =>
-                    openNewChatDraft({
-                      workingDir: proj.folders[0] ?? null,
-                      workspaceId: proj.id,
-                    })
-                  }
-                  className={cn(
-                    "flex w-full cursor-pointer items-center gap-1.5 rounded-[9px] px-2.5 py-[6px] text-left text-[13.5px] leading-[1.38] italic transition-colors",
-                    activeRoute === "home" && !activeSessionId
-                      ? "bg-active font-medium text-ink"
-                      : "text-muted-ink hover:bg-hover hover:text-ink"
-                  )}
-                >
-                  <span className="truncate">New chat</span>
-                </button>
-              ) : null}
-              {visibleSessions.map((chat) => renderChat(chat, true))}
-              {renderListControls(proj.id, hiddenCount, PROJECT_SESSIONS_SHOWN)}
-            </div>
-          ) : (
-            <div className="py-1 pl-[30px] text-[13px] text-faint">No chats</div>
-          )
+        {isExpanded ? (
+          <div className="mt-0.5 flex flex-col gap-px pl-[18px]">
+            {proj.hasDraft ? (
+              <button
+                type="button"
+                data-testid="sidebar-draft-row"
+                onClick={() =>
+                  openNewChatDraft({
+                    workingDir: proj.folders[0] ?? null,
+                    workspaceId: proj.id,
+                  })
+                }
+                className={cn(
+                  "flex w-full cursor-pointer items-center gap-1.5 rounded-[9px] px-2.5 py-[6px] text-left text-[13.5px] leading-[1.38] italic transition-colors",
+                  activeRoute === "home" && !activeSessionId
+                    ? "bg-active font-medium text-ink"
+                    : "text-muted-ink hover:bg-hover hover:text-ink"
+                )}
+              >
+                <span className="truncate">New chat</span>
+              </button>
+            ) : null}
+            {visibleSessions.map((chat) => renderChat(chat, true))}
+            {renderListControls(proj.id, hiddenCount, PROJECT_SESSIONS_SHOWN)}
+          </div>
         ) : null}
       </div>
     )
@@ -1931,14 +1966,25 @@ export function SidebarProjectsPane({
     (p) =>
       !p.sectionId || !sidebarState.sections.some((s) => s.id === p.sectionId)
   )
-  const { visible: visibleProjects, hidden: hiddenProjectCount } = windowProjects(
+  const keptFolders = new Set([
+    ...createdFolders,
+    normalizePathForMatch(activeWorkspacePath),
+  ])
+  const {
+    visible: visibleProjects,
+    hidden: hiddenProjectCount,
+    empty: emptyProjects,
+  } = windowProjects(
     unsectionedProjects,
     normalizedSearch
       ? unsectionedProjects.length
       : (listLimits["projects"] ?? PROJECTS_SHOWN),
     (p) =>
+      !chatsLoaded ||
+      Boolean(normalizedSearch) ||
       p.pinned ||
       p.hasDraft ||
+      p.folders.some((folder) => keptFolders.has(normalizePathForMatch(folder))) ||
       p.sessions.some(isInUse)
   )
 
@@ -2348,6 +2394,23 @@ export function SidebarProjectsPane({
               <>
                 {visibleProjects.map(renderProjectBlock)}
                 {renderListControls("projects", hiddenProjectCount, PROJECTS_SHOWN)}
+                {emptyProjects.length > 0 ? (
+                  <button
+                    type="button"
+                    data-testid="projects-show-empty"
+                    aria-expanded={emptyProjectsShown}
+                    onClick={() => setEmptyProjectsShown((shown) => !shown)}
+                    className="inline-flex cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 py-1 text-[12.5px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+                  >
+                    {emptyProjectsShown ? (
+                      <ChevronDown className="size-3.5" aria-hidden="true" />
+                    ) : (
+                      <ChevronRight className="size-3.5" aria-hidden="true" />
+                    )}
+                    {emptyProjectsLabel(emptyProjects.length)}
+                  </button>
+                ) : null}
+                {emptyProjectsShown ? emptyProjects.map(renderProjectBlock) : null}
 
                 {/* Custom user sections */}
                 {sidebarState.sections.map((section) => {

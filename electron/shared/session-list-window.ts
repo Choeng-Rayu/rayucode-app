@@ -5,7 +5,16 @@ export const PROJECT_SESSIONS_SHOWN = 5
 export const SESSIONS_PER_STEP = 20
 export const PROJECTS_SHOWN = 8
 
-const DAY_MS = 86_400_000
+/**
+ * A chat of another tool that is only listed here, such as "codex:0199-...". The
+ * engine does not know it until it is opened: pin and archive are kept in our
+ * own list, and its name belongs to the other tool.
+ */
+export function isChatOfAnotherTool(id: string): boolean {
+  return /^(claude_code|claude_desktop|codex|codex_desktop|cursor|opencode|pi|antigravity):./.test(
+    id.trim()
+  )
+}
 
 /** Chats without a title of their own: never used, or started by a task notice. */
 export function hasPlaceholderTitle(title: string): boolean {
@@ -44,29 +53,83 @@ export function windowSessions<T extends { title: string }>(
 }
 
 /**
- * The first `limit` projects. Projects without chats come last, unless they are
- * new. A project that `keep` accepts (running, open, pinned) is always shown.
+ * The first `limit` projects that have chats. Every folder that was ever opened
+ * is a project, so those without a chat come on their own (`empty`). A project
+ * that `keep` accepts (running, open, pinned, just created) is always shown.
  */
-export function windowProjects<
-  T extends { sessions: readonly unknown[]; lastActivityMs?: number },
->(
+export function windowProjects<T extends { sessions: readonly unknown[] }>(
   projects: readonly T[],
   limit: number,
-  keep: (project: T) => boolean = () => false,
-  now = Date.now()
-): { visible: T[]; hidden: number } {
-  const isLast = (project: T) =>
-    project.sessions.length === 0 &&
-    now - (project.lastActivityMs ?? 0) > DAY_MS &&
-    !keep(project)
-  const ordered = [
-    ...projects.filter((project) => !isLast(project)),
-    ...projects.filter(isLast),
-  ]
-  const visible = ordered.filter(
-    (project, index) => index < limit || keep(project)
+  keep: (project: T) => boolean = () => false
+): { visible: T[]; hidden: number; empty: T[] } {
+  const isEmpty = (project: T) => project.sessions.length === 0 && !keep(project)
+  const used = projects.filter((project) => !isEmpty(project))
+  const visible = used.filter((project, index) => index < limit || keep(project))
+  return {
+    visible,
+    hidden: used.length - visible.length,
+    empty: projects.filter(isEmpty),
+  }
+}
+
+/**
+ * The id of a project comes from its name and the end of its path. That is the
+ * same for ~/work/plan and ~/school/plan, and the list shows an id only once:
+ * such projects get an id from their whole path.
+ */
+export function withUniqueProjectIds<T extends { id: string; name: string; path: string }>(
+  projects: readonly T[]
+): T[] {
+  const counts = new Map<string, number>()
+  for (const { id } of projects) counts.set(id, (counts.get(id) ?? 0) + 1)
+  return projects.map((project) =>
+    counts.get(project.id) === 1
+      ? project
+      : { ...project, id: `proj_${project.name}_${shortHash(project.path)}` }
   )
-  return { visible, hidden: ordered.length - visible.length }
+}
+
+/** FNV-1a: short and always the same for the same text. Not for secrets. */
+function shortHash(text: string): string {
+  let hash = 2_166_136_261
+  for (const char of text) hash = Math.imul(hash ^ char.codePointAt(0)!, 16_777_619) >>> 0
+  return hash.toString(36)
+}
+
+/** "1 empty project", "5 empty projects" */
+export function emptyProjectsLabel(count: number): string {
+  return `${count} empty ${count === 1 ? "project" : "projects"}`
+}
+
+/**
+ * Projects with the same name, told apart by the nearest parent folder that
+ * differs: "work" and "school" for ~/work/plan and ~/school/plan.
+ */
+export function projectFolderHints(
+  projects: readonly { id: string; name: string; path?: string | null }[]
+): Map<string, string> {
+  const byName = new Map<string, { id: string; parents: string[] }[]>()
+  for (const { id, name, path } of projects) {
+    const parents = (path ?? "").split(/[\\/]/).filter(Boolean).slice(0, -1).reverse()
+    const key = name.trim().toLowerCase()
+    byName.set(key, [...(byName.get(key) ?? []), { id, parents }])
+  }
+  const hints = new Map<string, string>()
+  for (const same of byName.values()) {
+    if (same.length < 2) continue
+    const depth = Math.max(...same.map(({ parents }) => parents.length))
+    for (const { id, parents } of same) {
+      const others = same.filter((other) => other.id !== id)
+      for (let level = 0; level < depth; level++) {
+        const folder = parents[level]
+        if (folder && others.every((other) => other.parents[level] !== folder)) {
+          hints.set(id, folder)
+          break
+        }
+      }
+    }
+  }
+  return hints
 }
 
 function storageKey(section: string): string {

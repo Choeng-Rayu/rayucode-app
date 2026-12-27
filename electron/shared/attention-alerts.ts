@@ -7,6 +7,8 @@
  * because it can appear on a lock screen.
  */
 
+import { isAgentPermission } from "./agent-permissions.js"
+
 export type AttentionAlertKind = "permission" | "question" | "failed" | "finished"
 
 export interface AttentionAlert {
@@ -64,7 +66,7 @@ export class AttentionTracker {
   private readonly running = new Set<string>()
   private readonly pendingRequests = new Map<
     string,
-    { sessionId: string; timer: ReturnType<typeof setTimeout> }
+    { sessionId: string; timer: ReturnType<typeof setTimeout>; ofAgent: boolean }
   >()
   private readonly seenRequests = new Set<string>()
 
@@ -108,12 +110,17 @@ export class AttentionTracker {
         return
       }
       case "permission_request":
-        this.scheduleRequest(sessionId, text(frame.request_id), {
-          kind: "permission",
+        this.scheduleRequest(
           sessionId,
-          title: "RayuCode needs your approval",
-          body: `Waiting for permission to use ${text(frame.tool_name) || "a tool"}.`,
-        })
+          text(frame.request_id),
+          {
+            kind: "permission",
+            sessionId,
+            title: "RayuCode needs your approval",
+            body: `Waiting for permission to use ${text(frame.tool_name) || "a tool"}.`,
+          },
+          isAgentPermission({ description: text(frame.description) })
+        )
         return
       case "question_request":
       case "ask_user_question":
@@ -165,7 +172,8 @@ export class AttentionTracker {
   }
 
   private endTurn(sessionId: string, outcome: "finished" | "failed" | null): void {
-    this.cancelRequests(sessionId, "")
+    // Agents go on after the turn and still wait for their answers.
+    this.cancelRequests(sessionId, "", { keepAgents: true })
     const startedAt = this.turnStartedAt.get(sessionId)
     this.running.delete(sessionId)
     this.turnStartedAt.delete(sessionId)
@@ -192,7 +200,8 @@ export class AttentionTracker {
   private scheduleRequest(
     sessionId: string,
     requestId: string,
-    alert: AttentionAlert
+    alert: AttentionAlert,
+    ofAgent = false
   ): void {
     if (!requestId) return
     const key = `${sessionId}\n${requestId}`
@@ -207,12 +216,17 @@ export class AttentionTracker {
       this.pendingRequests.delete(key)
       this.onAlert(alert)
     }, this.requestDelayMs)
-    this.pendingRequests.set(key, { sessionId, timer })
+    this.pendingRequests.set(key, { sessionId, timer, ofAgent })
   }
 
-  private cancelRequests(sessionId: string, requestId: string): void {
+  private cancelRequests(
+    sessionId: string,
+    requestId: string,
+    options: { keepAgents?: boolean } = {}
+  ): void {
     for (const [key, pending] of this.pendingRequests) {
       if (pending.sessionId !== sessionId) continue
+      if (options.keepAgents && pending.ofAgent) continue
       if (requestId && key !== `${sessionId}\n${requestId}`) continue
       clearTimeout(pending.timer)
       this.pendingRequests.delete(key)
