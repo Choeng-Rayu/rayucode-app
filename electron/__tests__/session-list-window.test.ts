@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest"
 import {
   emptyProjectsLabel,
   hasPlaceholderTitle,
+  isChatOfAnotherTool,
   projectFolderHints,
   readableSessionTitle,
   windowProjects,
@@ -81,6 +82,17 @@ describe("windowProjects", () => {
       (p) => p.name === "busy"
     )
     expect(names(visible)).toEqual(["a", "busy"])
+  })
+})
+
+describe("isChatOfAnotherTool", () => {
+  it("knows the chats that the engine does not know", () => {
+    for (const id of ["codex:0199-ab", "claude_code:77", "claude_desktop:1", "antigravity:x"]) {
+      expect(isChatOfAnotherTool(id)).toBe(true)
+    }
+    for (const id of ["session_otter_1798366835633_15f3", "ses_1", "codex", "codex:", ""]) {
+      expect(isChatOfAnotherTool(id)).toBe(false)
+    }
   })
 })
 

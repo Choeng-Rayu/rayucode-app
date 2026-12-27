@@ -112,6 +112,7 @@ describe("RayuCode VS Code Background Process Viewer (Wave 3C, Spec 03)", () => 
     act(() => {
       __dispatchHostMessageForTest({
         type: "rayucode.processes.snapshot",
+        sessionId: "ses_vscode_shell",
         tasks: [SAMPLE_TASKS[0]],
       });
     });

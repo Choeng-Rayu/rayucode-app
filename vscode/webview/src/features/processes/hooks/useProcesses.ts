@@ -445,13 +445,7 @@ export function useProcesses(options: UseProcessesOptions = {}) {
     const unsubHost = onHostMessage((msg) => {
       if (msg.type === "rayucode.processes.snapshot") {
         const currentSessionId = useAppStore.getState().activeSessionId;
-        if (
-          msg.sessionId &&
-          currentSessionId &&
-          msg.sessionId !== currentSessionId
-        ) {
-          return;
-        }
+        if ((msg.sessionId ?? null) !== currentSessionId) return;
         useAppStore
           .getState()
           .setBackgroundTasks(

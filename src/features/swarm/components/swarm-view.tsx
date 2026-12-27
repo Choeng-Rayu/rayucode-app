@@ -1,6 +1,8 @@
 import * as React from "react"
 import { MessageHostProvider } from "@rayu-dev/rayucode-message-ui"
 import {
+  agentTitle,
+  isCoordinatorAgent,
   SharedSwarmView,
   type SharedSwarmActionResult,
   type SharedSwarmAgent,
@@ -12,6 +14,7 @@ import { useQueryClient } from "@tanstack/react-query"
 import { Columns2, Maximize2, X } from "lucide-react"
 import { toast } from "sonner"
 
+import { openChatIn, type ChatPlace } from "@/components/shell/chat-row-menu"
 import { EngineRecoveryButton } from "@/components/shell/EngineRecoveryButton"
 import { ErrorState } from "@/components/ui/error-state"
 import { SwarmSkeleton } from "@/components/ui/page-skeletons"
@@ -125,6 +128,18 @@ export function SwarmView({ embedded = false, className }: SwarmViewProps) {
     queryClient: useQueryClient(),
   })
 
+  const openAgentIn = (place: ChatPlace, agent: SharedSwarmAgent) => {
+    if (!agent.sessionId) return
+    const main = isCoordinatorAgent(agent) ? undefined : sharedSwarm?.agents.find(isCoordinatorAgent)
+    openChatIn(place, {
+      sessionId: agent.sessionId,
+      title: agentTitle(agent),
+      ...(main?.sessionId
+        ? { main: { sessionId: main.sessionId, title: sharedSwarm!.title } }
+        : {}),
+    })
+  }
+
   const autoOpenSwarmTab = useAppStore((s) => s.autoOpenSwarmTab)
   const setAutoOpenSwarmTab = useAppStore((s) => s.setAutoOpenSwarmTab)
   const focusAgentId = useAppStore((s) => s.swarmTab.focusAgentId)
@@ -198,6 +213,8 @@ export function SwarmView({ embedded = false, className }: SwarmViewProps) {
           openWorktree(agent.worktreePath, agent.name)
         }
         onOpenAgentChat={openAgentChat}
+        onOpenAgentInNewTab={(agent) => openAgentIn("tab", agent)}
+        onOpenAgentInNewWindow={(agent) => openAgentIn("window", agent)}
         onInspectWorktreeDiff={openWorktreeChanges}
         className={className}
       />

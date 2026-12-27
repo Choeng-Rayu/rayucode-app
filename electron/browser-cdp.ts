@@ -45,15 +45,19 @@ export class BrowserCdpController {
   private readonly ensureOpenTimeoutMs: number
   private readonly pollIntervalMs: number
   private readonly getBlockedLoopbackPorts?: () => number[]
+  private readonly page?: WebContents
 
   constructor(options?: {
     ensureOpenTimeoutMs?: number
     pollIntervalMs?: number
     getBlockedLoopbackPorts?: () => number[]
+    /** The page of the window whose browser this controls. */
+    page?: WebContents
   }) {
     this.ensureOpenTimeoutMs = options?.ensureOpenTimeoutMs ?? 2500
     this.pollIntervalMs = options?.pollIntervalMs ?? 100
     this.getBlockedLoopbackPorts = options?.getBlockedLoopbackPorts
+    this.page = options?.page
   }
 
   private scheduleIdleDetach(wc: WebContents): void {
@@ -97,9 +101,12 @@ export class BrowserCdpController {
 
   private findBrowserWebContents(): WebContents | null {
     const all = webContents.getAllWebContents()
-    // Prefer the embedded <webview> right-sidebar browser
+    // The embedded <webview> in the right sidebar of this window
     const webview = all.find(
-      (wc) => !wc.isDestroyed() && wc.getType() === "webview"
+      (wc) =>
+        !wc.isDestroyed() &&
+        wc.getType() === "webview" &&
+        (!this.page || wc.hostWebContents === this.page)
     )
     return webview ?? null
   }

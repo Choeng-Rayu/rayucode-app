@@ -70,9 +70,9 @@ export function agentMenu(
   const { onOpenChat, onOpenInNewTab, onOpenInNewWindow, onStop, onResume, onRelease } = actions;
   if (hasChat(agent)) {
     if (onOpenChat) add("open-chat", MessageSquare, "Open chat", () => onOpenChat(agent));
-    if (onOpenInNewTab) add("open-tab", SquarePlus, "Open in a new tab", () => onOpenInNewTab(agent));
+    if (onOpenInNewTab) add("open-tab", SquarePlus, "Open in new tab", () => onOpenInNewTab(agent));
     if (onOpenInNewWindow) {
-      add("open-window", AppWindow, "Open in a new window", () => onOpenInNewWindow(agent));
+      add("open-window", AppWindow, "Open in new window", () => onOpenInNewWindow(agent));
     }
   }
   if (isCoordinatorAgent(agent) || isHelperAgent(agent)) return items;

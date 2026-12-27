@@ -771,6 +771,11 @@
   -webkit-app-region: no-drag;
 }
 
+/* The tabs of the title row scroll sideways. A scrollbar would cover them. */
+.rayu-tab-list {
+  scrollbar-width: none;
+}
+
 .rayu-panel-slide {
   transition-property: width, max-width, min-width, transform, opacity;
   transition-duration: 180ms;

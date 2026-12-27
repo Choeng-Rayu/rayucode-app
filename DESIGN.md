@@ -83,6 +83,9 @@ description: Calm, high-performance mission-control desktop workspace for RayuCo
    * Left sidebar total `296px`: `52px` slim `.cx-rail` + `244px` collapsible `.cx-pane` (`⇧⌘S`).
    * Top bar height: `46px` (`--topbar-h`).
    * **Title row:** sidebar toggle, Back and Forward live only in `WindowControls`, fixed top-left on every route, on one 46px line with the macOS window buttons. A header that can start at the window's left edge uses `.rayu-titlebar-clear`, `.rayu-window-buttons-clear` or `.rayu-panel-header`. Banners go below the title row.
+   * **Chat tabs (`ChatTabStrip`):** open only when the user asks for one. With one tab the title row shows the plain title. From two on, `28px` tabs take its place: icon or state, title, `×`. The agents of a chat stand right behind it in one bordered block. That main chat stays at the left edge while the others scroll, and never gets narrower than `132px` (`96px` in a title row below `400px`). Agents get narrow first, down to `88px`. When not all fit, a `⌄` menu lists them. States: pulsing accent dot (working), `--warn` circle (needs an answer), accent check (finished, not seen yet).
+   * **Agent chats** have a `36px` bar below the title row with the way back: `← Main chat`.
+   * **Windows:** each one has its own tabs, project, chat and right panel. Theme and accent are the same in all.
    * **Sidebar order:** Recents (newest chats from every project, 8 shown) sits above Projects. Organize → Show → Project chats limits it to chats without a project.
    * **Left Icon Rail (Exact 6 Primary + 2 Bottom):**
      * Top 6: `Home`, `Swarm`, `Automations`, `Plugins`, `Changes`, `Telegram Remote` (live green dot `.rail-live-dot`).

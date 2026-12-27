@@ -181,6 +181,18 @@
         "icon": "$(add)"
       },
       {
+        "command": "rayucode.newChatInNewTab",
+        "title": "New Chat in New Tab",
+        "category": "RayuCode",
+        "icon": "$(add)"
+      },
+      {
+        "command": "rayucode.newChatInNewWindow",
+        "title": "New Chat in New Window",
+        "category": "RayuCode",
+        "icon": "$(empty-window)"
+      },
+      {
         "command": "rayucode.resumeSession",
         "title": "Resume Session",
         "category": "RayuCode",
@@ -436,9 +448,14 @@
           "group": "navigation@3"
         },
         {
-          "command": "rayucode.openWorkspacePanel",
+          "command": "rayucode.newChatInNewTab",
           "when": "view == rayucode.chat",
           "group": "1_layout@1"
+        },
+        {
+          "command": "rayucode.openWorkspacePanel",
+          "when": "view == rayucode.chat",
+          "group": "1_layout@2"
         },
         {
           "command": "rayucode.openBrowser",

@@ -197,7 +197,7 @@ export function VscodeTelegramLinkObserver() {
 export function useRemote() {
   const queryClient = useQueryClient();
   const activeSessionId = useAppStore((s) => s.activeSessionId);
-  const setActiveSession = useAppStore((s) => s.setActiveSession);
+  const openChat = useAppStore((s) => s.openChat);
   const openSettingsSection = useAppStore((s) => s.openSettingsSection);
   const setDaemonStatus = useAppStore((s) => s.setDaemonStatus);
 
@@ -531,7 +531,7 @@ export function useRemote() {
         sessions: prev.sessions.filter((s) => s.id !== remoteSessionId),
       }));
       if (res.sessionId) {
-        setActiveSession(res.sessionId);
+        openChat(res.sessionId);
       }
       setFeedbackBanner({
         kind: "info",

@@ -14,6 +14,7 @@ import type {
   AppRoute,
   BackgroundProcessView,
   CacheTtl,
+  ChatInfoView,
   ComposerInjectionPayload,
   DaemonStatusView,
   DensityPreference,
@@ -39,6 +40,7 @@ import type {
 import type { PendingPermissionRequest } from "./harness-adapter";
 import { setMediaBaseUri } from "./media-url";
 import { getWebviewState, postToHost, setWebviewState } from "./rpc-client";
+import { isSwarmOf } from "./swarm-owner";
 
 export type {
   AccentPreference,
@@ -157,6 +159,8 @@ export interface AppStoreState {
   // Sessions & workspace
   activeSessionId: string | null;
   activeSessionTitle: string | null;
+  /** What the host knows about the open chat, once it has told. */
+  activeChat: ChatInfoView | null;
   activeProjectPath: string | null;
   workspaces: WorkspaceFolderView[];
   workspaceLedger: WorkspaceLedgerView | null;
@@ -235,6 +239,8 @@ export interface AppStoreState {
   setActiveSettingsSection: (section: string) => void;
   openSettingsSection: (section: string) => void;
   setActiveSession: (sessionId: string | null, title?: string | null) => void;
+  /** Opens another chat: here, or in a tab of its own when this is the tab of a chat. */
+  openChat: (sessionId: string, title?: string | null) => void;
   setActiveSessionTitle: (title: string | null) => void;
   setActiveProjectPath: (path: string | null) => void;
   setWorkspaces: (workspaces: WorkspaceFolderView[]) => void;
@@ -486,7 +492,11 @@ export function installVsCodePolarityObserver(): () => void {
 function detectInitialSurface(): SurfaceKind {
   if (typeof window !== "undefined") {
     const surface = window.__RAYU_SURFACE__;
-    if (surface === "sidebar" || surface === "swarmTab") {
+    if (
+      surface === "sidebar" ||
+      surface === "chatTab" ||
+      surface === "swarmTab"
+    ) {
       return surface;
     }
   }
@@ -541,10 +551,24 @@ function readInitialTurnDurations(): Record<string, Record<string, string>> {
   return {};
 }
 
+/** Tabs come back with their page after VS Code reloads. */
+const isRestoredSurface = (surface: SurfaceKind): boolean =>
+  surface === "editorPanel" || surface === "chatTab";
+
+/** A chat tab keeps what was typed when it moves to another window or VS Code reloads. */
+function readInitialDrafts(): Record<string, string> {
+  try {
+    return { ...getWebviewState<{ drafts?: Record<string, string> }>()?.drafts };
+  } catch {
+    return {};
+  }
+}
+
 function persistWebviewStateSnapshot(state: {
   surface: SurfaceKind;
   activeRoute: AppRoute;
   activeSessionId: string | null;
+  composerDrafts: Record<string, string>;
   sessionPrefsBySession: Record<string, SessionComposerPrefs>;
   turnDurationsBySession: Record<string, Record<string, string>>;
 }): void {
@@ -559,6 +583,12 @@ function persistWebviewStateSnapshot(state: {
         ? {
             route: state.activeRoute,
             sessionId: state.activeSessionId ?? undefined,
+          }
+        : {}),
+      ...(state.surface === "chatTab"
+        ? {
+            sessionId: state.activeSessionId ?? undefined,
+            drafts: state.composerDrafts,
           }
         : {}),
     };
@@ -643,6 +673,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   activeSessionId: null,
   activeSessionTitle: null,
+  activeChat: null,
   activeProjectPath: null,
   workspaces: [],
   workspaceLedger: null,
@@ -682,7 +713,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   keepAwake: false,
   unreadNotifications: 0,
   pendingUserTurn: null,
-  composerDrafts: {},
+  composerDrafts: readInitialDrafts(),
   draftSubagentModels: {},
   draftSubagentEfforts: {},
   sessionPrefsBySession: readInitialSessionPrefs(),
@@ -798,7 +829,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       };
     });
     const next = get();
-    if (next.surface === "editorPanel") {
+    if (isRestoredSurface(next.surface)) {
       persistWebviewStateSnapshot(next);
     }
   },
@@ -834,7 +865,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       };
     });
     const next = get();
-    if (next.surface === "editorPanel") {
+    if (isRestoredSurface(next.surface)) {
       persistWebviewStateSnapshot(next);
     }
   },
@@ -861,12 +892,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const nextHistory = isSame
         ? state.navHistory
         : [
-            ...state.navHistory.slice(0, state.navHistoryIndex + 1),
+            // A chat tab does not go back to another chat.
+            ...(state.surface === "chatTab"
+              ? []
+              : state.navHistory.slice(0, state.navHistoryIndex + 1)),
             nextEntry,
           ].slice(-50);
       return {
         activeSessionId,
         activeSessionTitle: resolvedTitle,
+        activeChat:
+          state.activeChat?.sessionId === activeSessionId
+            ? state.activeChat
+            : null,
         ...(activeSessionId ? { activeDraft: null } : {}),
         route: resolvedRoute,
         activeRoute: resolvedRoute,
@@ -881,9 +919,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       };
     });
     const next = get();
-    if (next.surface === "editorPanel") {
+    if (isRestoredSurface(next.surface)) {
       persistWebviewStateSnapshot(next);
     }
+  },
+
+  openChat: (sessionId, title) => {
+    const { surface, activeSessionId, setActiveSession } = get();
+    if (
+      surface !== "chatTab" ||
+      !activeSessionId ||
+      activeSessionId === sessionId
+    ) {
+      setActiveSession(sessionId, title);
+      return;
+    }
+    postToHost({
+      type: "rayucode.ui.openChatTab",
+      sessionId,
+      ...(title ? { title: title.slice(0, 300) } : {}),
+    });
   },
 
   setActiveSessionTitle: (activeSessionTitle) => set({ activeSessionTitle }),
@@ -997,7 +1052,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         : state,
     ),
 
-  setComposerDraft: (key, value) =>
+  setComposerDraft: (key, value) => {
     set((state) => {
       const current = state.composerDrafts[key] ?? "";
       if (current === value) return state;
@@ -1008,7 +1063,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         next[key] = value;
       }
       return { composerDrafts: next };
-    }),
+    });
+    if (get().surface === "chatTab") persistWebviewStateSnapshot(get());
+  },
 
   setDraftSubagentModel: (key, model) =>
     set((state) => {
@@ -1771,6 +1828,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               ? { activeSettingsSection: normalized.settingsSection }
               : {}),
             activeSessionId: resolvedSessionId,
+            ...(msg.chat
+              ? { activeChat: msg.chat, activeSessionTitle: msg.chat.title }
+              : {}),
+            ...(msg.surface === "chatTab"
+              ? {
+                  navHistory: [
+                    {
+                      route: normalized.route,
+                      sessionId: resolvedSessionId,
+                      sessionTitle: msg.chat?.title ?? null,
+                    },
+                  ],
+                  navHistoryIndex: 0,
+                }
+              : {}),
             capabilities: msg.capabilities,
             daemonStatus: msg.daemonStatus,
             workspaces: msg.workspaces,
@@ -1841,6 +1913,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               : {}),
           };
         });
+        if (msg.surface === "chatTab") persistWebviewStateSnapshot(get());
         return;
       }
       case "rayucode.account.changed": {
@@ -1925,7 +1998,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           };
         });
         const next = get();
-        if (next.surface === "editorPanel") {
+        if (isRestoredSurface(next.surface)) {
           persistWebviewStateSnapshot(next);
         }
         return;
@@ -1961,13 +2034,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         return;
       case "rayucode.processes.snapshot":
         set((state) => {
-          if (
-            msg.sessionId &&
-            state.activeSessionId &&
-            msg.sessionId !== state.activeSessionId
-          ) {
-            return state;
-          }
+          // Processes of the chat on another page.
+          if ((msg.sessionId ?? null) !== state.activeSessionId) return state;
           return {
             backgroundTasks: state.activeSessionId
               ? msg.tasks.filter((t) => t.sessionId === state.activeSessionId)
@@ -1983,6 +2051,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
               : msg.swarm
                 ? state.activeSwarmRaw
                 : null;
+          // Lists all swarms. Otherwise it is about one.
+          const isFullStatus = Array.isArray(msg.rawSnapshot?.swarms);
+          const chatId =
+            state.surface === "swarmTab" ? "" : (state.activeSessionId ?? "");
+          const isOfOtherChat =
+            msg.swarm !== null &&
+            !isSwarmOf(msg.swarm, chatId) &&
+            isSwarmOf(state.activeSwarm, chatId);
+          if (isOfOtherChat && !isFullStatus) return state;
           const nowMs = Date.now();
           const rawChanged =
             msg.rawSnapshot !== undefined ||
@@ -2000,17 +2077,15 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             if (msg.swarm === null) {
               nextSessionSwarmMap = {};
             } else if (msg.rawSnapshot !== undefined) {
-              const isFullStatus = Boolean(
-                nextRaw && Array.isArray(nextRaw.swarms),
-              );
               const updated: Record<string, SwarmActivityModel | null> = {
                 ...state.sessionSwarmSnapshotBySession,
               };
               let changed = false;
               for (const cachedSid of cachedSessionIds) {
-                const normalizedForSid = nextRaw
-                  ? readSwarmSnapshot(nextRaw, cachedSid)
-                  : null;
+                const normalizedForSid =
+                  nextRaw && isSwarmOf(nextRaw, cachedSid)
+                    ? readSwarmSnapshot(nextRaw, cachedSid)
+                    : null;
                 if (isFullStatus) {
                   updated[cachedSid] = normalizedForSid;
                   changed = true;
@@ -2025,7 +2100,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             }
           }
           return {
-            activeSwarm: msg.swarm,
+            activeSwarm:
+              isOfOtherChat && isSwarmOf(nextRaw, chatId)
+                ? state.activeSwarm
+                : msg.swarm,
             activeSwarmRaw: nextRaw,
             ...(rawChanged ? { activeSwarmRawUpdatedAtMs: nowMs } : {}),
             sessionSwarmSnapshotBySession: nextSessionSwarmMap,
@@ -2110,6 +2188,13 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
             [msg.sessionId]: msg.todos,
           },
         }));
+        return;
+      case "rayucode.chat.changed":
+        set((state) =>
+          state.activeSessionId === msg.chat.sessionId
+            ? { activeChat: msg.chat, activeSessionTitle: msg.chat.title }
+            : state,
+        );
         return;
       case "rayucode.permission.resolved":
         get().clearPendingPermission(msg.sessionId, msg.requestId);

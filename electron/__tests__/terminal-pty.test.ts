@@ -45,4 +45,23 @@ describe("TerminalPtyManager (real interactive OS PTY)", () => {
     expect(buffer).toContain(path.basename(targetDir))
     expect(manager.kill("test_pty_1").ok).toBe(true)
   })
+
+  it("ends the terminals of one window only", () => {
+    const manager = new TerminalPtyManager()
+    const open = (sessionId: string) =>
+      manager.create({
+        sessionId,
+        fallbackCwd: process.cwd(),
+        onData: () => {},
+        onExit: () => {},
+      })
+    // Both windows call their terminal the same.
+    for (const id of ["1:term", "2:term", "12:term"]) open(id)
+    manager.killAll("1:")
+    expect(manager.write("1:term", "x").ok).toBe(false)
+    expect(manager.write("2:term", "x").ok).toBe(true)
+    expect(manager.write("12:term", "x").ok).toBe(true)
+    manager.killAll()
+    expect(manager.write("2:term", "x").ok).toBe(false)
+  })
 })

@@ -15,6 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { useLiveTraceStore, type ExecutionTurn } from "@/features/execution-trace"
 import { useAppStore } from "@/lib/app-store"
+import { useChatTabs } from "@/lib/chat-tabs-store"
 import { ipcClient, type SwarmAgent, type SwarmState } from "@/lib/ipc-client"
 import { createQueryClient } from "@/lib/query-client"
 
@@ -256,6 +257,29 @@ describe("Swarm view on Desktop", () => {
     expect(screen.getByTestId("agent-inspector")).toHaveAttribute("data-agent-id", FOX)
     act(() => useAppStore.getState().requestSwarmAgent())
     expect(screen.getByTestId("spawn-worker-bar")).toBeInTheDocument()
+  })
+
+  it("opens an agent in a tab next to its main chat, or in a window", async () => {
+    const openWindow = vi.spyOn(ipcClient.window, "open").mockResolvedValue(undefined as never)
+    show()
+    await screen.findByTestId("swarm-tab-agents")
+    openTab("agents")
+    const choose = (text: string) => {
+      fireEvent.click(screen.getByTestId(`agent-menu-${FOX}`))
+      fireEvent.click(screen.getByText(text))
+    }
+    const fox = {
+      sessionId: FOX,
+      title: "Login page",
+      main: { sessionId: MAIN, title: "Build the shop" },
+    }
+    choose("Open in new window")
+    expect(openWindow).toHaveBeenCalledWith(fox)
+    choose("Open in new tab")
+    const { tabs, activeId } = useChatTabs.getState()
+    // The first one is the new chat that an app without chats starts with.
+    expect(tabs.map((tab) => tab.chat?.sessionId)).toEqual([undefined, MAIN, FOX])
+    expect(tabs.find((tab) => tab.id === activeId)?.chat).toMatchObject(fox)
   })
 
   it("opens an agent again with a second click in the chat, but not when the tab changes its place", async () => {

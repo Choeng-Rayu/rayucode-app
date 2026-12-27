@@ -95,8 +95,15 @@ import {
 import { inspectEngineCapabilities } from "./shared/engine-compat.js"
 import { compactSession } from "./shared/compact-request.js"
 import { OpenPermissions } from "./shared/agent-permissions.js"
+import { CONNECTION_LOST, TurnRecovery } from "./shared/turn-recovery.js"
 import { GLOBAL_RUNTIME_COMMANDS } from "./shared/runtime-commands.js"
-import { ReconnectLoop, reconnectMessage, type ReconnectProgress } from "./shared/reconnect.js"
+import {
+  isDisconnected,
+  ReconnectLoop,
+  reconnectMessage,
+  runAgainWhenBack,
+  type ReconnectProgress,
+} from "./shared/reconnect.js"
 import {
   evictPooledSession,
   listPooledClients,
@@ -786,6 +793,11 @@ export function hasLeftoverLegacyDesktopInstance(
   return findBridgePids(apiSocket).length > 0
 }
 
+interface OpenedSession {
+  client: RayucodeClient
+  info: SessionInfo
+}
+
 export class RayuDaemonClient extends EventEmitter {
   private socketPath: string
   private client: RayucodeClient | null = null
@@ -817,17 +829,31 @@ export class RayuDaemonClient extends EventEmitter {
   private desiredPermissionModeBySession = new Map<string, PermissionModeId>()
   private syncedPermissionModeBySession = new Map<string, PermissionModeId>()
   private readonly openPermissions = new OpenPermissions()
+  private readonly turnRecovery = new TurnRecovery({
+    // In one line with what the page does: two connections for one chat replace each other.
+    attach: (sessionId) =>
+      this.runForSession(sessionId, async () =>
+        this.ensureAttached(await this.connect(), sessionId, { deferPostAttachSync: true })
+      ),
+    isWorking: (sessionId) => this.pool.getActiveTurnSessionIds().includes(sessionId),
+    markWorking: (sessionId, isWorking) =>
+      isWorking ? this.pool.markTurnActive(sessionId) : this.pool.markTurnSettled(sessionId),
+    show: (frame) => this.emit("harness-event", frame as unknown as ServerFrame),
+  })
   private pendingPermissionSync = new Map<string, PermissionModeId>()
   private pendingToolSync = new Set<string>()
   private configuredToolSessions = new Set<string>()
   private readonly MAX_SESSION_CLIENTS = 6
   private readonly pool: SessionSocketPool<RayucodeClient>
   private readonly sessionQueue = new SessionOperationQueue()
+  private readonly openings = new Map<string, Promise<OpenedSession>>()
   private readonly claimingClients = new WeakSet<RayucodeClient>()
   private knownSessionIds = new Set<string>()
   private boundPrimaryCloseClients = new WeakSet<RayucodeClient>()
-  private historyRequestSeq = 0
-  private latestHistorySessionId: string | null = null
+  /** The chat that each window asked for last. */
+  private readonly latestHistoryRequest = new Map<string, string>()
+  /** Chats that a window has on screen or in a tab. */
+  private openSessionIds: ReadonlySet<string> = new Set()
   private status: DaemonConnectionStatus
   private readonly customResolveBinary?: () => string | undefined
   private readonly resolveBinary: () => string | undefined
@@ -940,10 +966,11 @@ export class RayuDaemonClient extends EventEmitter {
         return fresh
       },
       onFrame: (frame: HarnessFrameLike, sessionId: string, client: RayucodeClient) => {
-        this.emit("harness-event", frame as ServerFrame)
         const resolvedSid =
           (typeof frame.session_id === "string" && frame.session_id.trim()) ||
           sessionId
+        if (resolvedSid && this.turnRecovery.takes(resolvedSid, frame, client)) return
+        this.emit("harness-event", frame as ServerFrame)
         if (resolvedSid) this.followPermissions(resolvedSid, frame)
         if (
           resolvedSid &&
@@ -1042,22 +1069,23 @@ export class RayuDaemonClient extends EventEmitter {
         }
       },
       onClientEvicted: (sessionId: string) => {
-        this.openPermissions.forget(sessionId)
+        this.closePermissions(sessionId)
         this.knownSessionIds.delete(sessionId)
         this.configuredToolSessions.delete(sessionId)
         this.syncedPermissionModeBySession.delete(sessionId)
       },
       onSessionClosed: (sessionId: string, client: RayucodeClient) => {
-        this.openPermissions.forget(sessionId)
+        this.closePermissions(sessionId)
         this.knownSessionIds.delete(sessionId)
         this.configuredToolSessions.delete(sessionId)
         this.syncedPermissionModeBySession.delete(sessionId)
         if (this.client === client) {
           this.handlePrimaryClientDisconnected(client)
         }
+        this.turnRecovery.closed(sessionId)
         this.applyPendingEngineUpgradeIfIdle()
       },
-      disconnectMessage: "Connection to Rayu daemon lost.",
+      disconnectMessage: CONNECTION_LOST,
     })
   }
 
@@ -1072,12 +1100,34 @@ export class RayuDaemonClient extends EventEmitter {
     }
   }
 
-  getWorkingDirForSession(sessionId?: string): string {
+  getWorkingDirForSession(sessionId?: string, fallback?: string): string {
     if (sessionId) {
       const mapped = this.sessionWorkingDirs.get(sessionId)
       if (mapped) return mapped
     }
-    return this.activeWorkingDir ?? process.cwd()
+    return fallback ?? this.activeWorkingDir ?? process.cwd()
+  }
+
+  /**
+   * Chats on screen or in a tab keep their connection, in every window and however
+   * many others are opened. The pool itself only knows the chat opened last.
+   */
+  setOpenSessions(sessionIds: ReadonlySet<string>): void {
+    const before = this.openSessionIds
+    this.openSessionIds = new Set(sessionIds)
+    for (const id of before) if (!sessionIds.has(id)) this.unpinSession(id)
+    for (const id of sessionIds) this.pinIfOpen(id)
+  }
+
+  private pinIfOpen(sessionId: string): void {
+    const client = this.openSessionIds.has(sessionId) ? this.pool.get(sessionId) : undefined
+    if (client) this.pool.pinClient(client)
+  }
+
+  private unpinSession(sessionId: string): void {
+    const client = this.pool.get(sessionId)
+    // The connection that launched the engine is pinned for good.
+    if (client && client !== this.launchedClient) this.pool.unpinClient(client)
   }
 
   private getDesktopToolDeps(): DesktopToolDeps {
@@ -2201,7 +2251,10 @@ export class RayuDaemonClient extends EventEmitter {
   private registerSessionClient(sessionId: string, client: RayucodeClient): void {
     if (!sessionId) return
     this.bindPrimaryCloseFallback(client)
+    // The pool closes a connection that is replaced, unless it is pinned.
+    if (this.pool.get(sessionId) !== client) this.unpinSession(sessionId)
     this.pool.register(sessionId, client)
+    this.pinIfOpen(sessionId)
     this.pool.setFocusedSession(sessionId)
     this.knownSessionIds.add(sessionId)
   }
@@ -2541,9 +2594,13 @@ export class RayuDaemonClient extends EventEmitter {
       if (this.client) return this.client
     }
     if (this.connecting) return this.connecting
-    const recovery = this.reconnectLoop.progress
-    if (recovery && !options?.recoveryAttempt) {
-      throw new HarnessError("disconnected", reconnectMessage(recovery))
+    if (this.reconnectLoop.progress && !options?.recoveryAttempt) {
+      // Wait in line instead of failing: most connections are back in a second.
+      await this.reconnectLoop.wait()
+      if (this.client) return this.client
+      const recovery = this.reconnectLoop.progress
+      if (recovery) throw new HarnessError("disconnected", reconnectMessage(recovery))
+      return this.connect(workingDir, options)
     }
 
     if (this.shuttingDown) throw new Error("RayuCode is shutting down.")
@@ -3134,6 +3191,38 @@ export class RayuDaemonClient extends EventEmitter {
       }
       return client
     }
+    const { client: targetClient, info } = await this.openSession(client, sessionId)
+    const postAttachSync = Promise.allSettled([
+      this.syncSessionTools(targetClient, info.session_id),
+      this.syncDesiredPermissionMode(targetClient, info.session_id),
+    ])
+    if (!options?.deferPostAttachSync) {
+      await postAttachSync
+    } else {
+      void postAttachSync
+    }
+    return targetClient
+  }
+
+  /**
+   * Opens a chat. Two connections for one chat replace each other, so everybody
+   * who wants the same chat in the meantime gets the connection of the first.
+   */
+  private openSession(client: RayucodeClient, sessionId: string): Promise<OpenedSession> {
+    let opening = this.openings.get(sessionId)
+    if (!opening) {
+      opening = this.openSessionOnSocket(client, sessionId).finally(() =>
+        this.openings.delete(sessionId)
+      )
+      this.openings.set(sessionId, opening)
+    }
+    return opening
+  }
+
+  private async openSessionOnSocket(
+    client: RayucodeClient,
+    sessionId: string
+  ): Promise<OpenedSession> {
     // Just like `vscode/host/harnessSession.ts`, a socket connection in the
     // Rust daemon is bound to the first session it subscribes to. When
     // switching to a different sessionId, open a fresh socket connection so
@@ -3141,7 +3230,7 @@ export class RayuDaemonClient extends EventEmitter {
     // any active streaming session's socket.
     let targetClient = client
     const boundToOther =
-      this.attachedSessionId !== null ||
+      (this.attachedSessionId !== null && this.attachedSessionId !== sessionId) ||
       this.pool.isClientBound(targetClient) ||
       this.claimingClients.has(targetClient)
     if (boundToOther) {
@@ -3165,6 +3254,7 @@ export class RayuDaemonClient extends EventEmitter {
     }
     this.client = targetClient
     this.attachedSessionId = info.session_id
+    this.sessionInfoCache.set(info.session_id, info)
     if (info.working_dir) {
       this.sessionWorkingDirs.set(info.session_id, info.working_dir)
     }
@@ -3178,16 +3268,7 @@ export class RayuDaemonClient extends EventEmitter {
         status: "running",
       } as unknown as ServerFrame)
     }
-    const postAttachSync = Promise.allSettled([
-      this.syncSessionTools(targetClient, info.session_id),
-      this.syncDesiredPermissionMode(targetClient, info.session_id),
-    ])
-    if (!options?.deferPostAttachSync) {
-      await postAttachSync
-    } else {
-      void postAttachSync
-    }
-    return targetClient
+    return { client: targetClient, info }
   }
 
   async listSessions(
@@ -3338,6 +3419,7 @@ export class RayuDaemonClient extends EventEmitter {
       // Evict any idle pooled socket for a newly imported / re-synced session
       // so the next attachSession / getHistory re-attaches cleanly and loads
       // fresh history from disk instead of serving stale in-memory turns.
+      this.unpinSession(info.session_id)
       if (evictPooledSession(this.pool, info.session_id)) {
         if (this.attachedSessionId === info.session_id) {
           this.attachedSessionId = null
@@ -3473,7 +3555,7 @@ export class RayuDaemonClient extends EventEmitter {
         return attached
       }
 
-      let client = await this.connect()
+      const client = await this.connect()
       if (this.attachedSessionId === sessionId) {
         this.registerSessionClient(sessionId, client)
         if (!this.configuredToolSessions.has(sessionId)) {
@@ -3522,49 +3604,12 @@ export class RayuDaemonClient extends EventEmitter {
           return matched
         }
       }
-      const prevClient = client
-      if (
-        (this.attachedSessionId !== null &&
-          this.attachedSessionId !== sessionId) ||
-        this.pool.isClientBound(client) ||
-        this.claimingClients.has(client)
-      ) {
-        client = await this.dialSessionSocket()
-      }
-      this.claimingClients.add(client)
-      let info: SessionInfo
-      try {
-        info = await client.attachSession(sessionId)
-      } catch (err) {
-        if (client !== prevClient) {
-          try {
-            client.close()
-          } catch {
-            // ignore close errors on failed attach
-          }
-        }
-        throw err
-      } finally {
-        this.claimingClients.delete(client)
-      }
-      this.client = client
-      this.attachedSessionId = info.session_id
-      this.sessionInfoCache.set(info.session_id, info)
-      this.registerSessionClient(info.session_id, client)
-      if (info.status === "running" || info.status === "processing") {
-        this.pool.markTurnActive(info.session_id)
-        this.emit("harness-event", {
-          v: 1,
-          ev: "session_status",
-          session_id: info.session_id,
-          status: "running",
-        } as unknown as ServerFrame)
-      }
+      const opened = await this.openSession(client, sessionId)
       await Promise.allSettled([
-        this.syncSessionTools(client, info.session_id),
-        this.syncDesiredPermissionMode(client, info.session_id),
+        this.syncSessionTools(opened.client, opened.info.session_id),
+        this.syncDesiredPermissionMode(opened.client, opened.info.session_id),
       ])
-      return info
+      return opened.info
     })
   }
 
@@ -3651,42 +3696,75 @@ export class RayuDaemonClient extends EventEmitter {
     this.sessionInfoCache.delete(sessionId)
   }
 
+  /**
+   * A window that asks for another chat meanwhile no longer needs this one, so
+   * the request is given up. `requester` tells the windows apart.
+   */
   async getHistory(
-    rawSessionId: string
+    rawSessionId: string,
+    requester = ""
   ): Promise<{
     messages: HistoryMessage[]
     images: RenderedImage[]
     superseded?: boolean
   }> {
     const sessionId = await this.resolveAttachableSessionId(rawSessionId)
-    const seq = ++this.historyRequestSeq
-    this.latestHistorySessionId = sessionId
+    this.latestHistoryRequest.set(requester, sessionId)
+    const isSuperseded = () => this.latestHistoryRequest.get(requester) !== sessionId
     // Fast path: when this session already owns a pooled socket, read history
     // directly on it without blocking or being blocked by the global serialized
     // control queue (prevents multi-MB history reads from cascading timeouts).
     const pooled = this.pool.get(sessionId)
     if (pooled) {
-      return pooled.getHistoryWithImages(sessionId)
+      return this.readHistory(pooled, sessionId)
     }
     return this.runForSession(sessionId, async () => {
-      if (
-        seq !== this.historyRequestSeq &&
-        this.latestHistorySessionId !== sessionId
-      ) {
+      if (isSuperseded()) {
         return { messages: [], images: [], superseded: true }
       }
       let client = await this.connect()
       client = await this.ensureAttached(client, sessionId, {
         deferPostAttachSync: true,
       })
-      if (
-        seq !== this.historyRequestSeq &&
-        this.latestHistorySessionId !== sessionId
-      ) {
+      if (isSuperseded()) {
         return { messages: [], images: [], superseded: true }
       }
-      return client.getHistoryWithImages(sessionId)
+      return this.readHistory(client, sessionId)
     })
+  }
+
+  /** Which of these chats are gone: deleted, or moved to the archive. */
+  async findGoneSessions(sessionIds: readonly string[]): Promise<string[]> {
+    const client = await this.connect()
+    const listed = new Map(
+      (await client.listSessions({ includeArchived: true, limit: 200 })).map((info) => [
+        info.session_id,
+        Boolean(info.archived),
+      ])
+    )
+    const gone = await Promise.all(
+      sessionIds.map(async (sessionId) => {
+        const archived = listed.get(sessionId)
+        if (archived !== undefined) return archived
+        // The list ends after the newest chats. Ask for an older one by name. The
+        // engine has no messages of a chat that it does not know.
+        try {
+          return (await client.peekSession(sessionId, 1)).length === 0
+        } catch (err) {
+          return extractHarnessErrorCode(err) === "unknown_session"
+        }
+      })
+    )
+    return sessionIds.filter((_, index) => gone[index])
+  }
+
+  private async readHistory(
+    client: RayucodeClient,
+    sessionId: string
+  ): Promise<{ messages: HistoryMessage[]; images: RenderedImage[] }> {
+    const history = await client.getHistoryWithImages(sessionId)
+    this.turnRecovery.read(sessionId, history.messages)
+    return history
   }
 
   /**
@@ -3779,6 +3857,21 @@ export class RayuDaemonClient extends EventEmitter {
     content: string,
     images?: ImageAttachment[]
   ): Promise<void> {
+    // Until the message is on its way, every step may be repeated.
+    const isOnItsWay = { current: false }
+    const { recovery } = await runAgainWhenBack(
+      () => this.deliverMessage(sessionId, content, images, isOnItsWay),
+      (error) => !isOnItsWay.current && isDisconnected(error)
+    )
+    await recovery
+  }
+
+  private async deliverMessage(
+    sessionId: string,
+    content: string,
+    images: ImageAttachment[] | undefined,
+    isOnItsWay: { current: boolean }
+  ): Promise<{ recovery?: Promise<void> }> {
     return this.runForSession(sessionId, async () => {
       let client = await this.connect()
       client = await this.ensureAttached(client, sessionId)
@@ -3814,16 +3907,31 @@ export class RayuDaemonClient extends EventEmitter {
       const trimmed = content.trim()
       const finalContent =
         trimmed.length > 0 ? content : "Analyze the attached image(s)."
+      isOnItsWay.current = true
+      const note = this.turnRecovery.sent(sessionId, {
+        text: finalContent,
+        ...(images && images.length > 0 ? { images } : {}),
+      })
       this.pool.markTurnActive(sessionId)
       try {
-        await client.sendMessage(sessionId, finalContent, {
-          waitForAccept: true,
-          ...(images && images.length > 0 ? { images } : {}),
-        })
+        if (note) {
+          await client.sendMessageWithReminder(sessionId, finalContent, images ?? [], note, {
+            waitForAccept: true,
+          })
+        } else {
+          await client.sendMessage(sessionId, finalContent, {
+            waitForAccept: true,
+            ...(images && images.length > 0 ? { images } : {}),
+          })
+        }
       } catch (err) {
         this.pool.markTurnSettled(sessionId)
-        throw err
+        const recovery = isDisconnected(err) ? this.turnRecovery.recover(sessionId) : undefined
+        if (!recovery) throw err
+        // Not awaited here: it needs this chat, which is ours until we return.
+        return { recovery }
       }
+      return {}
     })
   }
 
@@ -3875,11 +3983,14 @@ export class RayuDaemonClient extends EventEmitter {
       const target = await this.resolveSessionTarget(sessionId)
       this.pool.markTurnActive(sessionId)
       if (typeof target.softInterruptWithId === "function") {
-        await target.softInterruptWithId(sessionId, finalContent, {
+        const options = {
           urgent,
           ...(clientId ? { clientId } : {}),
           ...(images && images.length > 0 ? { images } : {}),
-        })
+        }
+        await this.turnRecovery.steer(sessionId, { text: finalContent, ...options }, () =>
+          target.softInterruptWithId(sessionId, finalContent, options)
+        )
       } else if (
         images &&
         images.length > 0 &&
@@ -3921,12 +4032,14 @@ export class RayuDaemonClient extends EventEmitter {
           target.capabilities.length === 0 ||
           target.supports("soft_interrupt_ids"))
       ) {
+        this.turnRecovery.unsteer(sessionId, interruptId)
         const cancelled = await target.cancelSoftInterrupt(
           sessionId,
           interruptId
         )
         return { ok: true, cancelled }
       }
+      this.turnRecovery.unsteer(sessionId)
       await target.cancelSoftInterrupts(sessionId)
       return { ok: true, cancelled: true }
     } catch (err) {
@@ -3939,6 +4052,7 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   async cancel(sessionId: string): Promise<void> {
+    this.turnRecovery.stopped(sessionId)
     const target = await this.resolveSessionTarget(sessionId)
     this.pool.markTurnSettled(sessionId)
     await target.cancel(sessionId)
@@ -3953,6 +4067,18 @@ export class RayuDaemonClient extends EventEmitter {
     this.openPermissions.close(sessionId, requestId)
     this.pool.markPermissionPending(sessionId, this.openPermissions.has(sessionId))
     await target.respondToPermission(sessionId, requestId, decision)
+  }
+
+  /** The engine denies open questions when the connection of their chat closes. */
+  private closePermissions(sessionId: string): void {
+    for (const requestId of this.openPermissions.forget(sessionId)) {
+      this.emit("harness-event", {
+        ev: "permission_resolved",
+        session_id: sessionId,
+        request_id: requestId,
+        decision: "deny",
+      } as unknown as ServerFrame)
+    }
   }
 
   /**
@@ -4545,6 +4671,10 @@ export class RayuDaemonClient extends EventEmitter {
         })) as T
       case "sessions.history":
         return (await this.getHistory(String(p.sessionId))) as T
+      case "sessions.findGone":
+        return (await this.findGoneSessions(
+          Array.isArray(p.sessionIds) ? p.sessionIds.map(String).slice(0, 100) : []
+        )) as T
       case "sessions.send":
         await this.sendMessage(
           String(p.sessionId),

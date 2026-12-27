@@ -29,6 +29,12 @@ import type { BridgeManager } from "../runtime/bridgeManager.js";
 import type { FeatureRouter } from "../runtime/featureRouters.js";
 import type { SessionHub } from "../runtime/sessionHub.js";
 import {
+  CHAT_TAB_VIEW_TYPE,
+  ChatTabs,
+  type ChatTabMark,
+  type ChatTabRequest,
+} from "./chatTabs.js";
+import {
   editorPanelTitle,
   revealColumn,
   shouldLockGroup,
@@ -41,6 +47,7 @@ function getVscode(): typeof vscode {
 export const SIDEBAR_VIEW_ID = "rayucode.chat";
 export const WORKSPACE_PANEL_VIEW_TYPE = "rayucode.workspace";
 export const SWARM_PANEL_VIEW_TYPE = "rayucode.swarm";
+export { CHAT_TAB_VIEW_TYPE };
 export const SIDEBAR_SURFACE_ID = "sidebar-main";
 export const EDITOR_PANEL_SURFACE_ID = "editor-panel-main";
 export const SWARM_TAB_SURFACE_ID = "swarm-tab-main";
@@ -56,6 +63,9 @@ const DENSITY_STATE_KEY = "rayucode.appearance.density";
 const REDUCE_MOTION_KEY = "rayucode.appearance.reduceMotion";
 const PROJECT_ICONS_KEY = "rayucode.workspace.projectIcons";
 const AUTO_OPEN_SWARM_TAB_KEY = "rayucode.swarm.autoOpenTab";
+
+/** Calls that a page makes only because the user did something in it. */
+const USER_CALLS = new Set(["sessions.create", "sessions.attach"]);
 
 export interface SurfaceCommandQueueOptions {
   maxPerSurface?: number;
@@ -286,6 +296,7 @@ export class WorkspacePanelManager
     turnActivity?: Record<string, unknown>;
   };
   private currentRoute: AppRoute = "home";
+  private readonly chatTabs: ChatTabs;
   private readonly disposables: vscode.Disposable[] = [];
   private readonly surfaceQueue = new SurfaceCommandQueue<HostToWebviewMessage>({
     maxPerSurface: 10,
@@ -302,6 +313,25 @@ export class WorkspacePanelManager
     private readonly authManager?: RayuHostAuthManager,
   ) {
     const vscodeApi = getVscode();
+    const mediaUri = vscodeApi.Uri.joinPath(context.extensionUri, "media");
+    this.chatTabs = new ChatTabs({
+      api: vscodeApi,
+      hub: sessionHub,
+      workspaceState: context.workspaceState,
+      mediaUri,
+      icon: (mark) => this.buildPanelIconPath(mediaUri, mark),
+      connect: (panel, surfaceId, chatId) => {
+        const page = this.attachWebviewSurface(
+          panel.webview,
+          "chatTab",
+          surfaceId,
+          panel.onDidDispose,
+          () => {},
+        );
+        sessionHub.setSurfaceChat(surfaceId, chatId ?? null);
+        return page;
+      },
+    });
     this.disposables.push(
       vscodeApi.workspace.onDidChangeWorkspaceFolders(() => {
         void this.broadcastWorkspacesChanged();
@@ -567,28 +597,99 @@ export class WorkspacePanelManager
     });
   }
 
-  private buildPanelIconPath(mediaUri: vscode.Uri): {
+  private buildPanelIconPath(
+    mediaUri: vscode.Uri,
+    mark?: ChatTabMark,
+  ): {
     light: vscode.Uri;
     dark: vscode.Uri;
   } {
     const vscodeApi = getVscode();
-    const foxIconUri = vscodeApi.Uri.joinPath(mediaUri, "rayu-fox.png");
-    return {
-      light: foxIconUri,
-      dark: foxIconUri,
-    };
+    const file = (theme: string) =>
+      vscodeApi.Uri.joinPath(
+        mediaUri,
+        mark ? `rayu-fox-${mark}-${theme}.svg` : "rayu-fox.png",
+      );
+    return { light: file("light"), dark: file("dark") };
   }
 
-  getEditorPanelViewColumn(): vscode.ViewColumn | undefined {
-    return this.editorPanel?.viewColumn;
+  /** The column of the tab that was used last, so that files open next to it. */
+  getUsedPanelViewColumn(): vscode.ViewColumn | undefined {
+    const used = this.sessionHub.getLastUsedSurfaceId();
+    return (
+      (used ? this.chatTabs.columnOf(used) : undefined) ??
+      this.editorPanel?.viewColumn
+    );
   }
 
   hasVisibleWebview(): boolean {
     return Boolean(
       this.sidebarView?.visible ||
         this.editorPanel?.visible ||
-        this.swarmPanel?.visible,
+        this.swarmPanel?.visible ||
+        this.chatTabs.hasVisible(),
     );
+  }
+
+  /** Opens a chat, or a new one, in a tab of its own, ready to type in. */
+  async openChatTab(request?: ChatTabRequest): Promise<void> {
+    this.focusChat(await this.chatTabs.open(request));
+  }
+
+  /** Goes to where a chat is open, if it is. */
+  async showOpenChat(sessionId: string): Promise<boolean> {
+    const isIn = (surfaceId: string) =>
+      this.sessionHub.getSurfaceChat(surfaceId) === sessionId;
+    let surfaceId = this.chatTabs.showChat(sessionId);
+    if (!surfaceId && this.editorPanel && isIn(EDITOR_PANEL_SURFACE_ID)) {
+      surfaceId = EDITOR_PANEL_SURFACE_ID;
+      await this.openWorkspacePanel();
+    }
+    if (!surfaceId && this.sidebarView && isIn(SIDEBAR_SURFACE_ID)) {
+      surfaceId = SIDEBAR_SURFACE_ID;
+      await getVscode().commands.executeCommand(`${SIDEBAR_VIEW_ID}.focus`);
+    }
+    if (surfaceId) this.focusChat(surfaceId);
+    return Boolean(surfaceId);
+  }
+
+  /** Shows the chat of a page, which can be on its settings, and focuses the input. */
+  private focusChat(surfaceId: string): void {
+    this.dispatchToSurface(surfaceId, {
+      type: "rayucode.host.command",
+      command: "focusComposer",
+    });
+  }
+
+  /**
+   * Where the user talks to RayuCode: the place that was used last, or the
+   * preferred one when that is closed.
+   */
+  async openUsedSurface(): Promise<string> {
+    const used = this.sessionHub.getLastUsedSurfaceId();
+    if (used && this.chatTabs.showSurface(used)) return used;
+    if (used === EDITOR_PANEL_SURFACE_ID && this.editorPanel) {
+      await this.openWorkspacePanel();
+      return used;
+    }
+    return this.openPreferredSurface(
+      used === SIDEBAR_SURFACE_ID ? { locationOverride: "secondarySidebar" } : {},
+    );
+  }
+
+  /** Shows the background processes of the chat that the user works in. */
+  async openBackgroundProcesses(): Promise<void> {
+    const surfaceId = await this.openUsedSurface();
+    const sessionId =
+      this.sessionHub.getSurfaceChat(surfaceId) ??
+      // A tab with a new chat has no processes. Other pages go to the chat used last.
+      (this.chatTabs.has(surfaceId) ? undefined : this.sessionHub.getLastChatId());
+    this.dispatchToSurface(surfaceId, {
+      type: "rayucode.ui.navigate",
+      route: sessionId ? "workspace" : "home",
+      sessionId,
+      openProcessesDrawer: true,
+    });
   }
 
   getPreferredNotificationSurface(): "editorPanel" | "sidebar" | undefined {
@@ -639,6 +740,11 @@ export class WorkspacePanelManager
       if (typeof rec.sessionId === "string" && rec.sessionId.trim()) {
         restoredSessionId = rec.sessionId.trim();
       }
+    }
+
+    if (panel.viewType === CHAT_TAB_VIEW_TYPE) {
+      this.chatTabs.restore(panel, rawState);
+      return;
     }
 
     if (panel.viewType === SWARM_PANEL_VIEW_TYPE) {
@@ -733,7 +839,8 @@ export class WorkspacePanelManager
         this.dispatchToSurface(EDITOR_PANEL_SURFACE_ID, {
           type: "rayucode.ui.navigate",
           route: options.route ?? this.currentRoute,
-          sessionId: options.sessionId ?? this.sessionHub.getActiveSessionId(),
+          // Without one, the page keeps its own chat.
+          sessionId: options.sessionId,
           openProcessesDrawer: options.openProcessesDrawer,
         });
       }
@@ -950,7 +1057,7 @@ export class WorkspacePanelManager
       this.dispatchToSurface(SIDEBAR_SURFACE_ID, {
         type: "rayucode.ui.navigate",
         route: options.route ?? this.currentRoute,
-        sessionId: options.sessionId ?? this.sessionHub.getActiveSessionId(),
+        sessionId: options.sessionId,
         openProcessesDrawer: options.openProcessesDrawer,
       });
     }
@@ -1050,9 +1157,21 @@ export class WorkspacePanelManager
         .catch(() => this.sessionHub.getWorkspaceLedger());
       if (cleaned) return;
       const daemonStatus = this.bridgeManager.getStatus();
-      const route = initialNav?.route ?? this.currentRoute;
+      // A page that loads again, for example in another window, shows its chat again.
+      const shown = this.sessionHub.getSurfaceChat(surfaceId);
+      const route =
+        shown === undefined
+          ? (initialNav?.route ?? this.currentRoute)
+          : shown
+            ? "workspace"
+            : "home";
       const sessionId =
-        initialNav?.sessionId ?? this.sessionHub.getActiveSessionId();
+        shown === undefined
+          ? (initialNav?.sessionId ?? this.sessionHub.getActiveSessionId())
+          : (shown ?? undefined);
+      const chat = sessionId
+        ? (this.sessionHub.getChatInfo(sessionId) ?? this.chatTabs.chatOf(surfaceId))
+        : undefined;
       const accountStatus = this.authManager
         ? this.authManager.getAccountStatusSnapshot()
         : undefined;
@@ -1082,6 +1201,7 @@ export class WorkspacePanelManager
         reduceMotion,
         route,
         sessionId,
+        ...(chat ? { chat } : {}),
         capabilities: daemonStatus.capabilities,
         daemonStatus,
         workspaces,
@@ -1097,7 +1217,7 @@ export class WorkspacePanelManager
               fileChanges,
               todos: sessionId ? this.sessionHub.getCachedTodos(sessionId) : [],
               defaultPermissionMode: this.sessionHub.getDefaultPermissionMode(),
-              activePermissionMode: this.sessionHub.getActivePermissionMode(),
+              activePermissionMode: this.sessionHub.getPermissionModeOf(sessionId),
             }),
         activeSwarmRaw: this.sessionHub.getActiveSwarmRaw(),
         pendingPermissions: this.sessionHub.getPendingPermissionsSnapshot(),
@@ -1113,6 +1233,17 @@ export class WorkspacePanelManager
           sessionId,
           openProcessesDrawer: true,
         });
+      }
+
+      const turn =
+        sessionId && !isSwarmTab
+          ? this.sessionHub.getRunningTurn(sessionId)
+          : undefined;
+      if (turn) postToSurface({ type: "rayucode.turn.replay", turn });
+      if (surface === "chatTab" && sessionId) {
+        void this.sessionHub
+          .attachSession(sessionId, { keepActive: true })
+          .catch(() => {});
       }
 
       const queuedMessages = this.surfaceQueue.markReady(surfaceId);
@@ -1157,7 +1288,7 @@ export class WorkspacePanelManager
         return;
       }
       try {
-        await this.handleWebviewMessage(raw, postToSurface, sendInit);
+        await this.handleWebviewMessage(raw, surfaceId, postToSurface, sendInit);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         if (
@@ -1205,6 +1336,7 @@ export class WorkspacePanelManager
 
   private async handleWebviewMessage(
     raw: unknown,
+    surfaceId: string,
     postToSurface: (message: HostToWebviewMessage) => void,
     sendInit: () => Promise<void>,
   ): Promise<void> {
@@ -1240,27 +1372,60 @@ export class WorkspacePanelManager
         break;
       }
       case "rayucode.rpc.call": {
+        if (USER_CALLS.has(message.method)) this.sessionHub.useSurface(surfaceId);
         const result = await this.featureRouter.dispatch(
           message.id,
           message.method,
           message.params,
+          this.sessionHub.getCaller(surfaceId),
         );
         postToSurface(result);
         break;
       }
       case "rayucode.harness.request": {
-        await this.sessionHub.handleHarnessRequest(message.frame, (replyFrame) => {
-          postToSurface({
-            type: "rayucode.harness.frame",
-            frame: replyFrame,
-          });
-        });
+        await this.sessionHub.handleHarnessRequest(
+          message.frame,
+          (replyFrame) => {
+            postToSurface({
+              type: "rayucode.harness.frame",
+              frame: replyFrame,
+            });
+          },
+          surfaceId,
+        );
         break;
       }
       case "rayucode.ui.titleChanged": {
-        if (this.editorPanel) {
+        if (this.editorPanel && surfaceId === EDITOR_PANEL_SURFACE_ID) {
           this.editorPanel.title = editorPanelTitle(message.title);
         }
+        break;
+      }
+      case "rayucode.ui.chatShown": {
+        this.sessionHub.setSurfaceChat(surfaceId, message.sessionId);
+        this.chatTabs.chatShown(surfaceId, message.sessionId);
+        break;
+      }
+      case "rayucode.ui.focused": {
+        this.sessionHub.useSurface(surfaceId);
+        break;
+      }
+      case "rayucode.ui.openChatTab": {
+        await this.openChatTab({
+          sessionId: message.sessionId,
+          title: message.title,
+          newWindow: message.newWindow,
+        });
+        break;
+      }
+      case "rayucode.ui.showChat": {
+        if (!(await this.showOpenChat(message.sessionId))) {
+          await this.openChatTab({ sessionId: message.sessionId });
+        }
+        break;
+      }
+      case "rayucode.ui.closeTab": {
+        this.chatTabs.close(surfaceId);
         break;
       }
       case "rayucode.ui.openEditorPanel": {
@@ -1288,6 +1453,13 @@ export class WorkspacePanelManager
       }
       case "rayucode.ui.syncSwarmActivity": {
         const prev = this.lastSwarmFocus;
+        // The Swarm tab does not jump to the chat of a tab, or to one of its agents.
+        if (
+          this.chatTabs.has(surfaceId) &&
+          prev?.sessionId !== message.sessionId
+        ) {
+          break;
+        }
         const sameSession =
           !prev?.sessionId || prev.sessionId === message.sessionId;
         this.lastSwarmFocus = {
@@ -1381,7 +1553,22 @@ export class WorkspacePanelManager
         break;
       }
       case "rayucode.editor.openTerminal": {
-        const resolved = resolveTerminalCwdForMessage(this.sessionHub, message);
+        const caller = this.sessionHub.getCaller(surfaceId);
+        const resolved = resolveTerminalCwdForMessage(
+          {
+            getSessionWorkingDir: (sessionId) => {
+              if (sessionId || !caller) {
+                return this.sessionHub.getSessionWorkingDir(sessionId);
+              }
+              return caller.chatId
+                ? this.sessionHub.getSessionWorkingDir(caller.chatId)
+                : undefined;
+            },
+            getSessionWorkingDirForSession: (sessionId) =>
+              this.resolveStrictSessionWorkingDir(sessionId),
+          },
+          message,
+        );
         if (!resolved.ok) {
           void vscodeApi.window.showWarningMessage(resolved.warning);
           break;
@@ -1524,6 +1711,7 @@ export class WorkspacePanelManager
     this.editorPanel?.dispose();
     this.swarmPanelDisposable?.dispose();
     this.swarmPanel?.dispose();
+    this.chatTabs.dispose();
     for (const d of this.disposables) d.dispose();
     this.disposables.length = 0;
   }

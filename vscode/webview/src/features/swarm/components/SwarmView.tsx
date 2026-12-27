@@ -37,19 +37,22 @@ async function openWorktree({ worktreePath: path }: SharedSwarmAgent) {
   if (path) await requireOperation(callRpc("swarm.worktreeOpen", { path })).catch(() => {});
 }
 
+function openAgentTab(agent: SharedSwarmAgent, newWindow = false) {
+  if (!agent.sessionId) return;
+  postToHost({
+    type: "rayucode.ui.openChatTab",
+    sessionId: agent.sessionId,
+    title: agentTitle(agent),
+    ...(newWindow ? { newWindow } : {}),
+  });
+}
+
 function openAgentChat(agent: SharedSwarmAgent) {
   if (!agent.sessionId) return;
-  const { surface, setActiveSession } = useAppStore.getState();
-  if (surface === "swarmTab") {
-    postToHost({
-      type: "rayucode.ui.openEditorPanel",
-      route: "workspace",
-      sessionId: agent.sessionId,
-      beside: false,
-    });
-  } else {
-    setActiveSession(agent.sessionId, agentTitle(agent));
-  }
+  const { surface, openChat } = useAppStore.getState();
+  // The Swarm tab has no chat of its own, and the main chat stays where it is.
+  if (surface === "swarmTab") openAgentTab(agent);
+  else openChat(agent.sessionId, agentTitle(agent));
 }
 
 export interface SwarmViewProps {
@@ -160,6 +163,8 @@ export function SwarmView({ className }: SwarmViewProps) {
         onOpenReadFile={openFile}
         onOpenAgentWorktree={openWorktree}
         onOpenAgentChat={openAgentChat}
+        onOpenAgentInNewTab={openAgentTab}
+        onOpenAgentInNewWindow={(agent) => openAgentTab(agent, true)}
         onInspectWorktreeDiff={openChanges}
         className={className}
       />

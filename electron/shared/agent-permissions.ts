@@ -125,7 +125,8 @@ export function namesOfWaitingAgents(
 
 /** The engine does not know this question any more: it was answered elsewhere, or the agent has ended. */
 export function isPermissionGone(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error ?? "")
+  const cause = error instanceof Error && error.cause instanceof Error ? error.cause : error
+  const message = cause instanceof Error ? cause.message : String(cause ?? "")
   return /unknown or closed permission request|permission request was cancelled/i.test(message)
 }
 
@@ -152,8 +153,11 @@ export class OpenPermissions {
     this.keep(sessionId, ([, permission]) => isAgentPermission(permission))
   }
 
-  forget(sessionId: string): void {
+  /** The connection of this chat is gone. Returns the questions that end with it. */
+  forget(sessionId: string): string[] {
+    const requestIds = [...(this.bySession.get(sessionId)?.keys() ?? [])]
     this.bySession.delete(sessionId)
+    return requestIds
   }
 
   private keep(

@@ -179,14 +179,14 @@ describe("Swarm view in VS Code", () => {
       path: "/work/shop/src/login.tsx",
       line: 1,
     });
-    // The swarm tab has no chat of its own. The chat opens next to it.
+    // The swarm tab has no chat of its own, and the main chat keeps its place.
+    const tab = { type: "rayucode.ui.openChatTab", sessionId: FOX, title: "Login page" };
     fireEvent.click(screen.getByTestId("inspector-open-chat-btn"));
-    expect(postToHost).toHaveBeenCalledWith({
-      type: "rayucode.ui.openEditorPanel",
-      route: "workspace",
-      sessionId: FOX,
-      beside: false,
-    });
+    expect(postToHost).toHaveBeenLastCalledWith(tab);
+    fireEvent.click(screen.getByTestId("inspector-back"));
+    fireEvent.click(screen.getByTestId(`agent-menu-${FOX}`));
+    fireEvent.click(screen.getByText("Open in new window"));
+    expect(postToHost).toHaveBeenLastCalledWith({ ...tab, newWindow: true });
   });
 
   it("hides what the connected engine cannot do", () => {

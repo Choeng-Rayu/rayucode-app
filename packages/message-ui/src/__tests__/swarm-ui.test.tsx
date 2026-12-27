@@ -560,7 +560,7 @@ describe("swarm view: agents", () => {
     expect(items("fox")).toEqual(["Open chat", "Stop"]);
     expect(items("otter")).toEqual(["Open chat"]);
     update({ onOpenAgentInNewTab, onOpenAgentInNewWindow });
-    expect(items("fox")).toEqual(["Open chat", "Open in a new tab", "Open in a new window", "Stop"]);
+    expect(items("fox")).toEqual(["Open chat", "Open in new tab", "Open in new window", "Stop"]);
     fireEvent.click(screen.getByTestId("agent-menu-fox"));
     fireEvent.click(screen.getByTestId("agent-open-window-fox"));
     expect(onOpenAgentInNewWindow.mock.calls[0]![0]).toMatchObject({ id: "fox" });

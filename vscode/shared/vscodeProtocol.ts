@@ -27,7 +27,12 @@ export const AppRouteSchema = z.enum([
 ]);
 export type AppRoute = z.infer<typeof AppRouteSchema>;
 
-export const SurfaceKindSchema = z.enum(["sidebar", "editorPanel", "swarmTab"]);
+export const SurfaceKindSchema = z.enum([
+  "sidebar",
+  "editorPanel",
+  "chatTab",
+  "swarmTab",
+]);
 export type SurfaceKind = z.infer<typeof SurfaceKindSchema>;
 
 export const ThemePreferenceSchema = z.enum(["auto", "dark", "light", "vscode"]);
@@ -3135,6 +3140,30 @@ export const WebviewToHostMessageSchema = z.discriminatedUnion("type", [
     type: z.literal("rayucode.ui.titleChanged"),
     title: z.string().max(300).nullable(),
   }),
+  // Which chat this page shows. `null` on a new chat.
+  z.object({
+    type: z.literal("rayucode.ui.chatShown"),
+    sessionId: z.string().min(1).nullable(),
+  }),
+  // The user works in this page now.
+  z.object({
+    type: z.literal("rayucode.ui.focused"),
+  }),
+  // Without a chat: a new one.
+  z.object({
+    type: z.literal("rayucode.ui.openChatTab"),
+    sessionId: z.string().min(1).optional(),
+    title: z.string().max(300).optional(),
+    newWindow: z.boolean().optional(),
+  }),
+  // Go to where a chat is open. If it is open nowhere, it gets a tab.
+  z.object({
+    type: z.literal("rayucode.ui.showChat"),
+    sessionId: z.string().min(1),
+  }),
+  z.object({
+    type: z.literal("rayucode.ui.closeTab"),
+  }),
   z.object({
     type: z.literal("rayucode.ui.openEditorPanel"),
     route: AppRouteSchema.optional(),
@@ -3265,6 +3294,27 @@ export const RpcResultErrorSchema = z.object({
   error: z.string(),
 });
 
+/** The name of a chat, and for the chat of an agent also the chat it works for. */
+export const ChatInfoViewSchema = z.object({
+  sessionId: z.string(),
+  title: z.string(),
+  mainChatId: z.string().optional(),
+});
+export type ChatInfoView = z.infer<typeof ChatInfoViewSchema>;
+
+/**
+ * What a turn that is still running did so far, for a page that was not there
+ * from its start. The saved messages end where this begins.
+ */
+export const RunningTurnViewSchema = z.object({
+  sessionId: z.string(),
+  /** Missing when the turn already ran when the chat was connected. */
+  prompt: z.string().optional(),
+  startedAtMs: z.number(),
+  frames: z.array(z.record(z.string(), z.unknown())),
+});
+export type RunningTurnView = z.infer<typeof RunningTurnViewSchema>;
+
 export const HostToWebviewMessageSchema = z.union([
   z.object({
     type: z.literal("rayucode.host.init"),
@@ -3276,6 +3326,7 @@ export const HostToWebviewMessageSchema = z.union([
     reduceMotion: z.boolean().optional(),
     route: AppRouteSchema,
     sessionId: z.string().optional(),
+    chat: ChatInfoViewSchema.optional(),
     capabilities: z.array(z.string()),
     daemonStatus: DaemonStatusViewSchema,
     workspaces: z.array(WorkspaceFolderViewSchema),
@@ -3333,6 +3384,14 @@ export const HostToWebviewMessageSchema = z.union([
   z.object({
     type: z.literal("rayucode.harness.frame"),
     frame: z.record(z.string(), z.unknown()),
+  }),
+  z.object({
+    type: z.literal("rayucode.chat.changed"),
+    chat: ChatInfoViewSchema,
+  }),
+  z.object({
+    type: z.literal("rayucode.turn.replay"),
+    turn: RunningTurnViewSchema,
   }),
   z.object({
     type: z.literal("rayucode.permission.resolved"),

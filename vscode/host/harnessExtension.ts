@@ -37,6 +37,7 @@ import {
   buildTerminalInjection,
 } from "./bridges/terminalBridge.js";
 import {
+  CHAT_TAB_VIEW_TYPE,
   SIDEBAR_VIEW_ID,
   SWARM_PANEL_VIEW_TYPE,
   WORKSPACE_PANEL_VIEW_TYPE,
@@ -147,7 +148,8 @@ export function activate(context: vscode.ExtensionContext): void {
       (context.extension.packageJSON as { version?: unknown } | undefined)
         ?.version ?? "",
     ),
-    isTurnActive: () => sessionHub?.getIsTurnStreaming() ?? false,
+    // An update restarts the engine, which all chats use.
+    isTurnActive: () => sessionHub?.isAnyChatWorking() ?? false,
   });
   const gitBridge = new GitChangesBridge(
     () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
@@ -270,7 +272,7 @@ export function activate(context: vscode.ExtensionContext): void {
   );
 
   editorBridge.setPanelViewColumnResolver(() =>
-    panelManager.getEditorPanelViewColumn(),
+    panelManager.getUsedPanelViewColumn(),
   );
 
   const syncStatusBar = (): void => {
@@ -326,7 +328,8 @@ export function activate(context: vscode.ExtensionContext): void {
   });
 
   notificationsManager.on("newUnseen", (unseen: RayuPopMessage[]) => {
-    if (unseen.length === 0 || panelManager.hasVisibleWebview()) {
+    // Chat tabs do not show announcements.
+    if (unseen.length === 0 || panelManager.getPreferredNotificationSurface()) {
       return;
     }
     const lead = unseen[0];
@@ -375,6 +378,7 @@ export function activate(context: vscode.ExtensionContext): void {
     void showToast(`${alert.title}. ${alert.body}`, "Open Session").then(
       async (choice) => {
         if (choice !== "Open Session") return;
+        if (await panelManager.showOpenChat(alert.sessionId)) return;
         const surfaceId = await panelManager.openPreferredSurface();
         panelManager.dispatchToSurface(surfaceId, {
           type: "rayucode.host.command",
@@ -423,7 +427,7 @@ export function activate(context: vscode.ExtensionContext): void {
   });
   sessionHub.on("stateChanged", () => {
     syncStatusBar();
-    if (!sessionHub.getIsTurnStreaming()) {
+    if (!sessionHub.isAnyChatWorking()) {
       bridgeManager.notifyTurnIdle();
     }
   });
@@ -472,11 +476,11 @@ export function activate(context: vscode.ExtensionContext): void {
   syncStatusBar();
   bridgeManager.bootstrapOnStartup();
 
-  const injectIntoPreferredSurface = async (
+  const injectIntoUsedSurface = async (
     injection: ComposerInjectionPayload,
     options: { broadcastSelection?: boolean } = {},
   ): Promise<void> => {
-    const surfaceId = await panelManager.openPreferredSurface();
+    const surfaceId = await panelManager.openUsedSurface();
     if (options.broadcastSelection && injection.selection !== undefined) {
       sessionHub.broadcast({
         type: "rayucode.editor.selectionChanged",
@@ -520,7 +524,7 @@ export function activate(context: vscode.ExtensionContext): void {
     const activeUri = vscode.window.activeTextEditor?.document.uri;
     const autoSubmit = panelManager.getWorkbenchSettings().contextActionsAutoSubmit;
 
-    await injectIntoPreferredSurface(
+    await injectIntoUsedSurface(
       {
         id: nextInjectionId(`sel_${intent}`),
         mentions: [selection.relativePath],
@@ -601,7 +605,7 @@ export function activate(context: vscode.ExtensionContext): void {
       autoSubmit,
     });
 
-    await injectIntoPreferredSurface(injection, { broadcastSelection: true });
+    await injectIntoUsedSurface(injection, { broadcastSelection: true });
   };
 
   const runTerminalAction = async (
@@ -623,7 +627,7 @@ export function activate(context: vscode.ExtensionContext): void {
       autoSubmit,
     });
 
-    await injectIntoPreferredSurface(injection);
+    await injectIntoUsedSurface(injection);
   };
 
   context.subscriptions.push(
@@ -659,6 +663,10 @@ export function activate(context: vscode.ExtensionContext): void {
     ),
     vscode.window.registerWebviewPanelSerializer(
       SWARM_PANEL_VIEW_TYPE,
+      panelManager,
+    ),
+    vscode.window.registerWebviewPanelSerializer(
+      CHAT_TAB_VIEW_TYPE,
       panelManager,
     ),
     vscode.languages.registerCodeActionsProvider(
@@ -728,10 +736,7 @@ export function activate(context: vscode.ExtensionContext): void {
       await vscode.commands.executeCommand("workbench.view.scm");
     }),
     vscode.commands.registerCommand("rayucode.openBackgroundProcesses", async () => {
-      await panelManager.openPreferredSurface({
-        route: "workspace",
-        openProcessesDrawer: true,
-      });
+      await panelManager.openBackgroundProcesses();
     }),
     vscode.commands.registerCommand("rayucode.openSettings", async () => {
       await panelManager.openPreferredSurface({ route: "settings" });
@@ -757,6 +762,12 @@ export function activate(context: vscode.ExtensionContext): void {
         command: "newSession",
       });
     }),
+    vscode.commands.registerCommand("rayucode.newChatInNewTab", async () => {
+      await panelManager.openChatTab();
+    }),
+    vscode.commands.registerCommand("rayucode.newChatInNewWindow", async () => {
+      await panelManager.openChatTab({ newWindow: true });
+    }),
     vscode.commands.registerCommand("rayucode.resumeSession", async () => {
       const surfaceId = await panelManager.openPreferredSurface();
       panelManager.dispatchToSurface(surfaceId, {
@@ -768,7 +779,7 @@ export function activate(context: vscode.ExtensionContext): void {
     // --- Tier 2 Editor, Explorer, Tab, Diagnostic, Terminal & Git Context Actions ---
     vscode.commands.registerCommand("rayucode.sendSelection", async () => {
       const selection = editorBridge.readActiveSelectionImmediate();
-      const surfaceId = await panelManager.openPreferredSurface();
+      const surfaceId = await panelManager.openUsedSurface();
       sessionHub.broadcast({
         type: "rayucode.editor.selectionChanged",
         selection,
@@ -805,7 +816,7 @@ export function activate(context: vscode.ExtensionContext): void {
           );
           return;
         }
-        await injectIntoPreferredSurface({
+        await injectIntoUsedSurface({
           id: nextInjectionId("ctx"),
           mentions,
           workingDir: resolveWorkingDirForUri(uris[0]),
@@ -826,7 +837,7 @@ export function activate(context: vscode.ExtensionContext): void {
           );
           return;
         }
-        await injectIntoPreferredSurface({
+        await injectIntoUsedSurface({
           id: nextInjectionId("ask_res"),
           mentions,
           workingDir: resolveWorkingDirForUri(uris[0]),
@@ -906,7 +917,7 @@ export function activate(context: vscode.ExtensionContext): void {
       ].join("\n\n");
 
       const autoSubmit = panelManager.getWorkbenchSettings().contextActionsAutoSubmit;
-      await injectIntoPreferredSurface({
+      await injectIntoUsedSurface({
         id: nextInjectionId("git_review"),
         prompt,
         mode: "append",
@@ -946,7 +957,7 @@ export function activate(context: vscode.ExtensionContext): void {
       ].join("\n\n");
 
       const autoSubmit = panelManager.getWorkbenchSettings().contextActionsAutoSubmit;
-      await injectIntoPreferredSurface({
+      await injectIntoUsedSurface({
         id: nextInjectionId("git_commit"),
         prompt,
         mode: "append",

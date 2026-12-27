@@ -1,3 +1,4 @@
+import { explainError } from "../../../../electron/shared/plain-error.js";
 import {
   parseHostToWebviewMessage,
   type HostToWebviewMessage,
@@ -27,7 +28,10 @@ export class RpcError extends Error {
   readonly method: RpcMethod;
 
   constructor(method: RpcMethod, code: string, message: string) {
-    super(message);
+    // In words for the user. The host has written the original into its log.
+    super(explainError(Object.assign(new Error(message), { code })), {
+      cause: new Error(message),
+    });
     this.name = "RpcError";
     this.code = code;
     this.method = method;

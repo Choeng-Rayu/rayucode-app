@@ -23,6 +23,7 @@ import {
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
+  AppWindow,
   Archive,
   ArchiveRestore,
   ChevronDown,
@@ -38,6 +39,7 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
+  SquarePlus,
   X,
 } from "lucide-react";
 import type {
@@ -81,7 +83,7 @@ import {
 } from "@/lib";
 import { toast } from "sonner";
 import { requireOperation } from "@/lib/operation-result";
-import { callRpc } from "@/lib/rpc-client";
+import { callRpc, postToHost } from "@/lib/rpc-client";
 import { basenameOf, cn, formatRelativeTime } from "@/lib/utils";
 
 import { AgentSourceBadge, AgentSourceIcon } from "./AgentSourceBadge";
@@ -94,6 +96,7 @@ import {
 } from "./ProjectIconPicker";
 import {
   emptyProjectsLabel,
+  isChatOfAnotherTool,
   PROJECT_SESSIONS_SHOWN,
   projectFolderHints,
   PROJECTS_SHOWN,
@@ -670,6 +673,24 @@ export function SidebarProjectsPane({
       .catch(() => {});
   };
 
+  /** Opens a chat in an editor tab of its own. This page keeps its chat. */
+  const openInTab = async (session: SessionSummaryView, newWindow = false) => {
+    setImportError(null);
+    const resolved = await resolveSessionForOpen(session);
+    if (resolved.kind === "error") {
+      setImportError(resolved.message);
+      return;
+    }
+    postToHost({
+      type: "rayucode.ui.openChatTab",
+      sessionId: resolved.sessionId,
+      title: resolved.title.slice(0, 300),
+      ...(newWindow ? { newWindow } : {}),
+    });
+    if (resolved.kind === "open" && resolved.wasImported) refreshSessions();
+    onSessionSelected?.();
+  };
+
   const handleOpenSyncedConflictCopy = async () => {
     const s = syncConflict?.session;
     const parsedSynthetic = s
@@ -982,7 +1003,17 @@ export function SidebarProjectsPane({
               type="button"
               disabled={isOpening}
               aria-busy={isOpening || undefined}
-              onClick={() => void handleSelectSession(session)}
+              onClick={(event) => {
+                if (event.metaKey || event.ctrlKey) void openInTab(session);
+                else void handleSelectSession(session);
+              }}
+              // The middle button would start scrolling.
+              onMouseDown={(event) => {
+                if (event.button === 1) event.preventDefault();
+              }}
+              onAuxClick={(event) => {
+                if (event.button === 1) void openInTab(session);
+              }}
               className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none disabled:cursor-wait disabled:opacity-75"
             >
               {adapted.parentSessionId ? (
@@ -1052,18 +1083,20 @@ export function SidebarProjectsPane({
             )}
 
             <div className="hidden shrink-0 items-center group-focus-within/session:flex group-hover/session:flex has-data-[state=open]:flex">
-              <button
-                type="button"
-                aria-label={`Rename chat ${session.title}`}
-                title="Rename"
-                onClick={() => {
-                  setRenameTitle(session.title);
-                  setRenaming({ sessionId: session.sessionId, inRecents });
-                }}
-                className={iconButton}
-              >
-                <Pencil className="size-3.5" strokeWidth={1.65} />
-              </button>
+              {isChatOfAnotherTool(session.sessionId) ? null : (
+                <button
+                  type="button"
+                  aria-label={`Rename chat ${session.title}`}
+                  title="Rename"
+                  onClick={() => {
+                    setRenameTitle(session.title);
+                    setRenaming({ sessionId: session.sessionId, inRecents });
+                  }}
+                  className={iconButton}
+                >
+                  <Pencil className="size-3.5" strokeWidth={1.65} />
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={`${isPinned ? "Unpin" : "Pin"} chat ${session.title}`}
@@ -1096,7 +1129,16 @@ export function SidebarProjectsPane({
                     <MoreHorizontal className="size-3.5" />
                   </button>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end" className="w-40">
+                <DropdownMenuContent align="end" className="w-48">
+                  <DropdownMenuItem onClick={() => void openInTab(session)}>
+                    <SquarePlus className="size-3.5" />
+                    <span>Open in new tab</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onClick={() => void openInTab(session, true)}>
+                    <AppWindow className="size-3.5" />
+                    <span>Open in new window</span>
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
                   <DropdownMenuItem onClick={() => void handleForkSession(session)}>
                     <GitFork className="size-3.5" />
                     <span>Fork chat</span>
