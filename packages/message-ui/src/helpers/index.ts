@@ -74,6 +74,7 @@ export {
 } from "./markdown-blocks";
 export {
   extractActiveEditorSelectionFromPrompt,
+  nextHistorySlot,
   normalizePromptForDedup,
   reconcileChatTurns,
   shouldClearStaleLiveTurn,

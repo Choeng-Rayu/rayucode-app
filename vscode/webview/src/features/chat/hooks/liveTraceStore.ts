@@ -10,6 +10,7 @@ import {
   showTurnNoticeToast,
   toModelAccessPromptPayload,
 } from "@rayu-dev/rayucode-message-ui";
+import { nextHistorySlot } from "@rayu-dev/rayucode-message-ui/helpers";
 import {
   extractActiveEditorSelectionFromPrompt,
   extractTodosFromHarnessFrame,
@@ -421,18 +422,7 @@ function computeNextBaseHistoryTurnCount(
   const nonLiveCount = history.filter((t) => !t.isLive).length;
   const settled =
     useLiveTraceStore.getState().completedTurnsBySession[sessionId] ?? [];
-  const completedNextSlot = settled.reduce(
-    (count, turn) =>
-      Math.max(
-        count,
-        typeof turn.baseHistoryTurnCount === "number" &&
-          turn.baseHistoryTurnCount >= 0
-          ? turn.baseHistoryTurnCount + 1
-          : 0,
-      ),
-    settled.length,
-  );
-  return Math.max(nonLiveCount, completedNextSlot);
+  return nextHistorySlot(nonLiveCount, settled);
 }
 
 function resolveDaemonLiveTurnBase(
@@ -855,7 +845,7 @@ function getOrCreateBatcher(
           queryKey: chatHistoryQueryKey(sessionId),
         });
       }
-      useAppStore.getState().clearPendingPermission(sessionId);
+      useAppStore.getState().endTurnPermissions(sessionId);
       setSessionPendingQuestion(sessionId, null);
       settleSessionTurnQueue(sessionId, wasAbnormalStop);
       clearSessionLiveTurn(sessionId);
@@ -1369,7 +1359,7 @@ export function processHarnessFrame(
       }
     }
 
-    useAppStore.getState().clearPendingPermission(targetSessionId);
+    useAppStore.getState().endTurnPermissions(targetSessionId);
     setSessionPendingQuestion(targetSessionId, null);
     settleSessionTurnQueue(
       targetSessionId,

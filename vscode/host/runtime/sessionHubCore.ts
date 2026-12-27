@@ -37,7 +37,22 @@ import {
   evictPooledSession,
   listPooledClients,
 } from "../../../electron/shared/session-pool-compat.js";
+import {
+  hasAgentEnded,
+  isAgentPermission,
+  isPermissionGone,
+} from "../../../electron/shared/agent-permissions.js";
 import { HostDeltaCoalescer } from "../../../electron/shared/host-delta-coalescer.js";
+import {
+  isDisconnected,
+  isWorthAnotherRun,
+} from "../../../electron/shared/reconnect.js";
+import { isChatOfAnotherTool } from "../../../electron/shared/session-list-window.js";
+import {
+  CONNECTION_LOST,
+  TurnRecovery,
+  type Steer,
+} from "../../../electron/shared/turn-recovery.js";
 import { assertRayuProviderId } from "../../../electron/shared/rayu-product-auth.js";
 import {
   EffortLevelSchema,
@@ -87,6 +102,9 @@ import {
   normalizeHarnessRequestFrame,
   normalizeImageAttachments,
 } from "./featureRouters.js";
+
+/** A snapshot of the agents can be older than a question that has just arrived. */
+const AGENT_SNAPSHOT_LAG_MS = 3_000;
 
 export const PINNED_SESSIONS_KEY = "rayucode.sessions.pinned";
 export const ARCHIVED_SESSIONS_KEY = "rayucode.sessions.archived";
@@ -352,6 +370,10 @@ export function compactRawSwarmSnapshot(
   return out;
 }
 
+/** Reading, and changes that are the same when they are made twice. */
+const REPEATABLE_REQUESTS =
+  /^(archive_session|attach_session|file_status|find_files|get_\w+|list_\w+|patch_config|peek_session|read_file|rename_session|restore_session|search_text|set_\w+)$/;
+
 export class SessionHubCore extends EventEmitter {
   private readonly surfaces = new Map<string, RegisteredSurface>();
   private readonly backgroundTasksBySession = new Map<
@@ -421,6 +443,21 @@ export class SessionHubCore extends EventEmitter {
     string,
     PendingPermissionView[]
   >();
+  private readonly permissionAskedAtMs = new Map<string, number>();
+  private readonly turnRecovery = new TurnRecovery({
+    attach: (sessionId) => this.ensureAttachedClient(sessionId),
+    isWorking: (sessionId) =>
+      this.socketPool.getActiveTurnSessionIds().includes(sessionId) ||
+      ["running", "processing"].includes(
+        this.sessionInfoCache.get(sessionId)?.status ?? "",
+      ),
+    markWorking: (sessionId, isWorking) =>
+      isWorking
+        ? this.socketPool.markTurnActive(sessionId)
+        : this.socketPool.markTurnSettled(sessionId),
+    show: (frame) =>
+      this.ingestFrame(frame as unknown as ServerFrame, frame.session_id),
+  });
   private readonly resolvedExternalSessionIds = new Map<string, string>();
   private readonly resolvingExternalSessionPromises = new Map<
     string,
@@ -465,7 +502,8 @@ export class SessionHubCore extends EventEmitter {
           return this.bridgeManager.dialClient();
         }
       },
-      onFrame: (frame, sessionId) => {
+      onFrame: (frame, sessionId, client) => {
+        if (sessionId && this.turnRecovery.takes(sessionId, frame, client)) return;
         this.ingestFrame(frame as ServerFrame, sessionId);
       },
       onSessionClosed: (sessionId) => {
@@ -479,6 +517,7 @@ export class SessionHubCore extends EventEmitter {
           if (sessionId === this.activeSessionId) {
             this.isTurnStreaming = false;
           }
+          this.turnRecovery.closed(sessionId);
         }
         this.emit("stateChanged");
       },
@@ -490,7 +529,7 @@ export class SessionHubCore extends EventEmitter {
           this.appliedTierBySession.delete(sessionId);
         }
       },
-      disconnectMessage: "Connection to Rayu daemon lost.",
+      disconnectMessage: CONNECTION_LOST,
     });
 
     this.ownsWorkspaceRegistry = !options.workspaceRegistry;
@@ -540,7 +579,9 @@ export class SessionHubCore extends EventEmitter {
         this.appliedEffortBySession.clear();
         this.appliedPermissionBySession.clear();
         this.appliedTierBySession.clear();
-        this.pendingPermissionsBySession.clear();
+        for (const [sessionId, open] of [...this.pendingPermissionsBySession]) {
+          for (const { requestId } of open) this.closePermission(sessionId, requestId);
+        }
         this.isTurnStreaming = false;
       } else {
         // Evict idle pooled sockets so they re-dial cleanly against the new
@@ -555,6 +596,7 @@ export class SessionHubCore extends EventEmitter {
           Boolean,
         );
       }
+      this.turnRecovery.closed();
       this.emit("stateChanged");
     });
 
@@ -787,6 +829,7 @@ export class SessionHubCore extends EventEmitter {
         ? existing.map((item, i) => (i === idx ? perm : item))
         : [...existing, perm];
     this.pendingPermissionsBySession.set(sid, next);
+    this.permissionAskedAtMs.set(perm.requestId, Date.now());
     this.socketPool.markPermissionPending(sid, true);
     this.emit("stateChanged");
   }
@@ -816,6 +859,45 @@ export class SessionHubCore extends EventEmitter {
     if (this.pendingPermissionsBySession.has(sessionId)) {
       this.pendingPermissionsBySession.delete(sessionId);
       this.socketPool.markPermissionPending(sessionId, false);
+    }
+  }
+
+  /**
+   * The turn of the main agent has ended. Its agents may still wait for
+   * answers: keep these questions, and the connection that the engine needs.
+   */
+  private endTurnPermissions(sessionId: string): void {
+    const open = this.pendingPermissionsBySession.get(sessionId) ?? [];
+    const waiting = open.filter(isAgentPermission);
+    if (waiting.length === 0) {
+      this.clearPendingPermissionsForSession(sessionId);
+      return;
+    }
+    this.pendingPermissionsBySession.set(sessionId, waiting);
+    this.socketPool.markPermissionPending(sessionId, true);
+  }
+
+  /** Nobody waits for these answers any more: take them off every page. */
+  private closePermission(sessionId: string, requestId: string): void {
+    this.removePendingPermission(sessionId, requestId);
+    this.permissionAskedAtMs.delete(requestId);
+    this.broadcast({
+      type: "rayucode.permission.resolved",
+      sessionId,
+      requestId,
+      decision: "deny",
+    });
+  }
+
+  private closePermissionsOfEndedAgents(agents: SwarmStatusView["agents"]): void {
+    const askedBefore = Date.now() - AGENT_SNAPSHOT_LAG_MS;
+    for (const [sessionId, open] of [...this.pendingPermissionsBySession]) {
+      for (const permission of open) {
+        const askedAtMs = this.permissionAskedAtMs.get(permission.requestId) ?? 0;
+        if (askedAtMs <= askedBefore && hasAgentEnded(permission, agents)) {
+          this.closePermission(sessionId, permission.requestId);
+        }
+      }
     }
   }
 
@@ -1873,7 +1955,7 @@ export class SessionHubCore extends EventEmitter {
           resolvedSessionId && this.swarmToolSessions.delete(resolvedSessionId),
         );
         if (resolvedSessionId) {
-          this.clearPendingPermissionsForSession(resolvedSessionId);
+          this.endTurnPermissions(resolvedSessionId);
         }
         this.setSessionTurnStreaming(resolvedSessionId, isFocusedSession, false);
         const wasMetered =
@@ -1934,7 +2016,7 @@ export class SessionHubCore extends EventEmitter {
               this.swarmToolSessions.delete(resolvedSessionId),
           );
           if (resolvedSessionId) {
-            this.clearPendingPermissionsForSession(resolvedSessionId);
+            this.endTurnPermissions(resolvedSessionId);
             this.meteredTurnSessions.delete(resolvedSessionId);
           }
           this.meteredTurnSessions.delete("__active__");
@@ -2357,7 +2439,7 @@ export class SessionHubCore extends EventEmitter {
   ): Promise<WorkspaceLedgerView> {
     await this.workspacesReadyPromise;
     const caps = this.bridgeManager.getStatus().capabilities;
-    if (caps.includes("session_archive")) {
+    if (caps.includes("session_archive") && !isChatOfAnotherTool(sessionId)) {
       const client = await this.getClient(sessionId).catch(() => null);
       if (client) {
         if (archived && typeof client.archiveSession === "function") {
@@ -2969,7 +3051,16 @@ export class SessionHubCore extends EventEmitter {
     });
   }
 
+  steer(sessionId: string, steer: Steer, send: () => Promise<void>): Promise<void> {
+    return this.turnRecovery.steer(sessionId, steer, send);
+  }
+
+  unsteer(sessionId: string, clientId?: string): void {
+    this.turnRecovery.unsteer(sessionId, clientId);
+  }
+
   async cancelSession(sessionId: string): Promise<void> {
+    this.turnRecovery.stopped(sessionId);
     const client = await this.ensureAttachedClient(sessionId);
     await client.cancel(sessionId);
   }
@@ -2986,12 +3077,20 @@ export class SessionHubCore extends EventEmitter {
         : options.decision === "allow_always"
           ? "allow_always"
           : "deny";
-    await client.respondToPermission(
-      options.sessionId,
-      options.requestId,
-      wireDecision,
-    );
+    try {
+      await client.respondToPermission(
+        options.sessionId,
+        options.requestId,
+        wireDecision,
+      );
+    } catch (error) {
+      if (isPermissionGone(error)) {
+        this.closePermission(options.sessionId, options.requestId);
+      }
+      throw error;
+    }
     this.removePendingPermission(options.sessionId, options.requestId);
+    this.permissionAskedAtMs.delete(options.requestId);
     this.broadcast({
       type: "rayucode.permission.resolved",
       sessionId: options.sessionId,
@@ -3005,6 +3104,8 @@ export class SessionHubCore extends EventEmitter {
     const client = await this.ensureAttachedClient(resolvedId);
     const { messages: rawMessages, images: rawImages } =
       await client.getHistoryWithImages(resolvedId);
+
+    this.turnRecovery.read(resolvedId, rawMessages);
 
     const imagesByMessageIndex = new Map<number, HistoryImageView[]>();
     const userOrdinalToIndex: number[] = [];
@@ -3158,6 +3259,7 @@ export class SessionHubCore extends EventEmitter {
   async handleHarnessRequest(
     rawFrame: Record<string, unknown>,
     replyCallback: (replyFrame: Record<string, unknown>) => void,
+    run = 1,
   ): Promise<void> {
     const id = typeof rawFrame.id === "number" ? rawFrame.id : undefined;
     const replyMeta =
@@ -3409,11 +3511,15 @@ export class SessionHubCore extends EventEmitter {
           // multi-MB session transcript synchronously before every send_message.
           const beforeCount = this.lastUserMsgCountBySession.get(sessionId);
           const beforePrompt = this.lastUserPromptBySession.get(sessionId);
-          if (!noReply) this.socketPool.markTurnActive(sessionId);
+          let note = reminder;
+          if (!noReply) {
+            note = this.turnRecovery.sent(sessionId, { text: content, images }) ?? reminder;
+            this.socketPool.markTurnActive(sessionId);
+          }
           sendDispatched = true;
           try {
-            if (reminder && !noReply) {
-              await client.sendMessageWithReminder(sessionId, content, images, reminder, {
+            if (note && !noReply) {
+              await client.sendMessageWithReminder(sessionId, content, images, note, {
                 requireAccept: true, acceptTimeoutMs: 30_000,
               });
             } else {
@@ -3430,6 +3536,10 @@ export class SessionHubCore extends EventEmitter {
               this.lastUserPromptBySession.set(sessionId, content);
             }
           } catch (error) {
+            // Not awaited: it needs this chat, which is ours until we return.
+            if (isDisconnected(error) && this.turnRecovery.recover(sessionId)) {
+              return;
+            }
             if (error instanceof HarnessError && (error.code === "timeout" || error.code === "disconnected")) {
               const history = await this.getHistory(sessionId).catch(() => undefined);
               const users = history?.messages.filter((message) => message.role === "user");
@@ -3558,11 +3668,11 @@ export class SessionHubCore extends EventEmitter {
           typeof apiReq.client_id === "string" && apiReq.client_id.length > 0
             ? apiReq.client_id
             : undefined;
-        await client.softInterruptWithId(apiReq.session_id, content, {
-          urgent,
-          clientId,
-          ...(images.length > 0 ? { images } : {}),
-        });
+        const steerSessionId = apiReq.session_id;
+        const steer = { urgent, clientId, ...(images.length > 0 ? { images } : {}) };
+        await this.steer(steerSessionId, { text: content, ...steer }, () =>
+          client.softInterruptWithId(steerSessionId, content, steer),
+        );
         replyCallback({ ...replyMeta, ev: "ok" });
         return;
       }
@@ -3581,6 +3691,7 @@ export class SessionHubCore extends EventEmitter {
           (typeof client.supports !== "function" ||
             client.supports("soft_interrupt_ids"))
         ) {
+          for (const id of clientIds) this.turnRecovery.unsteer(apiReq.session_id, id);
           const res = await client.cancelSoftInterruptsById(
             apiReq.session_id,
             clientIds,
@@ -3593,6 +3704,7 @@ export class SessionHubCore extends EventEmitter {
           });
           return;
         }
+        this.turnRecovery.unsteer(apiReq.session_id);
         await client.cancelSoftInterrupts(apiReq.session_id);
         replyCallback({ ...replyMeta, ev: "ok" });
         return;
@@ -3621,6 +3733,12 @@ export class SessionHubCore extends EventEmitter {
       const isTurnMutation =
         (reqName === "send_message" || reqName === "user_input") &&
         sendDispatched;
+      const isRepeatable =
+        REPEATABLE_REQUESTS.test(reqName ?? "") ||
+        (reqName === "send_message" && !sendDispatched);
+      if (isRepeatable && (await isWorthAnotherRun(run, error))) {
+        return this.handleHarnessRequest(rawFrame, replyCallback, run + 1);
+      }
       replyCallback({
         ...replyMeta,
         ev: "error",
@@ -3965,6 +4083,7 @@ export class SessionHubCore extends EventEmitter {
           : null;
     const digest = this.computeSwarmDigest(next, nextRaw);
     const changed = digest !== this.activeSwarmDigest;
+    if (next) this.closePermissionsOfEndedAgents(next.agents);
     this.activeSwarm = next;
     this.activeSwarmRaw = nextRaw;
     this.activeSwarmDigest = digest;

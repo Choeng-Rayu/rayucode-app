@@ -15,6 +15,7 @@ import type {
   MessageOutputArtifact,
   MessageTurn,
 } from "@rayu-dev/rayucode-message-ui"
+import type { SwarmAgentNode } from "@rayu-dev/rayucode-session-core/client"
 import type { QueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 
@@ -29,6 +30,7 @@ import { openFileInPreview } from "@/lib/file-preview-router"
 import { ipcClient } from "@/lib/ipc-client"
 import { fileChangePathsMatch } from "@/lib/platform-paths"
 
+import { describeAgentPermission } from "../../../../electron/shared/agent-permissions.js"
 import {
   forkTurnFromHere,
   openDiffInVSCode,
@@ -149,13 +151,16 @@ export function toMessageFileChangesSnapshot(
 }
 
 export function toMessageApprovalRequest(
-  req: PendingPermission
+  req: PendingPermission,
+  agents: readonly SwarmAgentNode[] = []
 ): MessageApprovalRequest {
+  const agent = describeAgentPermission(req, agents)
   return {
     sessionId: req.sessionId,
     requestId: req.requestId,
     toolName: req.toolName,
-    description: req.description,
+    description: agent?.description ?? req.description,
+    ...(agent ? { agentName: agent.agent } : {}),
   }
 }
 
