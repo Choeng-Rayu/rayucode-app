@@ -4,10 +4,12 @@
  * and standalone Vite dev harness (`pnpm --filter @rayu-dev/rayucode-vscode dev:webview`).
  */
 
+import type { SurfaceKind } from "@shared/vscodeProtocol";
+
 declare global {
   interface Window {
     __RAYU_MEDIA_BASE__?: string;
-    __RAYU_SURFACE__?: "sidebar" | "editorPanel" | "swarmTab";
+    __RAYU_SURFACE__?: SurfaceKind;
   }
 }
 

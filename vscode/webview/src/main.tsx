@@ -12,6 +12,7 @@ import {
   installVsCodePolarityObserver,
   onHostMessage,
   queryClient,
+  reportSurfaceToHost,
   setMediaBaseUri,
   signalWebviewReady,
   syncAccentToDom,
@@ -36,6 +37,7 @@ function resolveInitialSurface(): SurfaceKind {
     if (
       injected === "sidebar" ||
       injected === "editorPanel" ||
+      injected === "chatTab" ||
       injected === "swarmTab"
     ) {
       return injected;
@@ -57,8 +59,6 @@ function bootstrapWebview(): void {
 
   installVsCodePolarityObserver();
 
-  // Bind host message synchronization prior to signalling readiness so
-  // immediate `rayucode.host.init` replies are never missed.
   onHostMessage((msg) => {
     useAppStore.getState().applyHostMessage(msg);
     if (msg.type === "rayucode.account.changed") {
@@ -66,8 +66,7 @@ function bootstrapWebview(): void {
       queryClient.setQueryData(["shell", "account", "status"], msg.account);
     }
   });
-
-  signalWebviewReady(initialSurface);
+  if (initialSurface !== "swarmTab") reportSurfaceToHost();
 }
 
 bootstrapWebview();
@@ -95,6 +94,17 @@ function ThemedToaster() {
   );
 }
 
+/**
+ * The host answers with the chat and its running turn at once. So this comes
+ * after the app, whose effects listen for them.
+ */
+function ReadySignal() {
+  React.useEffect(() => {
+    signalWebviewReady(useAppStore.getState().surface);
+  }, []);
+  return null;
+}
+
 const rootEl = document.getElementById("root");
 if (rootEl) {
   createRoot(rootEl).render(
@@ -103,6 +113,7 @@ if (rootEl) {
         <TooltipProvider delayDuration={120}>
           <App />
           <ThemedToaster />
+          <ReadySignal />
         </TooltipProvider>
       </QueryClientProvider>
     </React.StrictMode>,

@@ -232,6 +232,7 @@ describe("App end-to-end integration", () => {
     act(() => {
       __dispatchHostMessageForTest({
         type: "rayucode.processes.snapshot",
+        sessionId: "ses_vscode_shell",
         tasks: [SAMPLE_BG_TASK],
       });
     });

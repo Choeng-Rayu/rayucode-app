@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
@@ -565,11 +565,73 @@ export function buildRayuIconWoff() {
   return Buffer.concat([woffHeader, dir, ...chunks]);
 }
 
+// ---------------------------------------------------------------------------
+// The fox of a chat tab whose chat waits for the user or has finished
+// ---------------------------------------------------------------------------
+// VS Code cannot draw on the icon of a tab, so each state is an icon of its own.
+// Not only the color but also the shape tells them apart.
+
+const TAB_MARKS = {
+  waiting: {
+    token: "warn",
+    shape: (paint, grow) => `<circle cx="102" cy="26" r="${26 + grow}" fill="${paint}"/>`,
+  },
+  finished: {
+    token: "accent",
+    shape: (paint, grow) =>
+      `<path d="M79 29 96 46 120 13" fill="none" stroke="${paint}" stroke-width="${16 + 2 * grow}" stroke-linecap="round" stroke-linejoin="round"/>`,
+  },
+};
+
+/** The color of a token in the dark and in the light theme. */
+export function readTokenColors(css, token) {
+  const block = (selector) => {
+    const start = css.indexOf(selector);
+    return css.slice(start, css.indexOf("\n}", start));
+  };
+  const color = (selector) => {
+    const found = new RegExp(`--${token}:\\s*([^;]+);`).exec(block(selector));
+    if (!found) throw new Error(`globals.css: no --${token} in ${selector}`);
+    return found[1].trim();
+  };
+  return {
+    dark: color(':root,\n[data-theme="dark"] {'),
+    light: color('[data-theme="light"],\n[data-theme="auto"]'),
+  };
+}
+
+export function buildTabIcon(foxPng, mark, color) {
+  const { shape } = TAB_MARKS[mark];
+  return [
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">',
+    `<mask id="gap"><path fill="#fff" d="M0 0h128v128H0z"/>${shape("#000", 9)}</mask>`,
+    `<image mask="url(#gap)" width="128" height="128" href="data:image/png;base64,${foxPng.toString("base64")}"/>`,
+    shape(color, 0),
+    "</svg>",
+  ].join("");
+}
+
+async function writeTabIcons(outDir) {
+  const [foxPng, css] = await Promise.all([
+    readFile(new URL("../assets/rayu-fox.png", import.meta.url)),
+    readFile(new URL("../webview/src/styles/globals.css", import.meta.url), "utf8"),
+  ]);
+  for (const [mark, { token }] of Object.entries(TAB_MARKS)) {
+    for (const [theme, color] of Object.entries(readTokenColors(css, token))) {
+      await writeFile(
+        path.join(outDir, `rayu-fox-${mark}-${theme}.svg`),
+        buildTabIcon(foxPng, mark, color),
+      );
+    }
+  }
+}
+
 export async function generateIconAssets(outDir) {
   await mkdir(outDir, { recursive: true });
   const woff = buildRayuIconWoff();
 
   await writeFile(path.join(outDir, "rayucode-icons.woff"), woff);
+  await writeTabIcons(outDir);
 
   return {
     woffBytes: woff.length,

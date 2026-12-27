@@ -182,6 +182,9 @@ function stripSlashRange(
   };
 }
 
+/** The last request for the focus that was met. One can come before the composer is there. */
+let servedFocusNonce = 0;
+
 export interface SessionComposerProps {
   ref?: React.Ref<HTMLTextAreaElement>;
   inputRef?: React.Ref<HTMLTextAreaElement>;
@@ -468,7 +471,6 @@ export function SessionComposer({
 
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
-  const lastFocusNonceRef = React.useRef(composerFocusNonce);
   const pendingCursorToEndRef = React.useRef(false);
   const lastConsumedInjectionIdRef = React.useRef<string | null>(null);
 
@@ -517,8 +519,8 @@ export function SessionComposer({
   ]);
 
   React.useEffect(() => {
-    if (composerFocusNonce > lastFocusNonceRef.current) {
-      lastFocusNonceRef.current = composerFocusNonce;
+    if (composerFocusNonce > servedFocusNonce) {
+      servedFocusNonce = composerFocusNonce;
       textareaRef.current?.focus();
     }
   }, [composerFocusNonce]);

@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Chats and Agents in Tabs and Windows:** Open any chat or agent in an editor tab of its own, or in a window of its own, and look at it next to your main chat. Use the menu of a chat in the list, click it with Cmd or Ctrl, or run "RayuCode: New Chat in New Tab". Each tab keeps its own model and permission mode. Its icon shows when the chat needs you or has finished. The tabs come back after a reload.
 - **Connect a Phone:** See and steer your chats from the RayuCode app on your phone. Open Settings → Phone, or run "RayuCode: Connect a Phone" from the Command Palette, and scan the QR code. A phone gets in only after you have said yes to the number that it shows. In the same place you choose what each phone may do, remove one, or turn all of them off.
 
 This needs a Rayu engine that can connect phones. With an older engine nothing changes.

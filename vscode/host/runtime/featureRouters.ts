@@ -37,6 +37,7 @@ import {
   RAYU_ONLY_PROVIDER_ERROR,
   isRayuProviderId,
 } from "../../../electron/shared/rayu-product-auth.js";
+import { isGlobalRuntimeCommand } from "../../../electron/shared/runtime-commands.js";
 import { normalizeTodoItems } from "@rayu-dev/rayucode-session-core/client";
 import {
   RPC_METHODS,
@@ -2432,13 +2433,14 @@ export interface FeatureRouterHub {
   getSessionWorkingDir?(sessionId?: string): string | undefined;
   getSessionWorkingDirForSession?(sessionId: string): string | undefined;
   getActiveSessionId(): string | undefined;
+  /** The chat that was used last, also while a new chat is open. */
+  getLastChatId?(): string | undefined;
   getActiveModel(): string | undefined;
   getActiveProvider(): string | undefined;
   getActivePermissionMode(): PermissionModeId;
   getDefaultPermissionMode?(): PermissionModeId;
   setDefaultPermissionMode?(
     mode: PermissionModeId,
-    options?: { applyToActiveSession?: boolean },
   ): Promise<{ ok: boolean; mode: PermissionModeId; deferred?: boolean }>;
   getClient(sessionId?: string): Promise<RayucodeClient>;
   ensureAttachedClient?(sessionId?: string): Promise<RayucodeClient>;
@@ -2484,6 +2486,7 @@ export interface FeatureRouterHub {
     effort?: EffortLevel;
     serviceTier?: ServiceTier;
     cacheTtl?: CacheTtl;
+    keepActive?: boolean;
   }): Promise<SessionSummaryView>;
   getSessionPrefs?(sessionId: string): {
     model?: string;
@@ -2502,8 +2505,14 @@ export interface FeatureRouterHub {
       serviceTier?: ServiceTier;
     },
   ): Promise<void>;
-  attachSession(sessionId: string): Promise<SessionSummaryView>;
-  clearSession?(sessionId: string): Promise<SessionSummaryView>;
+  attachSession(
+    sessionId: string,
+    options?: { keepActive?: boolean },
+  ): Promise<SessionSummaryView>;
+  clearSession?(
+    sessionId: string,
+    options?: { keepActive?: boolean },
+  ): Promise<SessionSummaryView>;
   getHistory(sessionId: string): Promise<SessionHistoryView>;
   setSessionPinned(sessionId: string, pinned: boolean): Promise<void>;
   setSessionArchived(sessionId: string, archived: boolean): Promise<void>;
@@ -2516,6 +2525,7 @@ export interface FeatureRouterHub {
     requestId: string;
     decision: "allow_once" | "allow_always" | "deny";
   }): Promise<void>;
+  questionAnswered?(sessionId: string, requestId: string): void;
   runtimeCommand(
     command: RuntimeCommand,
     args?: string[],
@@ -2727,11 +2737,20 @@ export interface FeatureRouterDeps {
   openKeybindings: () => Promise<void>;
 }
 
+/** The page that calls. The extension itself calls without one. */
+export interface RpcCaller {
+  /** The chat that the page shows. Missing on a new chat. */
+  chatId?: string;
+  /** Kept as long as the page shows this new chat. */
+  newChat?: { model?: string };
+}
+
 export interface FeatureRouter {
   dispatch(
     id: number,
     method: string,
     rawParams: unknown,
+    caller?: RpcCaller,
   ): Promise<Extract<HostToWebviewMessage, { type: "rayucode.rpc.result" }>>;
   call<M extends RpcMethod>(method: M, params: RpcParams<M>): Promise<RpcResult<M>>;
 }
@@ -3196,6 +3215,18 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
   const hasCapability = (cap: string): boolean =>
     deps.bridgeManager.getStatus().capabilities.includes(cap);
 
+  /** The chat of the page that calls, never the chat of another page. */
+  const chatOf = (caller?: RpcCaller): string | undefined =>
+    caller ? caller.chatId : deps.sessionHub.getActiveSessionId();
+
+  /** The chat that a setting "for this chat" is for. */
+  const scopedChat = (
+    params: { scope: "session" | "global"; sessionId?: string },
+    caller?: RpcCaller,
+  ): string | undefined =>
+    params.sessionId ??
+    (caller && params.scope === "session" ? caller.chatId : undefined);
+
   const getPrimaryWorkspaceDir = async (): Promise<string | undefined> => {
     try {
       const folders = await deps.getWorkspaceFolders();
@@ -3338,7 +3369,10 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     });
 
   type HandlerMap = {
-    [M in RpcMethod]: (params: RpcParams<M>) => Promise<RpcResult<M>>;
+    [M in RpcMethod]: (
+      params: RpcParams<M>,
+      caller?: RpcCaller,
+    ) => Promise<RpcResult<M>>;
   };
 
   const workspaceRootFor = async (requestedPath?: string): Promise<string> => {
@@ -3769,9 +3803,9 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       }
       return handlers["workspace.ledger.get"](undefined);
     },
-    "workspace.findFiles": async (params) => {
+    "workspace.findFiles": async (params, caller) => {
       const limit = params.limit ?? 50;
-      const sid = params.sessionId ?? (params.includeFolders ? undefined : deps.sessionHub.getActiveSessionId());
+      const sid = params.sessionId ?? (params.includeFolders ? undefined : chatOf(caller));
       const matchedWorkspacePath = params.workspacePath
         ? (await deps.getWorkspaceFolders()).find((folder) => folder.path === params.workspacePath)?.path
         : undefined;
@@ -4013,22 +4047,31 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       });
       return { hits };
     },
-    "sessions.create": async (params) => {
+    "sessions.create": async (params, caller) => {
       const workingDir = await resolveSessionCreateRoot(params?.workingDir);
-      const session = await deps.sessionHub.createSession({ ...params, workingDir });
+      const session = await deps.sessionHub.createSession({
+        ...params,
+        workingDir,
+        ...(caller ? { keepActive: true } : {}),
+      });
       return { session };
     },
-    "sessions.attach": async (params) => {
-      const session = await deps.sessionHub.attachSession(params.sessionId);
+    "sessions.attach": async (params, caller) => {
+      const session = await deps.sessionHub.attachSession(params.sessionId, {
+        keepActive: Boolean(caller),
+      });
       return { session };
     },
     "sessions.history": async (params) => deps.sessionHub.getHistory(params.sessionId),
-    "sessions.runSlashRequest": async ({ sessionId, request }) => {
+    "sessions.runSlashRequest": async ({ sessionId, request }, caller) => {
       if (request.req === "clear") {
         if (!deps.sessionHub.clearSession) {
           throw new HarnessError("unsupported", "This host cannot clear a session.");
         }
-        return { session: await deps.sessionHub.clearSession(sessionId) };
+        const session = await deps.sessionHub.clearSession(sessionId, {
+          keepActive: Boolean(caller),
+        });
+        return { session };
       }
       const client = await getSessionClient(sessionId);
       switch (request.req) {
@@ -4204,15 +4247,15 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           String(reply.message ?? "Question response rejected by runtime."),
         );
       }
+      deps.sessionHub.questionAnswered?.(params.sessionId, params.requestId);
       return { ok: true };
     },
 
     // -------------------------------------------------------------------------
     // 4. Background Tasks
     // -------------------------------------------------------------------------
-    "background.list": async (params) => {
-      const targetSessionId =
-        params?.sessionId ?? deps.sessionHub.getActiveSessionId();
+    "background.list": async (params, caller) => {
+      const targetSessionId = params?.sessionId ?? chatOf(caller);
       if (params?.scope === "all") {
         try {
           const { data } = await requireRuntimeCmd(
@@ -4242,32 +4285,34 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       const tasks = await deps.sessionHub.refreshBackgroundProcesses(targetSessionId);
       return { tasks: tasks.filter((t) => t.sessionId === targetSessionId) };
     },
-    "background.status": async (params) => {
+    "background.status": async (params, caller) => {
+      const targetSessionId = params.sessionId ?? chatOf(caller);
       const { data } = await requireRuntimeCmd(
         "background",
         ["status", params.taskId],
-        params.sessionId,
+        targetSessionId,
       );
       if (data.task && typeof data.task === "object") {
         return {
           task: mapRawBackgroundTask(
             data.task as Record<string, unknown>,
-            params.sessionId ?? deps.sessionHub.getActiveSessionId(),
+            targetSessionId,
           ),
         };
       }
       const existing =
         deps.sessionHub
-          .getBackgroundTasks()
+          .getBackgroundTasks(targetSessionId)
           .find((t) => t.taskId === params.taskId) ?? null;
       return { task: existing };
     },
-    "background.output": async (params): Promise<BackgroundProcessOutputView> => {
+    "background.output": async (params, caller): Promise<BackgroundProcessOutputView> => {
       const maxBytes = params.maxBytes ?? 131_072;
+      const targetSessionId = params.sessionId ?? chatOf(caller);
       const { data } = await requireRuntimeCmd(
         "background",
         ["output", params.taskId, String(maxBytes)],
-        params.sessionId,
+        targetSessionId,
       );
       let content = "";
       let truncated = Boolean(data.truncated);
@@ -4289,7 +4334,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       }
 
       const existing = deps.sessionHub
-        .getBackgroundTasks()
+        .getBackgroundTasks(targetSessionId)
         .find((t) => t.taskId === params.taskId);
       return {
         taskId: params.taskId,
@@ -4300,22 +4345,22 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         status: existing?.status ?? "running",
       };
     },
-    "background.cancel": async (params) => {
+    "background.cancel": async (params, caller) => {
+      const targetSessionId = params.sessionId ?? chatOf(caller);
       const { data, message } = await requireRuntimeCmd(
         "background",
         ["cancel", params.taskId],
-        params.sessionId,
+        targetSessionId,
       );
-      await deps.sessionHub.refreshBackgroundProcesses(params.sessionId);
+      await deps.sessionHub.refreshBackgroundProcesses(targetSessionId);
       const cancelled = data.cancelled !== false;
       return {
         ok: cancelled,
         message: message || (cancelled ? `Stopped task ${params.taskId}.` : `Task ${params.taskId} could not be cancelled.`),
       };
     },
-    "background.cleanup": async (params) => {
-      const targetSessionId =
-        params?.sessionId ?? deps.sessionHub.getActiveSessionId();
+    "background.cleanup": async (params, caller) => {
+      const targetSessionId = params?.sessionId ?? chatOf(caller);
       const { data } = await requireRuntimeCmd(
         "background",
         ["cleanup"],
@@ -5273,7 +5318,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       ]);
       return { ok: true, message: message || undefined };
     },
-    "automations.quality.status": async (): Promise<QualityStatusView> => {
+    "automations.quality.status": async (_params, caller): Promise<QualityStatusView> => {
       let autoReviewEnabled = false;
       let autoReviewModel: string | undefined;
       let autoJudgeEnabled = false;
@@ -5305,7 +5350,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         // Legacy daemon without config_v1; fall through to runtime commands
       }
 
-      const activeSid = deps.sessionHub.getActiveSessionId();
+      const activeSid = chatOf(caller);
       if (activeSid || !loadedFromConfig) {
         const [arRes, ajRes] = await Promise.all([
           execRuntimeCmd("autoreview", ["status"], activeSid),
@@ -5341,8 +5386,8 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         autoJudgeModel,
       };
     },
-    "automations.quality.setAutoReview": async (params) => {
-      const targetSid = params.sessionId ?? deps.sessionHub.getActiveSessionId();
+    "automations.quality.setAutoReview": async (params, caller) => {
+      const targetSid = params.sessionId ?? chatOf(caller);
       let patchedGlobal = false;
       try {
         const client = await deps.sessionHub.getClient();
@@ -5362,8 +5407,8 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       }
       return { ok: true, enabled: params.enabled };
     },
-    "automations.quality.setAutoJudge": async (params) => {
-      const targetSid = params.sessionId ?? deps.sessionHub.getActiveSessionId();
+    "automations.quality.setAutoJudge": async (params, caller) => {
+      const targetSid = params.sessionId ?? chatOf(caller);
       let patchedGlobal = false;
       try {
         const client = await deps.sessionHub.getClient();
@@ -5383,11 +5428,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       }
       return { ok: true, enabled: params.enabled };
     },
-    "automations.quality.runReview": async (params) => {
+    "automations.quality.runReview": async (params, caller) => {
       const { data, message } = await requireRuntimeCmd(
         "review",
         [],
-        params?.sessionId,
+        params?.sessionId ?? chatOf(caller),
       );
       return {
         ok: true,
@@ -5403,11 +5448,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
             : message || "Review started.",
       };
     },
-    "automations.quality.runJudge": async (params) => {
+    "automations.quality.runJudge": async (params, caller) => {
       const { data, message } = await requireRuntimeCmd(
         "judge",
         [],
-        params?.sessionId,
+        params?.sessionId ?? chatOf(caller),
       );
       return {
         ok: true,
@@ -5456,9 +5501,9 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     // -------------------------------------------------------------------------
     // 7. Plugins, MCP, Skills, Memory & Workspace Integrations
     // -------------------------------------------------------------------------
-    "plugins.mcp.list": async () => {
+    "plugins.mcp.list": async (_params, caller) => {
       const mcpArgs = ["list"];
-      const wd = !deps.sessionHub.getActiveSessionId()
+      const wd = !chatOf(caller)
         ? await getPrimaryWorkspaceDir()
         : undefined;
       if (wd) mcpArgs.push("--working-dir", wd);
@@ -5601,10 +5646,10 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           : {}),
       };
     },
-    "plugins.mcp.test": async (params) => {
+    "plugins.mcp.test": async (params, caller) => {
       const startedAt = Date.now();
       const testArgs = ["test", params.id];
-      if (!deps.sessionHub.getActiveSessionId()) {
+      if (!chatOf(caller)) {
         const wd = await getPrimaryWorkspaceDir();
         if (wd) testArgs.push("--working-dir", wd);
       }
@@ -5628,9 +5673,9 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         error: typeof testRes.error === "string" ? testRes.error : undefined,
       };
     },
-    "plugins.mcp.toggle": async (params) => {
+    "plugins.mcp.toggle": async (params, caller) => {
       const toggleArgs = ["toggle", params.id, params.enabled ? "on" : "off"];
-      if (!deps.sessionHub.getActiveSessionId()) {
+      if (!chatOf(caller)) {
         const wd = await getPrimaryWorkspaceDir();
         if (wd) toggleArgs.push("--working-dir", wd);
       }
@@ -5647,9 +5692,9 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         message: message || undefined,
       };
     },
-    "plugins.mcp.reload": async () => {
+    "plugins.mcp.reload": async (_params, caller) => {
       await requireRuntimeCmd("mcp", ["reload"]);
-      const listed = await handlers["plugins.mcp.list"](undefined);
+      const listed = await handlers["plugins.mcp.list"](undefined, caller);
       return { ok: true, servers: listed.servers };
     },
     "plugins.mcp.add": async (params) => saveMcpServer(params, false),
@@ -5692,9 +5737,9 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       message:
         "MCP OAuth logout via runtime_command is not supported yet; run `rayu mcp logout` in the terminal.",
     }),
-    "plugins.mcp.oauth": async (params) => {
+    "plugins.mcp.oauth": async (params, caller) => {
       if (params.action === "status") {
-        const listed = await handlers["plugins.mcp.list"](undefined);
+        const listed = await handlers["plugins.mcp.list"](undefined, caller);
         const server = listed.servers.find((s) => s.id === params.id);
         return {
           ok: true,
@@ -5707,9 +5752,9 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         message: `MCP OAuth '${params.action}' via runtime_command is not supported yet.`,
       };
     },
-    "plugins.skills.list": async () => {
+    "plugins.skills.list": async (_params, caller) => {
       const skillsArgs: string[] = [];
-      if (!deps.sessionHub.getActiveSessionId()) {
+      if (!chatOf(caller)) {
         const wd = await getPrimaryWorkspaceDir();
         if (wd) skillsArgs.push("list", "--working-dir", wd);
       }
@@ -5763,7 +5808,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         endorsed: endorsedList,
       };
     },
-    "plugins.skills.create": async (params) => {
+    "plugins.skills.create": async (params, caller) => {
       const rawName = params.name.trim();
       if (/[/\\]/.test(rawName) || rawName.includes("..")) {
         throw new HarnessError(
@@ -5805,7 +5850,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         throw error;
       }
       const refreshArgs: string[] = [];
-      if (!deps.sessionHub.getActiveSessionId()) {
+      if (!chatOf(caller)) {
         const wd = params.workspacePath?.trim() || (await getPrimaryWorkspaceDir());
         if (wd) refreshArgs.push("list", "--working-dir", wd);
       }
@@ -5825,7 +5870,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         },
       };
     },
-    "plugins.skills.install": async (params) => {
+    "plugins.skills.install": async (params, caller) => {
       const target = params.name.trim();
       const scope = params.scope === "project" ? "project" : "global";
       const workspaceDir =
@@ -5840,7 +5885,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       if (scope === "project") {
         engineArgs.push("--scope", "project");
       }
-      if (workspaceDir && !deps.sessionHub.getActiveSessionId()) {
+      if (workspaceDir && !chatOf(caller)) {
         engineArgs.push("--working-dir", workspaceDir);
       }
 
@@ -5917,8 +5962,8 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         };
       }
     },
-    "plugins.skills.reload": async () => {
-      const listed = await handlers["plugins.skills.list"](undefined);
+    "plugins.skills.reload": async (_params, caller) => {
+      const listed = await handlers["plugins.skills.list"](undefined, caller);
       return { ok: true, skills: listed.skills };
     },
     "plugins.skills.toggle": async (params) => {
@@ -5937,9 +5982,9 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       message:
         "Running skills via runtime_command is not supported yet; invoke the skill from chat.",
     }),
-    "plugins.memory.status": async (): Promise<MemoryStatusView> => {
+    "plugins.memory.status": async (_params, caller): Promise<MemoryStatusView> => {
       const memoryArgs = ["list"];
-      if (!deps.sessionHub.getActiveSessionId()) {
+      if (!chatOf(caller)) {
         const wd = await getPrimaryWorkspaceDir();
         if (wd) memoryArgs.push("--working-dir", wd);
       }
@@ -6003,9 +6048,8 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       await requireRuntimeCmd("memory", [params.enabled ? "on" : "off"]);
       return { ok: true, enabled: params.enabled };
     },
-    "plugins.memory.extract": async (params) => {
-      const targetSessionId =
-        params?.sessionId?.trim() || deps.sessionHub.getActiveSessionId();
+    "plugins.memory.extract": async (params, caller) => {
+      const targetSessionId = params?.sessionId?.trim() || chatOf(caller);
       if (!targetSessionId) {
         throw new HarnessError(
           "invalid_request",
@@ -6032,8 +6076,8 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         "Saving memory facts via runtime_command is not supported yet.",
       );
     },
-    "plugins.memory.recall": async (params) => {
-      const status = await handlers["plugins.memory.status"](undefined);
+    "plugins.memory.recall": async (params, caller) => {
+      const status = await handlers["plugins.memory.status"](undefined, caller);
       let facts = status.facts;
       if (params?.scope && params.scope !== "all") {
         facts = facts.filter((f) => f.scope === params.scope);
@@ -6047,8 +6091,8 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       }
       return { facts };
     },
-    "plugins.memory.search": async (params) =>
-      handlers["plugins.memory.recall"](params),
+    "plugins.memory.search": async (params, caller) =>
+      handlers["plugins.memory.recall"](params, caller),
     "plugins.memory.forget": async () => ({
       ok: false,
       message: "Deleting memory facts via runtime_command is not supported yet.",
@@ -6090,8 +6134,8 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     // -------------------------------------------------------------------------
     // 8. Changes & PR Guardrail
     // -------------------------------------------------------------------------
-    "changes.status": async (params) => {
-      const sessionId = params?.sessionId ?? deps.sessionHub.getActiveSessionId();
+    "changes.status": async (params, caller) => {
+      const sessionId = params?.sessionId ?? chatOf(caller);
       const gitStatus = await deps.gitBridge.getStatus({
         sessionId,
         scope: params?.scope,
@@ -6186,8 +6230,8 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         stagedCount: mergedFiles.filter((f) => f.staged).length,
       };
     },
-    "changes.getSessionSummary": async (params) => {
-      const sessionId = params?.sessionId ?? deps.sessionHub.getActiveSessionId();
+    "changes.getSessionSummary": async (params, caller) => {
+      const sessionId = params?.sessionId ?? chatOf(caller);
       if (!sessionId) {
         return emptyFileChangesSnapshot("");
       }
@@ -7306,10 +7350,13 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
             ];
       return { checks, ranAtMs: Date.now() };
     },
-    "settings.models.get": async (params) => {
+    "settings.models.get": async (params, caller) => {
       const daemonConnected = deps.bridgeManager.getStatus().state === "connected";
-      let targetSessionId =
-        params?.sessionId ?? deps.sessionHub.getActiveSessionId();
+      // Any chat can tell the models, so a new chat asks the one used last.
+      const lastChatId =
+        deps.sessionHub.getLastChatId?.() ?? deps.sessionHub.getActiveSessionId();
+      let targetSessionId = params?.sessionId ?? chatOf(caller) ?? lastChatId;
+      const newChat = params?.sessionId ? undefined : caller?.newChat;
       if (!targetSessionId && daemonConnected) {
         targetSessionId = await deps.sessionHub
           .getClient()
@@ -7513,11 +7560,18 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         rayuHostedModels,
         hostedCatalogStatus,
         hostedCatalogSource,
-        runtimeModel: sessionScopedPrefs?.model ?? runtimeInfo?.model,
+        runtimeModel:
+          sessionScopedPrefs?.model ?? newChat?.model ?? runtimeInfo?.model,
         runtimeProvider: sessionScopedPrefs?.provider ?? runtimeInfo?.provider,
         fallbackActiveModel:
-          sessionScopedPrefs?.model ?? deps.sessionHub.getActiveModel(),
+          sessionScopedPrefs?.model ??
+          (params?.sessionId &&
+          params.sessionId !== deps.sessionHub.getActiveSessionId()
+            ? undefined
+            : deps.sessionHub.getActiveModel()),
       });
+      // It starts like the chat used last, but does not follow it from then on.
+      if (newChat && daemonConnected) newChat.model ??= defaultModel;
 
       const subagentModel =
         subagentRes.ok || agentsRes.ok
@@ -7668,11 +7722,14 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         ...(catalogMessage ? { message: catalogMessage } : {}),
       };
     },
-    "settings.models.refresh": async (params) => {
+    "settings.models.refresh": async (params, caller) => {
       const hostAccount = deps.authManager?.getAccountStatusSnapshot();
       const daemonConnected = deps.bridgeManager.getStatus().state === "connected";
       const targetSessionId =
-        params?.sessionId ?? deps.sessionHub.getActiveSessionId();
+        params?.sessionId ??
+        chatOf(caller) ??
+        deps.sessionHub.getLastChatId?.() ??
+        deps.sessionHub.getActiveSessionId();
 
       const [hostedRefresh, daemonRefresh] = await Promise.all([
         !hostAccount?.signedIn
@@ -7769,7 +7826,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         routes,
       };
     },
-    "settings.models.setFast": async (params) => {
+    "settings.models.setFast": async (params, caller) => {
       // On Anthropic Opus, `"auto"` enables the latency-optimized tier whereas `"off"` disables it;
       // on OpenAI `"off"` and `"auto"` both clear the override. Normalize `"auto"` -> `"off"` on the wire.
       const wireArg = params.tier === "auto" ? "off" : params.tier;
@@ -7789,7 +7846,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         } catch {
           // Older daemon without config_v1
         }
-        const activeSid = deps.sessionHub.getActiveSessionId();
+        const activeSid = chatOf(caller);
         if (activeSid) {
           await execRuntimeCmd("fast", [wireArg], activeSid);
         } else if (!patchedGlobal) {
@@ -7799,7 +7856,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       await deps.updateGlobalState("rayucode.settings.serviceTier", params.tier);
       return { ok: true, tier: params.tier };
     },
-    "settings.models.setCacheTtl": async (params) => {
+    "settings.models.setCacheTtl": async (params, caller) => {
       if (params.sessionId) {
         await requireRuntimeCmd("cache", [params.ttl], params.sessionId);
       } else {
@@ -7815,7 +7872,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         } catch {
           // Older daemon without config_v1
         }
-        const activeSid = deps.sessionHub.getActiveSessionId();
+        const activeSid = chatOf(caller);
         if (activeSid) {
           await execRuntimeCmd("cache", [params.ttl], activeSid);
         } else if (!patchedGlobal) {
@@ -7825,7 +7882,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       await deps.updateGlobalState("rayucode.settings.cacheTtl", params.ttl);
       return { ok: true, ttl: params.ttl };
     },
-    "settings.models.setTransport": async (params) => {
+    "settings.models.setTransport": async (params, caller) => {
       if (params.sessionId) {
         await requireRuntimeCmd("transport", [params.transport], params.sessionId);
       } else {
@@ -7841,7 +7898,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         } catch {
           // Older daemon without config_v1
         }
-        const activeSid = deps.sessionHub.getActiveSessionId();
+        const activeSid = chatOf(caller);
         if (activeSid) {
           await execRuntimeCmd("transport", [params.transport], activeSid);
         } else if (!patchedGlobal) {
@@ -7851,7 +7908,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       await deps.updateGlobalState("rayucode.settings.transport", params.transport);
       return { ok: true, transport: params.transport };
     },
-    "settings.models.setRoleOverride": async (params) => {
+    "settings.models.setRoleOverride": async (params, caller) => {
       // Rust `agents` expects `[role, model]` or `["global", role, model]` (never `["set", ...]`)
       const args =
         params.scope === "global"
@@ -7860,7 +7917,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       const { message } = await requireRuntimeCmd(
         "agents",
         args,
-        params.sessionId,
+        scopedChat(params, caller),
       );
       return { ok: true, message: message || undefined };
     },
@@ -7966,7 +8023,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         message: message || undefined,
       };
     },
-    "settings.agents.upsertProfile": async (params) => {
+    "settings.agents.upsertProfile": async (params, caller) => {
       const args: string[] = [];
       if (params.scope === "global") {
         args.push("global");
@@ -7983,7 +8040,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       const { data, message } = await requireRuntimeCmd(
         "agents",
         args,
-        params.sessionId,
+        scopedChat(params, caller),
       );
       const profiles: AgentProfileView[] = [];
       for (const item of asArray(data.profiles)) {
@@ -8008,7 +8065,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       }
       return { ok: true, profiles, message: message || undefined };
     },
-    "settings.agents.deleteProfile": async (params) => {
+    "settings.agents.deleteProfile": async (params, caller) => {
       const args =
         params.scope === "global"
           ? ["global", "profile", "rm", params.name.trim()]
@@ -8016,7 +8073,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       const { data, message } = await requireRuntimeCmd(
         "agents",
         args,
-        params.sessionId,
+        scopedChat(params, caller),
       );
       const profiles: AgentProfileView[] = [];
       for (const item of asArray(data.profiles)) {
@@ -8197,15 +8254,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         ? deps.sessionHub.getDefaultPermissionMode()
         : deps.sessionHub.getActivePermissionMode(),
     }),
-    "settings.permission.setDefault": async (params) => {
-      if (deps.sessionHub.setDefaultPermissionMode) {
-        return deps.sessionHub.setDefaultPermissionMode(params.mode, {
-          applyToActiveSession: params.applyToActiveSession,
-        });
-      }
-      const activeSid = deps.sessionHub.getActiveSessionId();
-      if (params.applyToActiveSession && activeSid) {
-        return deps.sessionHub.setPermissionMode(activeSid, params.mode);
+    "settings.permission.setDefault": async (params, caller) => {
+      await deps.sessionHub.setDefaultPermissionMode?.(params.mode);
+      const chatId = chatOf(caller);
+      if (params.applyToActiveSession && chatId) {
+        return deps.sessionHub.setPermissionMode(chatId, params.mode);
       }
       return { ok: true, mode: params.mode };
     },
@@ -8265,7 +8318,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       await client.closeApplet(params.sessionId, params.appletId);
       return { ok: true };
     },
-    "capabilities.get": async (params) => {
+    "capabilities.get": async (params, caller) => {
       try {
         const client = await deps.sessionHub.getClient(params?.sessionId);
         if (typeof client.getCapabilities !== "function") {
@@ -8277,7 +8330,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
           };
         }
         const caps = await client.getCapabilities(
-          params?.sessionId ?? deps.sessionHub.getActiveSessionId(),
+          params?.sessionId ?? chatOf(caller),
         );
         if (!caps) {
           return {
@@ -8450,12 +8503,24 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         throw error;
       }
     },
-    "sessions.runtimeCommand": async (params) => {
+    "sessions.runtimeCommand": async (params, caller) => {
+      const isForAllChats = isGlobalRuntimeCommand(params.command);
+      const sessionId =
+        params.sessionId ?? (isForAllChats ? undefined : caller?.chatId);
+      // It must not run in the chat of another page.
+      if (caller && !sessionId && !isForAllChats) {
+        return {
+          ok: false,
+          command: params.command,
+          code: "invalid_request",
+          message: `/${params.command} needs an open chat.`,
+        };
+      }
       try {
         const out = await deps.sessionHub.runtimeCommand(
           params.command as RuntimeCommand,
           params.args ?? [],
-          params.sessionId,
+          sessionId,
         );
         return {
           ok: true,
@@ -8512,6 +8577,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       id: number,
       method: string,
       rawParams: unknown,
+      caller?: RpcCaller,
     ): Promise<Extract<HostToWebviewMessage, { type: "rayucode.rpc.result" }>> {
       if (!(RPC_METHODS as readonly string[]).includes(method)) {
         return {
@@ -8538,7 +8604,7 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
       try {
         const handler = handlers[rpcMethod];
         const run = async (): Promise<unknown> =>
-          handler(parsedParams.data as never);
+          handler(parsedParams.data as never, caller);
         const rawData = await (REPEATABLE_METHODS.test(rpcMethod)
           ? runAgainWhenBack(run)
           : run());

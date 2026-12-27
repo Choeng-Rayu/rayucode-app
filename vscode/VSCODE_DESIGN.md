@@ -114,6 +114,7 @@ All surfaces, ink tiers, borders, specular bevels, chromatic syntax tokens, step
 | :--- | :--- | :--- |
 | **Rayu Fox Hero Logo** | `vscode/assets/rayu-fox.png` | Marketplace extension icon, `HomePage` (`h-[74px]` Wide / `h-[48px]` Compact), and `AuthWelcomeScreen` via `mediaUrl("rayu-fox.png")`. |
 | **Sidebar & Font Brand Icons** | `vscode/assets/rayu-fox-icon.svg`, `vscode/scripts/generate-icon-assets.mjs` | Monochrome Secondary Sidebar icon (`rayucode` container) and generated command icon font `media/rayucode-icons.woff` (`\ea01`). Note: `assets/icon.svg` must **not** exist (`workbenchPlacement.test.ts`). |
+| **Chat Tab Icons** | `vscode/scripts/generate-icon-assets.mjs` | `media/rayu-fox-{waiting,finished}-{dark,light}.svg`: the fox with a mark in the `--warn` or `--accent` of the theme (§4.4). |
 | **`RayuProcessingMark`** | `vscode/webview/src/components/ui/rayu-processing-mark.tsx` | Signature orbital animated SVG (`rayu-dot-orbit`, `size-4 text-brand`) for live traces, optimistic turn start, `BackgroundDockBar`, and running Swarm rows. |
 | **`TechFileBadge`** | `vscode/webview/src/components/ui/tech-file-badge.tsx` | `16px` rounded (`3.5px`) chromatic badges (`TS`, `TX`, `RS`, `PY`, `GO`, `{}`, `MD`, `#`, `<>`, `$`, `DB`, `YM`, `DK`, `CF`, Image/Excel/PPT). |
 | **`NavGlyph` & `#i-ring`** | `vscode/webview/src/components/ui/rayu-symbols.tsx` | Custom 17px stroke navigation glyphs (`home`, `swarm`, `clock`, `plug`, `branch`, `telegram`, etc.) and Plan & Usage ring. |
@@ -125,7 +126,7 @@ All surfaces, ink tiers, borders, specular bevels, chromatic syntax tokens, step
 
 ## 4. Multi-Surface Shell Geometry (`@container/app`)
 
-The root container uses `className="@container/app flex h-screen w-screen overflow-hidden"` across **3** VS Code workbench surfaces (`rayucode.chat` Secondary Sidebar, `rayucode.workspace` Mission Control Editor Panel, and `rayucode.swarm` dedicated Virtual Swarm Editor Tab) synchronized via `SessionHub`.
+The root container uses `className="@container/app flex h-screen w-screen overflow-hidden"` across **4** VS Code workbench surfaces (`rayucode.chat` Secondary Sidebar, `rayucode.workspace` Mission Control Editor Panel, `rayucode.chatTab` Editor Tabs with one chat each, and `rayucode.swarm` dedicated Virtual Swarm Editor Tab) synchronized via `SessionHub`.
 
 ### 4.1 Wide Editor Panel (`rayucode.workspace`, `@min-[960px]/app`) & Swarm Tab (`rayucode.swarm`)
 - **Left Icon Rail (`52px`, `bg-chrome`, `LeftSidebar.tsx`):**
@@ -151,6 +152,14 @@ The root container uses `className="@container/app flex h-screen w-screen overfl
   - `<Session Title ▾>` single-line truncated switcher
   - Compact icon cluster: `[+]` New Session, `[Sw]` Virtual Swarm (`rayucode.swarm`), `[Bg·N]` Background Processes (when active/stalled), `[⤢]` **Pop out to Mission Control (`rayucode.workspace`)**, and `[⋯]` Overflow menu (`Agents`, `Automations`, `Plugins & MCP`, `Remote`, `Plan & Usage`, `Changes`, `Settings`, `Theme & Accent`, `Restart Bridge`).
 
+### 4.4 Chat Tab (`rayucode.chatTab`, any width)
+- **One chat or one agent per tab, at most one tab per chat.** It opens only when the user asks for it: "Open in new tab" / "Open in new window" in the menu of a row, Cmd/Ctrl-click or middle click on a row, "New Chat in New Tab" / "New Chat in New Window" in the palette, or an agent in the agent map of a chat tab.
+- **No rail, no project list, no announcements.** The Compact layout of the chat fills the tab.
+- **`40px` Top Bar (`ChatTabBar.tsx`):** `[‹ Main chat]` (agents only), `<Session Title ▾>`, engine status, agent map (when active), Terminal, and `[⋯]`. On another page, such as Plugins, `[‹ Back to chat]`.
+- **Tab title:** the name of the chat or agent, at most 40 characters, "New chat" before the first message.
+- **Tab icon:** the fox. With a dot in `--warn` when the chat needs the user, with a check mark in `--accent` when it has finished in the background. The shape differs too, not only the color.
+- Closing a tab does not stop the chat. A chat that no longer exists says so and offers "Close tab".
+
 ---
 
 ## 5. Page Specifications & Shipped Surface Mapping
@@ -159,7 +168,7 @@ Original detailed design briefs live in `vscode/docs/pages/` (some pre-split or 
 
 | Spec | Page / Surface | Current Extension Mapping |
 | :--- | :--- | :--- |
-| **[00](docs/pages/00-vscode-design-system-and-shell.md)** | Design System & Multi-Surface Shell | Tailwind v4 tokens, VS Code polarity observer, `BrandLogo` (33 specs), `ProjectIconPicker`, Compact (`rayucode.chat`) / Wide (`rayucode.workspace`) / Swarm Tab (`rayucode.swarm`), `AuthWelcomeScreen`. |
+| **[00](docs/pages/00-vscode-design-system-and-shell.md)** | Design System & Multi-Surface Shell | Tailwind v4 tokens, VS Code polarity observer, `BrandLogo` (33 specs), `ProjectIconPicker`, Compact (`rayucode.chat`) / Wide (`rayucode.workspace`) / Chat Tab (`rayucode.chatTab`) / Swarm Tab (`rayucode.swarm`), `AuthWelcomeScreen`. |
 | **[01](docs/pages/01-home-and-composer.md)** | Home / New Session & Composer | `rayu-fox.png` + serif *"next?"*, double-bordered composer, VS Code Editor Selection Pill, `@` file/folder & `/` command/skill autocomplete, Model/Effort & 5-mode Permission popovers, Soft Interrupt steer, Queue, Voice controls. |
 | **[02](docs/pages/02-chat-and-inspector.md)** | Active Chat & Inline Review | Quiet tool traces (`@rayu-dev/rayucode-message-ui`), `InlineDiffCard`, `TurnFileSummaryCard` (`reversePatch.ts`), `ApprovalCard`, `ClarifyingQuestionCard`, Mermaid & citations; no Right Inspector drawer in shipped webview. |
 | **[03](docs/pages/03-background-processes.md)** | Background Process Viewer | `BackgroundDockBar` above composer, `BackgroundProcessDrawer`, stall alerts, bounded output tail, `Open Output File in VS Code`, Stop & Cleanup. |
@@ -168,13 +177,13 @@ Original detailed design briefs live in `vscode/docs/pages/` (some pre-split or 
 | **[06](docs/pages/06-plugins-skills-memory.md)** | Plugins, MCP, Skills & Memory | `PluginsView` renders **3** tabs (`Plugins & MCP`, `Skills`, `Memory`); `WorkspaceToolsTab` is hidden (`plugins.workspace.status` returns `available: false`) and MCP OAuth login/logout controls remain gated. |
 | **[07](docs/pages/07-changes.md)** | Changes & SCM Integration | `rayucode.openChanges` & `rayucode.scmOpenChanges` delegate directly to native VS Code Source Control (`workbench.view.scm`); agent file review & Keep/Undo/Redo stay inline in Chat. |
 | **[08](docs/pages/08-remote-telegram-cloud.md)** | Remote Access | `Settings -> Remote`: Telegram Hosted QR / `@BotFather` token / ping / driving session / approvals + Mobile Gateway status/pair/revoke; Cloud move/return/attach/sync remain gated unavailable stubs. |
-| **[09](docs/pages/09-settings.md)** | Settings Shell (12 Sections) | `SettingsView` covers `Account` (analytics stub `available: false`), `Appearance`, `Models`, `Features` (`settings.voice.update` currently UI-gated), `Phone` (shared `PhonePanel`, only with an engine that has `phone_v1`), `Agents`, `Swarm`, `Automations`, `Remote`, `Safety` (9 lifecycle hooks), `Runtime`, and `Shortcuts` (36 commands). |
+| **[09](docs/pages/09-settings.md)** | Settings Shell (12 Sections) | `SettingsView` covers `Account` (analytics stub `available: false`), `Appearance`, `Models`, `Features` (`settings.voice.update` currently UI-gated), `Phone` (shared `PhonePanel`, only with an engine that has `phone_v1`), `Agents`, `Swarm`, `Automations`, `Remote`, `Safety` (9 lifecycle hooks), `Runtime`, and `Shortcuts` (38 commands). |
 
 ---
 
 ## 6. Rust Engine & Contract Coverage (`v1.21`)
 
-This extension connects directly to the **77-crate** `Choeng-Rayu/rayucode-v2` Rust workspace (`rayu serve` + `rayu --no-update api-bridge`, **Harness API `v1.21`**, `shared_daemon_v1`, `Hello.product = "vscode"`) across **200** typed Host↔Webview RPCs (`vscode/shared/vscodeProtocol.ts`), **36** contributed VS Code commands, and **11** VS Code settings (`vscode/extension.manifest.json`):
+This extension connects directly to the **77-crate** `Choeng-Rayu/rayucode-v2` Rust workspace (`rayu serve` + `rayu --no-update api-bridge`, **Harness API `v1.21`**, `shared_daemon_v1`, `Hello.product = "vscode"`) across **200** typed Host↔Webview RPCs (`vscode/shared/vscodeProtocol.ts`), **38** contributed VS Code commands, and **11** VS Code settings (`vscode/extension.manifest.json`):
 
 1. **Shared Daemon, Binary Auto-Download & Hourly Updates:** `bridgeManagerCore.ts` auto-discovers verified `rayu` binaries, downloads missing releases with `SHA256SUMS` verification, checks GitHub Releases every **1 hour** (`rayucode.autoUpdateEngine`), and upgrades cleanly via `upgrade_runtime_v1`.
 2. **Per-Product Isolation & Auth:** Uses `~/.rayu/auth/vscode.json` when `product_isolation` + `product:vscode` are advertised, deep-link (`vscode://rayucode.rayucode/auth`) + loopback OAuth (`/vscode/token`, `"x-rayu-client": "vscode"`), and multi-UI live session mirroring.

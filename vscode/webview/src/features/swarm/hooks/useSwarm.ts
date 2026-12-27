@@ -848,7 +848,7 @@ export function useSwarm(options?: UseSwarmOptions): UseSwarmResult {
       });
       return;
     }
-    store.setActiveSession(agent.sessionId, agent.label);
+    store.openChat(agent.sessionId, agent.label);
   }, []);
 
   const selectSwarm = React.useCallback(

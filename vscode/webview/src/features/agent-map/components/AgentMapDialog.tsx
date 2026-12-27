@@ -150,6 +150,7 @@ function MainAgentRow({
   onClick: () => void;
 }) {
   const title = useAppStore((s) => s.activeSessionTitle);
+  const isAgent = useAppStore((s) => Boolean(s.activeChat?.mainChatId));
   const isStreaming = useAppStore((s) => s.isStreamActive);
   const prefs = useAppStore((s) => s.sessionPrefsBySession[sessionId]);
   const catalog = useComposerModelCatalog(sessionId);
@@ -171,7 +172,7 @@ function MainAgentRow({
   });
 
   const mainDetail = [
-    "Main agent",
+    isAgent ? "This agent" : "Main agent",
     modelLabel,
     context.data
       ? `${formatTokenCount(context.data.usedTokens)} tokens in context`
@@ -197,7 +198,7 @@ export function AgentMapDialog() {
   const setOpen = useAppStore((s) => s.setAgentMapOpen);
   const sessionId = useAppStore((s) => s.activeSessionId);
   const setActiveRoute = useAppStore((s) => s.setActiveRoute);
-  const setActiveSession = useAppStore((s) => s.setActiveSession);
+  const openChat = useAppStore((s) => s.openChat);
   const setBackgroundDrawerOpen = useAppStore((s) => s.setBackgroundDrawerOpen);
   const { agents, tasks } = useAgentMap();
   const nowMs = useProcessSecondTick(open && tasks.length > 0);
@@ -246,7 +247,7 @@ export function AgentMapDialog() {
                 }
                 state={agent.status === "blocked" ? "attention" : "working"}
                 onClick={() =>
-                  go(() => setActiveSession(agent.sessionId, agent.label))
+                  go(() => openChat(agent.sessionId, agent.label))
                 }
               />
             ))}
