@@ -1,80 +1,67 @@
 import {
+  isSwarmAgentActiveStatus,
   mergeSwarmActivityModels,
   summarizeSwarmActivity,
   type SwarmActivityModel,
-  type SwarmAgentNode,
   type SwarmDialogueMessage,
 } from "@rayu-dev/rayucode-session-core/client";
 
+import { isTechnicalName } from "./agent-text";
+import { endingOf } from "./endings";
 import type {
   SharedSwarmAgent,
-  SharedSwarmAgentState,
   SharedSwarmSpawnInput,
   SharedSwarmStarterTemplate,
-  SharedSwarmState,
   SharedSwarmTeamPreset,
-  SharedSwarmTelemetry,
 } from "./types";
 
 export const INHERIT_MODEL_VALUE = "__inherit__";
 
-export const SWARM_WORKER_ROLES = [
-  "Worker",
-  "Verifier",
-  "Reviewer",
-  "Researcher",
-  "Worktree Manager",
-] as const;
-
 export const SWARM_EFFORT_OPTIONS = [
-  { value: "auto", label: "Effort: Auto" },
-  { value: "low", label: "Effort: Low" },
-  { value: "medium", label: "Effort: Medium" },
-  { value: "high", label: "Effort: High" },
-  { value: "xhigh", label: "Effort: Extra High" },
-  { value: "max", label: "Effort: Max" },
+  { value: "auto", label: "Thinks: automatic" },
+  { value: "low", label: "Thinks: low" },
+  { value: "medium", label: "Thinks: medium" },
+  { value: "high", label: "Thinks: high" },
+  { value: "xhigh", label: "Thinks: extra high" },
+  { value: "max", label: "Thinks: max" },
 ] as const;
 
 export const SWARM_WORKTREE_SCOPES = [
-  { value: "new git worktree", label: "Create new git worktree" },
-  { value: "local checkout", label: "Current workspace" },
+  { value: "new git worktree", label: "New git worktree" },
+  { value: "local checkout", label: "This folder" },
 ] as const;
 
 export const SWARM_TEAM_PRESETS: readonly SharedSwarmTeamPreset[] = [
   {
     id: "build-verify",
-    label: "Build + Verify",
-    workerCountLabel: "2 agents",
-    description: "One agent writes code in a new branch while another tests it",
+    label: "Build and test",
     workers: [
       {
         name: "builder-1",
         role: "Worker",
         worktree: "new git worktree",
         buildTask: (goal) => goal,
-        summary: "@builder-1 (new branch)",
+        summary: "builder-1 to write the code",
       },
       {
         name: "verifier-1",
         role: "Verifier",
         worktree: "local checkout",
         buildTask: (goal) => `Write and run verification tests for: ${goal}`,
-        summary: "@verifier-1 (tests)",
+        summary: "verifier-1 to test it",
       },
     ],
   },
   {
     id: "fix-review",
-    label: "Fix + Review",
-    workerCountLabel: "2 agents",
-    description: "One agent patches the issue while another audits edge cases",
+    label: "Fix and review",
     workers: [
       {
         name: "fixer-1",
         role: "Worker",
         worktree: "new git worktree",
         buildTask: (goal) => goal,
-        summary: "@fixer-1 (new branch)",
+        summary: "fixer-1 to repair it",
       },
       {
         name: "reviewer-1",
@@ -82,22 +69,20 @@ export const SWARM_TEAM_PRESETS: readonly SharedSwarmTeamPreset[] = [
         worktree: "local checkout",
         buildTask: (goal) =>
           `Review edge cases, regressions, and diff safety for: ${goal}`,
-        summary: "@reviewer-1 (review)",
+        summary: "reviewer-1 to check the change",
       },
     ],
   },
   {
     id: "single",
-    label: "Single worker",
-    workerCountLabel: "1 agent",
-    description: "One background worker running in its own git worktree",
+    label: "One agent",
     workers: [
       {
         name: "worker-1",
         role: "Worker",
         worktree: "new git worktree",
         buildTask: (goal) => goal,
-        summary: "@worker-1 (new branch)",
+        summary: "worker-1",
       },
     ],
   },
@@ -106,24 +91,24 @@ export const SWARM_TEAM_PRESETS: readonly SharedSwarmTeamPreset[] = [
 export const SWARM_STARTER_TEMPLATES: readonly SharedSwarmStarterTemplate[] = [
   {
     id: "feature-tests",
-    title: "Build a feature with parallel tests",
-    subtitle: "Implement in an isolated branch while a verifier writes tests",
+    title: "Build a feature with tests",
+    subtitle: "One agent writes the code, another one the tests",
     presetId: "build-verify",
     goal: "Implement the requested feature in an isolated worktree and add unit tests covering key paths",
     icon: "layers",
   },
   {
     id: "bug-hunt",
-    title: "Track down and fix a bug",
-    subtitle: "Patch the root cause and audit regressions in parallel",
+    title: "Find and fix a bug",
+    subtitle: "One agent repairs it, another one looks for side effects",
     presetId: "fix-review",
     goal: "Reproduce the failing behavior, patch the root cause, and check for related edge cases",
     icon: "wrench",
   },
   {
     id: "safe-refactor",
-    title: "Refactor a module safely",
-    subtitle: "Clean up code in a separate worktree without touching your branch",
+    title: "Clean up a module",
+    subtitle: "One agent works away from your files, in a worktree of its own",
     presetId: "single",
     goal: "Refactor the target module for clarity and run the existing test suite to confirm no regressions",
     icon: "shield",
@@ -137,95 +122,6 @@ export function isCoordinatorAgent(agent: SharedSwarmAgent): boolean {
     agent.state === "coordinating" ||
     agent.role.trim().toLowerCase() === "coordinator"
   );
-}
-
-export function getAgentStateDotClass(state: SharedSwarmAgentState): string {
-  switch (state) {
-    case "running":
-      return "bg-brand shadow-[0_0_0_3px_var(--accent-soft)]";
-    case "coordinating":
-    case "completed":
-      return "bg-brand/70";
-    case "paused":
-    case "blocked":
-      return "bg-warn";
-    case "stopped":
-    case "failed":
-      return "bg-danger";
-  }
-}
-
-export function getAgentStateTextClass(state: SharedSwarmAgentState): string {
-  switch (state) {
-    case "running":
-      return "text-brand-text";
-    case "paused":
-    case "blocked":
-      return "text-warn";
-    case "stopped":
-    case "failed":
-      return "text-danger";
-    case "coordinating":
-    case "completed":
-      return "text-muted-ink";
-  }
-}
-
-export function formatPlanVersion(planVersion: string): {
-  planLabel: string;
-  planVersionShort: string;
-} {
-  const match = planVersion.match(/v\d+/i);
-  const short = match ? match[0].toLowerCase() : planVersion;
-  return {
-    planLabel: `Shared Plan ${short}`,
-    planVersionShort: short,
-  };
-}
-
-export function computeSharedSwarmTelemetry(
-  swarm: SharedSwarmState | null | undefined,
-): SharedSwarmTelemetry {
-  const agents = swarm?.agents ?? [];
-  const worktrees = swarm?.worktrees ?? [];
-  const runningCount = agents.filter((a) => a.state === "running").length;
-  const completedCount = agents.filter((a) => a.state === "completed").length;
-  const rootCount = agents.filter((a) => isCoordinatorAgent(a)).length;
-  const stoppedCount = agents.filter((a) => a.state === "stopped").length;
-  const pausedCount = agents.filter((a) => a.state === "paused").length;
-  const blockedCount = agents.filter((a) => a.state === "blocked").length;
-  const failedCount = agents.filter((a) => a.state === "failed").length;
-  const wakeableCount = agents.filter(
-    (a) =>
-      !isCoordinatorAgent(a) &&
-      (a.canResume !== undefined
-        ? a.canResume
-        : a.state === "paused" || a.state === "failed"),
-  ).length;
-  const pendingProposalCount = (swarm?.pendingProposals ?? []).filter(
-    (p) => p.status === "pending",
-  ).length;
-  const { planLabel, planVersionShort } = formatPlanVersion(
-    swarm?.planVersion ?? "plan v1",
-  );
-
-  return {
-    totalAgents: agents.length,
-    runningCount,
-    completedCount,
-    rootCount,
-    stoppedCount,
-    pausedCount,
-    blockedCount,
-    failedCount,
-    worktreeCount: worktrees.length,
-    conflictCount: swarm?.conflictCount ?? 0,
-    wakeableCount,
-    allWorkersPaused: runningCount === 0 && wakeableCount > 0,
-    planLabel,
-    planVersionShort,
-    pendingProposalCount,
-  };
 }
 
 export function getDefaultWorkerName(existingNames: readonly string[]): string {
@@ -255,23 +151,23 @@ export function validateSpawnWorkerInput(
   );
 
   if (name.length < 2) {
-    fieldErrors.name = "Worker name must be at least 2 characters";
+    fieldErrors.name = "The name needs at least 2 characters";
   } else if (name.length > 32) {
-    fieldErrors.name = "Worker name must be at most 32 characters";
+    fieldErrors.name = "The name can have at most 32 characters";
   } else if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(name)) {
     fieldErrors.name = "Use letters, numbers, hyphens, or underscores only";
   } else if (existingLower.has(name.toLowerCase())) {
-    fieldErrors.name = `Worker "${name}" already exists in this swarm`;
+    fieldErrors.name = `There is already an agent "${name}"`;
   }
 
   if (!model) {
-    fieldErrors.model = "Select a model";
+    fieldErrors.model = "Choose a model";
   }
   if (!worktree) {
-    fieldErrors.worktree = "Select a workspace worktree";
+    fieldErrors.worktree = "Choose a folder";
   }
   if (task.length < 4) {
-    fieldErrors.task = "Describe the todo lane task (at least 4 characters)";
+    fieldErrors.task = "Say what the agent should do (at least 4 characters)";
   }
 
   if (Object.keys(fieldErrors).length > 0) {
@@ -290,16 +186,6 @@ export function validateSpawnWorkerInput(
       ...(input.swarmId?.trim() ? { swarmId: input.swarmId.trim() } : {}),
     },
   };
-}
-
-export function validateSendDmInput(
-  message: string,
-): { ok: true; message: string } | { ok: false; error: string } {
-  const trimmed = message.trim();
-  if (!trimmed) {
-    return { ok: false, error: "Steering message cannot be empty" };
-  }
-  return { ok: true, message: trimmed };
 }
 
 export function parseReadFileEntry(raw: string): { path: string; line: number } {
@@ -328,22 +214,41 @@ export function basenameOfPath(filePath: string): string {
   return idx >= 0 ? cleaned.slice(idx + 1) : cleaned;
 }
 
-export function resolveSwarmControlTarget(agent: SwarmAgentNode): string {
-  const sid = agent.sessionId?.trim() ?? "";
-  if (
-    !sid ||
-    sid.startsWith("spawn:") ||
-    sid.startsWith("worker:") ||
-    sid.startsWith("sub:")
-  ) {
-    return agent.name;
-  }
-  return sid;
+/** "/Users/me/shop/src/cart.ts" of an agent in the folder "shop" is "src/cart.ts". */
+export function pathInProject(filePath: string, folder: string | undefined): string {
+  const inside = folder ? `/${folder.replace(/^wt\//, "")}/` : "";
+  const at = inside ? filePath.replace(/\\/g, "/").lastIndexOf(inside) : -1;
+  return at >= 0 ? filePath.slice(at + inside.length) : filePath;
 }
 
 export interface ChatSwarmTurnLike {
   isLive?: boolean;
   swarmActivity?: SwarmActivityModel | null;
+}
+
+/**
+ * Joins what a chat knows with what the engine says. A chat that only wrote to an
+ * agent has no name for it, and it does not see when somebody else stops an agent.
+ */
+function mergeActivity(
+  known: SwarmActivityModel | null,
+  latest: SwarmActivityModel | null,
+  pushMessages: readonly SwarmDialogueMessage[] = [],
+): SwarmActivityModel | null {
+  const merged = mergeSwarmActivityModels(known, latest, pushMessages);
+  if (!merged || !latest) return merged;
+  const agents = merged.agents.map((agent) => {
+    const inTeam = latest.agents.find((other) => other.sessionId === agent.sessionId);
+    const ending = inTeam ? undefined : endingOf(agent.sessionId);
+    if (ending) return { ...agent, status: ending };
+    return inTeam && isTechnicalName(agent.name)
+      ? { ...agent, name: inTeam.name, taskLabel: agent.taskLabel ?? inTeam.taskLabel }
+      : agent;
+  });
+  const hasActiveWork = agents.some(
+    (agent) => agent.kind !== "coordinator" && isSwarmAgentActiveStatus(agent.status),
+  );
+  return { ...merged, agents, hasActiveWork };
 }
 
 export interface DerivedChatSwarmState {
@@ -368,8 +273,8 @@ export function deriveChatSwarmState(params: {
   const effectiveSnapshot =
     globalSnapshot && sessionSnapshot
       ? globalSnapshot.updatedAtMs > sessionSnapshot.updatedAtMs
-        ? mergeSwarmActivityModels(sessionSnapshot, globalSnapshot)
-        : mergeSwarmActivityModels(globalSnapshot, sessionSnapshot)
+        ? mergeActivity(sessionSnapshot, globalSnapshot)
+        : mergeActivity(globalSnapshot, sessionSnapshot)
       : (globalSnapshot ?? sessionSnapshot);
 
   let latestSwarmTurn: ChatSwarmTurnLike | null = null;
@@ -402,11 +307,7 @@ export function deriveChatSwarmState(params: {
     if (!matchingSnapshot && pushMessages.length === 0) {
       return latestSwarmTurnActivity;
     }
-    return mergeSwarmActivityModels(
-      latestSwarmTurnActivity,
-      matchingSnapshot,
-      pushMessages,
-    );
+    return mergeActivity(latestSwarmTurnActivity, matchingSnapshot, pushMessages);
   })();
 
   let liveTurn: ChatSwarmTurnLike | undefined;
@@ -423,11 +324,7 @@ export function deriveChatSwarmState(params: {
         (latestSwarmTurn?.isLive || snapshotMatchesLatestTurn)
           ? latestSwarmTurnActivity
           : null;
-      return mergeSwarmActivityModels(
-        turnBase,
-        effectiveSnapshot,
-        pushMessages,
-      );
+      return mergeActivity(turnBase, effectiveSnapshot, pushMessages);
     }
     if (
       liveTurn?.swarmActivity &&

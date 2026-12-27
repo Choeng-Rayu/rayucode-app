@@ -781,7 +781,7 @@
   animation: rayuPanelContentIn var(--dur) var(--ease) both;
 }
 
-/* Virtual Swarm Floor — isolated GPU-composited HTML signal packets */
+/* A new post on its way along a line of the swarm graph. The graph takes it away after 1.4 s. */
 @keyframes rayuSwarmPacketTravel {
   0% {
     offset-distance: 0%;
@@ -801,17 +801,13 @@
 
 .rayu-swarm-packet {
   contain: strict;
-  will-change: offset-distance, opacity;
+  opacity: 0;
 }
 
 @media (prefers-reduced-motion: no-preference) {
   .rayu-swarm-packet {
-    animation: rayuSwarmPacketTravel 2.2s cubic-bezier(0.3, 0, 0.2, 1) infinite;
+    animation: rayuSwarmPacketTravel 1.4s cubic-bezier(0.3, 0, 0.2, 1);
   }
-}
-
-[data-swarm-motion-paused="true"] .rayu-swarm-packet {
-  animation: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

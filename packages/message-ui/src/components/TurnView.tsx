@@ -1,8 +1,5 @@
 import * as React from "react";
-import type {
-  SwarmActivityModel,
-  SwarmAgentNode,
-} from "@rayu-dev/rayucode-session-core/client";
+import type { SwarmActivityModel } from "@rayu-dev/rayucode-session-core/client";
 import { SwarmChatTriggerStrip } from "../swarm/components/SwarmChatTriggerStrip";
 import type { SwarmTabOpenOptions } from "../swarm/types";
 import {
@@ -71,13 +68,9 @@ export interface TurnViewProps {
   turn: MessageTurn;
   fileChangesSnapshot?: MessageFileChangesSnapshot | null;
   swarmActivity?: SwarmActivityModel | null;
-  canControlSwarmLifecycle?: boolean;
-  isSwarmMutating?: boolean;
-  onStopSwarmAgent?: (agent: SwarmAgentNode) => void;
-  onResumeSwarmAgent?: (agent: SwarmAgentNode) => void;
-  onOpenSwarmFile?: (filePath: string) => void;
+  /** Names of the agents that wait for an answer of the user. */
+  waitingAgents?: readonly string[];
   onOpenSwarmTab?: (options?: SwarmTabOpenOptions) => void;
-  onOpenSwarmView?: () => void;
   onFileChangesUpdated?: (snapshot: MessageFileChangesSnapshot) => void;
   onFork?: () => void | Promise<void>;
   onPinToggled?: (turnId: string, pinned: boolean) => void;
@@ -96,13 +89,8 @@ export const TurnView = React.memo(function TurnView({
   turn,
   fileChangesSnapshot,
   swarmActivity,
-  canControlSwarmLifecycle: _canControlSwarmLifecycle = false,
-  isSwarmMutating: _isSwarmMutating = false,
-  onStopSwarmAgent: _onStopSwarmAgent,
-  onResumeSwarmAgent: _onResumeSwarmAgent,
-  onOpenSwarmFile: _onOpenSwarmFile,
+  waitingAgents,
   onOpenSwarmTab,
-  onOpenSwarmView,
   onFileChangesUpdated,
   onFork,
   onPinToggled,
@@ -419,10 +407,9 @@ export const TurnView = React.memo(function TurnView({
             <SwarmChatTriggerStrip
               sessionId={turn.sessionId}
               model={effectiveSwarmActivity}
-              isTurnLive={Boolean(turn.isLive)}
+              waitingAgents={waitingAgents}
               variant="inline"
               onOpenSwarmTab={onOpenSwarmTab}
-              onOpenSwarmView={onOpenSwarmView}
             />
           )}
 

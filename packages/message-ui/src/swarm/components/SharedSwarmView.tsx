@@ -1,97 +1,90 @@
 import * as React from "react";
-import {
-  ChevronDown,
-  LayoutGrid,
-  List,
-  MessageSquareText,
-  Network,
-  Pause,
-  Pencil,
-  Play,
-  Plus,
-  Square,
-} from "lucide-react";
+import { ChevronLeft, Network } from "lucide-react";
 
 import { cn } from "../../helpers/cn";
-import { UiButton, UiDropdownMenu } from "../../primitives";
-import { computeSharedSwarmTelemetry } from "../helpers";
+import { UiButton } from "../../primitives";
+import { createAgentDirectory, isAgentWorking, swarmMood } from "../agents";
+import { askedSince, countNeeds, findNeeds, type SwarmNeed } from "../attention";
+import {
+  keepSent,
+  keepTab,
+  readSent,
+  readTab,
+  rememberMessages,
+  rememberTasks,
+  toSentPost,
+} from "../board-memory";
+import { useWhileVisible } from "../clock";
+import { isCoordinatorAgent } from "../helpers";
+import { buildSwarmPosts, isPostBetween, isPostOf } from "../posts";
 import type {
   SharedSwarmActionResult,
   SharedSwarmAgent,
   SharedSwarmCapabilities,
-  SharedSwarmCompactPanel,
-  SharedSwarmLedgerTab,
   SharedSwarmModelOption,
+  SharedSwarmPermission,
+  SharedSwarmPermissionDecision,
   SharedSwarmSpawnInput,
   SharedSwarmState,
   SharedSwarmSummary,
-  SharedSwarmTelemetry,
-  SharedSwarmViewMode,
+  SharedSwarmTab,
   SharedSwarmWorktree,
 } from "../types";
+import type { NeedActions } from "./NeedsYou";
+import { PostFeed } from "./PostFeed";
 import { SharedAgentInspector } from "./SharedAgentInspector";
-import { SharedAgentRoster } from "./SharedAgentRoster";
-import { SharedCoordinationLedger } from "./SharedCoordinationLedger";
+import { SharedAgentRoster, type AgentActions } from "./SharedAgentRoster";
 import { SharedSpawnWorkerBar } from "./SharedSpawnWorkerBar";
 import { SharedSwarmLaunchpad } from "./SharedSwarmLaunchpad";
-import { VirtualSwarmCanvas } from "./VirtualSwarmCanvas";
-import { VirtualTalkStream } from "./VirtualTalkStream";
+import { BoardTools, SwarmBoard, type BoardLookup } from "./SwarmBoard";
+import { SwarmGraph } from "./SwarmGraph";
+import { SwarmHeader } from "./SwarmHeader";
 
 export interface SharedSwarmViewProps {
   swarm: SharedSwarmState | null | undefined;
   swarms?: readonly SharedSwarmSummary[];
-  telemetry?: SharedSwarmTelemetry;
-  selectedAgentId: string;
-  selectedAgent: SharedSwarmAgent | undefined;
-  /** Explicitly focused agent (e.g. clicked from chat chip) to auto-open the slide-over inspector. */
+  /** Questions of the agents that wait for an answer of the user. */
+  permissions?: readonly SharedSwarmPermission[];
+  /** An agent to show, for example after a click on it in the chat. */
   focusedAgentId?: string;
-  /** Monotonic sequence incremented on every explicit focus request so re-clicking the same chat chip re-opens the inspector. */
+  /** Counts up with every such click, so that the same agent can be asked for again. */
   focusSeq?: number;
-  /** Notifies host hooks when the agent inspector becomes visible or hidden (lets hosts pause per-agent session polling). */
-  onInspectorOpenChange?: (open: boolean) => void;
+  /** Counts up when the host asks for the form that adds an agent. */
+  addSeq?: number;
   modelOptions?: readonly SharedSwarmModelOption[];
   capabilities?: SharedSwarmCapabilities;
-  compact?: boolean;
   showLaunchpad?: boolean;
   isLoading?: boolean;
   isError?: boolean;
   errorMessage?: string | null;
   isSpawning?: boolean;
-  isTogglingAgent?: boolean;
-  isSendingDm?: boolean;
-  isBroadcasting?: boolean;
-  isTogglingAll?: boolean;
-  isDecidingPlan?: boolean;
   openWorktreeLabel?: string;
   loadingFallback?: React.ReactNode;
   errorFallback?: React.ReactNode;
   unavailableActionsSlot?: React.ReactNode;
-  compactHeaderSlot?: React.ReactNode;
+  /** What the host adds next to the menu: full tab, close. */
   headerExtraSlot?: React.ReactNode;
-  defaultViewMode?: SharedSwarmViewMode;
   autoOpenSwarmTab?: boolean;
   onToggleAutoOpenSwarmTab?: (enabled: boolean) => void;
   onRenameSwarm?: (label: string) => Promise<SharedSwarmActionResult>;
   onRefetch?: () => void;
   onSelectSwarm?: (swarmId: string) => void;
   onShowLaunchpad?: (show: boolean) => void;
-  onSelectAgent: (agentId: string) => void;
-  onHoverAgent?: (agentId: string) => void;
-  onSpawnWorker: (
-    input: SharedSwarmSpawnInput,
-  ) => Promise<SharedSwarmActionResult>;
+  /** The agent whose details are open, for hosts that can load more about it. */
+  onInspectAgent?: (agentId: string | null) => void;
+  onSpawnWorker: (input: SharedSwarmSpawnInput) => Promise<SharedSwarmActionResult>;
   onLaunchComplete?: (launchedSwarmId?: string) => void;
-  onToggleAgentState?: (agentId: string) => Promise<SharedSwarmActionResult>;
+  onDecidePermission?: (
+    permission: SharedSwarmPermission,
+    decision: SharedSwarmPermissionDecision,
+  ) => Promise<SharedSwarmActionResult>;
+  onResumeAgent?: (agentId: string) => Promise<SharedSwarmActionResult>;
   onStopAgent?: (agentId: string) => Promise<SharedSwarmActionResult>;
   onSalvageAgent?: (agentId: string) => Promise<SharedSwarmActionResult>;
-  onSendDm?: (
-    agentId: string,
-    message: string,
-  ) => Promise<SharedSwarmActionResult>;
+  onSendDm?: (agentId: string, message: string) => Promise<SharedSwarmActionResult>;
   onBroadcastPlan?: (message: string) => Promise<SharedSwarmActionResult>;
-  onTogglePauseAll?: () => Promise<SharedSwarmActionResult>;
+  onStopAll?: () => Promise<SharedSwarmActionResult>;
   onResumeAll?: () => Promise<SharedSwarmActionResult>;
-  onStopSwarm?: () => Promise<SharedSwarmActionResult>;
   onDecidePlan?: (
     proposalId: string,
     decision: "approve" | "reject",
@@ -99,258 +92,57 @@ export interface SharedSwarmViewProps {
   onOpenReadFile?: (path: string, line: number, rawEntry: string) => void;
   onOpenAgentWorktree?: (agent: SharedSwarmAgent) => void | Promise<void>;
   onOpenAgentChat?: (agent: SharedSwarmAgent) => void;
+  onOpenAgentInNewTab?: (agent: SharedSwarmAgent) => void;
+  onOpenAgentInNewWindow?: (agent: SharedSwarmAgent) => void;
   onInspectWorktreeDiff?: (worktree: SharedSwarmWorktree) => void;
-  onOpenWorktreeWindow?: (worktree: SharedSwarmWorktree) => void;
   className?: string;
 }
 
-export function SharedSwarmView({
-  swarm,
-  swarms = [],
-  telemetry: telemetryProp,
-  selectedAgentId,
-  selectedAgent,
-  focusedAgentId,
-  focusSeq = 0,
-  onInspectorOpenChange,
-  modelOptions,
-  capabilities,
-  compact = false,
-  showLaunchpad = false,
-  isLoading = false,
-  isError = false,
-  errorMessage,
-  isSpawning = false,
-  isTogglingAgent = false,
-  isSendingDm = false,
-  isBroadcasting = false,
-  isTogglingAll = false,
-  isDecidingPlan = false,
-  openWorktreeLabel = "VS Code",
-  loadingFallback,
-  errorFallback,
-  unavailableActionsSlot,
-  compactHeaderSlot,
-  headerExtraSlot,
-  defaultViewMode = "virtual",
-  autoOpenSwarmTab,
-  onToggleAutoOpenSwarmTab,
-  onRenameSwarm,
-  onRefetch,
-  onSelectSwarm,
-  onShowLaunchpad,
-  onSelectAgent,
-  onHoverAgent,
-  onSpawnWorker,
-  onLaunchComplete,
-  onToggleAgentState,
-  onStopAgent,
-  onSalvageAgent,
-  onSendDm,
-  onBroadcastPlan,
-  onTogglePauseAll,
-  onResumeAll,
-  onStopSwarm,
-  onDecidePlan,
-  onOpenReadFile,
-  onOpenAgentWorktree,
-  onOpenAgentChat,
-  onInspectWorktreeDiff,
-  onOpenWorktreeWindow,
-  className,
-}: SharedSwarmViewProps) {
-  const activeSwarmId = swarm?.swarmId ?? "";
-  const [spawnBarSwarmId, setSpawnBarSwarmId] = React.useState<string | null>(
-    null,
-  );
-  const [ledgerTab, setLedgerTab] = React.useState<SharedSwarmLedgerTab>("board");
-  const [viewMode, setViewMode] =
-    React.useState<SharedSwarmViewMode>(defaultViewMode);
-  const [talkDrawerOpen, setTalkDrawerOpen] = React.useState(false);
-  const focusKey = `${activeSwarmId}:${focusedAgentId ?? ""}:${focusSeq}`;
-  const [inspectorState, setInspectorState] = React.useState<{
-    focusKey: string;
-    open: boolean;
-  }>({
-    focusKey,
-    open: Boolean(focusedAgentId),
-  });
-  const inspectorOpen =
-    inspectorState.focusKey === focusKey
-      ? inspectorState.open
-      : Boolean(focusedAgentId);
-  const setInspectorOpen = React.useCallback(
-    (open: boolean) => {
-      setInspectorState({ focusKey, open });
-    },
-    [focusKey],
-  );
-  const handleCloseInspector = React.useCallback(() => {
-    setInspectorOpen(false);
-  }, [setInspectorOpen]);
-  const [spotlightPair, setSpotlightPair] = React.useState<{
-    fromId: string;
-    toId: string;
-  } | null>(null);
-  const [focusedMessageId, setFocusedMessageId] = React.useState<string | null>(
-    null,
-  );
-  const [renameState, setRenameState] = React.useState<{
-    swarmId: string;
-    open: boolean;
-    draft: string;
-    error: string | null;
-  }>({ swarmId: activeSwarmId, open: false, draft: "", error: null });
-  const isRenaming = renameState.open && renameState.swarmId === activeSwarmId;
-  const renameDraft =
-    renameState.swarmId === activeSwarmId ? renameState.draft : "";
-  const renameError =
-    renameState.swarmId === activeSwarmId ? renameState.error : null;
-  const [compactPanelState, setCompactPanelState] = React.useState<{
-    swarmId: string;
-    panel: SharedSwarmCompactPanel;
-  }>({ swarmId: activeSwarmId, panel: "roster" });
+/** What is open in the place of the tab: an agent, or the posts between two. */
+type Page = { kind: "agent"; id: string } | { kind: "pair"; one: string; other: string };
 
-  const spawnBarOpen = spawnBarSwarmId === activeSwarmId;
-  const setSpawnBarOpen = React.useCallback(
-    (next: boolean | ((prev: boolean) => boolean)) => {
-      setSpawnBarSwarmId((prev) => {
-        const wasOpen = prev === activeSwarmId;
-        const shouldOpen = typeof next === "function" ? next(wasOpen) : next;
-        return shouldOpen ? activeSwarmId : null;
-      });
-    },
-    [activeSwarmId],
-  );
+const TABS: ReadonlyArray<{ id: SharedSwarmTab; word: string }> = [
+  { id: "board", word: "Board" },
+  { id: "agents", word: "Agents" },
+  { id: "graph", word: "Graph" },
+];
 
-  const compactPanel: SharedSwarmCompactPanel =
-    compactPanelState.swarmId === activeSwarmId
-      ? compactPanelState.panel
-      : "roster";
-  const setCompactPanel = React.useCallback(
-    (panel: SharedSwarmCompactPanel) => {
-      setCompactPanelState({ swarmId: activeSwarmId, panel });
-    },
-    [activeSwarmId],
-  );
+const NO_PERMISSIONS: readonly SharedSwarmPermission[] = [];
 
-  const telemetry = React.useMemo(
-    () => telemetryProp ?? computeSharedSwarmTelemetry(swarm),
-    [swarm, telemetryProp],
-  );
+/** "rayu:gpt-6.3" and "gpt-6.3" are the same model. */
+function modelKey(model: string): string {
+  return model.toLowerCase().replace(/^.*[:/]/, "");
+}
 
-  const canSpawn = capabilities?.canSpawn !== false;
-  const canPauseAll = capabilities?.canPauseAll !== false;
-  const canBroadcast = capabilities?.canBroadcast !== false;
-  const canDecidePlan = capabilities?.canDecidePlan !== false;
-  const activePlanSummary = React.useMemo(() => {
-    const scopes = swarm?.planScopes ?? [];
-    if (scopes.length === 0) return undefined;
-    return scopes
-      .slice(0, 3)
-      .map((s) => `${s.ownerRoute}: ${s.description}`)
-      .join(" | ");
-  }, [swarm?.planScopes]);
-
-  const handleSelectAgent = React.useCallback(
-    (agentId: string) => {
-      onSelectAgent(agentId);
-      if (compact) {
-        setCompactPanel("inspector");
-      } else {
-        setInspectorOpen(true);
-      }
-    },
-    [compact, onSelectAgent, setCompactPanel, setInspectorOpen],
-  );
-
-  const handleSendDm = React.useCallback(
-    async (agentId: string, message: string) => {
-      if (!onSendDm) {
-        return { ok: false as const, error: "Direct steering is unavailable." };
-      }
-      const result = await onSendDm(agentId, message);
-      if (result.ok) {
-        setLedgerTab("board");
-        setTalkDrawerOpen(true);
-      }
-      return result;
-    },
-    [onSendDm],
-  );
-
-  const handleBroadcast = React.useCallback(
-    async (message: string) => {
-      if (!onBroadcastPlan) {
-        return { ok: false as const, error: "Broadcast is unavailable." };
-      }
-      const result = await onBroadcastPlan(message);
-      if (result.ok) {
-        setLedgerTab("board");
-        setTalkDrawerOpen(true);
-      }
-      return result;
-    },
-    [onBroadcastPlan],
-  );
-
-  const handleJumpToPlan = React.useCallback(() => {
-    setLedgerTab("plan");
-    if (compact) {
-      setCompactPanel("plan");
-    } else {
-      setTalkDrawerOpen(true);
-    }
-  }, [compact, setCompactPanel]);
-
-  const handleSelectTalkMessage = React.useCallback(
-    (messageId: string, fromId: string, toId: string) => {
-      setFocusedMessageId(messageId);
-      setSpotlightPair({ fromId, toId });
-      setLedgerTab("board");
-      setTalkDrawerOpen(true);
-    },
-    [],
-  );
-
-  const isInspectorVisible = compact
-    ? compactPanel === "inspector"
-    : viewMode === "roster" || inspectorOpen;
-
-  React.useEffect(() => {
-    onInspectorOpenChange?.(isInspectorVisible);
-  }, [isInspectorVisible, onInspectorOpenChange]);
-
-  // Escape smoothly dismisses open slide-over inspector or talk drawer on Virtual Floor
-  React.useEffect(() => {
-    if (compact || viewMode !== "virtual" || (!inspectorOpen && !talkDrawerOpen)) {
-      return;
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || isRenaming) return;
-      if (
-        typeof document !== "undefined" &&
-        document.querySelector('[role="menu"], [role="dialog"]')
-      ) {
-        return;
-      }
-      if (inspectorOpen) {
-        setInspectorOpen(false);
-      } else if (talkDrawerOpen) {
-        setTalkDrawerOpen(false);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [compact, inspectorOpen, isRenaming, setInspectorOpen, talkDrawerOpen, viewMode]);
+export function SharedSwarmView(props: SharedSwarmViewProps) {
+  const {
+    swarm: latestSwarm,
+    modelOptions,
+    capabilities,
+    showLaunchpad = false,
+    isLoading = false,
+    isError = false,
+    errorMessage,
+    isSpawning = false,
+    loadingFallback,
+    errorFallback,
+    unavailableActionsSlot,
+    headerExtraSlot,
+    autoOpenSwarmTab,
+    onToggleAutoOpenSwarmTab,
+    onRefetch,
+    onShowLaunchpad,
+    onSpawnWorker,
+    onLaunchComplete,
+    className,
+  } = props;
+  const swarm = useWhileVisible(latestSwarm);
+  const frame = cn("@container/swarm flex h-full min-h-0 w-full flex-col bg-canvas", className);
 
   if (isLoading) {
     return (
       loadingFallback ?? (
-        <div
-          data-slot="swarm-view-loading"
-          className="mx-auto flex w-full max-w-[1120px] flex-col gap-3 px-[26px] py-6"
-        >
+        <div data-slot="swarm-view-loading" className="flex w-full flex-col gap-3 p-4">
           <div className="h-6 w-56 animate-pulse rounded-md bg-pane" />
           <div className="h-10 w-full animate-pulse rounded-[12px] bg-pane" />
           <div className="h-64 w-full animate-pulse rounded-[14px] bg-pane" />
@@ -359,76 +151,30 @@ export function SharedSwarmView({
     );
   }
 
-  if (isError) {
+  if (isError && errorFallback) return errorFallback;
+  if (isError || swarm?.available === false) {
     return (
-      errorFallback ?? (
-        <div className="mx-auto w-full max-w-[1120px] px-[26px] py-5">
-          <div
-            role="alert"
-            className="rayu-card-bevel flex flex-col gap-3 rounded-[16px] border border-premium bg-pane p-6"
-          >
-            <h1 className="m-0 text-[15px] font-semibold text-ink">
-              Unable to load Swarm orchestration state
-            </h1>
-            <p className="m-0 text-[13px] text-muted-ink">
-              {errorMessage ??
-                "The local RayuCode daemon did not return an active swarm snapshot."}
-            </p>
-            {onRefetch && (
-              <div>
-                <UiButton
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  onClick={onRefetch}
-                >
-                  Retry
-                </UiButton>
-              </div>
-            )}
-          </div>
-        </div>
-      )
-    );
-  }
-
-  if (swarm && swarm.available === false) {
-    return (
-      <div
-        data-slot="swarm-view"
-        data-testid="swarm-view"
-        className={cn(
-          "mx-auto flex w-full max-w-[780px] flex-col px-[26px] py-10",
-          className,
-        )}
-      >
+      <div data-slot="swarm-view" data-testid="swarm-view" className={frame}>
+        <SwarmHeader title="Swarm" hostSlot={headerExtraSlot} />
         <div
-          data-testid="swarm-unavailable-card"
-          className="rayu-card-bevel flex flex-col gap-3 rounded-[16px] border border-premium bg-pane p-6"
+          role={isError ? "alert" : undefined}
+          data-testid={isError ? "swarm-error-card" : "swarm-unavailable-card"}
+          className="mx-auto flex w-full max-w-[620px] flex-col gap-3 px-5 py-8"
         >
-          <div className="flex items-center gap-2 text-ink">
-            <Network
-              className="size-4 shrink-0 text-muted-ink"
-              aria-hidden="true"
-            />
-            <h1 className="m-0 text-[16px] font-semibold tracking-tight text-ink">
-              Swarm orchestration unavailable
-            </h1>
-          </div>
+          <h2 className="m-0 flex items-center gap-2 text-[15px] font-semibold text-ink">
+            <Network className="size-4 shrink-0 text-muted-ink" aria-hidden="true" />
+            {isError ? "The swarm could not be loaded" : "Agents cannot work as a team here"}
+          </h2>
           <p className="m-0 text-[13px] leading-relaxed text-muted-ink">
-            {swarm.unavailableReason ??
-              "Swarm worker coordination is not enabled in the connected Rayu daemon."}
+            {isError
+              ? (errorMessage ?? "The RayuCode engine did not answer.")
+              : (swarm?.unavailableReason ?? "The connected engine has swarms switched off.")}
           </p>
           <div className="flex flex-wrap gap-2 pt-1">
-            {unavailableActionsSlot}
+            {!isError && unavailableActionsSlot}
             {onRefetch && (
-              <UiButton
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={onRefetch}
-              >
-                Retry connection
+              <UiButton variant="outline" onClick={onRefetch}>
+                Try again
               </UiButton>
             )}
           </div>
@@ -437,831 +183,443 @@ export function SharedSwarmView({
     );
   }
 
-  const existingAgentNames = (swarm?.agents ?? []).map((a) => a.name);
-  const isIdle = !swarm || swarm.agents.length === 0 || showLaunchpad;
-
-  if (isIdle) {
+  const hasTeam = Boolean(swarm && swarm.agents.length > 0);
+  if (!swarm || !hasTeam || showLaunchpad) {
     return (
-      <div
-        data-slot="swarm-view"
-        data-testid="swarm-view"
-        data-surface={compact ? "compact" : "wide"}
-        className={cn(
-          "flex h-full min-h-0 w-full flex-col overflow-y-auto",
-          className,
-        )}
-      >
-        {compact && compactHeaderSlot}
-        {!canSpawn ? (
-          <div className="mx-auto flex w-full max-w-[740px] flex-1 flex-col justify-center px-6 py-10">
-            <p className="m-0 text-sm text-muted-ink">
-              Start a swarm from a Rayu session. This view displays the
-              engine&apos;s workers and coordination state.
+      <div data-slot="swarm-view" data-testid="swarm-view" className={frame}>
+        <SwarmHeader
+          title="New swarm"
+          hostSlot={headerExtraSlot}
+          opensByItself={autoOpenSwarmTab}
+          onToggleOpensByItself={onToggleAutoOpenSwarmTab}
+        />
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
+          {hasTeam && onShowLaunchpad && (
+            <button
+              type="button"
+              data-testid="launchpad-back"
+              onClick={() => onShowLaunchpad(false)}
+              className="mt-2 ml-2.5 inline-flex h-7 w-fit shrink-0 cursor-pointer items-center gap-0.5 rounded-[8px] pr-2.5 pl-1 text-[12.5px] font-medium text-muted-ink transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <ChevronLeft className="size-4" aria-hidden="true" />
+              {swarm!.title}
+            </button>
+          )}
+          {capabilities?.canSpawn === false ? (
+            <p className="m-auto max-w-[420px] px-6 py-10 text-center text-[13px] leading-relaxed text-muted-ink">
+              No agents yet. Ask for a swarm in the chat, and you can follow the agents here.
             </p>
-          </div>
-        ) : (
-          <SharedSwarmLaunchpad
-            existingAgentNames={showLaunchpad ? [] : existingAgentNames}
-            modelOptions={modelOptions}
-            isSubmitting={isSpawning}
-            onSpawnWorker={onSpawnWorker}
-            onLaunchComplete={onLaunchComplete}
-          />
-        )}
+          ) : (
+            <SharedSwarmLaunchpad
+              existingAgentNames={showLaunchpad ? [] : (swarm?.agents ?? []).map((agent) => agent.name)}
+              modelOptions={modelOptions}
+              isSubmitting={isSpawning}
+              onSpawnWorker={onSpawnWorker}
+              onLaunchComplete={onLaunchComplete}
+            />
+          )}
+        </div>
       </div>
     );
   }
 
-  const hasMultiSwarmMenu = Boolean(
-    onSelectSwarm && (swarms.length > 0 || onShowLaunchpad),
+  return (
+    <div data-slot="swarm-view" data-testid="swarm-view" className={frame}>
+      <Team key={swarm.swarmId} {...props} swarm={swarm} />
+    </div>
   );
-  const isFullVirtualMode = !compact && viewMode === "virtual";
+}
+
+function Team({
+  swarm,
+  swarms = [],
+  permissions = NO_PERMISSIONS,
+  focusedAgentId,
+  focusSeq = 0,
+  addSeq = 0,
+  modelOptions,
+  capabilities,
+  isSpawning = false,
+  openWorktreeLabel,
+  headerExtraSlot,
+  autoOpenSwarmTab,
+  onToggleAutoOpenSwarmTab,
+  onRenameSwarm,
+  onSelectSwarm,
+  onShowLaunchpad,
+  onInspectAgent,
+  onSpawnWorker,
+  onDecidePermission,
+  onResumeAgent,
+  onStopAgent,
+  onSalvageAgent,
+  onSendDm,
+  onBroadcastPlan,
+  onStopAll,
+  onResumeAll,
+  onDecidePlan,
+  onOpenReadFile,
+  onOpenAgentWorktree,
+  onOpenAgentChat,
+  onOpenAgentInNewTab,
+  onOpenAgentInNewWindow,
+  onInspectWorktreeDiff,
+}: SharedSwarmViewProps & { swarm: SharedSwarmState }) {
+  const [tab, setTab] = React.useState<SharedSwarmTab>(readTab);
+  const focusKey = focusedAgentId ? `${focusedAgentId}:${focusSeq}` : "";
+  const [seenFocus, setSeenFocus] = React.useState(focusKey);
+  const [page, setPage] = React.useState<Page | null>(
+    focusedAgentId ? { kind: "agent", id: focusedAgentId } : null,
+  );
+  if (seenFocus !== focusKey) {
+    setSeenFocus(focusKey);
+    if (focusedAgentId) setPage({ kind: "agent", id: focusedAgentId });
+  }
+  const [lookup, setLookup] = React.useState<BoardLookup>({});
+  const [asideIds, setAsideIds] = React.useState<ReadonlySet<string>>(new Set());
+  const [form, setForm] = React.useState<"add" | "stop" | null>(null);
+  const [seenAdd, setSeenAdd] = React.useState(addSeq);
+  if (seenAdd !== addSeq) {
+    setSeenAdd(addSeq);
+    setForm("add");
+  }
+  const [sent, setSent] = React.useState(readSent);
+  const [graphTools, setGraphTools] = React.useState<HTMLElement | null>(null);
+  const tabsId = React.useId();
+
+  // People know a model by its name in the list of models, not by its id.
+  const agents = React.useMemo(() => {
+    const labels = new Map(
+      (modelOptions ?? [])
+        .filter((option) => option.label !== option.value)
+        .map((option) => [modelKey(option.value), option.label]),
+    );
+    return rememberTasks(swarm.agents).map((agent) => {
+      const model = labels.get(modelKey(agent.model));
+      return model ? { ...agent, model } : agent;
+    });
+  }, [modelOptions, swarm.agents]);
+  const directory = React.useMemo(() => createAgentDirectory(agents), [agents]);
+  const posts = React.useMemo(
+    () => buildSwarmPosts(agents, rememberMessages(swarm.swarmId, swarm.messages), sent),
+    [agents, sent, swarm.messages, swarm.swarmId],
+  );
+  const allNeeds = React.useMemo(
+    () =>
+      findNeeds({
+        directory,
+        permissions,
+        proposals: swarm.pendingProposals,
+        conflicts: swarm.conflicts,
+      }),
+    [directory, permissions, swarm.conflicts, swarm.pendingProposals],
+  );
+  // What has gone away by itself comes back when it happens again.
+  const stillAside = [...asideIds].filter((id) => allNeeds.some((need) => need.id === id));
+  if (stillAside.length < asideIds.size) setAsideIds(new Set(stillAside));
+  const needs = allNeeds.filter((need) => !asideIds.has(need.id));
+  const needsCount = countNeeds(needs);
+  const asked = React.useMemo(() => askedSince(permissions, directory), [directory, permissions]);
+  const conflictIds = React.useMemo(
+    () => new Set((swarm.conflicts ?? []).flatMap((conflict) => conflict.agentIds)),
+    [swarm.conflicts],
+  );
+
+  const openAgent = page?.kind === "agent" ? directory.find(page.id) : undefined;
+  const openAgentId = openAgent?.id ?? null;
+  React.useEffect(() => {
+    onInspectAgent?.(openAgentId);
+  }, [onInspectAgent, openAgentId]);
+
+  const showTab = (next: SharedSwarmTab) => {
+    keepTab(next);
+    setTab(next);
+    setPage(null);
+  };
+  const look = React.useCallback((agentId: string) => setPage({ kind: "agent", id: agentId }), []);
+  const lookBetween = React.useCallback(
+    (one: string, other: string) => setPage({ kind: "pair", one, other }),
+    [],
+  );
+
+  const team = agents.filter((agent) => !isCoordinatorAgent(agent));
+  const working = team.filter(isAgentWorking);
+  const resumable = team.filter((agent) => agent.canResume && !isAgentWorking(agent));
+  const canStop = capabilities?.canPauseAll !== false;
+  const canSend = capabilities?.canDm !== false;
+  const canSendAll = capabilities?.canBroadcast !== false;
+
+  const say = async (
+    text: string,
+    toId: string | undefined,
+    send: () => Promise<SharedSwarmActionResult>,
+  ): Promise<SharedSwarmActionResult> => {
+    // Known before the engine answers, so that the post never shows a wrong name.
+    const mark = toSentPost(text, toId, Date.now());
+    setSent((prev) => [...prev, mark]);
+    const result = await send();
+    setSent((prev) => {
+      const next = result.ok ? prev : prev.filter((item) => item !== mark);
+      keepSent(next);
+      return next;
+    });
+    return result;
+  };
+  const sendToOne =
+    onSendDm && canSend
+      ? (agentId: string, text: string) => say(text, agentId, () => onSendDm(agentId, text))
+      : undefined;
+  const sendToAll =
+    onBroadcastPlan && canSendAll
+      ? (text: string) => say(text, undefined, () => onBroadcastPlan(text))
+      : undefined;
+  const sendPlan = () => {
+    const parts = swarm.planScopes.map((part) => {
+      const owner = directory.find(part.ownerRoute);
+      return `- ${part.description}${owner ? ` (${directory.title(owner)})` : ""}`;
+    });
+    void sendToAll?.(`Our plan:\n${parts.join("\n")}`);
+  };
+
+  const needActions: NeedActions = {
+    onDecidePermission,
+    onDecidePlan,
+    onLook: look,
+    onOpenChat: onOpenAgentChat,
+    onResumeAgent,
+    onStopAgent,
+  };
+  const agentActions: AgentActions = {
+    onOpenChat: onOpenAgentChat,
+    onOpenInNewTab: onOpenAgentInNewTab,
+    onOpenInNewWindow: onOpenAgentInNewWindow,
+    onStop: onStopAgent && ((agentId) => void onStopAgent(agentId)),
+    onResume: onResumeAgent && ((agentId) => void onResumeAgent(agentId)),
+    onRelease: onSalvageAgent && ((agentId) => void onSalvageAgent(agentId)),
+  };
+  const isNeedOf = (need: SwarmNeed, agent: SharedSwarmAgent) =>
+    need.kind === "permission" || need.kind === "conflict"
+      ? need.agents.includes(agent)
+      : need.agent === agent;
+
+  const credits = swarm.credits?.trim();
+  const facts = [
+    credits && credits !== "—" && !/^0(?:\.0+)? /.test(credits) ? credits.replace(/ cr$/, " credits") : "",
+    swarm.kvCachePct ? `${swarm.kvCachePct}% from the cache` : "",
+    swarm.planScopes.length > 0 ? swarm.planVersion.replace(/^plan v/i, "Plan ") : "",
+  ].filter(Boolean);
+
+  const onTabKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (step === 0) return;
+    event.preventDefault();
+    const at = TABS.findIndex((item) => item.id === tab);
+    const next = TABS[(at + step + TABS.length) % TABS.length]!;
+    showTab(next.id);
+    event.currentTarget.querySelector<HTMLElement>(`[data-tab="${next.id}"]`)?.focus();
+  };
+  const tabWord = TABS.find((item) => item.id === tab)!.word;
+  const pairPosts =
+    page?.kind === "pair" ? posts.filter((post) => isPostBetween(post, page.one, page.other)) : [];
+  const pairNames =
+    page?.kind === "pair"
+      ? [page.one, page.other].map((id) => directory.find(id)).map((agent) => (agent ? directory.title(agent) : "an agent"))
+      : [];
 
   return (
-    <div
-      data-slot="swarm-view"
-      data-testid="swarm-view"
-      data-surface={compact ? "compact" : "wide"}
-      data-view-mode={isFullVirtualMode ? "virtual" : compact ? "compact" : "roster"}
-      className={cn(
-        "@container/swarm flex min-h-0 w-full flex-col",
-        isFullVirtualMode
-          ? "h-full overflow-hidden bg-canvas"
-          : compact
-            ? "mx-auto h-full max-w-[1120px] gap-4 overflow-y-auto px-3 py-3"
-            : "mx-auto h-full max-w-[1120px] gap-4 overflow-y-auto px-[26px] pt-5 pb-8",
-        className,
-      )}
-    >
-      {/* Top Chrome: Swarm Header + Slim Telemetry Strip (+ optional Spawn Bar) */}
-      <div
-        className={cn(
-          "flex shrink-0 flex-col",
-          isFullVirtualMode
-            ? "gap-2 border-b border-hairline bg-chrome/65 px-3.5 py-2"
-            : "gap-3",
-        )}
-      >
-        {/* Swarm Header */}
-        <div
-          data-slot="swarm-header"
-          data-testid="swarm-header"
-          className="flex flex-wrap items-center justify-between gap-2.5"
-        >
-        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <div className="flex items-center gap-2 text-ink">
-            <span
-              aria-hidden="true"
-              className={cn(
-                "grid size-7 shrink-0 place-items-center rounded-[8px] border transition-colors",
-                telemetry.runningCount > 0
-                  ? "border-brand/35 bg-brand-softer text-brand-text shadow-bevel-surface"
-                  : "border-hairline bg-pane text-muted-ink",
-              )}
-            >
-              <Network className="size-3.5" />
-            </span>
-            {isRenaming && onRenameSwarm ? (
-              <div className="flex flex-col gap-1">
-                <form
-                  onSubmit={async (e) => {
-                    e.preventDefault();
-                    const trimmed = renameDraft.trim();
-                    if (!trimmed) {
-                      setRenameState({
-                        swarmId: activeSwarmId,
-                        open: false,
-                        draft: "",
-                        error: null,
-                      });
-                      return;
-                    }
-                    try {
-                      const res = await onRenameSwarm(trimmed);
-                      if (res.ok) {
-                        setRenameState({
-                          swarmId: activeSwarmId,
-                          open: false,
-                          draft: "",
-                          error: null,
-                        });
-                      } else {
-                        setRenameState((prev) => ({
-                          ...prev,
-                          swarmId: activeSwarmId,
-                          error: res.error || "Failed to rename swarm",
-                        }));
-                      }
-                    } catch (err) {
-                      setRenameState((prev) => ({
-                        ...prev,
-                        swarmId: activeSwarmId,
-                        error:
-                          err instanceof Error
-                            ? err.message
-                            : "Failed to rename swarm",
-                      }));
-                    }
-                  }}
-                  className="flex items-center gap-1.5"
-                >
-                  <input
-                    type="text"
-                    autoFocus
-                    data-testid="swarm-rename-input"
-                    value={renameDraft}
-                    onChange={(e) =>
-                      setRenameState({
-                        swarmId: activeSwarmId,
-                        open: true,
-                        draft: e.target.value,
-                        error: null,
-                      })
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === "Escape") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setRenameState({
-                          swarmId: activeSwarmId,
-                          open: false,
-                          draft: "",
-                          error: null,
-                        });
-                      }
-                    }}
-                    aria-label="Rename swarm label"
-                    aria-invalid={Boolean(renameError)}
-                    className={cn(
-                      "h-7 rounded-md border bg-inset px-2 text-[14px] font-semibold text-ink focus:outline-none",
-                      renameError ? "border-danger" : "border-brand",
-                    )}
-                  />
-                  <UiButton type="submit" variant="primary" size="sm">
-                    Save
-                  </UiButton>
-                </form>
-                {renameError && (
-                  <span
-                    role="alert"
-                    data-testid="swarm-rename-error"
-                    className="text-[11px] text-danger"
-                  >
-                    {renameError}
-                  </span>
-                )}
-              </div>
-            ) : (
-              <div className="flex items-center gap-1.5">
-                <h1 className="m-0 truncate text-[16px] font-semibold tracking-tight text-ink">
-                  {swarm.title}
-                </h1>
-                {telemetry.runningCount > 0 ? (
-                  <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-brand/35 bg-brand-softer px-2 py-0.5 font-mono text-[10.5px] font-semibold text-brand-text">
-                    <span
-                      aria-hidden="true"
-                      className="size-1.5 rounded-full bg-brand shadow-[0_0_0_2px_var(--accent-soft)]"
-                    />
-                    <span>Live</span>
-                  </span>
-                ) : telemetry.pausedCount + telemetry.blockedCount > 0 ? (
-                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-warn/35 bg-warn-soft px-2 py-0.5 font-mono text-[10.5px] font-medium text-warn">
-                    Paused
-                  </span>
-                ) : null}
-                {onRenameSwarm && (
-                  <button
-                    type="button"
-                    data-testid="swarm-rename-btn"
-                    aria-label="Rename swarm"
-                    title="Rename swarm"
-                    onClick={() =>
-                      setRenameState({
-                        swarmId: activeSwarmId,
-                        open: true,
-                        draft: swarm.title,
-                        error: null,
-                      })
-                    }
-                    className="grid size-6 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-                  >
-                    <Pencil className="size-3" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {hasMultiSwarmMenu && (
-            <UiDropdownMenu
-              align="start"
-              trigger={({ toggle }) => (
-                <button
-                  type="button"
-                  data-testid="swarm-switcher-trigger"
-                  onClick={toggle}
-                  className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-hairline bg-pane px-2 font-mono text-[11px] text-muted-ink transition-colors hover:border-premium hover:text-ink"
-                >
-                  <span>Switch swarm</span>
-                  {swarms.length > 1 && (
-                    <span className="rounded-full bg-brand-softer px-1.5 text-[10px] text-brand-text">
-                      {swarms.length}
-                    </span>
-                  )}
-                  <ChevronDown className="size-3" aria-hidden="true" />
-                </button>
-              )}
-              items={[
-                ...swarms.map((item) => ({
-                  id: item.swarmId,
-                  testId: `switch-swarm-${item.swarmId}`,
-                  active: item.swarmId === swarm.swarmId,
-                  label: (
-                    <span className="flex w-full items-center justify-between gap-3">
-                      <span className="font-medium text-ink">{item.title}</span>
-                      <span className="font-mono text-[11px] text-muted-ink">
-                        {item.memberCount} agents
-                      </span>
-                    </span>
-                  ),
-                  onSelect: () => onSelectSwarm?.(item.swarmId),
-                })),
-                ...(onShowLaunchpad
-                  ? [
-                      {
-                        id: "__new_launchpad__",
-                        testId: "open-launchpad-menu-item",
-                        label: (
-                          <span className="inline-flex items-center gap-1.5 text-brand-text">
-                            <Plus className="size-3.5" aria-hidden="true" />
-                            <span>New Swarm Launchpad...</span>
-                          </span>
-                        ),
-                        onSelect: () => onShowLaunchpad(true),
-                      },
-                    ]
-                  : []),
-              ]}
-            />
-          )}
-
-          <span className="rounded-md border border-hairline bg-inset/80 px-2 py-0.5 font-mono text-[11px] font-medium text-body">
-            {swarm.swarmId} · {telemetry.planLabel}
-          </span>
-        </div>
-
-        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-          {!compact && (
-            <div
-              role="group"
-              aria-label="Swarm layout view"
-              className="inline-flex h-7 items-center gap-0.5 rounded-[9px] border border-hairline-strong bg-inset p-0.5"
-            >
-              <button
-                type="button"
-                data-testid="swarm-mode-virtual"
-                aria-pressed={viewMode === "virtual"}
-                onClick={() => setViewMode("virtual")}
-                className={cn(
-                  "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[6px] border px-2.5 text-[11.5px] transition-colors",
-                  viewMode === "virtual"
-                    ? "border-brand/35 bg-brand-softer font-semibold text-brand-text shadow-bevel-surface"
-                    : "border-transparent font-medium text-muted-ink hover:text-ink",
-                )}
-              >
-                <LayoutGrid className="size-3" aria-hidden="true" />
-                <span>Virtual Floor</span>
-              </button>
-              <button
-                type="button"
-                data-testid="swarm-mode-roster"
-                aria-pressed={viewMode === "roster"}
-                onClick={() => setViewMode("roster")}
-                className={cn(
-                  "inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-[6px] border px-2.5 text-[11.5px] transition-colors",
-                  viewMode === "roster"
-                    ? "border-brand/35 bg-brand-softer font-semibold text-brand-text shadow-bevel-surface"
-                    : "border-transparent font-medium text-muted-ink hover:text-ink",
-                )}
-              >
-                <List className="size-3" aria-hidden="true" />
-                <span>Split Roster</span>
-              </button>
-            </div>
-          )}
-
-          {isFullVirtualMode && (
-            <button
-              type="button"
-              data-testid="virtual-talk-drawer-toggle"
-              aria-expanded={talkDrawerOpen}
-              onClick={() => setTalkDrawerOpen((prev) => !prev)}
-              title={
-                talkDrawerOpen
-                  ? "Hide Talk Stream & Plan drawer"
-                  : "Show Talk Stream, Shared Plan & Worktrees"
-              }
-              className={cn(
-                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] border px-2.5 text-[11.5px] font-medium transition-colors",
-                talkDrawerOpen
-                  ? "border-brand/45 bg-brand-softer font-semibold text-brand-text shadow-bevel-surface"
-                  : "border-hairline-strong bg-pane text-body hover:border-premium hover:bg-hover hover:text-ink",
-              )}
-            >
-              <MessageSquareText className="size-3.5" aria-hidden="true" />
-              <span>Talk</span>
-              <span
-                className={cn(
-                  "rounded-full px-1.5 py-px font-mono text-[10px] font-semibold tabular-nums",
-                  talkDrawerOpen || swarm.messages.length > 0
-                    ? "bg-brand/15 text-brand-text"
-                    : "bg-inset text-muted-ink",
-                )}
-              >
-                {swarm.messages.length}
-              </span>
-            </button>
-          )}
-
-          {typeof autoOpenSwarmTab === "boolean" && onToggleAutoOpenSwarmTab && (
-            <button
-              type="button"
-              data-testid="swarm-auto-open-toggle"
-              aria-pressed={autoOpenSwarmTab}
-              onClick={() => onToggleAutoOpenSwarmTab(!autoOpenSwarmTab)}
-              title="Automatically open Swarm tab when subagents or swarm workers start"
-              className={cn(
-                "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] border px-2.5 text-[11.5px] font-medium transition-colors",
-                autoOpenSwarmTab
-                  ? "border-brand/40 bg-brand-softer text-brand-text"
-                  : "border-hairline-strong bg-pane text-muted-ink hover:border-premium hover:bg-hover hover:text-ink",
-              )}
-            >
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "size-1.5 rounded-full",
-                  autoOpenSwarmTab ? "bg-brand" : "bg-hairline-strong",
-                )}
-              />
-              <span>Auto-open: {autoOpenSwarmTab ? "On" : "Off"}</span>
-            </button>
-          )}
-
-          {headerExtraSlot}
-
-          <UiButton
-            type="button"
-            variant="primary"
-            size="sm"
-            disabled={!canSpawn}
-            aria-expanded={spawnBarOpen}
-            onClick={() => setSpawnBarOpen((prev) => !prev)}
-            data-slot="toggle-spawn-worker-btn"
-            data-testid="swarm-toggle-spawn-btn"
-            className="font-semibold active:scale-[0.98]"
-          >
-            <Plus className="size-3.5" aria-hidden="true" />
-            <span>Spawn worker</span>
-          </UiButton>
-
-          {(onTogglePauseAll || onResumeAll) && (
-            <UiButton
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={
-                isTogglingAll ||
-                !canPauseAll ||
-                (telemetry.runningCount === 0 && !telemetry.allWorkersPaused)
-              }
-              onClick={() => {
-                if (telemetry.allWorkersPaused) {
-                  void (onResumeAll ?? onTogglePauseAll)?.();
-                } else {
-                  void onTogglePauseAll?.();
-                }
-              }}
-              data-slot="toggle-pause-all-btn"
-              data-testid="swarm-pause-all-btn"
-              className={cn(
-                telemetry.allWorkersPaused &&
-                  "border-brand/45 bg-brand-softer font-semibold text-brand-text hover:bg-brand/20",
-              )}
-            >
-              {telemetry.allWorkersPaused ? (
-                <>
-                  <Play className="size-3.5" aria-hidden="true" />
-                  <span>Wake All</span>
-                </>
-              ) : onStopSwarm ? (
-                <>
-                  <Pause className="size-3.5" aria-hidden="true" />
-                  <span>Pause All</span>
-                </>
-              ) : (
-                <>
-                  <Square className="size-3.5" aria-hidden="true" />
-                  <span>Stop All</span>
-                </>
-              )}
-            </UiButton>
-          )}
-
-          {onStopSwarm && (
-            <UiButton
-              type="button"
-              variant="destructive"
-              size="sm"
-              disabled={isTogglingAll || !canPauseAll}
-              onClick={() => void onStopSwarm()}
-              data-testid="swarm-stop-btn"
-              className="font-medium"
-            >
-              <Square className="size-3.5" aria-hidden="true" />
-              <span>Stop Swarm</span>
-            </UiButton>
-          )}
-        </div>
-      </div>
-
-      {/* Single-Line Desktop Status Bar */}
-      <div
-        data-slot="swarm-telemetry-strip"
-        data-testid="swarm-telemetry-strip"
-        className={cn(
-          "flex flex-wrap items-center gap-x-3 gap-y-1.5 text-body",
-          isFullVirtualMode
-            ? "rounded-[10px] border border-hairline bg-pane/90 px-3 py-1.5 text-[12px]"
-            : "rounded-[12px] border border-hairline bg-pane px-3.5 py-2 text-[12.5px]",
-        )}
-      >
-        <span
-          data-testid="telemetry-total-agents"
-          className="inline-flex flex-wrap items-center gap-1.5 whitespace-nowrap"
-        >
-          <span
-            aria-hidden="true"
-            className={cn(
-              "size-2 shrink-0 rounded-full",
-              telemetry.runningCount > 0
-                ? "bg-brand shadow-[0_0_0_3px_var(--accent-soft)]"
-                : "bg-muted-ink",
-            )}
-          />
-          <strong className="font-semibold text-ink tabular-nums">
-            {telemetry.totalAgents} agents
-          </strong>
-          <span className="text-hairline-strong">·</span>
-          <span
-            className={cn(
-              "rounded-full px-1.5 py-px font-medium tabular-nums",
-              telemetry.runningCount > 0
-                ? "bg-brand-softer font-semibold text-brand-text"
-                : "text-muted-ink",
-            )}
-          >
-            {telemetry.runningCount} running
-          </span>
-          <span className="text-muted-ink tabular-nums">
-            , {telemetry.completedCount} completed
-          </span>
-          {telemetry.stoppedCount > 0 && (
-            <span className="rounded-full border border-hairline bg-inset px-1.5 py-px font-mono text-[11px] text-muted-ink tabular-nums">
-              , {telemetry.stoppedCount} stopped
-            </span>
-          )}
-        </span>
-
-        <span aria-hidden="true" className="text-hairline-strong">
-          ·
-        </span>
-
-        <span
-          data-testid="telemetry-worktree-count"
-          className="inline-flex items-center gap-1.5 whitespace-nowrap"
-        >
-          <strong className="font-semibold text-ink tabular-nums">
-            {telemetry.worktreeCount} worktrees
-          </strong>
-          {typeof swarm.conflictCount === "number" && (
-            <span
-              className={cn(
-                telemetry.conflictCount > 0
-                  ? "rounded-full border border-warn/40 bg-warn-soft px-2 py-px font-semibold text-warn"
-                  : "text-muted-ink",
-              )}
-            >
-              · {telemetry.conflictCount} file conflicts
-            </span>
-          )}
-        </span>
-
-        <span aria-hidden="true" className="text-hairline-strong">
-          ·
-        </span>
-
-        <span
-          data-testid="telemetry-plan-label"
-          className="rounded-md bg-inset px-2 py-0.5 font-mono text-[11.5px] font-medium whitespace-nowrap text-body"
-        >
-          {telemetry.planLabel}
-        </span>
-
-        {telemetry.pendingProposalCount > 0 && (
-          <button
-            type="button"
-            data-testid="telemetry-pending-proposals-btn"
-            onClick={handleJumpToPlan}
-            className="cursor-pointer rounded-full border border-warn/45 bg-warn-soft px-2.5 py-0.5 font-mono text-[11px] font-semibold text-warn transition-colors hover:bg-warn/20"
-          >
-            {telemetry.pendingProposalCount} pending plan
-          </button>
-        )}
-
-        <span className="flex-1" />
-
-        {(() => {
-          const hasCredits =
-            Boolean(swarm.credits) && swarm.credits?.trim() !== "—";
-          const hasKv =
-            typeof swarm.kvCachePct === "number" &&
-            (swarm.kvCachePct > 0 || hasCredits);
-          if (!hasCredits && !hasKv) return null;
-          return (
-            <span
-              data-testid="telemetry-cost-kv"
-              className="inline-flex items-center gap-1.5 rounded-full border border-brand/30 bg-brand-softer/70 px-2.5 py-0.5 font-mono text-[11.5px] font-semibold whitespace-nowrap text-brand-text tabular-nums"
-            >
-              {hasCredits && <span>{swarm.credits}</span>}
-              {hasCredits && hasKv && <span aria-hidden="true">·</span>}
-              {hasKv && <span>{swarm.kvCachePct}% KV warm</span>}
-            </span>
-          );
-        })()}
-      </div>
-
-      {/* Inline Spawn Worker Bar */}
-      {spawnBarOpen && canSpawn && (
+    <>
+      <SwarmHeader
+        title={swarm.title}
+        mood={swarmMood(agents, needsCount)}
+        hostSlot={headerExtraSlot}
+        swarmId={swarm.swarmId}
+        swarms={swarms}
+        facts={facts.join(" · ")}
+        opensByItself={autoOpenSwarmTab}
+        workingCount={working.length}
+        canResumeCount={resumable.length}
+        onRename={onRenameSwarm}
+        onAddAgent={capabilities?.canSpawn === false ? undefined : () => setForm("add")}
+        onStopAll={onStopAll && canStop ? () => setForm("stop") : undefined}
+        onResumeAll={onResumeAll && canStop ? () => void onResumeAll() : undefined}
+        onToggleOpensByItself={onToggleAutoOpenSwarmTab}
+        onSelectSwarm={onSelectSwarm}
+        onNewSwarm={onShowLaunchpad && (() => onShowLaunchpad(true))}
+      />
+      {form === "add" && (
         <SharedSpawnWorkerBar
-          existingAgentNames={existingAgentNames}
+          existingAgentNames={agents.map((agent) => agent.name)}
           modelOptions={modelOptions}
           isSubmitting={isSpawning}
           onSpawn={onSpawnWorker}
-          onCancel={() => setSpawnBarOpen(false)}
+          onCancel={() => setForm(null)}
         />
       )}
-      </div>
-
-      {/* Responsive Layout: Compact Sidebar Tabs vs Full-Screen Virtual Floor vs Split Roster */}
-      {compact ? (
-        <div className="flex flex-col gap-3">
-          <div
-            role="tablist"
-            aria-label="Compact swarm panels"
-            className="flex items-center gap-1 overflow-x-auto rounded-[10px] border border-hairline bg-pane p-1"
+      {form === "stop" && (
+        <div
+          role="alertdialog"
+          aria-label="Stop all agents"
+          data-testid="swarm-stop-all-confirm"
+          className="flex shrink-0 flex-wrap items-center gap-2 border-b border-hairline bg-pane px-4 py-2.5"
+        >
+          <p className="m-0 min-w-[180px] flex-1 text-[12.5px] leading-[1.45] text-body">
+            Stop {working.length === 1 ? "the agent" : `all ${working.length} agents`}? What they are doing now is not
+            finished.
+          </p>
+          <UiButton
+            autoFocus
+            variant="destructive"
+            data-testid="swarm-stop-all-yes"
+            onClick={() => {
+              setForm(null);
+              void onStopAll?.();
+            }}
           >
-            {(
-              [
-                { id: "roster", label: `Agents (${swarm.agents.length})` },
-                {
-                  id: "inspector",
-                  label: `Inspector (${selectedAgent?.name ?? "none"})`,
-                },
-                { id: "board", label: `Board (${swarm.messages.length})` },
-                { id: "plan", label: `Plan (${telemetry.planVersionShort})` },
-                {
-                  id: "worktrees",
-                  label: `Worktrees (${swarm.worktrees.length})`,
-                },
-              ] as const
-            ).map((tab) => (
+            Stop
+          </UiButton>
+          <UiButton variant="ghost" onClick={() => setForm(null)}>
+            Cancel
+          </UiButton>
+        </div>
+      )}
+      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-hairline-soft pr-2 pl-3">
+        <div role="tablist" aria-label="Swarm" onKeyDown={onTabKey} className="flex min-w-0 flex-1 items-center gap-0.5">
+          {TABS.map((item) => {
+            const isSelected = item.id === tab;
+            const count =
+              item.id === "board" ? needsCount || posts.length : item.id === "agents" ? agents.length : 0;
+            const isUrgent = item.id === "board" && needsCount > 0;
+            return (
               <button
-                key={tab.id}
+                key={item.id}
                 type="button"
                 role="tab"
-                aria-selected={compactPanel === tab.id}
-                data-testid={`compact-swarm-tab-${tab.id}`}
-                onClick={() => {
-                  setCompactPanel(tab.id);
-                  if (
-                    tab.id === "board" ||
-                    tab.id === "plan" ||
-                    tab.id === "worktrees"
-                  ) {
-                    setLedgerTab(tab.id);
-                  }
-                }}
+                id={`${tabsId}-${item.id}`}
+                data-tab={item.id}
+                data-testid={`swarm-tab-${item.id}`}
+                aria-selected={isSelected}
+                aria-controls={`${tabsId}-panel`}
+                tabIndex={isSelected ? 0 : -1}
+                onClick={() => showTab(item.id)}
                 className={cn(
-                  "cursor-pointer rounded-[7px] px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors",
-                  compactPanel === tab.id
-                    ? "bg-active text-ink"
-                    : "text-muted-ink hover:text-ink",
+                  "inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-[8px] px-2.5 text-[12.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  isSelected ? "bg-active text-ink" : "text-muted-ink hover:text-ink",
                 )}
               >
-                {tab.label}
+                {item.word}
+                {count > 0 && (
+                  <span
+                    data-testid={`swarm-tab-count-${item.id}`}
+                    className={cn(
+                      "text-[11px] tabular-nums",
+                      isUrgent
+                        ? "grid h-4 min-w-4 place-items-center rounded-full bg-warn px-1 text-[10.5px] font-semibold text-canvas"
+                        : "text-muted-ink",
+                    )}
+                  >
+                    {count}
+                    {isUrgent && <span className="sr-only"> need you</span>}
+                  </span>
+                )}
               </button>
-            ))}
-          </div>
-
-          {compactPanel === "roster" && (
-            <SharedAgentRoster
-              agents={swarm.agents}
-              selectedAgentId={selectedAgentId}
-              onSelectAgent={handleSelectAgent}
-              onHoverAgent={onHoverAgent}
-            />
-          )}
-
-          {compactPanel === "inspector" && (
-            <SharedAgentInspector
-              agent={selectedAgent}
-              planVersion={swarm.planVersion}
-              planSummary={activePlanSummary}
-              capabilities={capabilities}
-              isTogglingAgent={isTogglingAgent}
-              isSendingDm={isSendingDm}
-              isBroadcasting={isBroadcasting}
-              showBackButton
-              openWorktreeLabel={openWorktreeLabel}
-              onBackToRoster={() => setCompactPanel("roster")}
-              onToggleAgentState={onToggleAgentState}
-              onStopAgent={onStopAgent}
-              onSalvageAgent={onSalvageAgent}
-              onSendDm={onSendDm ? handleSendDm : undefined}
-              onBroadcast={
-                onBroadcastPlan && canBroadcast ? handleBroadcast : undefined
-              }
-              onOpenReadFile={onOpenReadFile}
-              onOpenWorktree={onOpenAgentWorktree}
-              onOpenChat={onOpenAgentChat}
-            />
-          )}
-
-          {(compactPanel === "board" ||
-            compactPanel === "plan" ||
-            compactPanel === "worktrees") && (
-            <SharedCoordinationLedger
-              messages={swarm.messages}
-              planScopes={swarm.planScopes}
-              pendingProposals={swarm.pendingProposals}
-              worktrees={swarm.worktrees}
-              planVersionShort={telemetry.planVersionShort}
-              activeTab={compactPanel}
-              onTabChange={(next) => {
-                setLedgerTab(next);
-                setCompactPanel(next);
-              }}
-              onInspectWorktreeDiff={onInspectWorktreeDiff}
-              onOpenWorktreeWindow={onOpenWorktreeWindow}
-              onDecidePlan={
-                onDecidePlan && canDecidePlan ? onDecidePlan : undefined
-              }
-              isDecidingPlan={isDecidingPlan}
-              onSendBroadcast={
-                onBroadcastPlan && canBroadcast ? handleBroadcast : undefined
-              }
-              isSendingBroadcast={isBroadcasting}
-            />
-          )}
+            );
+          })}
         </div>
-      ) : viewMode === "virtual" ? (
-        <div
-          data-slot="virtual-swarm-stage-container"
-          className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
-        >
-          {/* Full-Screen Virtual Agent Floor */}
-          <div className="relative flex min-h-0 flex-1 overflow-hidden">
-            <VirtualSwarmCanvas
-              swarm={swarm}
-              selectedAgentId={inspectorOpen ? selectedAgentId : ""}
-              spotlightPair={spotlightPair}
-              fullBleed
-              inspectorOpen={inspectorOpen}
-              onSelectAgent={handleSelectAgent}
-              onDismissSelection={handleCloseInspector}
-              onHoverAgent={onHoverAgent}
-              onSelectTalkMessage={handleSelectTalkMessage}
-            />
-
-            {/* Click-to-Open Floating Agent Progress & Direct Message Drawer */}
-            {inspectorOpen && selectedAgent && (
-              <div
-                data-slot="virtual-inspector-drawer"
-                data-testid="virtual-inspector-drawer"
-                className="rayu-panel-content-enter absolute top-3 right-3 bottom-3 z-30 flex w-[min(390px,calc(100%-24px))] flex-col overflow-hidden rounded-[14px] border border-premium bg-pane shadow-bevel-surface"
-              >
-                <SharedAgentInspector
-                  agent={selectedAgent}
-                  planVersion={swarm.planVersion}
-                  planSummary={activePlanSummary}
-                  capabilities={capabilities}
-                  isTogglingAgent={isTogglingAgent}
-                  isSendingDm={isSendingDm}
-                  isBroadcasting={isBroadcasting}
-                  openWorktreeLabel={openWorktreeLabel}
-                  onClose={handleCloseInspector}
-                  onToggleAgentState={onToggleAgentState}
-                  onStopAgent={onStopAgent}
-                  onSalvageAgent={onSalvageAgent}
-                  onSendDm={onSendDm ? handleSendDm : undefined}
-                  onBroadcast={
-                    onBroadcastPlan && canBroadcast ? handleBroadcast : undefined
-                  }
-                  onOpenReadFile={onOpenReadFile}
-                  onOpenWorktree={onOpenAgentWorktree}
-                  onOpenChat={onOpenAgentChat}
-                  className="h-full rounded-none border-0 shadow-none"
-                />
-              </div>
-            )}
-          </div>
-
-          {/* Collapsible Inter-Agent Talk Stream, Shared Plan & Worktrees Drawer */}
-          {talkDrawerOpen && (
-            <VirtualTalkStream
-              agents={swarm.agents}
-              messages={swarm.messages}
-              planScopes={swarm.planScopes}
-              pendingProposals={swarm.pendingProposals}
-              worktrees={swarm.worktrees}
-              conflicts={swarm.conflicts}
-              planVersionShort={telemetry.planVersionShort}
-              activeTab={ledgerTab}
-              focusedMessageId={focusedMessageId}
-              onTabChange={setLedgerTab}
-              onHoverPair={setSpotlightPair}
-              onSelectAgent={handleSelectAgent}
-              onInspectWorktreeDiff={onInspectWorktreeDiff}
-              onOpenWorktreeWindow={onOpenWorktreeWindow}
-              onDecidePlan={
-                onDecidePlan && canDecidePlan ? onDecidePlan : undefined
-              }
-              isDecidingPlan={isDecidingPlan}
-              onSendBroadcast={
-                onBroadcastPlan && canBroadcast ? handleBroadcast : undefined
-              }
-              isSendingBroadcast={isBroadcasting}
-              onClose={() => setTalkDrawerOpen(false)}
-              className="max-h-[42%] shrink-0 rounded-none border-x-0 border-b-0 shadow-none"
-            />
-          )}
-        </div>
-      ) : (
-        <>
-          {/* Two-Column Agent Roster + Live Worker Inspector */}
-          <div className="grid grid-cols-1 items-start gap-4 @min-[780px]/swarm:grid-cols-[minmax(280px,360px)_minmax(0,1fr)]">
-            <SharedAgentRoster
-              agents={swarm.agents}
-              selectedAgentId={selectedAgentId}
-              onSelectAgent={handleSelectAgent}
-              onHoverAgent={onHoverAgent}
-            />
-
-            <SharedAgentInspector
-              agent={selectedAgent}
-              planVersion={swarm.planVersion}
-              planSummary={activePlanSummary}
-              capabilities={capabilities}
-              isTogglingAgent={isTogglingAgent}
-              isSendingDm={isSendingDm}
-              isBroadcasting={isBroadcasting}
-              openWorktreeLabel={openWorktreeLabel}
-              onToggleAgentState={onToggleAgentState}
-              onStopAgent={onStopAgent}
-              onSalvageAgent={onSalvageAgent}
-              onSendDm={onSendDm ? handleSendDm : undefined}
-              onBroadcast={
-                onBroadcastPlan && canBroadcast ? handleBroadcast : undefined
-              }
-              onOpenReadFile={onOpenReadFile}
-              onOpenWorktree={onOpenAgentWorktree}
-              onOpenChat={onOpenAgentChat}
-            />
-          </div>
-
-          {/* Bottom Tabbed Coordination Ledger */}
-          <SharedCoordinationLedger
-            messages={swarm.messages}
-            planScopes={swarm.planScopes}
-            pendingProposals={swarm.pendingProposals}
-            worktrees={swarm.worktrees}
-            planVersionShort={telemetry.planVersionShort}
-            activeTab={ledgerTab}
-            onTabChange={setLedgerTab}
+        {tab === "board" && !page && (
+          <BoardTools lookup={lookup} directory={directory} onChange={setLookup} />
+        )}
+        {tab === "graph" && !page && <div ref={setGraphTools} className="flex shrink-0 items-center gap-0.5" />}
+      </div>
+      <div
+        role="tabpanel"
+        id={`${tabsId}-panel`}
+        aria-labelledby={`${tabsId}-${tab}`}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || !page || event.defaultPrevented) return;
+          event.preventDefault();
+          setPage(null);
+        }}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        {openAgent ? (
+          <SharedAgentInspector
+            key={openAgent.id}
+            agent={openAgent}
+            directory={directory}
+            askedSinceMs={asked.get(openAgent.id)}
+            needs={needs.filter((need) => isNeedOf(need, openAgent) && need.kind !== "conflict")}
+            posts={posts.filter((post) => isPostOf(post, openAgent.id))}
+            plan={swarm.planScopes}
+            conflicts={swarm.conflicts}
+            worktree={swarm.worktrees.find((item) => item.path && item.path === openAgent.worktreePath)}
+            capabilities={capabilities}
+            actions={{ ...agentActions, ...needActions }}
+            backLabel={tabWord}
+            openWorktreeLabel={openWorktreeLabel}
+            onBack={() => setPage(null)}
+            onSend={sendToOne}
+            onSendPlan={sendToAll && sendPlan}
+            onShowPosts={(agentId) => {
+              setLookup({ agentId });
+              showTab("board");
+            }}
+            onOpenReadFile={onOpenReadFile}
+            onOpenWorktree={onOpenAgentWorktree}
             onInspectWorktreeDiff={onInspectWorktreeDiff}
-            onOpenWorktreeWindow={onOpenWorktreeWindow}
-            onDecidePlan={
-              onDecidePlan && canDecidePlan ? onDecidePlan : undefined
-            }
-            isDecidingPlan={isDecidingPlan}
-            onSendBroadcast={
-              onBroadcastPlan && canBroadcast ? handleBroadcast : undefined
-            }
-            isSendingBroadcast={isBroadcasting}
           />
-        </>
-      )}
-    </div>
+        ) : page?.kind === "pair" ? (
+          <section aria-label="Posts between two agents" className="flex min-h-0 flex-1 flex-col">
+            <div className="mx-auto flex w-full max-w-[760px] shrink-0 items-center gap-1 px-2.5 pt-2">
+              <button
+                type="button"
+                autoFocus
+                data-testid="pair-back"
+                onClick={() => setPage(null)}
+                className="inline-flex h-7 shrink-0 cursor-pointer items-center gap-0.5 rounded-[8px] pr-2.5 pl-1 text-[12.5px] font-medium text-muted-ink transition-colors hover:bg-hover hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <ChevronLeft className="size-4" aria-hidden="true" />
+                {tabWord}
+              </button>
+              <h2 className="m-0 min-w-0 truncate text-[13px] font-semibold text-ink">
+                {pairNames.join(" and ")}
+              </h2>
+            </div>
+            <PostFeed posts={pairPosts} onLook={look} emptyText="These two have not written to each other." />
+          </section>
+        ) : tab === "board" ? (
+          <SwarmBoard
+            posts={posts}
+            needs={needs}
+            directory={directory}
+            lookup={lookup}
+            capabilities={capabilities}
+            actions={needActions}
+            onChangeLookup={setLookup}
+            onPutAside={(id) => setAsideIds((prev) => new Set(prev).add(id))}
+            onSendToAll={sendToAll}
+            onSendToOne={sendToOne}
+          />
+        ) : tab === "agents" ? (
+          <SharedAgentRoster
+            directory={directory}
+            askedSince={asked}
+            conflictIds={conflictIds}
+            capabilities={capabilities}
+            actions={agentActions}
+            onSelectAgent={look}
+          />
+        ) : (
+          <SwarmGraph
+            swarmId={swarm.swarmId}
+            directory={directory}
+            posts={posts}
+            askedSince={asked}
+            toolsSlot={graphTools}
+            onSelectAgent={look}
+            onSelectPair={lookBetween}
+          />
+        )}
+      </div>
+    </>
   );
 }
