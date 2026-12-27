@@ -282,6 +282,67 @@ test("compactRawSwarmSnapshot shrinks bloated 8-worker/200-board Rust snapshots 
   }
 });
 
+test("SessionHubCore names a swarm after its main chat as soon as the engine has a name for it", async (t) => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-swarm-name-"));
+  const registry = new WorkspaceRegistry({
+    filePath: path.join(tmpDir, "workspaces.json"),
+    enableWatch: false,
+  });
+  const bridge = Object.assign(new EventEmitter(), {
+    getStatus: () => ({ state: "connected" as const, capabilities: ["swarm"] }),
+    getActiveClient: () => null,
+  });
+  const hub = new SessionHubCore(
+    {
+      workspaceState: { get: <T>(_key: string, value?: T) => value as T, update: async () => {} },
+      getWorkspaceFolders: () => [],
+      getDefaultPermissionModeRaw: () => "ask",
+    },
+    bridge as unknown as ConstructorParameters<typeof SessionHubCore>[1],
+    { workspaceRegistry: registry },
+  );
+  t.after(() => {
+    hub.dispose();
+    registry.dispose();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+  const raw = {
+    active: true,
+    swarm_id: "session:main",
+    swarms: [{ swarm_id: "session:main", coordinator_session_id: "main" }],
+    members: [{ session_id: "main", role: "coordinator", status: "running" }],
+  };
+  hub.runtimeCommand = (async (command) => ({
+    session_id: "main",
+    command,
+    data: raw,
+    message: "",
+  })) as typeof hub.runtimeCommand;
+  let title: string | undefined;
+  let looks = 0;
+  hub.getSocketPool().get = (() => ({
+    listSessions: async () => {
+      looks += 1;
+      return [{ session_id: "main", status: "running", title }];
+    },
+  })) as unknown as ReturnType<typeof hub.getSocketPool>["get"];
+  const titles: unknown[] = [];
+  hub.registerSurface("swarm-tab", "swarmTab", (message) => {
+    const snapshot = "rawSnapshot" in message ? message.rawSnapshot : undefined;
+    const swarms = (snapshot as { swarms?: Array<{ title?: string }> } | null | undefined)?.swarms;
+    if (swarms) titles.push(swarms[0]?.title);
+  });
+
+  await hub.refreshSwarmStatus();
+  assert.equal(titles.at(-1), undefined, "the engine has no name yet");
+  title = "Build the shop";
+  await hub.refreshSwarmStatus();
+  assert.equal(titles.at(-1), "Build the shop");
+  const before = looks;
+  await hub.refreshSwarmStatus();
+  assert.equal(looks, before, "a known name is not looked up again");
+});
+
 test("SessionHubCore sends the swarm tab the raw snapshot and the open questions, and nothing of the chats", async (t) => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rayu-swarm-iso-"));
   const registry = new WorkspaceRegistry({

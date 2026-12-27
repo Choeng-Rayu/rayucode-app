@@ -4214,11 +4214,23 @@ export class SessionHubCore extends EventEmitter {
     return {
       ...raw,
       swarms: raw.swarms.map((entry: Record<string, unknown>) => {
-        const info = this.sessionInfoCache.get(String(entry.coordinator_session_id ?? ""));
-        const title = info?.save_label || info?.title;
+        const title = this.nameOfMainChat(entry);
         return entry.label || !title ? entry : { ...entry, title };
       }),
     };
+  }
+
+  private nameOfMainChat(swarm: Record<string, unknown>): string | undefined {
+    const info = this.sessionInfoCache.get(String(swarm.coordinator_session_id ?? ""));
+    return info?.save_label || info?.title;
+  }
+
+  /** The main chat may have got its name only now. One look at the list tells all names. */
+  private async learnNamesOfSwarms(raw: Record<string, unknown>): Promise<void> {
+    const swarms = Array.isArray(raw.swarms) ? (raw.swarms as Record<string, unknown>[]) : [];
+    const unnamed = swarms.find((swarm) => !swarm.label && !this.nameOfMainChat(swarm));
+    const chatId = unnamed?.coordinator_session_id;
+    if (typeof chatId === "string") await this.refreshChatInfo(chatId).catch(() => {});
   }
 
   private computeSwarmDigest(
@@ -4497,6 +4509,7 @@ export class SessionHubCore extends EventEmitter {
           typeof out.data === "object" && out.data !== null
             ? (out.data as Record<string, unknown>)
             : {};
+        await this.learnNamesOfSwarms(data);
         const mapped = mapRawSwarmStatus(data, swarmId);
         const hasRawSubagents =
           Array.isArray(data.subagents) && data.subagents.length > 0;
