@@ -850,8 +850,10 @@ export class RayuDaemonClient extends EventEmitter {
   private readonly claimingClients = new WeakSet<RayucodeClient>()
   private knownSessionIds = new Set<string>()
   private boundPrimaryCloseClients = new WeakSet<RayucodeClient>()
-  private historyRequestSeq = 0
-  private latestHistorySessionId: string | null = null
+  /** The chat that each window asked for last. */
+  private readonly latestHistoryRequest = new Map<string, string>()
+  /** Chats that a window has on screen or in a tab. */
+  private openSessionIds: ReadonlySet<string> = new Set()
   private status: DaemonConnectionStatus
   private readonly customResolveBinary?: () => string | undefined
   private readonly resolveBinary: () => string | undefined
@@ -1098,12 +1100,34 @@ export class RayuDaemonClient extends EventEmitter {
     }
   }
 
-  getWorkingDirForSession(sessionId?: string): string {
+  getWorkingDirForSession(sessionId?: string, fallback?: string): string {
     if (sessionId) {
       const mapped = this.sessionWorkingDirs.get(sessionId)
       if (mapped) return mapped
     }
-    return this.activeWorkingDir ?? process.cwd()
+    return fallback ?? this.activeWorkingDir ?? process.cwd()
+  }
+
+  /**
+   * Chats on screen or in a tab keep their connection, in every window and however
+   * many others are opened. The pool itself only knows the chat opened last.
+   */
+  setOpenSessions(sessionIds: ReadonlySet<string>): void {
+    const before = this.openSessionIds
+    this.openSessionIds = new Set(sessionIds)
+    for (const id of before) if (!sessionIds.has(id)) this.unpinSession(id)
+    for (const id of sessionIds) this.pinIfOpen(id)
+  }
+
+  private pinIfOpen(sessionId: string): void {
+    const client = this.openSessionIds.has(sessionId) ? this.pool.get(sessionId) : undefined
+    if (client) this.pool.pinClient(client)
+  }
+
+  private unpinSession(sessionId: string): void {
+    const client = this.pool.get(sessionId)
+    // The connection that launched the engine is pinned for good.
+    if (client && client !== this.launchedClient) this.pool.unpinClient(client)
   }
 
   private getDesktopToolDeps(): DesktopToolDeps {
@@ -2227,7 +2251,10 @@ export class RayuDaemonClient extends EventEmitter {
   private registerSessionClient(sessionId: string, client: RayucodeClient): void {
     if (!sessionId) return
     this.bindPrimaryCloseFallback(client)
+    // The pool closes a connection that is replaced, unless it is pinned.
+    if (this.pool.get(sessionId) !== client) this.unpinSession(sessionId)
     this.pool.register(sessionId, client)
+    this.pinIfOpen(sessionId)
     this.pool.setFocusedSession(sessionId)
     this.knownSessionIds.add(sessionId)
   }
@@ -3392,6 +3419,7 @@ export class RayuDaemonClient extends EventEmitter {
       // Evict any idle pooled socket for a newly imported / re-synced session
       // so the next attachSession / getHistory re-attaches cleanly and loads
       // fresh history from disk instead of serving stale in-memory turns.
+      this.unpinSession(info.session_id)
       if (evictPooledSession(this.pool, info.session_id)) {
         if (this.attachedSessionId === info.session_id) {
           this.attachedSessionId = null
@@ -3668,16 +3696,21 @@ export class RayuDaemonClient extends EventEmitter {
     this.sessionInfoCache.delete(sessionId)
   }
 
+  /**
+   * A window that asks for another chat meanwhile no longer needs this one, so
+   * the request is given up. `requester` tells the windows apart.
+   */
   async getHistory(
-    rawSessionId: string
+    rawSessionId: string,
+    requester = ""
   ): Promise<{
     messages: HistoryMessage[]
     images: RenderedImage[]
     superseded?: boolean
   }> {
     const sessionId = await this.resolveAttachableSessionId(rawSessionId)
-    const seq = ++this.historyRequestSeq
-    this.latestHistorySessionId = sessionId
+    this.latestHistoryRequest.set(requester, sessionId)
+    const isSuperseded = () => this.latestHistoryRequest.get(requester) !== sessionId
     // Fast path: when this session already owns a pooled socket, read history
     // directly on it without blocking or being blocked by the global serialized
     // control queue (prevents multi-MB history reads from cascading timeouts).
@@ -3686,24 +3719,43 @@ export class RayuDaemonClient extends EventEmitter {
       return this.readHistory(pooled, sessionId)
     }
     return this.runForSession(sessionId, async () => {
-      if (
-        seq !== this.historyRequestSeq &&
-        this.latestHistorySessionId !== sessionId
-      ) {
+      if (isSuperseded()) {
         return { messages: [], images: [], superseded: true }
       }
       let client = await this.connect()
       client = await this.ensureAttached(client, sessionId, {
         deferPostAttachSync: true,
       })
-      if (
-        seq !== this.historyRequestSeq &&
-        this.latestHistorySessionId !== sessionId
-      ) {
+      if (isSuperseded()) {
         return { messages: [], images: [], superseded: true }
       }
       return this.readHistory(client, sessionId)
     })
+  }
+
+  /** Which of these chats are gone: deleted, or moved to the archive. */
+  async findGoneSessions(sessionIds: readonly string[]): Promise<string[]> {
+    const client = await this.connect()
+    const listed = new Map(
+      (await client.listSessions({ includeArchived: true, limit: 200 })).map((info) => [
+        info.session_id,
+        Boolean(info.archived),
+      ])
+    )
+    const gone = await Promise.all(
+      sessionIds.map(async (sessionId) => {
+        const archived = listed.get(sessionId)
+        if (archived !== undefined) return archived
+        // The list ends after the newest chats. Ask for an older one by name. The
+        // engine has no messages of a chat that it does not know.
+        try {
+          return (await client.peekSession(sessionId, 1)).length === 0
+        } catch (err) {
+          return extractHarnessErrorCode(err) === "unknown_session"
+        }
+      })
+    )
+    return sessionIds.filter((_, index) => gone[index])
   }
 
   private async readHistory(
@@ -4619,6 +4671,10 @@ export class RayuDaemonClient extends EventEmitter {
         })) as T
       case "sessions.history":
         return (await this.getHistory(String(p.sessionId))) as T
+      case "sessions.findGone":
+        return (await this.findGoneSessions(
+          Array.isArray(p.sessionIds) ? p.sessionIds.map(String).slice(0, 100) : []
+        )) as T
       case "sessions.send":
         await this.sendMessage(
           String(p.sessionId),

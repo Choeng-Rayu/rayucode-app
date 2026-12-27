@@ -441,7 +441,7 @@ async function runWorkspaceAgentTool(
         const desktopResult = await executeDesktopTool(
           {
             getWorkspaceDir: () => workspaceDir,
-            browserCdp: options?.browserCdp,
+            getBrowserCdp: () => options?.browserCdp,
             onArtifact: options?.onArtifact,
           },
           name,

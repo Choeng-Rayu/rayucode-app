@@ -6,6 +6,13 @@ import { toast } from "sonner"
 import { RayuProcessingMark } from "@/components/ui/rayu-processing-mark"
 import { useAppStore } from "@/lib/app-store"
 import { getAuthSession } from "@/lib/auth-placeholder"
+import {
+  goesOnInBackground,
+  keepProjectOfNewChat,
+  showStartedChat,
+  useChatTabs,
+  useNewChatText,
+} from "@/lib/chat-tabs-store"
 import { formatDurationSeconds } from "@/lib/harness-adapter"
 import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
@@ -47,11 +54,13 @@ function resolveDisplayName(
   return last.charAt(0).toUpperCase() + last.slice(1)
 }
 
-export function HomeView({
-  userName,
-  onSessionCreated,
-  className,
-}: HomeViewProps) {
+/** Each tab with a new chat has a view of its own, so a message on its way stays in its tab. */
+export function HomeView(props: HomeViewProps) {
+  const tabId = useChatTabs((s) => s.activeId)
+  return <NewChatView key={tabId} {...props} />
+}
+
+function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
   const authState = useAppStore((s) => s.authState)
   const setAuthDialogOpen = useAppStore((s) => s.setAuthDialogOpen)
   const displayName = resolveDisplayName(
@@ -60,7 +69,7 @@ export function HomeView({
     authState?.signedIn ? authState.user?.email : null
   )
   const showCloudSignIn = !authState?.signedIn && !userName
-  const [composerValue, setComposerValue] = React.useState("")
+  const [composerValue, setComposerValue] = useNewChatText()
   const [pendingSubmit, setPendingSubmit] = React.useState<{
     prompt: string
     images?: PromptImageAttachment[]
@@ -94,7 +103,7 @@ export function HomeView({
     }
     setPendingSubmit(null)
     setPendingElapsedSec(0)
-  }, [pendingSubmit])
+  }, [pendingSubmit, setComposerValue])
 
   const handleSubmit = React.useCallback(
     async (payload: ComposerSubmitPayload): Promise<boolean> => {
@@ -115,9 +124,11 @@ export function HomeView({
           : "")
 
       const storeState = useAppStore.getState()
+      const tabId = useChatTabs.getState().activeId
       const draftTargetKey = getHomeSubagentTargetKey(storeState)
       const isCurrentDraft = () => {
         if (submitAttemptRef.current !== attemptId) return false
+        if (goesOnInBackground(tabId)) return true
         if (getHomeSubagentTargetKey(useAppStore.getState()) === draftTargetKey) return true
         setPendingSubmit(null)
         return false
@@ -215,13 +226,11 @@ export function HomeView({
         effort: payload.effort,
         startedAtMs: submitStartedAtMs,
       })
-      useAppStore
-        .getState()
-        .setActiveSession(session.id, session.title)
+      showStartedChat(tabId, { sessionId: session.id, title: session.title })
       onSessionCreated?.(session)
       return true
     },
-    [createSessionMutation, onSessionCreated, queryClient]
+    [createSessionMutation, onSessionCreated, queryClient, setComposerValue]
   )
 
   return (
@@ -309,6 +318,7 @@ export function HomeView({
         value={composerValue}
         onValueChange={setComposerValue}
         inputRef={textareaRef}
+        onProjectChange={keepProjectOfNewChat}
         onSubmit={handleSubmit}
         onStop={handleStopPending}
         isSubmitting={Boolean(pendingSubmit) || createSessionMutation.isPending}

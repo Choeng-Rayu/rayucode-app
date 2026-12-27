@@ -74,6 +74,7 @@ import {
 } from "@/features/execution-trace"
 import { fetchSessions, sessionsQueryOptions } from "@/features/sessions"
 import { useAppStore } from "@/lib/app-store"
+import { closeTabsOf } from "@/lib/chat-tabs-store"
 import { formatRelativeTimestamp, isTempDirectoryPath } from "@/lib/harness-adapter"
 import {
   ipcClient,
@@ -86,6 +87,7 @@ import {
 import { cn } from "@/lib/utils"
 
 import { AgentSourceBadge, AgentSourceIcon } from "./agent-source-badge"
+import { ChatRowMenu, openChatIn, wantsNewTab, type ChatPlace } from "./chat-row-menu"
 import { CreateProjectDialog } from "./create-project-dialog"
 import { EditProjectDialog } from "./edit-project-dialog"
 import { ImportSessionsDialog } from "./import-sessions-dialog"
@@ -284,6 +286,8 @@ export function SidebarProjectsPane({
   const [renamingTitle, setRenamingTitle] = React.useState("")
   // A chat can be in Recents and in its project; rename only the clicked row.
   const [renamingInRecents, setRenamingInRecents] = React.useState(false)
+  /** The row whose menu is open. Recents and projects can both list the same chat. */
+  const [rowMenu, setRowMenu] = React.useState<string | null>(null)
   const [hoverCard, setHoverCard] = React.useState<ActiveHoverCard | null>(null)
   const [menuOpenCount, setMenuOpenCount] = React.useState(0)
 
@@ -973,7 +977,8 @@ export function SidebarProjectsPane({
       toast(`No active chats to archive in ${proj.name}`)
       return
     }
-    if (activeSessionId && ids.includes(activeSessionId)) {
+    closeTabsOf(ids)
+    if (ids.includes(useAppStore.getState().activeSessionId ?? "")) {
       setActiveSession(null)
       setActiveRoute("home")
     }
@@ -1059,11 +1064,18 @@ export function SidebarProjectsPane({
 
   const handleOpenChat = async (
     chat: ChatListItem,
-    parentProj: MergedProject | null
+    parentProj: MergedProject | null,
+    /** Other than in the tab on screen. */
+    place?: ChatPlace
   ) => {
     if (openingChatRef.current === chat.id) return
     const targetDir = chat.workingDir ?? parentProj?.folders[0]
+    const open: typeof onOpenSession = place
+      ? (sessionId, _route, title) =>
+          openChatIn(place, { sessionId, title: title ?? chat.title, folder: targetDir })
+      : onOpenSession
     if (
+      !place &&
       targetDir &&
       normalizePathForMatch(targetDir) !==
         normalizePathForMatch(activeWorkspacePath)
@@ -1109,7 +1121,7 @@ export function SidebarProjectsPane({
           void queryClient.invalidateQueries({
             queryKey: traceKeys.turns(imported.id),
           })
-          onOpenSession(imported.id, chat.route, imported.title)
+          open(imported.id, chat.route, imported.title)
           return
         }
         const conflict = result.skipped.find((s) => s.reason === "conflict")
@@ -1138,7 +1150,7 @@ export function SidebarProjectsPane({
                       void queryClient.invalidateQueries({
                         queryKey: ["sessions"],
                       })
-                      onOpenSession(copy.id, chat.route, copy.title)
+                      open(copy.id, chat.route, copy.title)
                     }
                   })
                   .catch((forkErr) => {
@@ -1152,7 +1164,7 @@ export function SidebarProjectsPane({
             },
           })
           if (!parseSyntheticExternalId(existingId)) {
-            onOpenSession(existingId, chat.route, chat.title)
+            open(existingId, chat.route, chat.title)
           }
           return
         }
@@ -1186,7 +1198,7 @@ export function SidebarProjectsPane({
       }
     }
 
-    onOpenSession(chat.id, chat.route, chat.title)
+    open(chat.id, chat.route, chat.title)
   }
 
   const handleTogglePinChat = (chat: ChatListItem) => {
@@ -1233,7 +1245,8 @@ export function SidebarProjectsPane({
 
   const handleArchiveChat = (chat: ChatListItem) => {
     const prevActive = activeSessionId === chat.id ? chat.id : null
-    if (prevActive) {
+    closeTabsOf([chat.id])
+    if (useAppStore.getState().activeSessionId === chat.id) {
       setActiveSession(null)
       setActiveRoute("home")
     }
@@ -1393,6 +1406,11 @@ export function SidebarProjectsPane({
     const parentProj = chat.projectId
       ? (projectById.get(chat.projectId) ?? null)
       : null
+    const rowId = `${inRecents ? "recents" : "list"}:${chat.id}`
+    const showRowMenu = (open: boolean) => {
+      setRowMenu(open ? rowId : null)
+      handleMenuOpenChange(open)
+    }
 
     if (isRenaming) {
       return (
@@ -1450,6 +1468,10 @@ export function SidebarProjectsPane({
           })
         }}
         onMouseLeave={scheduleHideHoverCard}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          if (rowMenu !== rowId) showRowMenu(true)
+        }}
         className={cn(
           "group relative flex w-full items-center gap-1 rounded-[9px] pr-1 transition-colors",
           indented ? "pl-2.5" : "pl-2.5",
@@ -1462,10 +1484,21 @@ export function SidebarProjectsPane({
           type="button"
           disabled={isOpening}
           aria-busy={isOpening || undefined}
-          onClick={() => {
+          onClick={(e) => {
             clearHoverTimer()
             setHoverCard(null)
-            void handleOpenChat(chat, parentProj)
+            void handleOpenChat(
+              chat,
+              parentProj,
+              wantsNewTab(e) ? "background-tab" : undefined
+            )
+          }}
+          onMouseDown={(e) => {
+            // Without this, a middle click starts to scroll on Windows.
+            if (e.button === 1) e.preventDefault()
+          }}
+          onAuxClick={(e) => {
+            if (e.button === 1) void handleOpenChat(chat, parentProj, "background-tab")
           }}
           className={cn(
             "flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 py-[6px] text-left text-[13.5px] leading-[1.38] disabled:cursor-wait disabled:opacity-75",
@@ -1558,7 +1591,12 @@ export function SidebarProjectsPane({
           />
         ) : null}
 
-        <div className="hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex">
+        <div
+          className={cn(
+            "hidden shrink-0 items-center gap-0.5 group-focus-within:flex group-hover:flex",
+            rowMenu === rowId && "flex"
+          )}
+        >
           {isChatOfAnotherTool(chat.id) ? null : (
             <button
               type="button"
@@ -1609,6 +1647,13 @@ export function SidebarProjectsPane({
               aria-hidden="true"
             />
           </button>
+          <ChatRowMenu
+            title={chat.title}
+            isOnScreen={isActive}
+            open={rowMenu === rowId}
+            onOpenChange={showRowMenu}
+            onOpenIn={(place) => void handleOpenChat(chat, parentProj, place)}
+          />
         </div>
       </div>
     )

@@ -4,6 +4,7 @@ import { toast } from "sonner"
 
 import { installPlainToasts } from "../electron/shared/plain-error.js"
 import { App } from "./App"
+import { startChatTabs } from "./lib/chat-tabs-store"
 import { installWindowChrome } from "./lib/window-chrome"
 import "./styles/globals.css"
 
@@ -15,6 +16,7 @@ if (!rootElement) {
 
 installWindowChrome()
 installPlainToasts(toast)
+startChatTabs()
 
 createRoot(rootElement).render(
   <React.StrictMode>

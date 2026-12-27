@@ -1,6 +1,7 @@
 import * as React from "react"
 import { useQueryClient } from "@tanstack/react-query"
 
+import { AgentChatBar } from "@/components/shell/AgentChatBar"
 import { DaemonBanner } from "@/components/shell/DaemonBanner"
 import { LeftSidebar } from "@/components/shell/LeftSidebar"
 import { QuitDialog } from "@/components/shell/QuitDialog"
@@ -12,6 +13,7 @@ import {
 import { SideChatDrawer } from "@/components/shell/SideChatDrawer"
 import { TopBar } from "@/components/shell/TopBar"
 import { WindowControls } from "@/components/shell/WindowControls"
+import { WindowSync } from "@/components/shell/WindowSync"
 import { ROUTES } from "@/config/routes"
 import { previewsKeys, type PreviewsViewModel } from "@/features/previews"
 import { useAppStore, type SlideItem } from "@/lib/app-store"
@@ -253,6 +255,7 @@ export function AppShell({
                   <TopBar />
                   <DaemonBanner />
                   <UpdateBanner />
+                  <AgentChatBar />
                   <div
                     className={cn(
                       "flex min-h-0 flex-1 flex-col",
@@ -285,6 +288,7 @@ export function AppShell({
         </>
       )}
       <QuitDialog />
+      <WindowSync />
     </div>
   )
 }

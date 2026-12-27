@@ -1,5 +1,6 @@
 import * as React from "react"
 import {
+  AppWindow,
   FileDiff,
   FileSpreadsheet,
   FileText,
@@ -12,6 +13,7 @@ import {
   MoreVertical,
   Network,
   PanelRight,
+  PanelTop,
   Presentation,
   Sun,
   Terminal,
@@ -19,7 +21,9 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
+import { ChatTabStrip } from "@/components/shell/ChatTabStrip"
 import { NotificationsBell } from "@/components/shell/NotificationsBell"
+import { TitleMenuContent } from "@/components/shell/TitleMenu"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -42,6 +46,8 @@ import {
 } from "@/config/navigation"
 import { ROUTES } from "@/config/routes"
 import { useAppStore } from "@/lib/app-store"
+import { activeTabOf } from "@/lib/chat-tabs"
+import { openNewTab, useChatTabs } from "@/lib/chat-tabs-store"
 import { ipcClient } from "@/lib/ipc-client"
 import { formatShortcutLabel } from "@/lib/platform-paths"
 import { cn } from "@/lib/utils"
@@ -153,6 +159,7 @@ export function MoreOptionsMenu({
   const activeSlideFilePath = useAppStore((s) => s.activeSlideFilePath)
   const activeExcelFilePath = useAppStore((s) => s.activeExcelFilePath)
   const activeWordFilePath = useAppStore((s) => s.activeWordFilePath)
+  const newTabRef = React.useRef(false)
 
   const ensureInspectorRoute = () => {
     const meta = ROUTES[activeRoute] ?? ROUTES.home
@@ -255,8 +262,49 @@ export function MoreOptionsMenu({
       <DropdownMenuContent
         align="end"
         sideOffset={6}
+        onCloseAutoFocus={(event) => {
+          // The cursor is in the composer of the new tab. Keep it there.
+          if (!newTabRef.current) return
+          newTabRef.current = false
+          event.preventDefault()
+          useAppStore.getState().requestComposerFocus()
+        }}
         className="w-[260px] rounded-[16px] border border-premium bg-popover-solid p-2 shadow-rayu-2"
       >
+        <DropdownMenuItem
+          onSelect={() => {
+            newTabRef.current = true
+            openNewTab()
+          }}
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+        >
+          <PanelTop
+            className="size-3.5 text-body"
+            strokeWidth={1.65}
+            aria-hidden="true"
+          />
+          <span>New tab</span>
+          <span className="ml-auto font-mono text-[11px] text-muted-ink">
+            {formatShortcutLabel("⌘T")}
+          </span>
+        </DropdownMenuItem>
+        <DropdownMenuItem
+          onSelect={() => void ipcClient.window.open()}
+          className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
+        >
+          <AppWindow
+            className="size-3.5 text-body"
+            strokeWidth={1.65}
+            aria-hidden="true"
+          />
+          <span>New window</span>
+          <span className="ml-auto font-mono text-[11px] text-muted-ink">
+            {formatShortcutLabel("⇧⌘N")}
+          </span>
+        </DropdownMenuItem>
+
+        <DropdownMenuSeparator className="my-1.5" />
+
         <DropdownMenuLabel className="px-2.5 py-1 text-[11px] font-medium text-muted-ink">
           Previews
         </DropdownMenuLabel>
@@ -473,7 +521,14 @@ export function MoreOptionsMenu({
   )
 }
 
-export function SixIconStrip({ className }: { className?: string }) {
+export function SixIconStrip({
+  className,
+  makesRoom = false,
+}: {
+  className?: string
+  /** In a narrow title row the tabs need the room. "More options" opens the same panels. */
+  makesRoom?: boolean
+}) {
   const activeRightTab = useAppStore((s) => s.activeRightTab)
   const rightMode = useAppStore((s) => s.rightMode)
   const rightCollapsed = useAppStore((s) => s.rightCollapsed)
@@ -540,6 +595,7 @@ export function SixIconStrip({ className }: { className?: string }) {
                 onClick={() => handleTabClick(tab)}
                 className={cn(
                   "grid h-7 w-7 cursor-pointer place-items-center rounded-[7px] transition-colors",
+                  makesRoom && "@max-[560px]/topbar:hidden",
                   isSelected
                     ? "bg-active text-ink"
                     : "text-muted-ink hover:bg-hover hover:text-ink"
@@ -581,7 +637,8 @@ export function TopBar() {
       s.activeWorkspaceTab === "swarm"
   )
 
-  const newChatFromMenuRef = React.useRef(false)
+  const activeTab = useChatTabs(activeTabOf)
+  const hasTabs = useChatTabs((s) => s.tabs.length > 1)
   const handleNewChat = () => {
     openNewChatDraft({
       workingDir: useAppStore.getState().activeWorkspacePath,
@@ -653,7 +710,9 @@ export function TopBar() {
 
       {activeRoute === "home" || activeRoute === "workspace" ? (
         <div className="flex min-w-0 items-center gap-1.5">
-          {isFullSwarmTabActive ? (
+          {hasTabs ? (
+            <ChatTabStrip isShown={!isFullSwarmTabActive} />
+          ) : isFullSwarmTabActive ? (
             <button
               type="button"
               data-testid="workspace-chat-tab-select"
@@ -698,40 +757,7 @@ export function TopBar() {
                   )}
                 </button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="start"
-                sideOffset={6}
-                onCloseAutoFocus={(event) => {
-                  // "New chat" moved the cursor to the composer; keep it there.
-                  if (!newChatFromMenuRef.current) return
-                  newChatFromMenuRef.current = false
-                  event.preventDefault()
-                  useAppStore.getState().requestComposerFocus()
-                }}
-                className="w-[210px] rounded-[14px] border border-premium bg-popover-solid p-1.5 shadow-rayu-2"
-              >
-                <DropdownMenuItem
-                  onSelect={() => {
-                    newChatFromMenuRef.current = true
-                    handleNewChat()
-                  }}
-                  className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
-                >
-                  <span>New chat</span>
-                  <span className="ml-auto font-mono text-[11px] text-muted-ink">
-                    {formatShortcutLabel("⌘N")}
-                  </span>
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  onSelect={() => useAppStore.getState().toggleSideChat()}
-                  className="rounded-lg px-2.5 py-1.5 text-[13px] text-ink"
-                >
-                  <span>Quick prompt</span>
-                  <span className="ml-auto font-mono text-[11px] text-muted-ink">
-                    {formatShortcutLabel("⌘;")}
-                  </span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
+              <TitleMenuContent tab={activeTab} />
             </DropdownMenu>
           )}
 
@@ -792,7 +818,7 @@ export function TopBar() {
           </>
         )}
 
-        {showCenterStrip && <SixIconStrip />}
+        {showCenterStrip && <SixIconStrip makesRoom={hasTabs} />}
         {!routeMeta.hasRightInspector && <MoreOptionsMenu />}
       </div>
     </header>

@@ -15,6 +15,7 @@ import {
   isSameFsPath,
   writeFileAtomicSync,
 } from "./shared/path-and-git-guards.js"
+import { readSavedTabs, type SavedTabs } from "./shared/window-tabs.js"
 import {
   IGNORED_VCS_DIRS,
   IGNORED_WORKSPACE_DIRS,
@@ -468,12 +469,40 @@ export function readDesktopSessionStore(): PersistedSessionStore {
   }
 }
 
+/**
+ * Every window sends all chats that it knows, but not those that were started
+ * in another window meanwhile. These stay, with their turns.
+ */
+function keepUnknownSessions(
+  stored: PersistedSessionStore,
+  next: PersistedSessionStore
+): PersistedSessionStore {
+  const field = (item: unknown, name: string) =>
+    item && typeof item === "object" ? (item as Record<string, unknown>)[name] : undefined
+  const known = new Set(next.sessions.map((session) => field(session, "id")))
+  const missing = stored.sessions.filter((session) => {
+    const id = field(session, "id")
+    return typeof id === "string" && !known.has(id)
+  })
+  if (missing.length === 0) return next
+  const missingIds = new Set(missing.map((session) => field(session, "id")))
+  const changedAt = (session: unknown) => Number(field(session, "updatedAtMs")) || 0
+  return {
+    sessions: [...next.sessions, ...missing].sort((a, b) => changedAt(b) - changedAt(a)),
+    turns: [
+      ...stored.turns.filter((turn) => missingIds.has(field(turn, "sessionId"))),
+      ...next.turns,
+    ],
+  }
+}
+
 export function writeDesktopSessionStore(
   store: PersistedSessionStore
 ): PersistedSessionStore {
+  const all = keepUnknownSessions(readDesktopSessionStore(), store)
   const bounded: PersistedSessionStore = {
-    sessions: store.sessions.slice(0, 50),
-    turns: store.turns.slice(-500),
+    sessions: all.sessions.slice(0, 50),
+    turns: all.turns.slice(-500),
   }
   writeJsonFile(sessionsStorePath(), bounded)
   return bounded
@@ -1307,6 +1336,10 @@ function windowBoundsPath(): string {
   return path.join(getRayuAppConfigDir(), "desktop-window-bounds.json")
 }
 
+function windowTabsPath(): string {
+  return path.join(getRayuAppConfigDir(), "desktop-window-tabs.json")
+}
+
 let sharedRegistry: WorkspaceRegistry | null = null
 let sharedRegistryPath: string | null = null
 let registryInitPromise: Promise<WorkspaceRegistry> | null = null
@@ -1603,6 +1636,15 @@ export function readWindowBounds(): PersistedWindowBounds | null {
 
 export function writeWindowBounds(bounds: PersistedWindowBounds): void {
   writeJsonFile(windowBoundsPath(), bounds)
+}
+
+/** The tabs that the first window had when the app was closed. */
+export function readWindowTabs(): SavedTabs | null {
+  return readSavedTabs(readJsonFile<unknown>(windowTabsPath(), null))
+}
+
+export function writeWindowTabs(tabs: SavedTabs): void {
+  writeJsonFile(windowTabsPath(), tabs)
 }
 
 export async function readSidebarState(): Promise<PersistedSidebarState> {

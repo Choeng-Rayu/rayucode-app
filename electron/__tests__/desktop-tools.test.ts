@@ -337,7 +337,7 @@ describe("desktop-tools unified SdkTool registry", () => {
 
     const tools = buildDesktopSdkTools({
       getWorkspaceDir: () => dir,
-      browserCdp: cdp,
+      getBrowserCdp: () => cdp,
     })
     const navTool = tools.find((t) => t.name === "browser_navigate")!
     const res = await navTool.execute(

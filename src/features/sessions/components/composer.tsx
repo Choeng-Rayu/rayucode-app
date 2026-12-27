@@ -97,6 +97,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
+import { useChatTabs } from "@/lib/chat-tabs-store"
 import { getFileColorClass } from "@/lib/file-icon-theme"
 import {
   BUILTIN_PRESENTATION_TEMPLATES,
@@ -123,6 +124,7 @@ import {
 } from "@/lib/composer-drop"
 import { activeMention, matchWorkspaceMentions, type WorkspaceMention } from "../../../../electron/shared/composer-context.js"
 import { useAttachmentTasks } from "@/lib/use-attachment-tasks"
+import { useKeptState } from "@/lib/use-kept-state"
 import { resolveSkillIcon } from "@/lib/skill-icons"
 import { cn } from "@/lib/utils"
 
@@ -221,6 +223,9 @@ interface ActiveSkillToken {
   tone?: "default" | "spreadsheet" | "presentation" | "info" | "brand"
   omitFromPrompt?: boolean
 }
+
+const NO_ATTACHMENTS: ComposerAttachment[] = []
+const NO_SKILLS: ActiveSkillToken[] = []
 
 interface ActiveSlashTrigger {
   slashIndex: number
@@ -675,8 +680,10 @@ export function SessionComposer({
   const [projectOpen, setProjectOpen] = React.useState(false)
   const [checkoutOpen, setCheckoutOpen] = React.useState(false)
   const [sketchOpen, setSketchOpen] = React.useState(false)
-  const [attachments, setAttachments] = React.useState<ComposerAttachment[]>([])
-  const [skillTokens, setSkillTokens] = React.useState<ActiveSkillToken[]>([])
+  const tabId = useChatTabs((s) => s.activeId)
+  const draftKey = mode === "home" ? `new:${tabId}` : `chat:${activeSessionId ?? ""}`
+  const [attachments, setAttachments] = useKeptState(`${draftKey}:files`, NO_ATTACHMENTS)
+  const [skillTokens, setSkillTokens] = useKeptState(`${draftKey}:skills`, NO_SKILLS)
   const [isDraggingOver, setIsDraggingOver] = React.useState(false)
   const dragDepthRef = React.useRef(0)
   const { isAttaching, runAttachmentTask } = useAttachmentTasks(

@@ -209,6 +209,13 @@ const rayuApi = {
     getPreferences: () => ipcRenderer.invoke("rayu:storage:get-preferences"),
     updatePreferences: (patch) =>
       ipcRenderer.invoke("rayu:storage:update-preferences", patch),
+    onPreferencesChange: (callback) => {
+      const listener = (_event, preferences) => callback(preferences)
+      ipcRenderer.on("rayu:storage:preferences-changed", listener)
+      return () => {
+        ipcRenderer.removeListener("rayu:storage:preferences-changed", listener)
+      }
+    },
     getSessionStore: () => ipcRenderer.invoke("rayu:storage:get-sessions"),
     saveSessionStore: (store) =>
       ipcRenderer.invoke("rayu:storage:save-sessions", store),
@@ -451,6 +458,28 @@ const rayuApi = {
       ipcRenderer.on("rayu:desktop:open-session", listener)
       return () => {
         ipcRenderer.removeListener("rayu:desktop:open-session", listener)
+      }
+    },
+  },
+  window: {
+    // Asked once, before the first paint, so that the page starts with its tabs.
+    getStart: () => ipcRenderer.sendSync("rayu:window:start"),
+    ready: () => ipcRenderer.invoke("rayu:window:ready"),
+    open: (chat) =>
+      ipcRenderer.invoke("rayu:window:open", chat ? { chat } : undefined),
+    report: (report) => ipcRenderer.invoke("rayu:window:report", report),
+    onCommand: (callback) => {
+      const listener = (_event, command) => callback(command)
+      ipcRenderer.on("rayu:window:command", listener)
+      return () => {
+        ipcRenderer.removeListener("rayu:window:command", listener)
+      }
+    },
+    onChatChanged: (callback) => {
+      const listener = (_event, payload) => callback(payload)
+      ipcRenderer.on("rayu:window:chat-changed", listener)
+      return () => {
+        ipcRenderer.removeListener("rayu:window:chat-changed", listener)
       }
     },
   },
