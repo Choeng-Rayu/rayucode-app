@@ -1,4 +1,6 @@
 import { compactSession } from "../../../electron/shared/compact-request.js";
+import { runAgainWhenBack } from "../../../electron/shared/reconnect.js";
+import type { Steer } from "../../../electron/shared/turn-recovery.js";
 import { deriveTelegramHealthWarning } from "../../../electron/shared/telegram-constants.js";
 import { matchesSavedSubagentEffort, readSubagentEffort } from "../../../electron/shared/subagent-model-selection.js";
 import {
@@ -2442,6 +2444,8 @@ export interface FeatureRouterHub {
   ): Promise<{ ok: boolean; mode: PermissionModeId; deferred?: boolean }>;
   getClient(sessionId?: string): Promise<RayucodeClient>;
   ensureAttachedClient?(sessionId?: string): Promise<RayucodeClient>;
+  steer?(sessionId: string, steer: Steer, send: () => Promise<void>): Promise<void>;
+  unsteer?(sessionId: string, clientId?: string): void;
   setSessionModel?(
     sessionId: string,
     model: string,
@@ -3028,6 +3032,10 @@ function writeMcpConfig(target: string, config: Record<string, unknown>): void {
     fs.rmSync(temporary, { force: true });
   }
 }
+
+/** Reading, and changes that are the same when they are made twice. */
+const REPEATABLE_METHODS =
+  /\.(archive|attach|board|diff|get|history|list|listExternalProjects|output|patch|peekSession|pin|rename|search|set|set[A-Z]\w*|status)$/;
 
 export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
   let pendingTelegramPairing: {
@@ -4187,11 +4195,14 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
         params.clientId?.trim() ||
         `si_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       const images = normalizeImageAttachments(params.images);
-      await client.softInterruptWithId(params.sessionId, params.text, {
+      const steer = {
         urgent: params.urgent ?? false,
         clientId: interruptId,
         ...(images.length > 0 ? { images } : {}),
-      });
+      };
+      const send = () => client.softInterruptWithId(params.sessionId, params.text, steer);
+      await (deps.sessionHub.steer?.(params.sessionId, { text: params.text, ...steer }, send) ??
+        send());
       return { ok: true, interruptId };
     },
     "sessions.cancelSoftInterrupts": async (params) => {
@@ -4202,15 +4213,15 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
             ? client.supports("soft_interrupt_ids")
             : true;
         if (supportsIds && typeof client.cancelSoftInterrupt === "function") {
+          deps.sessionHub.unsteer?.(params.sessionId, params.interruptId);
           const cancelled = await client.cancelSoftInterrupt(
             params.sessionId,
             params.interruptId,
           );
           return { ok: true, cancelled: Boolean(cancelled) };
         }
-        await client.cancelSoftInterrupts(params.sessionId);
-        return { ok: true, cancelled: true };
       }
+      deps.sessionHub.unsteer?.(params.sessionId);
       await client.cancelSoftInterrupts(params.sessionId);
       return { ok: true, cancelled: true };
     },
@@ -8592,7 +8603,11 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
 
       try {
         const handler = handlers[rpcMethod];
-        const rawData = await handler(parsedParams.data as never, caller);
+        const run = async (): Promise<unknown> =>
+          handler(parsedParams.data as never, caller);
+        const rawData = await (REPEATABLE_METHODS.test(rpcMethod)
+          ? runAgainWhenBack(run)
+          : run());
         const parsedResult = RpcContractSchemas[rpcMethod].result.safeParse(rawData);
         if (!parsedResult.success) {
           return {

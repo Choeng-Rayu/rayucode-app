@@ -1,6 +1,6 @@
 # RayuCode Desktop–Rust Engine Function-by-Function Test Matrix
 
-This matrix catalogs **every** Desktop screen/surface, **all 207** `ipcClient` functions, **all 147** Electron `ipcMain.handle` channels, **all 10** Electron push events, **all 26** `daemon:invoke` ops, **all 12** registered Desktop SDK tools (+ **12** cloud fallback tools), **all 59** Rust `ApiRequest` variants, **all 65** `ApiEvent` variants, **all 37** `RuntimeCommand` variants, and **all 35** curated slash commands (+ built-in `/claude-code` & `/claude-desktop`), with exact target disposition and pass/fail test oracle.
+This matrix catalogs **every** Desktop screen/surface, **all 207** `ipcClient` functions, **all 154** Electron `ipcMain.handle` channels, **all 13** Electron push events, **all 27** `daemon:invoke` ops, **all 12** registered Desktop SDK tools (+ **12** cloud fallback tools), **all 59** Rust `ApiRequest` variants, **all 65** `ApiEvent` variants, **all 37** `RuntimeCommand` variants, and **all 35** curated slash commands (+ built-in `/claude-code` & `/claude-desktop`), with exact target disposition and pass/fail test oracle.
 
 > **Updated after 2026-12-10.** Section A.5 was updated from 28 to 35 curated slash commands (+ `/claude-code` and `/claude-desktop` built-in setup commands) and `capabilities.commands`. Section B was refreshed from 202 to **207** `ipcClient` methods (adding 5 `swarm` methods: `invalidateCache`, `salvage`, `decidePlan`, `renameLabel`, `resumeAll`) with current `src/lib/ipc-client.ts` line numbers. See [QA_AUDIT_DESKTOP_2026-12-10.md](./QA_AUDIT_DESKTOP_2026-12-10.md) §7 for the 2026-12-10 baseline enumerations and §1 for open defects.
 
@@ -38,6 +38,8 @@ This matrix catalogs **every** Desktop screen/surface, **all 207** `ipcClient` f
 |---|---|---|---|
 | Back / Forward / New chat (`aria-label="New chat"`), Session title badge, Open terminal, Open files & previews | `TopBar.tsx:371-520` | `useAppStore` (`setActiveSession(null)`, `setActiveRoute("home")`, `openRightTab`) | Returns cleanly to `HomeView`; opens `terminal` or `files` right pane. |
 | More Actions menu (`Toggle Side Chat`, `Automations`, `Keep computer awake` switch, links) | `TopBar.tsx:111-227` | `native.setKeepAwake`, `useAppStore.toggleSideChat` | `Keep awake` calls `powerSaveBlocker` in Main and persists indicator; Side Chat toggles drawer. |
+| Tabs, from two on: select, close (button, middle click, `Cmd/Ctrl+W`), `New tab` (`+`, menus, `Cmd/Ctrl+T`), `Ctrl+Tab`, list of all tabs, `Main chat` | `ChatTabStrip.tsx`, `TitleMenu.tsx`, `AgentChatBar.tsx`, `chat-tabs.ts` | `useAppStore.setActiveSession`, `sessions.follow`, `window.report` | One tab looks like no tabs. Agents stand behind their main chat, which stays in view. Closing a tab stops nothing. The first window gets its tabs back after a restart |
+| `New window`, `Open in new window` | `chat-row-menu.tsx`, `TitleMenu.tsx`, File and Dock menu (`app-menu.ts`) | `window.open` | Each window has its own tabs, project, terminal and right panel. A question answered in one window disappears in the others |
 | 5 Right Inspector Icon Strip tabs (`overview`, `terminal`, `diff`, `browser`, `files`) + background document pills + Close document + Full View + Close right sidebar + drag-resize handle + Restore chat bar | `TopBar.tsx:235-307,538-692`, `RightInspectorHost.tsx:184-215` | `useAppStore` (`openRightTab`, `closeDocumentToContext`, `setFullView`, `toggleRightSidebar`, `setRightWidthPx`, `setChatCollapsedByRight`) | Dragging left beyond threshold collapses chat cleanly with Restore banner; double-click resets width; full view hides/restores chrome without unmount leaks. |
 
 ### A.4 Home View, Workspace Entry & Getting Started (`home-view.tsx`, `GettingStartedCard.tsx`)
@@ -342,7 +344,7 @@ Legend for **Caller Surface**: `[UI]` = direct production React caller; `[Adp]` 
 
 ---
 
-## Section C — All 147 IPC Channels, 10 Push Events, 26 `daemon:invoke` Ops & Desktop SDK Tools
+## Section C — All 154 IPC Channels, 13 Push Events, 27 `daemon:invoke` Ops & Desktop SDK Tools
 
 ### C.1 All 147 `ipcMain.handle` Channels (`electron/main.ts` ↔ `preload.cjs`)
 
@@ -366,17 +368,24 @@ Legend for **Caller Surface**: `[UI]` = direct production React caller; `[Adp]` 
 | **Agents (6)** | `rayu:agents:state`, `rayu:agents:set-role-model`, `rayu:agents:set-subagent-model`, `rayu:agents:set-subagent-effort`, `rayu:agents:upsert-profile`, `rayu:agents:delete-profile` | Global scope uses `GlobalRuntimeCommand`; `--` flag separator | `agents-bridge.test`, `agents-view.test` |
 | **Updater (6)** | `rayu:updater:state`, `rayu:updater:check`, `rayu:updater:download`, `rayu:updater:install`, `rayu:updater:dismiss`, `rayu:updater:set-preferences` | SHA-256 verified GitHub Releases auto-updater (`update-bridge.ts`) + trusted sender check | `update-bridge.test`, `update-banner.test` |
 | **Notifications (3)** | `rayu:notifications:state`, `rayu:notifications:refresh`, `rayu:notifications:mark-seen` | Admin pop-messages fetcher (`notifications-bridge.ts`) with per-product seen persistence + trusted sender check | `rayu-pop-messages.test` |
-| **Window (2)** | `rayu:desktop:title-row-zoom` | `TitleRowZoomPayloadSchema`; re-centers the macOS window buttons when the page is zoomed + trusted sender check | `window-chrome.test` |
+| **Window (5)** | `rayu:desktop:title-row-zoom` | `TitleRowZoomPayloadSchema`; re-centers the macOS window buttons when the page is zoomed + trusted sender check | `window-chrome.test` |
 | | `rayu:desktop:quit-reply` | `QuitReplyPayloadSchema`; answers the "Rayu is still working" prompt before quitting + trusted sender check | `quit-flow.test`, `quit-dialog.test` |
+| | `rayu:window:ready` | The page listens now. The window gets the running turns and open questions it has missed (`window-catch-up.ts`), then all engine events | `window-catch-up.test` |
+| | `rayu:window:open` | `WindowOpenPayloadSchema`; opens another window, with a chat or with a new one, in the project of the chat or of the window that asks | `window-registry.test`, `app-menu.test` |
+| | `rayu:window:report` | `WindowReportPayloadSchema`; tabs and active chat of a window. Keeps the connections of open chats, and the tabs of the first window for the next start | `window-registry.test`, `daemon-client-windows.test`, `storage-bridge.test` |
 | **App Info (1)** | `rayu:app:version-info` | Trusted sender check; returns live Electron app version, platform, arch, and connected Rust engine version | `AboutDialog`, `LeftSidebar`, `SettingsView` |
 
-*(Count check: 4 Daemon + 28 Harness + 4 FileChanges/Todos + 12 Workspace + 9 Storage + 8 Extensions + 16 Git + 5 Terminal + 11 Auth + 2 Cloud + 8 Native + 11 Office + 2 Media + 5 Browser CDP + 8 Telegram + 6 Agents + 6 Updater + 3 Notifications + 2 Window + 1 App Info = **151 channels** exact, verified against an AST walk of `handleTrusted` in `electron/main.ts`.)*
+*(Count check: 4 Daemon + 28 Harness + 4 FileChanges/Todos + 12 Workspace + 9 Storage + 8 Extensions + 16 Git + 5 Terminal + 11 Auth + 2 Cloud + 8 Native + 11 Office + 2 Media + 5 Browser CDP + 8 Telegram + 6 Agents + 6 Updater + 3 Notifications + 5 Window + 1 App Info = **154 channels** exact, verified against an AST walk of `handleTrusted` in `electron/main.ts`.)*
 
-### C.2 All 10 Push Events (`webContents.send`)
-`rayu:daemon:status-changed` · `rayu:harness:event` · `rayu:terminal:pty-data` · `rayu:terminal:pty-exit` · `rayu:auth:changed` · `rayu:storage:sidebar-changed` · `rayu:desktop:artifact` · `rayu:browser:ensure-open` · `rayu:updater:state-changed` · `rayu:notifications:changed`
+### C.2 All 13 Push Events (`webContents.send`)
+Engine events, account, updates, notifications, preferences and the left list go to every window. Terminal output goes to the window that asked, the in-app browser and new documents to the window that shows the chat.
 
-### C.3 All 26 `rayu:daemon:invoke` Operations (`electron/daemon-client.ts`)
-`sessions.list` · `sessions.create` · `sessions.attach` · `sessions.fork` · `sessions.history` · `sessions.send` · `sessions.softInterrupt` · `sessions.cancelSoftInterrupts` · `sessions.cancel` · `sessions.permission` · `sessions.questionResponse` · `sessions.setPermissionMode` · `sessions.compact` · `models.runtimeInfo` · `models.list` · `models.setModel` · `models.setEffort` · `capabilities.get` · `config.get` · `config.patch` · `runtime.command` · `runtime.globalCommand` · `fileChanges.get` · `fileChanges.diff` · `fileChanges.action` · `todos.get`
+`rayu:daemon:status-changed` · `rayu:harness:event` · `rayu:terminal:pty-data` · `rayu:terminal:pty-exit` · `rayu:auth:changed` · `rayu:storage:sidebar-changed` · `rayu:desktop:artifact` · `rayu:browser:ensure-open` · `rayu:updater:state-changed` · `rayu:notifications:changed` · `rayu:storage:preferences-changed` · `rayu:window:command` · `rayu:window:chat-changed`
+
+Before its first paint a page also asks once with `sendSync` (`rayu:window:start`) for its tabs and its project folder.
+
+### C.3 All 27 `rayu:daemon:invoke` Operations (`electron/daemon-client.ts`)
+`sessions.list` · `sessions.create` · `sessions.attach` · `sessions.fork` · `sessions.history` · `sessions.findGone` · `sessions.send` · `sessions.softInterrupt` · `sessions.cancelSoftInterrupts` · `sessions.cancel` · `sessions.permission` · `sessions.questionResponse` · `sessions.setPermissionMode` · `sessions.compact` · `models.runtimeInfo` · `models.list` · `models.setModel` · `models.setEffort` · `capabilities.get` · `config.get` · `config.patch` · `runtime.command` · `runtime.globalCommand` · `fileChanges.get` · `fileChanges.diff` · `fileChanges.action` · `todos.get`
 
 ### C.4 Desktop SDK Tools (12) & Cloud Fallback Tools (12)
 - **Registered Desktop SDK Tools (`electron/desktop-tools.ts`):** `read_excel`, `write_excel`, `create_powerpoint`, `read_powerpoint`, `read_word`, `write_word`, `list_templates`, `save_template`, `browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`.

@@ -353,6 +353,42 @@ export const KEYBOARD_SHORTCUT_GROUPS: readonly KeyboardShortcutGroup[] = [
     ],
   },
   {
+    id: "tabs",
+    title: "Tabs & windows",
+    items: [
+      {
+        id: "new-tab",
+        label: "New tab",
+        description: "Start a new chat and keep the current one open",
+        keys: ["⌘", "T"],
+      },
+      {
+        id: "close-tab",
+        label: "Close tab",
+        description: "Close the tab, or the window when it has only one. The chat goes on",
+        keys: ["⌘", "W"],
+      },
+      {
+        id: "next-tab",
+        label: "Next tab",
+        description: "Go to the tab on the right",
+        keys: ["Ctrl", "Tab"],
+      },
+      {
+        id: "previous-tab",
+        label: "Previous tab",
+        description: "Go to the tab on the left",
+        keys: ["Ctrl", "⇧", "Tab"],
+      },
+      {
+        id: "new-window",
+        label: "New window",
+        description: "Open another window with its own tabs and project",
+        keys: ["⇧", "⌘", "N"],
+      },
+    ],
+  },
+  {
     id: "composer",
     title: "Composer & permissions",
     items: [

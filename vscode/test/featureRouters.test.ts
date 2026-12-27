@@ -2365,6 +2365,7 @@ test("settings.models.get works with no active session (HomePage) and settings.m
 });
 
 test("featureRouters enforces background session isolation, softInterrupt/cancelSoftInterrupts parity, and rewind messageIndex parsing", async () => {
+  const unsteered: unknown[] = [];
   const softInterruptCalls: Array<{
     sessionId: string;
     text: string;
@@ -2402,6 +2403,8 @@ test("featureRouters enforces background session isolation, softInterrupt/cancel
         getActiveModel: () => "claude-opus-4-6",
         getActiveProvider: () => "rayu",
         getActivePermissionMode: () => "default",
+        steer: async (_sessionId, _steer, send) => send(),
+        unsteer: (sessionId, clientId) => unsteered.push([sessionId, clientId]),
         getClient: async () =>
           ({
             supports: (cap: string) =>
@@ -2627,6 +2630,10 @@ test("featureRouters enforces background session isolation, softInterrupt/cancel
     interruptId: "client_steer_42",
   });
   assert.deepEqual(fallbackCancelRes, { ok: true, cancelled: true });
+  assert.deepEqual(unsteered, [
+    ["sess_1", "client_steer_42"],
+    ["sess_1", undefined],
+  ]);
   assert.equal(cancelSingleCalls.length, 1);
   assert.deepEqual(cancelAllCalls, ["sess_1"]);
 

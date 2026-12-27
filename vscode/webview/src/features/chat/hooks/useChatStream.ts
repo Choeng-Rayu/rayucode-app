@@ -7,7 +7,7 @@ import {
   toModelAccessPromptPayload,
   type MessageTurnNotice,
 } from "@rayu-dev/rayucode-message-ui";
-import { reconcileChatTurns } from "@rayu-dev/rayucode-message-ui/helpers";
+import { nextHistorySlot, reconcileChatTurns } from "@rayu-dev/rayucode-message-ui/helpers";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -42,6 +42,7 @@ import type {
   ClarifyingQuestionSubmitMeta,
   ExtendedWorkStepGroup,
 } from "../adapter/vscodeMessageAdapter";
+import { isPermissionGone } from "../../../../../../electron/shared/agent-permissions.js";
 import {
   acknowledgeSessionTurn,
   applyTraceEvents,
@@ -786,17 +787,6 @@ export function useChatStream(
       const settled =
         useLiveTraceStore.getState().completedTurnsBySession[targetSessionId] ??
         [];
-      const nextCompletedSlot = settled.reduce(
-        (count, turn) =>
-          Math.max(
-            count,
-            typeof turn.baseHistoryTurnCount === "number" &&
-              turn.baseHistoryTurnCount >= 0
-              ? turn.baseHistoryTurnCount + 1
-              : 0,
-          ),
-        settled.length,
-      );
       const submittedTurn = startSessionLiveTurn({
         sessionId: targetSessionId,
         userPrompt: trimmed,
@@ -804,9 +794,8 @@ export function useChatStream(
         userRefFiles: opts?.refFiles,
         userImages: opts?.images,
         baseHistoryTurnCount: Math.max(
-          visibleHistoryTurns.length,
-          turnsRef.current.length,
-          nextCompletedSlot,
+          nextHistorySlot(visibleHistoryTurns.length, settled),
+          nextHistorySlot(0, turnsRef.current),
         ),
       });
       if (useAppStore.getState().activeSessionId === targetSessionId) {
@@ -865,7 +854,9 @@ export function useChatStream(
       decision: "allow_once" | "allow_always" | "deny",
       req?: ApprovalCardRequest,
     ) => {
-      const target = req ?? storePermission;
+      // The card shows an agent's question in other words. Keep the original.
+      const target =
+        req && storePermission?.requestId !== req.requestId ? req : storePermission;
       if (!target) return;
       const targetSid = req?.sessionId ?? target.sessionId ?? sessionId;
       setIsPermissionSubmitting(true);
@@ -876,7 +867,11 @@ export function useChatStream(
           requestId: target.requestId,
           decision,
         });
-      } catch {
+      } catch (error) {
+        if (isPermissionGone(error)) {
+          toast("This question is no longer open.");
+          return;
+        }
         // Restore pending permission if RPC failed so the user can retry
         setStorePermission(target, targetSid);
       } finally {

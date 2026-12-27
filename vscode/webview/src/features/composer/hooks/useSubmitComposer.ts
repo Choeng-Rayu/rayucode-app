@@ -1,6 +1,7 @@
 import * as React from "react";
 import { isBuiltinClaudeSetupInput } from "../../../../../../electron/shared/session-slash-requests.js";
 import { matchesSavedRule, matchesSubagentModel, isSubagentRouteUnavailable, matchesSavedSubagentEffort, subagentDraftKey } from "../../../../../../electron/shared/subagent-model-selection.js";
+import { nextHistorySlot } from "@rayu-dev/rayucode-message-ui/helpers";
 import { useQueryClient } from "@tanstack/react-query";
 import type { RpcResult, SessionSummaryView } from "@shared/vscodeProtocol";
 import {
@@ -225,17 +226,13 @@ export function useSubmitComposer() {
         : "";
       const history = queryClient.getQueryData<ChatTurnView[]>(chatHistoryQueryKey(sessionId)) ?? [];
       const settled = useLiveTraceStore.getState().completedTurnsBySession[sessionId] ?? [];
-      const nextSlot = settled.reduce(
-        (count, turn) => Math.max(count, (turn.baseHistoryTurnCount ?? -1) + 1),
-        settled.length,
-      );
       const turn = startSessionLiveTurn({
         sessionId,
         userPrompt: payload.prompt,
         userRefFiles: selected ? `${selected.relativePath}:${selected.lineStart}-${selected.lineEnd}` : undefined,
         userImages: payload.images?.map((image) => ({ name: image.name ?? "Attachment", dataUrl: image.data })),
         startedAtMs: Date.now(),
-        baseHistoryTurnCount: Math.max(history.length, nextSlot),
+        baseHistoryTurnCount: nextHistorySlot(history.length, settled),
         awaitingAcceptance: true,
       });
       submittedTurnId = turn.id;

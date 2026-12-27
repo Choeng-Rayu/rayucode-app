@@ -1,6 +1,17 @@
 import type { AgentProfileItem, AgentRoleId, AgentsState } from "../../electron/shared/agents-state.js"
 import type { SessionSlashRequest } from "../../electron/shared/session-slash-requests.js"
 import type { ReconnectProgress } from "../../electron/shared/reconnect.js"
+import type {
+  TabChat,
+  WindowCommand,
+  WindowReport,
+  WindowStart,
+} from "../../electron/shared/window-tabs.js"
+import { withPlainErrors } from "../../electron/shared/plain-error.js"
+import {
+  isChatOfAnotherTool,
+  withUniqueProjectIds,
+} from "../../electron/shared/session-list-window.js"
 import {
   deriveWorkspaceFoldersFromFiles,
   type DroppedReference,
@@ -3867,6 +3878,9 @@ export interface RayuBridgeApi {
     ) => Promise<
       Partial<SettingsState["preferences"]> & { useAllCredits?: boolean }
     >
+    onPreferencesChange?: (
+      cb: (preferences: Partial<SettingsState["preferences"]>) => void
+    ) => () => void
     getSessionStore?: () => Promise<{
       sessions: SessionSummary[]
       turns: ExecutionTurn[]
@@ -4180,6 +4194,14 @@ export interface RayuBridgeApi {
     onFullScreenChange?: (cb: (payload: { fullScreen: boolean }) => void) => () => void
     onOpenSession?: (cb: (payload: { sessionId?: string }) => void) => () => void
   }
+  window?: {
+    getStart?: () => WindowStart
+    ready?: () => Promise<void>
+    open?: (chat?: TabChat) => Promise<void>
+    report?: (report: WindowReport) => Promise<void>
+    onCommand?: (cb: (command: WindowCommand) => void) => () => void
+    onChatChanged?: (cb: (payload: { sessionId: string }) => void) => () => void
+  }
   media?: {
     inspect?: (
       filePath: string,
@@ -4322,9 +4344,16 @@ declare global {
   }
 }
 
+const plainBridges = new WeakMap<object, RayuBridgeApi>()
+
+/** The main process. What fails there arrives here in words for the user. */
 function getBridge(): RayuBridgeApi | undefined {
-  if (typeof window === "undefined") return undefined
-  return window.rayu
+  if (typeof window === "undefined" || !window.rayu) return undefined
+  const known = plainBridges.get(window.rayu)
+  if (known) return known
+  const plain = withPlainErrors(window.rayu)
+  plainBridges.set(window.rayu, plain)
+  return plain
 }
 
 const IS_TEST_ENV = import.meta.env.MODE === "test"
@@ -5711,11 +5740,7 @@ export const ipcClient = {
         }
       }
 
-      const groups = Array.from(groupsByNormPath.values())
-      if (groups.length === 0 && !IS_TEST_ENV) {
-        return []
-      }
-      return groups
+      return withUniqueProjectIds(Array.from(groupsByNormPath.values()))
     },
     async listRecents(): Promise<ProjectGroupSessionItem[]> {
       if (!IS_TEST_ENV) {
@@ -5915,12 +5940,27 @@ export const ipcClient = {
       }
       return created
     },
+    /** Follows a chat that is not on screen, so that its state is known. */
+    async follow(sessionId: string): Promise<void> {
+      if (sessionId.startsWith("ses_")) return
+      await getBridge()?.harness?.attachSession?.(sessionId)
+    },
+    /** Which of these chats are gone: deleted, or moved to the archive. */
+    async findGone(sessionIds: string[]): Promise<string[]> {
+      const asked = sessionIds.filter((id) => !id.startsWith("ses_"))
+      if (asked.length === 0) return []
+      const gone = await getBridge()?.daemon?.invoke?.("sessions.findGone", {
+        sessionIds: asked,
+      })
+      return Array.isArray(gone) ? gone.map(String) : []
+    },
     async archive(sessionId: string): Promise<void> {
       await ensureRuntimeSessionsHydrated()
       const bridge = getBridge()
       if (
         bridge?.harness?.archiveSession &&
         !sessionId.startsWith("ses_") &&
+        !isChatOfAnotherTool(sessionId) &&
         !IS_TEST_ENV
       ) {
         await bridge.harness.archiveSession(sessionId)
@@ -5936,6 +5976,7 @@ export const ipcClient = {
       if (
         bridge?.harness?.restoreSession &&
         !sessionId.startsWith("ses_") &&
+        !isChatOfAnotherTool(sessionId) &&
         !IS_TEST_ENV
       ) {
         await bridge.harness.restoreSession(sessionId)
@@ -5955,6 +5996,7 @@ export const ipcClient = {
       if (
         bridge?.harness?.setSessionSaved &&
         !sessionId.startsWith("ses_") &&
+        !isChatOfAnotherTool(sessionId) &&
         !IS_TEST_ENV
       ) {
         await bridge.harness.setSessionSaved(sessionId, saved, label)
@@ -9736,6 +9778,12 @@ export const ipcClient = {
       }
       return ipcClient.settings.getState()
     },
+    /** The preferences were changed in another window. */
+    onPreferencesChange(
+      listener: (preferences: Partial<SettingsState["preferences"]>) => void
+    ): () => void {
+      return getBridge()?.storage?.onPreferencesChange?.(listener) ?? (() => {})
+    },
     async setUseAllCredits(useAllCredits: boolean): Promise<SettingsState> {
       const bridge = getBridge()
       if (!IS_TEST_ENV && bridge?.auth?.setLimitMode) {
@@ -10924,6 +10972,29 @@ export const ipcClient = {
         return bridge.desktop.onOpenSession(listener)
       }
       return () => {}
+    },
+  },
+
+  window: {
+    getStart(): WindowStart {
+      return getBridge()?.window?.getStart?.() ?? { tabs: null, folder: null }
+    },
+    /** From now on this page gets the events of the engine, and first what it has missed. */
+    async ready(): Promise<void> {
+      await getBridge()?.window?.ready?.()
+    },
+    async open(chat?: TabChat): Promise<void> {
+      await getBridge()?.window?.open?.(chat)
+    },
+    async report(report: WindowReport): Promise<void> {
+      await getBridge()?.window?.report?.(report)
+    },
+    onCommand(listener: (command: WindowCommand) => void): () => void {
+      return getBridge()?.window?.onCommand?.(listener) ?? (() => {})
+    },
+    /** Another window has changed the messages of a chat. */
+    onChatChanged(listener: (payload: { sessionId: string }) => void): () => void {
+      return getBridge()?.window?.onChatChanged?.(listener) ?? (() => {})
     },
   },
 

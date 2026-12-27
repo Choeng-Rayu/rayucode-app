@@ -9,6 +9,19 @@
 
 This needs a Rayu engine that can connect phones. With an older engine nothing changes.
 
+### Changed
+
+- **Your Chat Stays in View:** The Swarm tab no longer opens by itself when agents start. Open it from the chat when you want to see them. If you liked it the old way, switch on "Auto-open" in the Swarm view.
+- **Tidy Project List:** Projects with chats come first. Folders without a chat share one line at the end, and a click on one starts a chat there. Projects with the same name show their folder, and long names have more room.
+
+### Fixed
+
+- **Questions From Agents:** When agents asked for a permission and the main agent finished, their questions disappeared and the agents waited forever. The questions now stay until you answer them, and say which agent asks.
+- **Lost Connection:** When the Rayu engine restarts while the AI works, the chat goes on by itself. This also holds for an update of the engine, which used to stop the AI in the middle of its work. The answer is completed, and nothing you have written gets lost or is sent twice. Only when the engine crashed after the AI had used tools, the chat asks you before it continues.
+- **Requests That Wait:** While the engine is starting again, whatever you click waits for it instead of failing.
+- **Errors You Can Read:** Errors are now one short sentence. The technical text is in the log.
+- **Chats of Other Tools:** Chats of Codex, Claude Code and other tools can be archived and pinned.
+
 ## 3.0.32
 
 ### Added

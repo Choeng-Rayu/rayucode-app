@@ -32,6 +32,7 @@ import {
   type MidTurnMessageItem,
 } from "@/lib";
 
+import { describeAgentPermission } from "../../../../../../electron/shared/agent-permissions.js";
 import {
   ChatStream,
   type ApprovalCardRequest,
@@ -247,8 +248,8 @@ export function ChatWorkspaceView({
     handleOpenSwarmTab({ preserveFocus: false });
   }, [handleOpenSwarmTab]);
 
-  // Smart auto-open: when subagents or swarm workers become active in chat,
-  // open the dedicated native VS Code Editor Tab (`rayucode.swarm`) beside the
+  // Auto-open, only for users who switched it on in the Swarm view: when subagents
+  // or swarm workers become active in chat, open the dedicated native VS Code Editor Tab (`rayucode.swarm`) beside the
   // sidebar with `preserveFocus: true` (never steals typing focus) once per run
   // unless disabled or dismissed via closing the tab.
   // The tab of a chat, or of an agent, opens no other tab by itself.
@@ -366,10 +367,25 @@ export function ChatWorkspaceView({
           !summarizeSwarmActivity(mergedLatestSwarmActivity).hasActiveWork)),
   );
 
-  const effectivePermission =
+  const pendingPermission =
     pendingPermissionOverride !== undefined
       ? pendingPermissionOverride
       : stream.pendingPermission;
+  const effectivePermission = React.useMemo(() => {
+    const agent = pendingPermission
+      ? describeAgentPermission(
+          pendingPermission,
+          normalizedGlobalSwarm?.agents ?? [],
+        )
+      : null;
+    return pendingPermission && agent
+      ? {
+          ...pendingPermission,
+          description: agent.description,
+          agentName: agent.agent,
+        }
+      : pendingPermission;
+  }, [normalizedGlobalSwarm, pendingPermission]);
 
   const effectiveQuestion =
     pendingQuestionOverride !== undefined

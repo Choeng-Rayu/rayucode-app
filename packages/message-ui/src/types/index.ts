@@ -323,6 +323,8 @@ export interface MessageApprovalRequest {
   requestId: string;
   toolName: string;
   description: string;
+  /** The agent that asks. Empty when the main agent asks. */
+  agentName?: string;
   command?: string;
   riskTier?: MessageApprovalRiskTier;
   permissionMode?: string;

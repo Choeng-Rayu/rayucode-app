@@ -47,7 +47,8 @@ export type DesktopArtifactEvent =
 export interface DesktopToolDeps {
   getWorkspaceDir: () => string
   getWorkspaceDirForSession?: (sessionId?: string) => string
-  browserCdp?: BrowserCdpController
+  /** The browser of the window that shows the chat. */
+  getBrowserCdp?: (sessionId?: string) => BrowserCdpController | undefined
   onArtifact?: (artifact: DesktopArtifactEvent) => void
 }
 
@@ -840,6 +841,9 @@ export async function executeDesktopTool(
 
   const workspaceDir =
     deps.getWorkspaceDirForSession?.(sessionId) ?? deps.getWorkspaceDir()
+  const browserCdp = name.startsWith("browser_")
+    ? deps.getBrowserCdp?.(sessionId)
+    : undefined
 
   try {
     switch (name) {
@@ -1063,22 +1067,22 @@ export async function executeDesktopTool(
       }
 
       case "browser_navigate": {
-        if (!deps.browserCdp) {
+        if (!browserCdp) {
           return { output: "", error: "Embedded browser CDP is unavailable" }
         }
         const url = typeof args.url === "string" ? args.url.trim() : ""
         if (!url) return { output: "", error: "url is required" }
-        const res = await deps.browserCdp.navigate(url)
+        const res = await browserCdp.navigate(url)
         return res.ok
           ? { output: `Navigated to ${res.url} (${res.title || "loaded"})` }
           : { output: "", error: res.error ?? "Failed to navigate" }
       }
 
       case "browser_snapshot": {
-        if (!deps.browserCdp) {
+        if (!browserCdp) {
           return { output: "", error: "Embedded browser CDP is unavailable" }
         }
-        const res = await deps.browserCdp.snapshot()
+        const res = await browserCdp.snapshot()
         return res.ok
           ? {
               output: `URL: ${res.url}\nTitle: ${res.title}\nInteractive refs: ${res.refCount}\n\n${res.tree}`,
@@ -1087,26 +1091,26 @@ export async function executeDesktopTool(
       }
 
       case "browser_click": {
-        if (!deps.browserCdp) {
+        if (!browserCdp) {
           return { output: "", error: "Embedded browser CDP is unavailable" }
         }
         const ref = typeof args.ref === "string" ? args.ref.trim() : ""
         if (!ref) return { output: "", error: "ref is required" }
-        const res = await deps.browserCdp.click(ref)
+        const res = await browserCdp.click(ref)
         return res.ok
           ? { output: res.message }
           : { output: "", error: res.message }
       }
 
       case "browser_type": {
-        if (!deps.browserCdp) {
+        if (!browserCdp) {
           return { output: "", error: "Embedded browser CDP is unavailable" }
         }
         const ref = typeof args.ref === "string" ? args.ref.trim() : ""
         const text = typeof args.text === "string" ? args.text : ""
         const submit = Boolean(args.submit)
         if (!ref) return { output: "", error: "ref is required" }
-        const res = await deps.browserCdp.type(ref, text, submit)
+        const res = await browserCdp.type(ref, text, submit)
         return res.ok
           ? { output: res.message }
           : { output: "", error: res.message }

@@ -1,6 +1,6 @@
 import * as React from "react"
 import { redactRayuSecretsForDisplay } from "../../../../electron/shared/session-slash-requests.js"
-import { reconcileChatTurns } from "@rayu-dev/rayucode-message-ui/helpers"
+import { nextHistorySlot, reconcileChatTurns } from "@rayu-dev/rayucode-message-ui/helpers"
 import {
   compactSwarmActivityForSync,
   finalizeSwarmActivityOnTurnEnd,
@@ -291,15 +291,7 @@ function computeNextBaseHistoryTurnCount(
   const nonLiveCount = existingTurns.filter((t) => !t.isLive).length
   const settled =
     useLiveTraceStore.getState().completedLiveTurnsBySession[sessionId] ?? []
-  const completedNextSlot = settled.reduce((count, turn) => {
-    const slot =
-      typeof turn.baseHistoryTurnCount === "number" &&
-      turn.baseHistoryTurnCount >= 0
-        ? turn.baseHistoryTurnCount
-        : baseHistoryCountByTurnId.get(turn.id)
-    return Math.max(count, typeof slot === "number" ? slot + 1 : 0)
-  }, settled.length)
-  return Math.max(nonLiveCount, completedNextSlot)
+  return nextHistorySlot(nonLiveCount, settled.map(toReconcilableTurn))
 }
 
 function resolveDaemonLiveTurnBase(
@@ -1079,7 +1071,7 @@ function getOrCreateBatcher(
         finalTurn.swarmActivity,
         wasAbnormalStop ? "stopped" : "completed"
       )
-      useAppStore.getState().clearPendingPermission(sessionId)
+      useAppStore.getState().endTurnPermissions(sessionId)
       useAppStore.getState().clearPendingQuestion(sessionId)
       clearSessionLiveTurn(sessionId)
       settleSessionTurnQueue(
@@ -1650,7 +1642,7 @@ export function processHarnessFrame(
       },
     }))
     patchCachedSessionStatus(queryClient, targetSessionId, "idle")
-    useAppStore.getState().clearPendingPermission(targetSessionId)
+    useAppStore.getState().endTurnPermissions(targetSessionId)
     useAppStore.getState().clearPendingQuestion(targetSessionId)
     settleSessionTurnQueue(
       targetSessionId,

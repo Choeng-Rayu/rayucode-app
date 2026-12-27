@@ -18,6 +18,7 @@ import {
   readInstructionFile,
   readRecentWorkspaces,
   readSidebarState,
+  readWindowTabs,
   recordRecentWorkspace,
   removeLocalMcpServer,
   saveCustomTemplate,
@@ -27,6 +28,7 @@ import {
   writeDesktopSessionStore,
   writeInstructionFile,
   writeSidebarState,
+  writeWindowTabs,
 } from "../storage-bridge"
 
 describe("storage-bridge persistence & local workspace scanning", () => {
@@ -63,6 +65,31 @@ describe("storage-bridge persistence & local workspace scanning", () => {
     expect(reloaded.defaultPermissionMode).toBe("plan")
     expect(reloaded.useAllCredits).toBe(true)
     expect(reloaded.showMiniPet).toBe(true)
+  })
+
+  it("keeps a chat that only another window knows", () => {
+    const chat = (id: string, updatedAtMs: number) => ({ id, updatedAtMs })
+    const turn = (id: string, sessionId: string) => ({ id, sessionId })
+    writeDesktopSessionStore({
+      sessions: [chat("ses_b", 20), chat("ses_a", 10)],
+      turns: [turn("t1", "ses_a"), turn("t2", "ses_b")],
+    })
+    // This window was open before "ses_b" was started, and has new turns of "ses_a".
+    writeDesktopSessionStore({
+      sessions: [{ ...chat("ses_a", 30), archived: true }],
+      turns: [turn("t3", "ses_a")],
+    })
+    expect(readDesktopSessionStore()).toEqual({
+      sessions: [{ ...chat("ses_a", 30), archived: true }, chat("ses_b", 20)],
+      turns: [turn("t2", "ses_b"), turn("t3", "ses_a")],
+    })
+  })
+
+  it("brings back the tabs of the first window", () => {
+    expect(readWindowTabs()).toBeNull()
+    const tabs = { tabs: [{ sessionId: "shop", title: "Shop" }, null], active: 1 }
+    writeWindowTabs(tabs)
+    expect(readWindowTabs()).toEqual(tabs)
   })
 
   it("persists sessions/turns and enforces retention caps", () => {

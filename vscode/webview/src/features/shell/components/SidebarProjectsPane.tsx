@@ -95,7 +95,10 @@ import {
   type ProjectIconSpec,
 } from "./ProjectIconPicker";
 import {
+  emptyProjectsLabel,
+  isChatOfAnotherTool,
   PROJECT_SESSIONS_SHOWN,
+  projectFolderHints,
   PROJECTS_SHOWN,
   readableSessionTitle,
   readSectionCollapsed,
@@ -215,6 +218,7 @@ export function SidebarProjectsPane({
     Record<string, boolean>
   >({});
   const [archivedExpanded, setArchivedExpanded] = React.useState(false);
+  const [emptyProjectsShown, setEmptyProjectsShown] = React.useState(false);
   // How many sessions each list shows; a missing list shows its first few.
   const [listLimits, setListLimits] = React.useState<Record<string, number>>({});
   // Chats whose agents are listed or not, by list. A missing one decides itself.
@@ -1079,18 +1083,20 @@ export function SidebarProjectsPane({
             )}
 
             <div className="hidden shrink-0 items-center group-focus-within/session:flex group-hover/session:flex has-data-[state=open]:flex">
-              <button
-                type="button"
-                aria-label={`Rename chat ${session.title}`}
-                title="Rename"
-                onClick={() => {
-                  setRenameTitle(session.title);
-                  setRenaming({ sessionId: session.sessionId, inRecents });
-                }}
-                className={iconButton}
-              >
-                <Pencil className="size-3.5" strokeWidth={1.65} />
-              </button>
+              {isChatOfAnotherTool(session.sessionId) ? null : (
+                <button
+                  type="button"
+                  aria-label={`Rename chat ${session.title}`}
+                  title="Rename"
+                  onClick={() => {
+                    setRenameTitle(session.title);
+                    setRenaming({ sessionId: session.sessionId, inRecents });
+                  }}
+                  className={iconButton}
+                >
+                  <Pencil className="size-3.5" strokeWidth={1.65} />
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={`${isPinned ? "Unpin" : "Pin"} chat ${session.title}`}
@@ -1258,17 +1264,29 @@ export function SidebarProjectsPane({
     );
   };
 
+  // The projects arrive before their chats. Until then none of them is empty.
+  const chatsLoaded = sessionsQuery.data !== undefined;
   const projectLimit = listLimits["projects"] ?? PROJECTS_SHOWN;
-  const { visible: visibleGroups, hidden: hiddenGroupCount } = windowProjects(
-    sidebarTree.groups.map((group) => ({
-      ...group,
-      lastActivityMs: group.latestUpdatedAtMs,
-    })),
+  const {
+    visible: visibleGroups,
+    hidden: hiddenGroupCount,
+    empty: emptyGroups,
+  } = windowProjects(
+    sidebarTree.groups,
     isSearching ? sidebarTree.groups.length : projectLimit,
     (group) =>
+      !chatsLoaded ||
+      isSearching ||
       group.hasDraft ||
       Boolean((group.workspace as EnrichedSidebarWorkspace).isPrimary) ||
       group.sessions.some(isInUse),
+  );
+  const folderHints = projectFolderHints(
+    sidebarTree.groups.map(({ workspace: { id, name, path } }) => ({
+      id,
+      name,
+      path,
+    })),
   );
 
   const renderListControls = (
@@ -1311,6 +1329,106 @@ export function SidebarProjectsPane({
             Show less
           </button>
         ) : null}
+      </div>
+    );
+  };
+
+  const renderGroup = (group: (typeof visibleGroups)[number]) => {
+    const ws = group.workspace as EnrichedSidebarWorkspace;
+    const folderSessions = sortByUiMode(group.sessions);
+    const iconSpec = toProjectIconSpec(ws.icon);
+    // Nothing to open: a click starts the first chat there.
+    const isEmpty =
+      chatsLoaded && folderSessions.length === 0 && !group.hasDraft;
+    const folderHint = folderHints.get(ws.id);
+
+    return (
+      <div
+        key={ws.id}
+        data-testid={`project-group-${ws.name}`}
+        className="flex flex-col gap-0.5"
+      >
+        <div className="group/proj relative flex h-7 items-center gap-1 rounded-md px-1 text-xs text-muted-ink hover:bg-hover hover:text-ink">
+          <ProjectIconPicker
+            compact
+            value={iconSpec}
+            onChange={(next) => void handleProjectIconChange(ws.path, next)}
+          />
+          <button
+            type="button"
+            title={isEmpty ? `New chat in ${ws.name}` : undefined}
+            onClick={() =>
+              isEmpty
+                ? handleNewChatDraft(ws.path, ws.id)
+                : handleToggleCollapse(ws.id, group.isCollapsed)
+            }
+            // The buttons need their place only while the row is in use.
+            className={cn(
+              "flex min-w-0 flex-1 cursor-pointer items-center gap-1 text-left font-medium group-focus-within/proj:pr-11 group-hover/proj:pr-11",
+              isEmpty ? "text-muted-ink" : "text-ink",
+            )}
+          >
+            <span className="truncate">{ws.name}</span>
+            {folderHint ? (
+              <span
+                data-testid="project-folder-hint"
+                className="max-w-[45%] shrink-0 truncate text-[11px] font-normal text-faint"
+              >
+                {folderHint}
+              </span>
+            ) : null}
+            {isEmpty ? null : group.isCollapsed ? (
+              <ChevronRight className="size-3 shrink-0 text-muted-ink" />
+            ) : (
+              <ChevronDown className="size-3 shrink-0 text-muted-ink" />
+            )}
+            {group.isCollapsed
+              ? renderRunningBadge(
+                  group.sessions,
+                  `project-running-${ws.name}`,
+                )
+              : null}
+          </button>
+          <div className="absolute right-1 flex items-center gap-1 opacity-0 transition-opacity group-focus-within/proj:opacity-100 group-hover/proj:opacity-100 has-[[data-state=open]]:opacity-100">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={`Options for ${ws.name}`}
+                  className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-muted-ink hover:bg-active hover:text-ink"
+                >
+                  <MoreHorizontal className="size-3" />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                <DropdownMenuItem
+                  disabled={group.sessions.length === 0}
+                  onClick={() =>
+                    void handleArchiveProject(ws.name, group.sessions)
+                  }
+                >
+                  <Archive className="size-3.5" />
+                  <span>Archive chats</span>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <button
+              type="button"
+              aria-label={`New chat in ${ws.name}`}
+              onClick={() => handleNewChatDraft(ws.path, ws.id)}
+              className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-muted-ink hover:bg-active hover:text-ink"
+            >
+              <Plus className="size-3" />
+            </button>
+          </div>
+        </div>
+
+        {!group.isCollapsed && !isEmpty && (
+          <div className="flex flex-col gap-0.5 pl-1.5">
+            {group.hasDraft && renderDraftRow()}
+            {renderSessionList(ws.id, folderSessions, PROJECT_SESSIONS_SHOWN)}
+          </div>
+        )}
       </div>
     );
   };
@@ -1743,98 +1861,26 @@ export function SidebarProjectsPane({
                 Projects
               </div>
             ) : null}
-            {visibleGroups.map((group) => {
-              const ws = group.workspace as EnrichedSidebarWorkspace;
-              const folderSessions = sortByUiMode(group.sessions);
-              const iconSpec = toProjectIconSpec(ws.icon);
-
-              return (
-                <div
-                  key={ws.id}
-                  data-testid={`project-group-${ws.name}`}
-                  className="flex flex-col gap-0.5"
-                >
-                  <div className="group/proj flex h-7 items-center gap-1 rounded-md px-1 text-xs text-muted-ink hover:bg-hover hover:text-ink">
-                    <ProjectIconPicker
-                      compact
-                      value={iconSpec}
-                      onChange={(next) =>
-                        void handleProjectIconChange(ws.path, next)
-                      }
-                    />
-                    <button
-                      type="button"
-                      onClick={() =>
-                        handleToggleCollapse(ws.id, group.isCollapsed)
-                      }
-                      className="flex min-w-0 flex-1 cursor-pointer items-center gap-1 text-left font-medium text-ink"
-                    >
-                      <span className="truncate">{ws.name}</span>
-                      {group.isCollapsed ? (
-                        <ChevronRight className="size-3 shrink-0 text-muted-ink" />
-                      ) : (
-                        <ChevronDown className="size-3 shrink-0 text-muted-ink" />
-                      )}
-                      {group.isCollapsed
-                        ? renderRunningBadge(
-                            group.sessions,
-                            `project-running-${ws.name}`,
-                          )
-                        : null}
-                    </button>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label={`Options for ${ws.name}`}
-                          className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-muted-ink opacity-0 transition-opacity hover:bg-active hover:text-ink group-hover/proj:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100"
-                        >
-                          <MoreHorizontal className="size-3" />
-                        </button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-44">
-                        <DropdownMenuItem
-                          disabled={group.sessions.length === 0}
-                          onClick={() =>
-                            void handleArchiveProject(ws.name, group.sessions)
-                          }
-                        >
-                          <Archive className="size-3.5" />
-                          <span>Archive chats</span>
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                    <button
-                      type="button"
-                      aria-label={`New chat in ${ws.name}`}
-                      onClick={() => handleNewChatDraft(ws.path, ws.id)}
-                      className="grid size-5 shrink-0 cursor-pointer place-items-center rounded-sm text-muted-ink opacity-0 transition-opacity hover:bg-active hover:text-ink group-hover/proj:opacity-100 focus-visible:opacity-100"
-                    >
-                      <Plus className="size-3" />
-                    </button>
-                  </div>
-
-                  {!group.isCollapsed && (
-                    <div className="flex flex-col gap-0.5 pl-1.5">
-                      {group.hasDraft && renderDraftRow()}
-                      {folderSessions.length > 0 ? (
-                        renderSessionList(
-                          ws.id,
-                          folderSessions,
-                          PROJECT_SESSIONS_SHOWN,
-                        )
-                      ) : !group.hasDraft ? (
-                        <div className="px-2 py-1.5 text-[11px] text-faint">
-                          No chats
-                        </div>
-                      ) : null}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            {visibleGroups.map(renderGroup)}
 
             {renderListControls("projects", hiddenGroupCount, PROJECTS_SHOWN)}
+            {emptyGroups.length > 0 ? (
+              <button
+                type="button"
+                data-testid="projects-show-empty"
+                aria-expanded={emptyProjectsShown}
+                onClick={() => setEmptyProjectsShown((shown) => !shown)}
+                className="inline-flex cursor-pointer items-center gap-1.5 self-start rounded-md px-2 py-1 text-[11px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
+              >
+                {emptyProjectsShown ? (
+                  <ChevronDown className="size-3.5" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="size-3.5" aria-hidden="true" />
+                )}
+                {emptyProjectsLabel(emptyGroups.length)}
+              </button>
+            ) : null}
+            {emptyProjectsShown ? emptyGroups.map(renderGroup) : null}
           </div>
         )}
 

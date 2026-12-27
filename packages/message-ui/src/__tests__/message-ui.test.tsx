@@ -441,6 +441,27 @@ describe("@rayu-dev/rayucode-message-ui", () => {
     );
   });
 
+  it("says which agent asks for a permission", () => {
+    const request = {
+      sessionId: "ses_1",
+      requestId: "perm_1",
+      toolName: "bash",
+      description: "Run `ls -la`",
+    };
+    const card = (agentName?: string) => (
+      <MessageHostProvider adapter={createMockHost()}>
+        <ApprovalCard request={{ ...request, agentName }} onDecision={vi.fn()} />
+      </MessageHostProvider>
+    );
+    const { rerender } = render(card("Login page"));
+    expect(
+      screen.getByText("Allow the agent “Login page” to run bash?"),
+    ).toBeInTheDocument();
+    expect(screen.getByText("ls -la")).toBeInTheDocument();
+    rerender(card());
+    expect(screen.getByText("Allow RayuCode to run bash?")).toBeInTheDocument();
+  });
+
   it("renders MessageStream with footer live status, CiteLink, ShellCard, InlineDiffCard, TurnFileSummaryCard, ApprovalCard, ClarifyingQuestionCard, and MidTurnQueueStrip", async () => {
     const onOpenFile = vi.fn();
     const onDecision = vi.fn();

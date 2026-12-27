@@ -8,6 +8,8 @@ import {
 import { toOpenableLocalUrl } from "@rayu-dev/rayucode-message-ui/helpers"
 import { create } from "zustand"
 
+import { hasAgentEnded, isAgentPermission } from "../../electron/shared/agent-permissions.js"
+
 import type {
   FileChangesSnapshot,
   OfficeExcelWorkbookData,
@@ -135,6 +137,7 @@ export interface PendingPermission {
   requestId: string
   toolName: string
   description: string
+  askedAtMs?: number
 }
 
 export interface ModelAccessPromptState {
@@ -308,6 +311,8 @@ export interface AppStoreState {
   clearModelAccessPrompt: () => void
   setPendingPermission: (permission: PendingPermission | null) => void
   clearPendingPermission: (sessionId: string, requestId?: string) => void
+  /** The turn of the main agent has ended. Its agents may still wait for answers. */
+  endTurnPermissions: (sessionId: string) => void
   setPendingQuestion: (question: PendingQuestion | null) => void
   clearPendingQuestion: (sessionId: string, requestId?: string) => void
   setPendingStreamPrompt: (prompt: PendingStreamPrompt | null) => void
@@ -568,6 +573,26 @@ function readInitialVoiceInput(): boolean {
 const MAX_SWARM_SESSIONS_CACHED = 6
 const MAX_SWARM_PUSH_MESSAGES_PER_SESSION = 50
 
+/** A snapshot of the agents can be older than a question that has just arrived. */
+const AGENT_SNAPSHOT_LAG_MS = 3_000
+
+function withPendingPermissions(
+  state: Pick<AppStoreState, "activeSessionId" | "pendingPermissionsBySession">,
+  sessionId: string,
+  open: PendingPermission[]
+): Pick<AppStoreState, "pendingPermission" | "pendingPermissionsBySession"> {
+  const pendingPermissionsBySession = { ...state.pendingPermissionsBySession }
+  if (open.length > 0) pendingPermissionsBySession[sessionId] = open
+  else delete pendingPermissionsBySession[sessionId]
+  return {
+    pendingPermissionsBySession,
+    pendingPermission:
+      (state.activeSessionId
+        ? pendingPermissionsBySession[state.activeSessionId]?.[0]
+        : null) ?? null,
+  }
+}
+
 function upsertBoundedSessionRecord<T>(
   map: Record<string, T>,
   sessionId: string,
@@ -593,11 +618,12 @@ function upsertBoundedSessionRecord<T>(
 }
 
 function readInitialAutoOpenSwarmTab(): boolean {
-  if (typeof window === "undefined") return true
+  // Off unless chosen: the Swarm view takes half of the chat's room.
+  if (typeof window === "undefined") return false
   try {
-    return window.localStorage.getItem("rayu-swarm-auto-open") !== "false"
+    return window.localStorage.getItem("rayu-swarm-auto-open") === "true"
   } catch {
-    return true
+    return false
   }
 }
 
@@ -972,6 +998,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const normalized = {
         ...pendingPermission,
         sessionId: targetSid,
+        askedAtMs: pendingPermission.askedAtMs ?? Date.now(),
       }
       const existing = state.pendingPermissionsBySession[targetSid] ?? []
       const filtered = existing.filter(
@@ -1006,21 +1033,17 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       const remaining = requestId
         ? existing.filter((item) => item.requestId !== requestId)
         : []
-      const nextMap = { ...state.pendingPermissionsBySession }
-      if (remaining.length > 0) {
-        nextMap[sessionId] = remaining
-      } else {
-        delete nextMap[sessionId]
-      }
-      const nextActive =
-        (state.activeSessionId
-          ? nextMap[state.activeSessionId]?.[0]
-          : null) ?? null
-      return {
-        pendingPermissionsBySession: nextMap,
-        pendingPermission: nextActive,
-      }
+      return withPendingPermissions(state, sessionId, remaining)
     })
+  },
+
+  endTurnPermissions: (sessionId) => {
+    const open = get().pendingPermissionsBySession[sessionId] ?? []
+    const waiting = open.filter(isAgentPermission)
+    if (waiting.length === 0) get().clearPendingPermission(sessionId)
+    else if (waiting.length < open.length) {
+      set((state) => withPendingPermissions(state, sessionId, waiting))
+    }
   },
 
   setPendingQuestion: (pendingQuestion) => {
@@ -1433,14 +1456,26 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   setSessionSwarmSnapshot: (sessionId, snapshot, source = "poll") => {
     if (!sessionId) return
-    set((state) => ({
-      sessionSwarmSnapshotBySession: upsertBoundedSessionRecord(
-        state.sessionSwarmSnapshotBySession,
-        sessionId,
-        snapshot
-      ),
-      ...(source === "push" ? { swarmPushSeq: state.swarmPushSeq + 1 } : {}),
-    }))
+    set((state) => {
+      const open = state.pendingPermissionsBySession[sessionId] ?? []
+      const askedBefore = Date.now() - AGENT_SNAPSHOT_LAG_MS
+      const waiting = open.filter(
+        (item) =>
+          (item.askedAtMs ?? 0) > askedBefore ||
+          !hasAgentEnded(item, snapshot?.agents ?? [])
+      )
+      return {
+        sessionSwarmSnapshotBySession: upsertBoundedSessionRecord(
+          state.sessionSwarmSnapshotBySession,
+          sessionId,
+          snapshot
+        ),
+        ...(source === "push" ? { swarmPushSeq: state.swarmPushSeq + 1 } : {}),
+        ...(waiting.length < open.length
+          ? withPendingPermissions(state, sessionId, waiting)
+          : {}),
+      }
+    })
   },
 
   pushSessionSwarmMessage: (sessionId, message) => {
