@@ -557,7 +557,7 @@ export class SessionHubCore extends EventEmitter {
           this.appliedEffortBySession.delete(sessionId);
           this.appliedPermissionBySession.delete(sessionId);
           this.appliedTierBySession.delete(sessionId);
-          this.clearPendingPermissionsForSession(sessionId);
+          this.closePermissionsOfChat(sessionId);
           if (sessionId === this.activeSessionId) {
             this.isTurnStreaming = false;
           }
@@ -571,6 +571,7 @@ export class SessionHubCore extends EventEmitter {
           this.appliedEffortBySession.delete(sessionId);
           this.appliedPermissionBySession.delete(sessionId);
           this.appliedTierBySession.delete(sessionId);
+          this.closePermissionsOfChat(sessionId);
         }
       },
       disconnectMessage: CONNECTION_LOST,
@@ -624,8 +625,8 @@ export class SessionHubCore extends EventEmitter {
         this.appliedEffortBySession.clear();
         this.appliedPermissionBySession.clear();
         this.appliedTierBySession.clear();
-        for (const [sessionId, open] of [...this.pendingPermissionsBySession]) {
-          for (const { requestId } of open) this.closePermission(sessionId, requestId);
+        for (const sessionId of [...this.pendingPermissionsBySession.keys()]) {
+          this.closePermissionsOfChat(sessionId);
         }
         this.isTurnStreaming = false;
       } else {
@@ -933,6 +934,13 @@ export class SessionHubCore extends EventEmitter {
       requestId,
       decision: "deny",
     });
+  }
+
+  /** The engine denies open questions when the connection of their chat closes. */
+  private closePermissionsOfChat(sessionId: string): void {
+    for (const { requestId } of this.pendingPermissionsBySession.get(sessionId) ?? []) {
+      this.closePermission(sessionId, requestId);
+    }
   }
 
   private closePermissionsOfEndedAgents(agents: SwarmStatusView["agents"]): void {
