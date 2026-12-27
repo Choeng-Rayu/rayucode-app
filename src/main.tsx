@@ -2,6 +2,7 @@ import * as React from "react"
 import { createRoot } from "react-dom/client"
 
 import { App } from "./App"
+import { startChatTabs } from "./lib/chat-tabs-store"
 import { installWindowChrome } from "./lib/window-chrome"
 import "./styles/globals.css"
 
@@ -12,6 +13,7 @@ if (!rootElement) {
 }
 
 installWindowChrome()
+startChatTabs()
 
 createRoot(rootElement).render(
   <React.StrictMode>

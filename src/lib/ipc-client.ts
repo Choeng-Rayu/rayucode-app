@@ -1,6 +1,12 @@
 import type { AgentProfileItem, AgentRoleId, AgentsState } from "../../electron/shared/agents-state.js"
 import type { SessionSlashRequest } from "../../electron/shared/session-slash-requests.js"
 import type { ReconnectProgress } from "../../electron/shared/reconnect.js"
+import type {
+  TabChat,
+  WindowCommand,
+  WindowReport,
+  WindowStart,
+} from "../../electron/shared/window-tabs.js"
 import {
   deriveWorkspaceFoldersFromFiles,
   type DroppedReference,
@@ -3867,6 +3873,9 @@ export interface RayuBridgeApi {
     ) => Promise<
       Partial<SettingsState["preferences"]> & { useAllCredits?: boolean }
     >
+    onPreferencesChange?: (
+      cb: (preferences: Partial<SettingsState["preferences"]>) => void
+    ) => () => void
     getSessionStore?: () => Promise<{
       sessions: SessionSummary[]
       turns: ExecutionTurn[]
@@ -4179,6 +4188,14 @@ export interface RayuBridgeApi {
     replyQuit?: (id: number, action: "shown" | "stay" | "quit") => Promise<void>
     onFullScreenChange?: (cb: (payload: { fullScreen: boolean }) => void) => () => void
     onOpenSession?: (cb: (payload: { sessionId?: string }) => void) => () => void
+  }
+  window?: {
+    getStart?: () => WindowStart
+    ready?: () => Promise<void>
+    open?: (chat?: TabChat) => Promise<void>
+    report?: (report: WindowReport) => Promise<void>
+    onCommand?: (cb: (command: WindowCommand) => void) => () => void
+    onChatChanged?: (cb: (payload: { sessionId: string }) => void) => () => void
   }
   media?: {
     inspect?: (
@@ -5914,6 +5931,20 @@ export const ipcClient = {
         mockSessions = [created, ...mockSessions]
       }
       return created
+    },
+    /** Follows a chat that is not on screen, so that its state is known. */
+    async follow(sessionId: string): Promise<void> {
+      if (sessionId.startsWith("ses_")) return
+      await getBridge()?.harness?.attachSession?.(sessionId)
+    },
+    /** Which of these chats are gone: deleted, or moved to the archive. */
+    async findGone(sessionIds: string[]): Promise<string[]> {
+      const asked = sessionIds.filter((id) => !id.startsWith("ses_"))
+      if (asked.length === 0) return []
+      const gone = await getBridge()?.daemon?.invoke?.("sessions.findGone", {
+        sessionIds: asked,
+      })
+      return Array.isArray(gone) ? gone.map(String) : []
     },
     async archive(sessionId: string): Promise<void> {
       await ensureRuntimeSessionsHydrated()
@@ -9736,6 +9767,12 @@ export const ipcClient = {
       }
       return ipcClient.settings.getState()
     },
+    /** The preferences were changed in another window. */
+    onPreferencesChange(
+      listener: (preferences: Partial<SettingsState["preferences"]>) => void
+    ): () => void {
+      return getBridge()?.storage?.onPreferencesChange?.(listener) ?? (() => {})
+    },
     async setUseAllCredits(useAllCredits: boolean): Promise<SettingsState> {
       const bridge = getBridge()
       if (!IS_TEST_ENV && bridge?.auth?.setLimitMode) {
@@ -10924,6 +10961,29 @@ export const ipcClient = {
         return bridge.desktop.onOpenSession(listener)
       }
       return () => {}
+    },
+  },
+
+  window: {
+    getStart(): WindowStart {
+      return getBridge()?.window?.getStart?.() ?? { tabs: null, folder: null }
+    },
+    /** From now on this page gets the events of the engine, and first what it has missed. */
+    async ready(): Promise<void> {
+      await getBridge()?.window?.ready?.()
+    },
+    async open(chat?: TabChat): Promise<void> {
+      await getBridge()?.window?.open?.(chat)
+    },
+    async report(report: WindowReport): Promise<void> {
+      await getBridge()?.window?.report?.(report)
+    },
+    onCommand(listener: (command: WindowCommand) => void): () => void {
+      return getBridge()?.window?.onCommand?.(listener) ?? (() => {})
+    },
+    /** Another window has changed the messages of a chat. */
+    onChatChanged(listener: (payload: { sessionId: string }) => void): () => void {
+      return getBridge()?.window?.onChatChanged?.(listener) ?? (() => {})
     },
   },
 

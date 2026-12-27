@@ -5,6 +5,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
+import { firstTab } from "@/lib/chat-tabs"
+import { setChatList, useChatTabs } from "@/lib/chat-tabs-store"
 import {
   mapSessionInfoToSummary,
   type HarnessSessionInfoLike,
@@ -68,9 +70,9 @@ function show(
     showProjectChatsInRecents: false,
     manualProjectOrder: [],
   })
-  vi.spyOn(ipcClient.sessions, "list").mockResolvedValue(
-    sessions.map(mapSessionInfoToSummary)
-  )
+  const chats = sessions.map(mapSessionInfoToSummary)
+  setChatList(chats)
+  vi.spyOn(ipcClient.sessions, "list").mockResolvedValue(chats)
   vi.spyOn(ipcClient.sessions, "listProjects").mockResolvedValue([])
   vi.spyOn(ipcClient.sessions, "listRecents").mockResolvedValue([])
   const onOpenSession = vi.fn()
@@ -124,6 +126,32 @@ describe("agents in the sidebar", () => {
 
     fireEvent.click(toggle)
     expect(rows()).toEqual(["shop", "font"])
+  })
+
+  it("open in a tab or a window of their own, like chats do", async () => {
+    const openWindow = vi.spyOn(ipcClient.window, "open").mockResolvedValue()
+    vi.spyOn(ipcClient.sessions, "follow").mockResolvedValue()
+    useChatTabs.setState({ ...firstTab(), unseen: {} })
+    const onOpenSession = show(SWARM)
+    fireEvent.click(await screen.findByTestId("agent-chats-toggle"))
+    const row = (title: string) => screen.getAllByText(title)[0]!
+    const tabs = () => useChatTabs.getState().tabs.map(({ chat }) => chat?.sessionId ?? "new")
+
+    fireEvent.click(row("Fix the font"), { metaKey: true, ctrlKey: true })
+    fireEvent(row("Test the payment"), new MouseEvent("auxclick", { bubbles: true, button: 1 }))
+    // The main chat of the agent comes with it.
+    expect(tabs()).toEqual(["new", "font", "shop", "tiger"])
+    expect(useAppStore.getState().activeSessionId).toBeNull()
+
+    fireEvent.contextMenu(row("Write the product page"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open in new tab" }))
+    expect(tabs()).toEqual(["new", "font", "shop", "tiger", "snail"])
+    expect(useAppStore.getState().activeSessionId).toBe("snail")
+
+    fireEvent.contextMenu(row("Write the product page"))
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Open in new window" }))
+    expect(openWindow).toHaveBeenCalledWith(expect.objectContaining({ sessionId: "snail" }))
+    expect(onOpenSession).not.toHaveBeenCalled()
   })
 
   it("are found by a search, with the chat that started them", async () => {
