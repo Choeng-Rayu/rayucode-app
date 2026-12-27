@@ -21,7 +21,7 @@ flowchart TB
     FeatureRouters["FeatureRouters (200 Zod-validated RPCs across 14 domains)"]
     Bridges["EditorBridge · GitChangesBridge · ReversePatch · CodeActionBridge · TerminalBridge · StatusBarBridge"]
     NotifMgr["PopMessagesManager (Announcements & unseen inbox state)"]
-    PanelMgr["WorkspacePanelManager (rayucode.chat · rayucode.workspace · rayucode.swarm · strict nonce CSP)"]
+    PanelMgr["WorkspacePanelManager (rayucode.chat · rayucode.workspace · rayucode.chatTab · rayucode.swarm · strict nonce CSP)"]
     BridgeMgr --> SessionHub
     SessionHub <--> Bridge
     SessionHub --- AuthMgr
@@ -58,9 +58,9 @@ flowchart TB
 ### 2.2 Tier 2 — VS Code Extension Host (`vscode/host/`)
 Bundled as CommonJS for Node 22 via `esbuild` (`vscode/build.mjs`), keeping Host APIs cleanly separated from browser code:
 
-- **`vscode/host/harnessExtension.ts`:** Activation entrypoint (`onAuthenticationRequest:rayu`, `onStartupFinished`) registering all **36** contributed commands, `RayuCodeActionProvider`, `RayuAuthProvider`, `rayucode.chat`, `vscode://rayucode.rayucode/auth` URI handler, notifications, and lifecycle disposables.
+- **`vscode/host/harnessExtension.ts`:** Activation entrypoint (`onAuthenticationRequest:rayu`, `onStartupFinished`) registering all **38** contributed commands, `RayuCodeActionProvider`, `RayuAuthProvider`, `rayucode.chat`, `vscode://rayucode.rayucode/auth` URI handler, notifications, and lifecycle disposables.
 - **`vscode/host/runtime/bridgeManager.ts` & `bridgeManagerCore.ts` + `binaryInstaller.ts` + `bridgeSocketGuard.ts`:** Resolves `rayu` binary (`rayucode.binaryPath` -> `RAYU_BINARY` -> `preferManaged` store -> trusted `rayucode-v2` `./target/{selfdev,release,debug}/rayu` -> `~/.local/bin`, `~/.rayu/builds/{current,stable}` / Windows equivalents -> `PATH` -> bundled -> cargo/homebrew/usr-local), auto-downloads missing releases verified against `SHA256SUMS`, checks GitHub Releases every **1 hour** (`BACKGROUND_UPDATE_CHECK_INTERVAL_MS`), and spawns shared `rayu --no-update api-bridge` (reusing `electron/shared/engine-binary-installer.ts` & `electron/shared/shared-bridge-spawn.ts`).
-- **`vscode/host/runtime/sessionHub.ts` & `sessionHubCore.ts`:** Manages `@rayu-dev/rayucode-sdk` connections (`product: "vscode"`, `clientName: "rayucode-vscode/<ver>"`), session socket pooling, and live `ApiEvent`/peer fanout across all open surfaces (`rayucode.chat`, `rayucode.workspace`, `rayucode.swarm`).
+- **`vscode/host/runtime/sessionHub.ts` & `sessionHubCore.ts`:** Manages `@rayu-dev/rayucode-sdk` connections (`product: "vscode"`, `clientName: "rayucode-vscode/<ver>"`), session socket pooling, and live `ApiEvent`/peer fanout across all open surfaces (`rayucode.chat`, `rayucode.workspace`, `rayucode.chatTab`, `rayucode.swarm`). Each surface shows a chat of its own: calls from a page run for the chat of that page (`RpcCaller`), and what exists once (status bar, editor commands) follows the surface that was used last. `runningTurns.ts` keeps the running turn of each chat for pages that open in the middle of it. A permission that an agent asks for is shown in its own chat and in its main chat (`shared/agentRequests.ts`), wherever the engine asks.
 - **`vscode/host/runtime/featureRouters.ts`:** Validates and routes all **200** `RpcContractSchemas` methods (`vscodeProtocol.ts`) across 14 domains (`daemon`, `workspace`, `sessions`, `background`, `swarm`, `automations`, `plugins`, `changes`, `remote`, `settings`, `inspector`, `capabilities`, `config`, `notifications`).
 - **`vscode/host/auth/rayuHostAuthManager.ts`, `rayuAuthProvider.ts`, `authProviderCore.ts`:** Manages isolated VS Code sign-in (`~/.rayu/auth/vscode.json`), `RAYU_API_KEY` (`rayu.env`), deep-link (`vscode://.../auth` -> `/vscode/token`) and loopback (`/cli-login?...&client=vscode` -> `/vscode/token` or `/cli/token`) OAuth with `"x-rayu-client": "vscode"`, and placeholder VS Code `AuthenticationProvider` tokens.
 - **`vscode/host/bridges/`:**
@@ -69,11 +69,12 @@ Bundled as CommonJS for Node 22 via `esbuild` (`vscode/build.mjs`), keeping Host
   - `codeActionBridge.ts`, `terminalBridge.ts`, `statusBarBridge.ts`, `composerDrop.ts`: Diagnostic Quick Fixes, Terminal selection/error capture, Status Bar indicators, and drop utilities.
 - **`vscode/host/notifications/popMessagesManager.ts`:** Polls and persists unseen release/system announcement modal & inbox state.
 - **`vscode/host/panel/workspacePanelManager.ts`:** Manages `rayucode.chat` (`WebviewViewProvider`), `rayucode.workspace` (`WebviewPanel`), and `rayucode.swarm` (`WebviewPanel` virtual floor), applies strict nonce CSP, and synchronizes appearance/state.
+- **`vscode/host/panel/chatTabs.ts`:** One `WebviewPanel` per chat or agent (`rayucode.chatTab`): title, "needs you" and "finished" icons, new windows (`workbench.action.moveEditorToNewWindow`), and the way back after a reload.
 
 ### 2.3 Tier 3 — Multi-Surface Webview (`vscode/webview/src/`)
 Bundled by **Vite 6** with **React 19 + TypeScript + Tailwind CSS v4 + Radix UI + Zustand + TanStack Query v5**:
 
-- **Single Bundle, Three Surfaces:** `rayucode.chat` (Sidebar), `rayucode.workspace` (Mission Control), and `rayucode.swarm` (Virtual Swarm Tab) mount `main.tsx` and adapt via `@container/app` breakpoints (`< 560px`, `560–959px`, `>= 960px`).
+- **Single Bundle, Four Surfaces:** `rayucode.chat` (Sidebar), `rayucode.workspace` (Mission Control), `rayucode.chatTab` (one tab per chat or agent), and `rayucode.swarm` (Virtual Swarm Tab) mount `main.tsx` and adapt via `@container/app` breakpoints (`< 560px`, `560–959px`, `>= 960px`).
 - **Streaming & Performance:** `stream-batcher.ts` (`16ms` coalescing) updates Zustand + `@rayu-dev/rayucode-ui` state, lazy chunks load heavy renderers (`shiki`, `katex`), `<SectionErrorBoundary>` isolates routes, and `@rayu-dev/rayucode-message-ui` renders shared chat traces, diffs, and 2D Virtual Swarm canvas parity with Desktop.
 
 ---
@@ -84,7 +85,7 @@ Bundled by **Vite 6** with **React 19 + TypeScript + Tailwind CSS v4 + Radix UI 
 vscode/
 ├── VSCODE_DESIGN.md                # Visual & interaction contract
 ├── package.json                    # Scripts, Vite/Vitest/esbuild/vsce config (@rayu-dev/rayucode-vscode)
-├── extension.manifest.json         # VS Code Marketplace manifest (36 commands, 11 settings, 9 menus, 5 keybindings)
+├── extension.manifest.json         # VS Code Marketplace manifest (38 commands, 11 settings, 9 menus, 5 keybindings)
 ├── vite.config.ts                  # Webview Vite 6 build -> dist/extension/media/
 ├── vitest.config.ts                # Webview + shared unit test runner
 ├── build.mjs                       # Stages dist/extension/ (esbuild host CJS + Vite + icons + manifest + docs)
@@ -94,10 +95,11 @@ vscode/
 │   ├── rayu-fox.png                # Marketplace & Hero icon
 │   └── fonts/                      # Self-hosted Inter & JetBrains Mono .woff2 fonts
 ├── scripts/
-│   ├── generate-icon-assets.mjs    # Generates media/rayucode-icons.woff command glyph font
+│   ├── generate-icon-assets.mjs    # Generates media/rayucode-icons.woff command glyph font and the tab icons of a chat
 │   ├── lint-design.mjs             # Enforces zero-hex, zero-emoji, zero-node-import & barrel boundaries
-│   └── run-host-tests.mjs          # Bundles & executes 10 host tests (or --live-rust)
+│   └── run-host-tests.mjs          # Bundles & executes 14 host tests (or --live-rust)
 ├── shared/
+│   ├── agentRequests.ts            # Which chats show a permission that an agent asks for
 │   └── vscodeProtocol.ts           # Zod-validated Host <-> Webview RPC & harness frame schemas (200 methods)
 ├── docs/
 │   ├── ARCHITECTURE.md             # This document
@@ -108,12 +110,12 @@ vscode/
 │   ├── VSCODE_RPC_TEST_MATRIX.md
 │   └── pages/00..09-*.md           # Page design & wiring specifications
 ├── host/
-│   ├── harnessExtension.ts         # Extension activation & 36 command handlers
+│   ├── harnessExtension.ts         # Extension activation & 38 command handlers
 │   ├── harnessSession.ts           # Session helper class
 │   ├── auth/                       # RayuHostAuthManager, RayuAuthProvider, authProviderCore
 │   ├── bridges/                    # EditorBridge, GitChangesBridge, ReversePatch, CodeActionBridge, TerminalBridge, StatusBarBridge, ComposerDrop
 │   ├── notifications/              # PopMessagesManager
-│   ├── panel/                      # WorkspacePanelManager (rayucode.chat, rayucode.workspace, rayucode.swarm)
+│   ├── panel/                      # WorkspacePanelManager (rayucode.chat, rayucode.workspace, rayucode.swarm), ChatTabs (rayucode.chatTab)
 │   └── runtime/                    # BridgeManager*, BinaryInstaller, BridgeSocketGuard, SessionHub*, FeatureRouters
 ├── webview/src/
 │   ├── main.tsx                    # Bootstrap, VS Code polarity observer, mount
