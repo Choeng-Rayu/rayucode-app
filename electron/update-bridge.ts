@@ -159,6 +159,8 @@ export interface RayuDesktopUpdaterOptions {
   periodicIntervalMs?: number
   nowFn?: () => number
   onQuitForUpdate?: () => void
+  /** Shows the updates of the Microsoft Store. */
+  openStore?: () => void
   readPreferences?: () => {
     autoUpdateEnabled?: boolean
     updateChannel?: DesktopUpdateChannel
@@ -1199,6 +1201,10 @@ export class RayuDesktopUpdater extends EventEmitter {
   }
 
   public async downloadUpdate(): Promise<DesktopUpdateState> {
+    if (this.target.installMode === "win-store") {
+      this.options.openStore?.()
+      return this.getState()
+    }
     if (this.activeDownloadPromise) {
       return this.activeDownloadPromise
     }

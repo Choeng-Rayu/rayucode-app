@@ -156,6 +156,28 @@ describe("RayuDesktopUpdater check, SHA-256 download & install flow", () => {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   })
 
+  it("shows the updates of the Microsoft Store when the app came from there", async () => {
+    const fetchFn = vi.fn()
+    const openStore = vi.fn()
+    const updater = new RayuDesktopUpdater({
+      appVersion: "0.1.55",
+      isPackaged: true,
+      platform: "win32",
+      arch: "x64",
+      windowsStore: true,
+      execPath: "C:\\Program Files\\WindowsApps\\Rayu.RayuCode\\RayuCode.exe",
+      configDir: tmpDir,
+      fetchFn,
+      openStore,
+      readPreferences: () => ({ autoUpdateEnabled: true, updateChannel: "stable" }),
+      writePreferences: () => {},
+    })
+    const state = await updater.downloadUpdate()
+    expect(state.status).toBe("idle")
+    expect(openStore).toHaveBeenCalledTimes(1)
+    expect(fetchFn).not.toHaveBeenCalled()
+  })
+
   it("falls back from /latest 404 to preview releases, verifies SHA-256, and triggers atomic install", async () => {
     const assetName = "RayuCode-0.2.0-linux-x86_64.AppImage"
     const payload = Buffer.from("#!/bin/sh\necho rayucode-v0.2.0\n", "utf8")

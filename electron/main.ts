@@ -192,6 +192,7 @@ import {
   openInVSCode,
   openInWord,
   openPathInDefaultApp,
+  openStoreUpdates,
   openWindowsSecurity,
   revealInFinder,
 } from "./native-bridge.js"
@@ -332,9 +333,13 @@ const engineConfigMeta = (() => {
       bundledVersion ?? (engineChannel === "pinned" ? configuredVersion : undefined),
   }
 })()
+const windowsStore = Boolean(
+  (process as NodeJS.Process & { windowsStore?: boolean }).windowsStore
+)
 const daemonClient = new RayuDaemonClient({
   appVersion,
   isPackaged: app.isPackaged,
+  windowsStore,
   engineStorageDir: getDesktopManagedEngineDir(),
   bundledEngineVersion: engineConfigMeta.bundledEngineVersion,
   autoUpdateEngine: true,
@@ -360,9 +365,8 @@ const desktopUpdater = new RayuDesktopUpdater({
       return undefined
     }
   },
-  windowsStore: Boolean(
-    (process as NodeJS.Process & { windowsStore?: boolean }).windowsStore
-  ),
+  windowsStore,
+  openStore: () => void openStoreUpdates(),
   onQuitForUpdate: () => {
     app.quit()
   },

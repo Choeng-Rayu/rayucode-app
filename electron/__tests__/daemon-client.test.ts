@@ -29,6 +29,7 @@ import {
   BundledBinaryIntegrityError,
   resolveSharedEngineStoreDir,
 } from "../shared/engine-binary-installer"
+import { EngineBlockedError } from "../shared/windows-block"
 
 describe("RayuDaemonClient startup coalescing & reconnecting state", () => {
   const originalEnv = { ...process.env }
@@ -3159,6 +3160,110 @@ describe("RayuDaemonClient managed latest engine auto-download & update", () => 
     } finally {
       await daemon.shutdown()
     }
+  })
+
+  describe("an engine that came with the app", () => {
+    const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+    let resourcesPath: string
+    let withTheApp: string
+    let sharedStore: string
+    let inSharedStore: string
+
+    const addEngine = (file: string, content: string) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, content, { mode: 0o755 })
+    }
+    const answers = (version: string) => {
+      const client = Object.assign(new EventEmitter(), {
+        server: `rayu-harness-api-bridge/${version}`,
+        capabilities: [SHARED_DAEMON_CAPABILITY, "product:desktop"],
+        ping: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+      }) as unknown as RayucodeClient
+      vi.spyOn(RayucodeClient, "connect")
+        .mockRejectedValueOnce(new Error("ENOENT"))
+        .mockResolvedValue(client)
+    }
+
+    beforeEach(() => {
+      delete process.env.RAYU_API_SOCKET
+      delete process.env.RAYU_BINARY
+      resourcesPath = path.join(tmpDir, "app", "resources")
+      withTheApp = path.join(resourcesPath, "bin", binName)
+      addEngine(withTheApp, "engine")
+      fs.writeFileSync(
+        path.join(resourcesPath, "bin", "engine-manifest.json"),
+        JSON.stringify({ version: "v3.0.138" })
+      )
+      sharedStore = path.join(tmpDir, "store")
+      inSharedStore = path.join(sharedStore, "versions", "3.0.150", binName)
+      addEngine(inSharedStore, "engine")
+      fs.writeFileSync(
+        path.join(sharedStore, "current.json"),
+        JSON.stringify({ version: "3.0.150", binaryPath: inSharedStore })
+      )
+    })
+
+    it("is the only one that an app from the Microsoft Store runs", async () => {
+      answers("3.0.138")
+      const spawn = vi.fn().mockResolvedValue({ pid: 1 })
+      const others = { copy: vi.fn(), download: vi.fn(), update: vi.fn() }
+      const daemon = new RayuDaemonClient({
+        isPackaged: true,
+        windowsStore: true,
+        resourcesPath,
+        engineStorageDir: sharedStore,
+        autoUpdateEngine: true,
+        spawnSharedBridgeImpl: spawn,
+        seedBundledBinaryImpl: others.copy,
+        ensureManagedBinaryImpl: others.download,
+        checkAndUpdateManagedBinaryImpl: others.update,
+      })
+      try {
+        const status = await daemon.checkConnection("/tmp")
+        expect(status).toMatchObject({ connected: true, engineSource: "bundled" })
+        expect(status.managedEngineVersion).toBeUndefined()
+        expect(spawn).toHaveBeenCalledTimes(1)
+        expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ binary: withTheApp }))
+
+        const update = await daemon.checkAndUpdateEngine({ force: true })
+        expect(update.updated).toBe(false)
+        expect(update.error).toBeUndefined()
+        for (const other of Object.values(others)) expect(other).not.toHaveBeenCalled()
+      } finally {
+        await daemon.shutdown()
+      }
+    })
+
+    it.each([
+      { is: "signed", content: "engine with a signature", starts: 2, connected: true },
+      { is: "the same file", content: "engine", starts: 1, connected: false },
+    ])("helps after a block only if it is not the same: $is", async ({ content, starts, connected }) => {
+      addEngine(withTheApp, content)
+      answers("3.0.138")
+      const spawn = vi
+        .fn()
+        .mockResolvedValue({ pid: 1 })
+        .mockRejectedValueOnce(new EngineBlockedError("smart-app-control"))
+      const daemon = new RayuDaemonClient({
+        isPackaged: true,
+        resourcesPath,
+        engineStorageDir: sharedStore,
+        autoUpdateEngine: true,
+        spawnSharedBridgeImpl: spawn,
+      })
+      try {
+        const status = await daemon.checkConnection("/tmp")
+        expect(status.connected).toBe(connected)
+        expect(status.blockedBy).toBe(connected ? undefined : "smart-app-control")
+        expect(spawn).toHaveBeenCalledTimes(starts)
+        expect(spawn).toHaveBeenLastCalledWith(
+          expect.objectContaining({ binary: connected ? withTheApp : fs.realpathSync(inSharedStore) })
+        )
+      } finally {
+        await daemon.shutdown()
+      }
+    })
   })
 
   it("hasLeftoverLegacyDesktopInstance detects live Windows legacy desktop-instance daemons without requiring a Unix socket file", () => {

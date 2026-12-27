@@ -13,6 +13,7 @@ import {
   BundledBinaryIntegrityError,
   checkAndUpdateManagedBinary,
   compareReleaseVersions,
+  computeSha256,
   ensureManagedBinary,
   isValidRustEngineBinary,
   isValidReleaseTag,
@@ -468,6 +469,12 @@ function probeBinarySemver(binaryPath: string): Promise<string | undefined> {
   })
 }
 
+async function hasSameContent(one: string, other: string): Promise<boolean> {
+  if (one === other) return true
+  const [first, second] = await Promise.all([computeSha256(one), computeSha256(other)])
+  return first === second
+}
+
 export function resolveBundledRayuBinaryWithMeta(
   options: {
     resourcesPath?: string
@@ -690,6 +697,12 @@ export interface RayuDaemonClientOptions {
   engineStorageDir?: string
   bundledEngineVersion?: string
   resourcesPath?: string
+  /**
+   * The app came from the Microsoft Store. Windows trusts it because of its package,
+   * so only the engine inside is safe from Smart App Control: a copy or a download
+   * has no signature. The Store updates the app and its engine together.
+   */
+  windowsStore?: boolean
   autoUpdateEngine?: boolean
   initialEngineUpdateDelayMs?: number
   periodicEngineUpdateIntervalMs?: number
@@ -869,6 +882,7 @@ export class RayuDaemonClient extends EventEmitter {
   private readonly engineStorageDir?: string
   private readonly bundledEngineVersion?: string
   private readonly resourcesPath?: string
+  private readonly windowsStore: boolean
   private readonly autoUpdateEngine: boolean
   private readonly initialEngineUpdateDelayMs: number
   private readonly periodicEngineUpdateIntervalMs: number
@@ -919,9 +933,11 @@ export class RayuDaemonClient extends EventEmitter {
     this.autoUpdateEngine =
       mergedOptions.autoUpdateEngine ??
       (!mergedOptions.resolveBinary && !isTestEnv)
-    this.engineStorageDir =
-      mergedOptions.engineStorageDir ??
-      (this.autoUpdateEngine ? getDesktopManagedEngineDir() : undefined)
+    this.windowsStore = mergedOptions.windowsStore ?? false
+    this.engineStorageDir = this.windowsStore
+      ? undefined
+      : (mergedOptions.engineStorageDir ??
+        (this.autoUpdateEngine ? getDesktopManagedEngineDir() : undefined))
     this.initialEngineUpdateDelayMs =
       mergedOptions.initialEngineUpdateDelayMs ?? 1_500
     this.periodicEngineUpdateIntervalMs =
@@ -1156,6 +1172,10 @@ export class RayuDaemonClient extends EventEmitter {
   }
 
   private resolveBinaryWithSource(): ResolvedDesktopBinary | undefined {
+    if (this.windowsStore && !process.env.RAYU_BINARY?.trim()) {
+      const inPackage = this.resolveBundledBinaryFallback()
+      if (inPackage) return inPackage
+    }
     if (this.customResolveBinary) {
       if (this.preferManagedBinary && this.engineStorageDir) {
         const managed = readManagedBinaryInfo(this.engineStorageDir)
@@ -1740,6 +1760,17 @@ export class RayuDaemonClient extends EventEmitter {
             deferred: false,
             currentVersion: extractEngineSemver(this.status.version),
             message: msg,
+            status: this.getStatus(),
+          }
+        }
+        if (this.windowsStore) {
+          return {
+            checked: false,
+            updated: false,
+            restarted: false,
+            deferred: false,
+            currentVersion: extractEngineSemver(this.status.version),
+            message: "The Microsoft Store updates RayuCode and its engine.",
             status: this.getStatus(),
           }
         }
@@ -2822,12 +2853,16 @@ export class RayuDaemonClient extends EventEmitter {
         try {
           await spawnShared(resolved.path, resolved.version)
         } catch (initialSpawnErr) {
-          // Windows blocked this engine. In an app from the Microsoft Store it still
-          // allows the one inside the package. A download would be blocked as well.
+          // Windows blocked this engine. The one that came with the app can have a
+          // signature. The same file again would only bring the same message again.
           let recoveredWithBundled = false
           if (initialSpawnErr instanceof EngineBlockedError) {
             const bundledFallback = this.resolveBundledBinaryFallback()
-            if (this.shuttingDown || !bundledFallback || bundledFallback.path === resolved.path) {
+            if (
+              this.shuttingDown ||
+              !bundledFallback ||
+              (await hasSameContent(bundledFallback.path, resolved.path))
+            ) {
               throw initialSpawnErr
             }
             this.preferManagedBinary = false
