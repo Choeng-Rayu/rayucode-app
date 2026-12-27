@@ -1437,6 +1437,8 @@ export interface DaemonStatus {
   socketPath: string
   version: string
   latencyMs: number
+  /** What the engine can do, such as `phone_v1`. */
+  capabilities?: string[]
   lastError?: string | null
   engineSource?: "env" | "dev" | "managed" | "bundled" | "local"
   managedEngineVersion?: string

@@ -3552,6 +3552,34 @@ test("createSession awaits setModel before getRuntimeInfo so stale initial runti
   assert.equal(hub.getActiveModel(), "gemini-4-hydrogen");
 });
 
+test("the command phone belongs to no chat: it uses none that is open, and makes none", async (t) => {
+  const bridge = new FakeBridgeManager({
+    capabilities: ["global_runtime_commands", "phone_v1"],
+  });
+  const calls: Array<[string, string[] | undefined]> = [];
+  Object.assign(bridge.controlClient, {
+    globalRuntimeCommand: async (command: string, args?: string[]) => {
+      calls.push([command, args]);
+      return { session_id: "", command, data: { on: false, phones: [] }, message: "" };
+    },
+  });
+  const { adapter } = createHostAdapter({ folders: [] });
+  const hub = new SessionHubCore(adapter, bridge, {});
+  t.after(() => hub.dispose());
+
+  // The SDK before `phone_v1` does not know the name of this command yet.
+  const phone = "phone" as RuntimeCommand;
+  await hub.runtimeCommand(phone, ["status"]);
+  (hub as unknown as { activeSessionId: string }).activeSessionId = "chat-a";
+  const answer = await hub.runtimeCommand(phone, ["confirm", "4821", "default"]);
+  assert.deepEqual(answer.data, { on: false, phones: [] });
+  assert.deepEqual(calls, [
+    ["phone", ["status"]],
+    ["phone", ["confirm", "4821", "default"]],
+  ]);
+  assert.equal(bridge.dialedClients.length, 0);
+});
+
 test("subagent_model session writes reject missing/malformed targets before dispatch and never fall back to global, active, or listed chats", async (t) => {
   for (const mode of ["global-supported", "legacy-with-active", "legacy-listed-only"] as const) {
     const capabilities = mode === "global-supported" ? ["global_runtime_commands"] : [];

@@ -6,6 +6,9 @@
 
 export type ClientProduct = "desktop" | "vscode"
 
+/** An engine with this can connect phones. Before it, the apps have no page for them. */
+export const PHONE_CAPABILITY = "phone_v1"
+
 export interface EngineCompatReport {
   productIsolated: boolean
   sharedDaemon: boolean

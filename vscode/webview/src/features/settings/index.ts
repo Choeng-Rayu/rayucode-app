@@ -5,5 +5,6 @@ export * from "./components/ModelsAgentsSection";
 export * from "./components/FeaturesVoiceSection";
 export * from "./components/SafetyHooksSection";
 export * from "./components/RuntimeDoctorSection";
+export * from "./components/PhoneSection";
 export * from "./components/ShortcutsSection";
 export * from "./hooks/useSettings";

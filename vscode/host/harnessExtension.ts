@@ -7,6 +7,7 @@ import {
   type AttentionFrame,
 } from "../../electron/shared/attention-alerts.js";
 import { formatWorkspaceMention } from "../../electron/shared/composer-context.js";
+import { PHONE_CAPABILITY } from "../../electron/shared/engine-compat.js";
 import {
   AppRouteSchema,
   type AccountStatusView,
@@ -411,6 +412,15 @@ export function activate(context: vscode.ExtensionContext): void {
       void sessionHub.notifyDaemonAuthChanged("rayu").catch(() => {});
     }
   });
+  // The palette offers "Connect a Phone" only with an engine that can do it.
+  bridgeManager.on("statusChanged", (status) => {
+    if (status.state !== "connected") return;
+    void vscode.commands.executeCommand(
+      "setContext",
+      "rayucode.canConnectPhone",
+      status.capabilities.includes(PHONE_CAPABILITY),
+    );
+  });
   sessionHub.on("stateChanged", () => {
     syncStatusBar();
     if (!sessionHub.getIsTurnStreaming()) {
@@ -725,6 +735,20 @@ export function activate(context: vscode.ExtensionContext): void {
     }),
     vscode.commands.registerCommand("rayucode.openSettings", async () => {
       await panelManager.openPreferredSurface({ route: "settings" });
+    }),
+    vscode.commands.registerCommand("rayucode.connectPhone", async () => {
+      // A shortcut of the user can start this with any engine.
+      if (!bridgeManager.getStatus().capabilities.includes(PHONE_CAPABILITY)) {
+        void vscode.window.showInformationMessage(
+          "RayuCode needs a newer engine to connect a phone.",
+        );
+        return;
+      }
+      const surfaceId = await panelManager.openPreferredSurface();
+      panelManager.dispatchToSurface(surfaceId, {
+        type: "rayucode.host.command",
+        command: "connectPhone",
+      });
     }),
     vscode.commands.registerCommand("rayucode.newSession", async () => {
       const surfaceId = await panelManager.openPreferredSurface({ route: "home" });

@@ -11,6 +11,7 @@ import {
   Search,
   Shield,
   SlidersHorizontal,
+  Smartphone,
   Sparkles,
   Sun,
   UserCircle,
@@ -39,6 +40,7 @@ import { AccountProvidersSection } from "./AccountProvidersSection";
 import { AppearanceSection } from "./AppearanceSection";
 import { FeaturesVoiceSection } from "./FeaturesVoiceSection";
 import { ModelsAgentsSection } from "./ModelsAgentsSection";
+import { PhoneSection } from "./PhoneSection";
 import { RuntimeDoctorSection } from "./RuntimeDoctorSection";
 import { SafetyHooksSection } from "./SafetyHooksSection";
 import { ShortcutsSection } from "./ShortcutsSection";
@@ -77,6 +79,7 @@ const SECTION_ICONS: Record<
   appearance: Sun,
   models: SlidersHorizontal,
   features: Sparkles,
+  phone: Smartphone,
   agents: Bot,
   swarm: Network,
   automations: Clock,
@@ -211,9 +214,11 @@ export function SettingsView({ initialSection, className }: SettingsViewProps) {
     activeSection === "swarm" ||
     activeSection === "automations" ||
     activeSection === "remote";
+  // These show nothing of what the other sections have to load first.
+  const standsAlone = isEmbeddedWorkspaceSection || activeSection === "phone";
 
   if (
-    !isEmbeddedWorkspaceSection &&
+    !standsAlone &&
     isLoading &&
     (!account || !models || !features || !voice || !telemetry)
   ) {
@@ -221,7 +226,7 @@ export function SettingsView({ initialSection, className }: SettingsViewProps) {
   }
 
   if (
-    !isEmbeddedWorkspaceSection &&
+    !standsAlone &&
     (isError || !account || !models || !features || !voice || !telemetry)
   ) {
     return (
@@ -638,6 +643,8 @@ export function SettingsView({ initialSection, className }: SettingsViewProps) {
                     onUpdateVoice={updateVoice}
                   />
                 )}
+
+                {activeSection === "phone" && <PhoneSection />}
 
                 {activeSection === "safety" && (
                   <SafetyHooksSection

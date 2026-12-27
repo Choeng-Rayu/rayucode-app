@@ -22,6 +22,7 @@ import {
   RotateCw,
   Search,
   SlidersHorizontal,
+  Smartphone,
   Sun,
   UserCircle,
   X,
@@ -62,6 +63,7 @@ import { getSpeechRecognition } from "@/lib/speech-recognition"
 import { formatShortcutKey } from "@/lib/platform-paths"
 import { cn } from "@/lib/utils"
 
+import { PHONE_CAPABILITY } from "../../../../electron/shared/engine-compat.js"
 import {
   useDaemonStatus,
   useEngineConfig,
@@ -82,6 +84,7 @@ import type {
   SettingsSectionId,
 } from "../types"
 import { AppearancePanel } from "./appearance-panel"
+import { PhoneSettings } from "./phone-panel"
 
 export interface SettingsViewProps {
   initialSection?: SettingsSectionId
@@ -96,6 +99,7 @@ const SECTION_ICONS: Record<
   appearance: Sun,
   voice: Mic,
   models: SlidersHorizontal,
+  phone: Smartphone,
   connections: Plug,
   shortcuts: Keyboard,
 }
@@ -177,7 +181,7 @@ export function SettingsView({
     null
   )
 
-  const [activeSection, setActiveSection] =
+  const [chosenSection, setActiveSection] =
     React.useState<SettingsSectionId>(initialSection)
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false)
   const [searchQuery, setSearchQuery] = React.useState("")
@@ -194,6 +198,13 @@ export function SettingsView({
   const queryClient = useQueryClient()
   const settingsQuery = useSettingsState()
   const daemonQuery = useDaemonStatus()
+  // Engines before `phone_v1` have no page for phones. An open page stays while
+  // the engine restarts.
+  const hasPhonePage = daemonQuery.data?.connected
+    ? Boolean(daemonQuery.data.capabilities?.includes(PHONE_CAPABILITY))
+    : chosenSection === "phone"
+  const activeSection =
+    chosenSection === "phone" && !hasPhonePage ? "account" : chosenSection
   const engineConfig = useEngineConfig()
   const { models: liveModels } = useModelCatalog()
   const telegramQuery = useTelegramState()
@@ -233,14 +244,17 @@ export function SettingsView({
 
   const normalizedQuery = searchQuery.trim().toLowerCase()
   const filteredSections = React.useMemo(() => {
-    if (!normalizedQuery) return SETTINGS_SECTIONS
-    return SETTINGS_SECTIONS.filter(
+    const sections = SETTINGS_SECTIONS.filter(
+      (sec) => sec.id !== "phone" || hasPhonePage
+    )
+    if (!normalizedQuery) return sections
+    return sections.filter(
       (sec) =>
         sec.label.toLowerCase().includes(normalizedQuery) ||
         sec.description.toLowerCase().includes(normalizedQuery) ||
         sec.keywords.toLowerCase().includes(normalizedQuery)
     )
-  }, [normalizedQuery])
+  }, [hasPhonePage, normalizedQuery])
 
   if (settingsQuery.isPending) {
     return <SettingsSkeleton />
@@ -2034,6 +2048,9 @@ export function SettingsView({
                 </div>
               </section>
             ) : null}
+
+            {/* ==================== PHONE ==================== */}
+            {activeSection === "phone" ? <PhoneSettings /> : null}
 
             {/* ==================== 4. CONNECTIONS & DAEMON ==================== */}
             {activeSection === "connections" ? (

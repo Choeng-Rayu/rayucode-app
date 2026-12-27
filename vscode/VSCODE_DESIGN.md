@@ -168,19 +168,19 @@ Original detailed design briefs live in `vscode/docs/pages/` (some pre-split or 
 | **[06](docs/pages/06-plugins-skills-memory.md)** | Plugins, MCP, Skills & Memory | `PluginsView` renders **3** tabs (`Plugins & MCP`, `Skills`, `Memory`); `WorkspaceToolsTab` is hidden (`plugins.workspace.status` returns `available: false`) and MCP OAuth login/logout controls remain gated. |
 | **[07](docs/pages/07-changes.md)** | Changes & SCM Integration | `rayucode.openChanges` & `rayucode.scmOpenChanges` delegate directly to native VS Code Source Control (`workbench.view.scm`); agent file review & Keep/Undo/Redo stay inline in Chat. |
 | **[08](docs/pages/08-remote-telegram-cloud.md)** | Remote Access | `Settings -> Remote`: Telegram Hosted QR / `@BotFather` token / ping / driving session / approvals + Mobile Gateway status/pair/revoke; Cloud move/return/attach/sync remain gated unavailable stubs. |
-| **[09](docs/pages/09-settings.md)** | Settings Shell (11 Sections) | `SettingsView` covers `Account` (analytics stub `available: false`), `Appearance`, `Models`, `Features` (`settings.voice.update` currently UI-gated), `Agents`, `Swarm`, `Automations`, `Remote`, `Safety` (9 lifecycle hooks), `Runtime`, and `Shortcuts` (35 commands). |
+| **[09](docs/pages/09-settings.md)** | Settings Shell (12 Sections) | `SettingsView` covers `Account` (analytics stub `available: false`), `Appearance`, `Models`, `Features` (`settings.voice.update` currently UI-gated), `Phone` (shared `PhonePanel`, only with an engine that has `phone_v1`), `Agents`, `Swarm`, `Automations`, `Remote`, `Safety` (9 lifecycle hooks), `Runtime`, and `Shortcuts` (36 commands). |
 
 ---
 
 ## 6. Rust Engine & Contract Coverage (`v1.21`)
 
-This extension connects directly to the **77-crate** `Choeng-Rayu/rayucode-v2` Rust workspace (`rayu serve` + `rayu --no-update api-bridge`, **Harness API `v1.21`**, `shared_daemon_v1`, `Hello.product = "vscode"`) across **200** typed Host↔Webview RPCs (`vscode/shared/vscodeProtocol.ts`), **35** contributed VS Code commands, and **11** VS Code settings (`vscode/extension.manifest.json`):
+This extension connects directly to the **77-crate** `Choeng-Rayu/rayucode-v2` Rust workspace (`rayu serve` + `rayu --no-update api-bridge`, **Harness API `v1.21`**, `shared_daemon_v1`, `Hello.product = "vscode"`) across **200** typed Host↔Webview RPCs (`vscode/shared/vscodeProtocol.ts`), **36** contributed VS Code commands, and **11** VS Code settings (`vscode/extension.manifest.json`):
 
 1. **Shared Daemon, Binary Auto-Download & Hourly Updates:** `bridgeManagerCore.ts` auto-discovers verified `rayu` binaries, downloads missing releases with `SHA256SUMS` verification, checks GitHub Releases every **1 hour** (`rayucode.autoUpdateEngine`), and upgrades cleanly via `upgrade_runtime_v1`.
 2. **Per-Product Isolation & Auth:** Uses `~/.rayu/auth/vscode.json` when `product_isolation` + `product:vscode` are advertised, deep-link (`vscode://rayucode.rayucode/auth`) + loopback OAuth (`/vscode/token`, `"x-rayu-client": "vscode"`), and multi-UI live session mirroring.
 3. **Sessions, Checkpoints & Inline Review:** Create/attach/fork/transfer/rewind/compact/search sessions, live steer (`soft_interrupt`) & queue drain, snapshot-verified Keep/Undo/Redo (`reversePatch.ts`), and `workbench.view.scm` integration.
 4. **Permissions, Agents & Swarm Virtual Floor:** 5 permission modes (`Shift+Tab` + `rayucode.defaultPermissionMode`), per-role agent overrides + `[[agents.profiles]]`, 2D Virtual Swarm Editor Tab (`rayucode.swarm`), and `swarm_mutations_v1` worker actions.
-5. **Automations, Plugins, Remote & System Settings:** Overnight/cron (`schedules_cron_v1`)/Ambient/Quality workflows, 7-layer MCP + `SKILL.md` + Memory status, Telegram Remote + WS Gateway, and Settings across 11 sections including all **9** lifecycle hooks (`pre_tool`, `post_tool`, `post_tool_feedback`, `turn_start`, `turn_start_context`, `turn_end`, `session_start`, `session_start_context`, `session_end`).
+5. **Automations, Plugins, Remote & System Settings:** Overnight/cron (`schedules_cron_v1`)/Ambient/Quality workflows, 7-layer MCP + `SKILL.md` + Memory status, Telegram Remote + WS Gateway, and Settings across 12 sections including all **9** lifecycle hooks (`pre_tool`, `post_tool`, `post_tool_feedback`, `turn_start`, `turn_start_context`, `turn_end`, `session_start`, `session_start_context`, `session_end`).
 
 ---
 

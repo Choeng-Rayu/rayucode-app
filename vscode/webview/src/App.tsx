@@ -37,6 +37,7 @@ import {
   callRpc,
   isVsCodeWebview,
   onHostMessage,
+  phoneControl,
   requestHarnessAck,
   useAppStore,
   type MidTurnMessageItem,
@@ -463,6 +464,9 @@ function WorkbenchApp() {
           requestComposerFocus();
         } else if (msg.command === "resumeSession") {
           requestSessionSearchFocus();
+        } else if (msg.command === "connectPhone") {
+          useAppStore.getState().openSettingsSection("phone");
+          phoneControl.connect();
         } else if (msg.command === "openSession") {
           const { sessionId } = (msg.payload ?? {}) as { sessionId?: unknown };
           if (typeof sessionId === "string" && sessionId) {

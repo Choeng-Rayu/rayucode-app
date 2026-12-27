@@ -25,6 +25,7 @@ const RENDERER_ONLY_NODE_MODULES = [
   "highlight.js",
   "lucide-react",
   "oniguruma-to-es",
+  "qrcode.react",
   "radix-ui",
   "react",
   "react-dom",

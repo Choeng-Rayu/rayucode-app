@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Connect a Phone:** See and steer your chats from the RayuCode app on your phone. Open Settings → Phone, or run "RayuCode: Connect a Phone" from the Command Palette, and scan the QR code. A phone gets in only after you have said yes to the number that it shows. In the same place you choose what each phone may do, remove one, or turn all of them off.
+
+This needs a Rayu engine that can connect phones. With an older engine nothing changes.
+
 ## 3.0.32
 
 ### Added

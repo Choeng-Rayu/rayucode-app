@@ -119,6 +119,7 @@ This matrix catalogs **every** Desktop screen/surface, **all 207** `ipcClient` f
 | Control / Flow | Source Location | Backend / Engine Binding | Acceptance Oracle |
 |---|---|---|---|
 | Navigation sidebar collapse/back/search + 6 Panels: `Appearance`, `Account`, `Models & Config`, `Voice`, `Connections`, `Shortcuts` | `settings-view.tsx:315-2117`, `appearance-panel.tsx:33-364` | `settings.getState`, `settings.updatePreferences`, `settings.setUseAllCredits`, `auth.*`, `daemon.*`, `harness.getConfig`, `harness.patchConfig`, `harness.runtimeCommand` | Opening Settings creates **0** sessions. Schema-driven fields patch `config.toml` via Rust `PatchConfig` with optimistic-revision conflict notice; Theme/Accent/Code Font/Font Size/Reduce Motion/Mini-Pet apply immediately; Daemon Reload triggers `GlobalRuntimeCommand(ServerReload)` and confirms active daemon status; Shortcuts table matches `AppShell` keybindings 1:1. |
+| `Phone` panel, only with an engine that has `phone_v1`: connect a phone (QR code, number, yes or no), what each phone may do, remove, switch for all | `phone-panel.tsx`, `settings/api/phone-control.ts`, `packages/message-ui/src/phone/*` | `GlobalRuntimeCommand(Phone)`: `status` once a second while the panel is open, `pair`, `stop_pairing`, `confirm`, `decline`, `may`, `remove`, `on`, `off` | Without `phone_v1` there is no panel and no request. Nobody gets in without a yes for the number on the screen. Leaving the panel ends the code, and what was only on because of it goes off again. **0** sessions. |
 
 ---
 
@@ -508,6 +509,7 @@ Legend for **Caller Surface**: `[UI]` = direct production React caller; `[Adp]` 
 | `SessionSearch` | Yes | `Used` | Composer `/search` + Sidebar filter |
 | `Schedules` | Yes | `Newly wired` | Automations Schedules list/create/toggle/cancel via `GlobalRuntimeCommand` |
 | `Ambient` | Yes | `Capability-gated` | Settings/Automations ambient background mode when supported |
+| `Phone` | Yes | `Capability-gated` | Settings Phone via `GlobalRuntimeCommand`, with `phone_v1` (`0 phantom sessions`) |
 
 ### D.4 All 35 Curated Slash Commands (`crates/rayucode-harness-api-server/src/capabilities.rs`, `curated_commands`)
 `compact` · `effort` · `model` · `clear` · `fork` · `rewind` · `rename` · `save` · `mode` · **`orchestrator`** · `review` · `judge` · `context` · `cache` · `info` · `skills` · `memory` · `mcp` · `agents` · **`swarm`** · **`subagent`** · **`subagent-model`** · `autoreview` · `autojudge` · `background` · `doctor` · `features` · `refresh-models` · `fast` · `transport` · **`overnight`** · `schedules` · **`ambient`** · **`telegram`** · `search`
