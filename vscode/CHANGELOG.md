@@ -18,6 +18,7 @@
 
 ### Fixed
 
+- **Clear Words When Rayu Waits or Cannot Connect:** The line below a chat said "Thinking..." also when Rayu could not even connect. It now says what Rayu waits for. No internet, a blocked network and a model that takes too long each have a message of their own, with what to do.
 - **When Windows Blocks the Engine:** On a PC with Smart App Control, RayuCode only said "Engine offline" and "spawn UNKNOWN". It now says what is wrong and what to do, and starts by itself as soon as Windows allows it. An update that Windows blocks no longer takes the place of an engine that works.
 - **Questions From Agents:** When agents asked for a permission and the main agent finished, their questions disappeared and the agents waited forever. The questions now stay until you answer them, and say which agent asks.
 - **Agents That Did Not Start:** An agent that could not be started, or that was stopped, was shown as completed. The Swarm view now says what happened, and why an agent could not start. It also no longer reports a file conflict when an agent only read a file.
