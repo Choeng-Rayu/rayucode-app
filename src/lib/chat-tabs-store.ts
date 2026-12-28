@@ -253,7 +253,7 @@ export function goesOnInBackground(tabId: string): boolean {
 /** The new chat of this tab has started. It comes on screen only if its tab is. */
 export function showStartedChat(tabId: string, chat: TabChat): void {
   if (goesOnInBackground(tabId)) setTabs(fillTab(useChatTabs.getState(), tabId, chat))
-  else useAppStore.getState().setActiveSession(chat.sessionId, chat.title)
+  else useAppStore.getState().setActiveSession(chat.sessionId, chat.title, { isNewChat: true })
 }
 
 /** The user has picked the project of the window for the new chat on screen. */

@@ -35,6 +35,7 @@ export const GLOBAL_RUNTIME_COMMANDS: ReadonlySet<string> = new Set([
   "schedules",
   "ambient",
   "phone",
+  "prepare",
 ])
 
 export function isGlobalRuntimeCommand(command: string): boolean {

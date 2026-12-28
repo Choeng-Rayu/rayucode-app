@@ -3,7 +3,16 @@ import { useQueryClient } from "@tanstack/react-query"
 import { LogIn } from "lucide-react"
 import { toast } from "sonner"
 
-import { RayuProcessingMark } from "@/components/ui/rayu-processing-mark"
+import {
+  MessageHostProvider,
+  MessageStream,
+} from "@rayu-dev/rayucode-message-ui"
+import {
+  CHAT_COLUMN_CLASS,
+  createDesktopMessageHostAdapter,
+  makeStartingTurn,
+  toMessageTurn,
+} from "@/features/execution-trace"
 import { useAppStore } from "@/lib/app-store"
 import { getAuthSession } from "@/lib/auth-placeholder"
 import {
@@ -13,7 +22,6 @@ import {
   useChatTabs,
   useNewChatText,
 } from "@/lib/chat-tabs-store"
-import { formatDurationSeconds } from "@/lib/harness-adapter"
 import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
@@ -75,7 +83,6 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
     images?: PromptImageAttachment[]
     startedAtMs: number
   } | null>(null)
-  const [pendingElapsedSec, setPendingElapsedSec] = React.useState(0)
   const submitAttemptRef = React.useRef(0)
   const createdSessionForRetryRef = React.useRef<{
     key: string
@@ -86,15 +93,7 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
 
   const createSessionMutation = useCreateSession()
 
-  React.useEffect(() => {
-    if (!pendingSubmit) return
-    const timer = setInterval(() => {
-      setPendingElapsedSec(
-        Math.max(1, Math.floor((Date.now() - pendingSubmit.startedAtMs) / 1000))
-      )
-    }, 1000)
-    return () => clearInterval(timer)
-  }, [pendingSubmit])
+  React.useEffect(() => ipcClient.harness.prepare(), [])
 
   const handleStopPending = React.useCallback(() => {
     submitAttemptRef.current += 1
@@ -102,7 +101,6 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
       setComposerValue(pendingSubmit.prompt)
     }
     setPendingSubmit(null)
-    setPendingElapsedSec(0)
   }, [pendingSubmit, setComposerValue])
 
   const handleSubmit = React.useCallback(
@@ -114,7 +112,6 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
         images: payload.images,
         startedAtMs: submitStartedAtMs,
       })
-      setPendingElapsedSec(1)
       setComposerValue("")
 
       const sessionTitlePrompt =
@@ -136,7 +133,6 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
       const restoreDraftAfterFailure = (message: string) => {
         if (!isCurrentDraft()) return
         setPendingSubmit(null)
-        setPendingElapsedSec(0)
         setComposerValue(payload.prompt)
         toast.error(message)
       }
@@ -214,7 +210,6 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
       }
 
       setPendingSubmit(null)
-      setPendingElapsedSec(0)
       createdSessionForRetryRef.current = null
       ipcClient.harness.stagePromptEffort(session.id, payload.effort)
       useAppStore.getState().setPendingStreamPrompt({
@@ -233,55 +228,32 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
     [createSessionMutation, onSessionCreated, queryClient, setComposerValue]
   )
 
+  // The same parts in the same place as in the chat that opens a moment later.
+  const startingTurn = React.useMemo(
+    () =>
+      pendingSubmit
+        ? toMessageTurn(makeStartingTurn({ sessionId: "starting", ...pendingSubmit }))
+        : null,
+    [pendingSubmit]
+  )
+  const hostAdapter = React.useMemo(
+    () => createDesktopMessageHostAdapter({ queryClient }),
+    [queryClient]
+  )
+
   return (
     <div
       data-testid="home-view"
       className={cn("flex min-h-0 flex-1 flex-col", className)}
     >
-      {pendingSubmit ? (
-        <>
-          <div
-            role="presentation"
-            aria-hidden="true"
-            className="h-[1.5px] shrink-0 animate-pulse bg-brand"
+      {startingTurn ? (
+        <MessageHostProvider adapter={hostAdapter}>
+          <MessageStream
+            turns={[startingTurn]}
+            isStreaming
+            containerClassName={CHAT_COLUMN_CLASS}
           />
-          <div className="mx-auto flex w-full max-w-[760px] flex-1 flex-col gap-5 overflow-y-auto px-6 pt-8 pb-6">
-            <div className="flex max-w-[82%] flex-col items-end gap-1.5 self-end">
-              {pendingSubmit.images && pendingSubmit.images.length > 0 ? (
-                <div className="flex flex-wrap justify-end gap-2">
-                  {pendingSubmit.images.map((img, idx) => (
-                    <img
-                      key={`${img.name}_${idx}`}
-                      src={img.dataUrl}
-                      alt={img.name}
-                      className="h-24 max-w-[180px] rounded-xl border border-hairline bg-inset object-cover shadow-bevel-surface"
-                    />
-                  ))}
-                </div>
-              ) : null}
-              {pendingSubmit.prompt.trim().length > 0 ? (
-                <div
-                  data-testid="home-optimistic-prompt"
-                  className="max-w-full rounded-2xl bg-active/85 px-4 py-2.5 text-[14.5px] leading-[1.6] text-ink whitespace-pre-wrap"
-                >
-                  {pendingSubmit.prompt}
-                </div>
-              ) : null}
-            </div>
-
-            <div
-              data-testid="home-starting-indicator"
-              className="flex flex-col gap-1.5"
-            >
-              <div className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-ink">
-                <RayuProcessingMark animated className="size-[17px]" />
-                <span className="tabular-nums">
-                  {`Working · ${formatDurationSeconds(pendingElapsedSec)}`}
-                </span>
-              </div>
-            </div>
-          </div>
-        </>
+        </MessageHostProvider>
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 pb-10 text-center">
           <img
@@ -322,6 +294,8 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
         onSubmit={handleSubmit}
         onStop={handleStopPending}
         isSubmitting={Boolean(pendingSubmit) || createSessionMutation.isPending}
+        isStarting={Boolean(pendingSubmit)}
+        placeholder={pendingSubmit ? "Add to what Rayu is doing..." : undefined}
       />
     </div>
   )

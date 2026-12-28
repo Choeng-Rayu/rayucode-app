@@ -1,7 +1,9 @@
 export {
   createDesktopMessageHostAdapter,
   useDesktopMessageHostAdapter,
+  toMessageTurn,
 } from "./adapter/desktop-message-adapter"
+export { CHAT_COLUMN_CLASS, makeStartingTurn } from "./starting-turn"
 export { answerPermission, type PermissionDecision } from "./api/permission-api"
 export {
   forkTurnFromHere,

@@ -312,7 +312,12 @@ export interface AppStoreState {
   toggleTheme: () => void
   setAccent: (accent: AccentColor) => void
   setActiveRoute: (route: AppRoute) => void
-  setActiveSession: (sessionId: string | null, title?: string | null) => void
+  /** `isNewChat`: its first message was just sent from Home. The panel on the right stays as it was. */
+  setActiveSession: (
+    sessionId: string | null,
+    title?: string | null,
+    options?: { isNewChat?: boolean }
+  ) => void
   setActiveSessionTitle: (title: string | null) => void
   openNewChatDraft: (target?: {
     workingDir?: string | null
@@ -892,7 +897,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     })
   },
 
-  setActiveSession: (activeSessionId, title) => {
+  setActiveSession: (activeSessionId, title, options) => {
     set((state) => {
       const resolvedRoute: AppRoute = activeSessionId ? "workspace" : "home"
       const resolvedTitle =
@@ -933,7 +938,8 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           (activeSessionId
             ? state.pendingQuestionsBySession[activeSessionId]?.[0]
             : null) ?? null,
-        rightCollapsed: !activeSessionId,
+        // A panel that slides in while the first answer comes looks like a reload.
+        rightCollapsed: options?.isNewChat ? state.rightCollapsed : !activeSessionId,
         rightMode: "context",
         activeRightTab: "overview",
         activeDocPill: null,

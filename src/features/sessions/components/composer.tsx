@@ -552,6 +552,8 @@ export interface SessionComposerProps {
   placeholder?: string
   disabled?: boolean
   isSubmitting?: boolean
+  /** The first message is on its way: looks as it will in the chat, so nothing moves. */
+  isStarting?: boolean
   value?: string
   onValueChange?: (value: string) => void
   inputRef?: React.Ref<HTMLTextAreaElement>
@@ -577,6 +579,7 @@ export function SessionComposer({
   placeholder,
   disabled = false,
   isSubmitting = false,
+  isStarting = false,
   value: controlledValue,
   onValueChange,
   inputRef,
@@ -957,6 +960,7 @@ export function SessionComposer({
 
   const setTextValue = React.useCallback(
     (next: string) => {
+      if (next.trim()) ipcClient.harness.prepare()
       if (onValueChange) {
         onValueChange(next)
       } else {
@@ -2257,7 +2261,7 @@ export function SessionComposer({
         className={cn(
           "@container/dock flex w-full shrink-0 flex-col items-center",
           // In a chat, line up with the task list above.
-          mode === "home" ? "px-3 pb-[22px]" : "px-6 pb-3.5",
+          mode === "home" && !isStarting ? "px-3 pb-[22px]" : "px-6 pb-3.5",
           className
         )}
       >
@@ -2304,7 +2308,7 @@ export function SessionComposer({
           )}
         >
           {/* Project & Checkout Top Tray — ONLY rendered on Home (New Session) */}
-          {mode === "home" ? (
+          {mode === "home" && !isStarting ? (
             <div
               data-testid="composer-top-tray"
               className="flex items-center gap-2.5 px-[13px] pt-[5px] pb-2 text-xs text-muted-ink"

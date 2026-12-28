@@ -46,6 +46,7 @@ import {
   toMessageTurn,
   useDesktopMessageHostAdapter,
 } from "../adapter/desktop-message-adapter"
+import { CHAT_COLUMN_CLASS, makeStartingTurn } from "../starting-turn"
 import { answerPermission } from "../api/permission-api"
 import { traceTurnsQueryOptions } from "../api/trace-api"
 import {
@@ -462,32 +463,12 @@ export function ChatStream({
         ? liveTurn
         : pendingStreamPrompt &&
             pendingStreamPrompt.sessionId === effectiveSessionId
-          ? {
-              id: `optimistic_turn_${effectiveSessionId}`,
+          ? makeStartingTurn({
               sessionId: effectiveSessionId,
-              userPrompt: pendingStreamPrompt.prompt,
-              userImages: pendingStreamPrompt.images,
-              workedDuration: "1s",
-              isLive: true,
-              notes: [],
-              groups: [],
-              timeline: [],
-              activeToolStatus: null,
-              answerIntro: "",
-              answerBullets: [],
-              diffCard: {
-                id: "diff_optimistic",
-                file: "",
-                additions: 0,
-                deletions: 0,
-                hint: "",
-                lines: [],
-              },
-              timestamp: "Just now",
-              credits: "",
-              kvCachePct: 0,
-              pinned: false,
-            }
+              prompt: pendingStreamPrompt.prompt,
+              images: pendingStreamPrompt.images,
+              startedAtMs: pendingStreamPrompt.startedAtMs,
+            })
           : null
 
     const sessionCompletedTurns =
@@ -932,7 +913,7 @@ export function ChatStream({
         onRetryTurn={handleRetryTurn}
         beforeComposerSlot={beforeComposerSlot}
         composerSlot={bottomComposer}
-        containerClassName="max-w-[780px] px-3.5 pt-5 pb-10 @min-[520px]/chat:px-6"
+        containerClassName={CHAT_COLUMN_CLASS}
         className={className}
       />
     </MessageHostProvider>
