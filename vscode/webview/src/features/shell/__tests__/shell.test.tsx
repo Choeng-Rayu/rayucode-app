@@ -855,4 +855,26 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
     );
     expect(mountCount).toBe(1);
   });
+
+  it("offers one restart for a newer version, at each width", () => {
+    const call = vi.spyOn(rpcClient, "callRpc").mockResolvedValue({ ok: true } as never);
+    const { daemonStatus } = useAppStore.getState();
+    const setWidth = (innerWidth: number) =>
+      act(() => {
+        Object.defineProperty(window, "innerWidth", { writable: true, configurable: true, value: innerWidth });
+        window.dispatchEvent(new Event("resize"));
+      });
+    renderWithQuery(<AppShell>Chat</AppShell>);
+    expect(screen.queryByTestId("restart-to-update")).toBeNull();
+    act(() => useAppStore.setState({ daemonStatus: { ...daemonStatus, newerExtension: "3.0.33" } }));
+    for (const width of [360, 720, 1280]) {
+      setWidth(width);
+      expect(screen.getAllByRole("button", { name: "Restart to update" })).toHaveLength(1);
+    }
+    act(() => useAppStore.setState({ sidebarCollapsed: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Restart to update" }));
+    expect(call).toHaveBeenLastCalledWith("extension.restart");
+    act(() => useAppStore.setState({ daemonStatus }));
+    call.mockRestore();
+  });
 });

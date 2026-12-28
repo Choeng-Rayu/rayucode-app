@@ -10,6 +10,7 @@ import { useAppStore } from "@/lib/app-store";
 import { postToHost } from "@/lib/rpc-client";
 
 import { SHELL_ROUTES } from "../hooks/useShellNavigation";
+import { RestartToUpdate } from "./RestartToUpdate";
 import { StatusBarPill } from "./StatusBarPill";
 import { MoreOptionsMenu, SessionTitleMenu } from "./TopBar";
 
@@ -77,6 +78,7 @@ export function ChatTabBar() {
       <div className="min-w-0 flex-1" />
 
       <div className="flex shrink-0 items-center gap-0.5">
+        <RestartToUpdate isSmall />
         <StatusBarPill compact />
         <AgentMapButton />
         <Tooltip>

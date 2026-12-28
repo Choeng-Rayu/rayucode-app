@@ -39,6 +39,7 @@ import { callRpc } from "@/lib/rpc-client";
 import { cn } from "@/lib/utils";
 
 import { PRIMARY_NAV_ITEMS } from "../hooks/useShellNavigation";
+import { RestartToUpdate } from "./RestartToUpdate";
 import { SidebarProjectsPane } from "./SidebarProjectsPane";
 
 export interface IconRailProps {
@@ -68,6 +69,8 @@ export function IconRail({
   const setAccountStatus = useAppStore((s) => s.setAccountStatus);
   const setAuthDialogOpen = useAppStore((s) => s.setAuthDialogOpen);
   const setDaemonStatus = useAppStore((s) => s.setDaemonStatus);
+  // The list of chats is next to it: in the drawer always, in a wide page unless it is folded.
+  const hasPane = Boolean(onCloseDrawer) || (!onOpenSessionsDrawer && !sidebarCollapsed);
 
   const [usageOpen, setUsageOpen] = React.useState(false);
   const [failedAvatarUrl, setFailedAvatarUrl] = React.useState<string | null>(
@@ -290,6 +293,8 @@ export function IconRail({
       )}
 
       <div className="flex-1" />
+
+      {!hasPane && <RestartToUpdate isSmall className="size-9 rounded-[10px]" />}
 
       {/* Bottom Icon 1: Direct Settings Shortcut */}
       <Tooltip>

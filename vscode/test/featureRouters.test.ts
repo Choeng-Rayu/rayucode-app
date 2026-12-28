@@ -394,6 +394,7 @@ function createTestFeatureRouter(options: TestRouterOptions = {}) {
     }),
     updateRuntimeSettings: async () => {},
     openKeybindings: async () => {},
+    restartExtensions: async () => {},
   };
 
   return {
@@ -1799,6 +1800,7 @@ test("featureRouters routes session file-change RPCs through Rust RayucodeClient
       }),
       updateRuntimeSettings: async () => {},
       openKeybindings: async () => {},
+      restartExtensions: async () => {},
     };
 
     return createFeatureRouter(deps);
@@ -2328,6 +2330,7 @@ test("settings.models.get works with no active session (HomePage) and settings.m
     }),
     updateRuntimeSettings: async () => {},
     openKeybindings: async () => {},
+    restartExtensions: async () => {},
   };
 
   const router = createFeatureRouter(deps);
@@ -2554,6 +2557,7 @@ test("featureRouters enforces background session isolation, softInterrupt/cancel
       }),
       updateRuntimeSettings: async () => {},
       openKeybindings: async () => {},
+      restartExtensions: async () => {},
     });
 
   const router = makeRouter();
@@ -3089,6 +3093,7 @@ test("featureRouters exposes v1.16 capabilities.get, config.get, config.patch an
       }),
       updateRuntimeSettings: async () => {},
       openKeybindings: async () => {},
+      restartExtensions: async () => {},
     };
     return deps;
   })();
@@ -3455,6 +3460,7 @@ test("changes.getSessionSummary legacy fallback returns read-only rows with undo
     }),
     updateRuntimeSettings: async () => {},
     openKeybindings: async () => {},
+    restartExtensions: async () => {},
   });
 
   const summary = await router.call("changes.getSessionSummary", {
@@ -3654,6 +3660,7 @@ test("runReviewAction refreshes and broadcasts after thrown error or partial bat
       }),
       updateRuntimeSettings: async () => {},
       openKeybindings: async () => {},
+      restartExtensions: async () => {},
     });
 
     return { router, broadcasts };
@@ -3912,6 +3919,7 @@ test("plugins.mcp.edit merges edits, preserves env secrets on empty string, pres
       }),
       updateRuntimeSettings: async () => {},
       openKeybindings: async () => {},
+      restartExtensions: async () => {},
     });
   };
 
@@ -4349,6 +4357,7 @@ test("featureRouters rejects ambiguous sessions.create with >1 workspaces, binds
     }),
     updateRuntimeSettings: async () => {},
     openKeybindings: async () => {},
+    restartExtensions: async () => {},
   });
 
   // 1. Omitting workingDir with >1 workspaces rejects with invalid_request (with AND without deferSettings)
@@ -4587,6 +4596,7 @@ test("featureRouters propagates daemon/disconnect failures on read RPCs instead 
     }),
     updateRuntimeSettings: async () => {},
     openKeybindings: async () => {},
+    restartExtensions: async () => {},
   });
 
   // Offline: remote.telegram.status rejects with disconnected HarnessError
@@ -4808,6 +4818,7 @@ test("settings.models.get exposes per-source status and stale flag; settings.mod
     }),
     updateRuntimeSettings: async () => {},
     openKeybindings: async () => {},
+    restartExtensions: async () => {},
   });
 
   // 1. Fresh get exposes future-zenith-9000 + sources + stale: false
@@ -5160,6 +5171,7 @@ test("settings.models.refresh reconciles authoritative entitlements, preserves d
     getRuntimeSettings: () => ({ socketPath: "/tmp/rayu-test.sock", binaryPath: "/usr/local/bin/rayu", autoStart: true }),
     updateRuntimeSettings: async () => {},
     openKeybindings: async () => {},
+    restartExtensions: async () => {},
   });
 
   // 1. Daemon omitted routes array -> falls back to runtimeInfo routes, unlocks addon-pro, keeps supportedEfforts/contextWindow, adds hidden model
@@ -5509,6 +5521,7 @@ test("featureRouters wires Rust engine parity for swarm_mutations_v1, schedules_
     getRuntimeSettings: () => ({ socketPath: "/tmp/rayu.sock", binaryPath: "/bin/rayu", autoStart: true }),
     updateRuntimeSettings: async () => {},
     openKeybindings: async () => {},
+    restartExtensions: async () => {},
   });
 
   // 1. Swarm status parses tuple todo_progress, files_touched, output_tail, elapsed_secs & SwarmEventType board entries
@@ -5881,6 +5894,7 @@ test("featureRouters covers exact turn fork, swarm resume-all + fallback, role s
     getRuntimeSettings: () => ({ socketPath: "/tmp/rayu-audit.sock", binaryPath: "/bin/rayu", autoStart: true }),
     updateRuntimeSettings: async () => {},
     openKeybindings: async () => {},
+    restartExtensions: async () => {},
   });
 
   // 1. Exact turn fork forwards upToMessageIndex and upToMessageId directly to forkSession

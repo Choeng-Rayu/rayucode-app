@@ -373,6 +373,7 @@ export class BridgeManagerCore extends EventEmitter {
   private activeUpdatePromise: Promise<DaemonStatusView> | null = null;
   private backgroundUpdatePromise: Promise<void> | null = null;
   private isUpdatingBinary = false;
+  private newerExtension: string | undefined;
   private readonly reconnectLoop = new ReconnectLoop(() => {
     this.emit("statusChanged", this.getStatus());
   });
@@ -515,6 +516,12 @@ export class BridgeManagerCore extends EventEmitter {
     return this.engineStorageDir;
   }
 
+  /** Tells all pages that a newer version of the extension waits for a restart. */
+  setNewerExtension(version: string): void {
+    this.newerExtension = version;
+    this.emit("statusChanged", this.getStatus());
+  }
+
   getStatus(): DaemonStatusView {
     const reconnect = this.reconnectLoop.progress;
     return {
@@ -524,6 +531,7 @@ export class BridgeManagerCore extends EventEmitter {
         ? { state: "reconnecting" as const }
         : {}),
       ...(this.windowsBlock.current ? { blockedBy: this.windowsBlock.current } : {}),
+      ...(this.newerExtension ? { newerExtension: this.newerExtension } : {}),
       capabilities: [...this.status.capabilities],
       isRayuRepo: detectIsRayuRepo(this.getWorkspacePaths()),
     };

@@ -19,6 +19,7 @@ const testEntries = isLiveRust
       "test/editorBridgeOpenFile.test.ts",
       "test/featureRouters.test.ts",
       "test/harnessSession.test.ts",
+      "test/newerExtension.test.ts",
       "test/rayuHostAuthManager.test.ts",
       "test/reversePatch.test.ts",
       "test/runningTurns.test.ts",
