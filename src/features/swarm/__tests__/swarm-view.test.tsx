@@ -153,6 +153,7 @@ describe("Swarm view on Desktop", () => {
   it("is named after the chat that started it", async () => {
     show()
     expect(await screen.findByRole("heading", { name: "Build the shop" })).toBeInTheDocument()
+    openTab("board")
     expect(screen.getByRole("article")).toHaveAccessibleName("1, Main agent to Login page")
   })
 
@@ -216,6 +217,7 @@ describe("Swarm view on Desktop", () => {
   it("writes to one agent and to all", async () => {
     show()
     await screen.findByTestId("swarm-tab-board")
+    openTab("board")
     const input = screen.getByTestId("write-box-input")
     fireEvent.change(input, { target: { value: "Use cents." } })
     fireEvent.keyDown(input, { key: "Enter" })
@@ -337,6 +339,7 @@ describe("Swarm view on Desktop", () => {
     useAppStore.getState().keepSwarmOfChat(MAIN, starting("spawned"))
     show()
     await screen.findByTestId("swarm-tab-board")
+    openTab("board")
     expect(screen.getByRole("feed")).toHaveTextContent("Task. Build the search")
     act(() =>
       useLiveTraceStore.setState({

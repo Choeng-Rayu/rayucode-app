@@ -84,6 +84,7 @@ describe("Swarm view in VS Code", () => {
     const { callsOf } = show();
     snapshot();
     expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Build the shop");
+    fireEvent.click(screen.getByTestId("swarm-tab-board"));
     expect(screen.getByRole("article").getAttribute("aria-label")).toBe("1, Main agent to Login page");
     expect(screen.getByTestId("need-failed").textContent).toContain("Cart failed");
     expect(callsOf("swarm.status")).toHaveLength(1);
@@ -137,6 +138,7 @@ describe("Swarm view in VS Code", () => {
     openMenu();
     fireEvent.click(screen.getByTestId("swarm-pause-all-btn"));
     fireEvent.click(screen.getByTestId("swarm-stop-all-yes"));
+    fireEvent.click(screen.getByTestId("swarm-tab-board"));
     const input = screen.getByTestId("write-box-input");
     fireEvent.change(input, { target: { value: "Use cents." } });
     fireEvent.keyDown(input, { key: "Enter" });
@@ -149,6 +151,7 @@ describe("Swarm view in VS Code", () => {
   it("says what went wrong and keeps the text", async () => {
     show({ "swarm.dm": { ok: false, message: "The agent has ended" } });
     snapshot();
+    fireEvent.click(screen.getByTestId("swarm-tab-board"));
     const input = screen.getByTestId("write-box-input") as HTMLTextAreaElement;
     fireEvent.change(input, { target: { value: "@login" } });
     fireEvent.keyDown(input, { key: "Enter" });
@@ -197,8 +200,9 @@ describe("Swarm view in VS Code", () => {
     expect(screen.queryByTestId("swarm-toggle-spawn-btn")).toBeNull();
     expect(screen.queryByTestId("swarm-pause-all-btn")).toBeNull();
     expect(screen.queryByTestId("swarm-rename-btn")).toBeNull();
-    expect(screen.queryByTestId("write-box")).toBeNull();
     expect(screen.queryByTestId(`need-resume-${BAT}`)).toBeNull();
+    fireEvent.click(screen.getByTestId("swarm-tab-board"));
+    expect(screen.queryByTestId("write-box")).toBeNull();
   });
 
   it("starts the agents of a new swarm together, not in the old one", async () => {
@@ -280,6 +284,7 @@ describe("Swarm view in VS Code", () => {
       }),
     );
     expect(screen.getByTestId("need-not_started").textContent).toContain("Search could not be started");
+    fireEvent.click(screen.getByTestId("swarm-tab-board"));
     expect(screen.getByRole("feed").textContent).toContain("Not started. Build the search");
     act(() => useLiveTraceStore.setState({ liveTurnsBySession: {} }));
   });
