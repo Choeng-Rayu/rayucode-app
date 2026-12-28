@@ -2337,10 +2337,7 @@ function registerIpcHandlers(): void {
     }
   })
 
-  const harnessEventCoalescer = new HostDeltaCoalescer<ServerFrame>(
-    sendEngineFrame,
-    { windowMs: 16 }
-  )
+  const harnessEventCoalescer = new HostDeltaCoalescer<ServerFrame>(sendEngineFrame)
 
   daemonClient.on("harness-event", (frame: ServerFrame) => {
     harnessEventCoalescer.push(frame)

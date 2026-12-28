@@ -57,6 +57,7 @@ export {
   MermaidDiagramSvg,
   type MermaidDiagramSvgProps,
 } from "./MermaidDiagramSvg";
+export { moveInStep } from "./move-in-step";
 export {
   RayuProcessingMark,
   type RayuProcessingMarkProps,
