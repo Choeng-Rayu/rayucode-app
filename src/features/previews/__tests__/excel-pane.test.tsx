@@ -310,8 +310,7 @@ describe("Previews feature (ExcelPane, BrowserPane, FloatingAskChat, MarkdownPan
     expect(pane).toHaveAttribute("data-device-mode", "mobile")
 
     // Toggle Full View -> FloatingAskChat renders
-    fireEvent.click(screen.getByRole("button", { name: "Full view" }))
-    expect(useAppStore.getState().fullView).toBe(true)
+    act(() => useAppStore.getState().setFullView(true))
 
     const floatingChat = await screen.findByTestId("floating-ask-chat")
     expect(floatingChat).toBeInTheDocument()
@@ -330,7 +329,7 @@ describe("Previews feature (ExcelPane, BrowserPane, FloatingAskChat, MarkdownPan
     })
 
     // Exit full view hides FloatingAskChat
-    fireEvent.click(screen.getByRole("button", { name: "Exit full view" }))
+    act(() => useAppStore.getState().setFullView(false))
     expect(useAppStore.getState().fullView).toBe(false)
     expect(screen.queryByTestId("floating-ask-chat")).not.toBeInTheDocument()
 

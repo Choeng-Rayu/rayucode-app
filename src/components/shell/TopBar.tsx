@@ -20,9 +20,11 @@ import {
   X,
 } from "lucide-react"
 import { toast } from "sonner"
+import { useShallow } from "zustand/react/shallow"
 
 import { ChatTabStrip } from "@/components/shell/ChatTabStrip"
 import { NotificationsBell } from "@/components/shell/NotificationsBell"
+import { PanelTabs } from "@/components/shell/panels/PanelTabs"
 import { TitleMenuContent } from "@/components/shell/TitleMenu"
 import {
   DropdownMenu,
@@ -49,6 +51,7 @@ import { useAppStore } from "@/lib/app-store"
 import { activeTabOf } from "@/lib/chat-tabs"
 import { openNewTab, useChatTabs } from "@/lib/chat-tabs-store"
 import { ipcClient } from "@/lib/ipc-client"
+import { dockOf, isPanelShown, LIVE_PANELS, tabsIn } from "@/lib/panel-dock"
 import { formatShortcutLabel } from "@/lib/platform-paths"
 import { cn } from "@/lib/utils"
 
@@ -534,30 +537,22 @@ export function SixIconStrip({
   const rightCollapsed = useAppStore((s) => s.rightCollapsed)
   const openRightTab = useAppStore((s) => s.openRightTab)
   const toggleRightSidebar = useAppStore((s) => s.toggleRightSidebar)
+  const hideSideDock = useAppStore((s) => s.hideSideDock)
+  const shownTools = useAppStore(
+    useShallow((s) => RIGHT_INSPECTOR_TABS.map(({ id }) => id).filter((id) => isPanelShown(s, id)))
+  )
 
   const isTabSelected = (tab: RightInspectorTabItem): boolean => {
-    if (rightCollapsed) return false
-    if (tab.id === "overview") return rightMode === "context"
-    if (rightMode !== "document") return false
-    if (activeRightTab === tab.id) return true
-    if (
+    if (tab.id === "overview") return !rightCollapsed && rightMode === "context"
+    if (shownTools.includes(tab.id)) return true
+    // A file that is open in a viewer belongs to the files.
+    return (
       tab.id === "files" &&
-      (activeRightTab === "code" ||
-        activeRightTab === "excel" ||
-        activeRightTab === "word" ||
-        activeRightTab === "markdown" ||
-        activeRightTab === "slide" ||
-        activeRightTab === "diagram" ||
-        activeRightTab === "video" ||
-        activeRightTab === "audio" ||
-        activeRightTab === "image" ||
-        activeRightTab === "pdf" ||
-        activeRightTab === "data" ||
-        activeRightTab === "notebook")
-    ) {
-      return true
-    }
-    return false
+      !rightCollapsed &&
+      rightMode === "document" &&
+      !LIVE_PANELS.has(activeRightTab) &&
+      activeRightTab !== "swarm"
+    )
   }
 
   const handleTabClick = (tab: RightInspectorTabItem) => {
@@ -569,8 +564,10 @@ export function SixIconStrip({
       }
       return
     }
-    if (!rightCollapsed && rightMode === "document" && activeRightTab === tab.id) {
-      toggleRightSidebar()
+    if (shownTools.includes(tab.id)) {
+      const dock = dockOf(useAppStore.getState(), tab.id)
+      if (dock === "right") toggleRightSidebar()
+      else hideSideDock(dock)
       return
     }
     openRightTab(tab.id, tab.pillLabel)
@@ -660,11 +657,12 @@ export function TopBar() {
           : "Active session")
       : routeMeta.title
 
+  const hasTabsOnRight = useAppStore((s) => tabsIn(s, "right").length > 0)
   const isCleanHomeHeader = activeRoute === "home" && rightCollapsed
   const showCenterStrip =
     routeMeta.hasRightInspector &&
     !isCleanHomeHeader &&
-    (rightMode === "document" || rightCollapsed)
+    (rightMode === "document" || rightCollapsed || hasTabsOnRight)
 
   return (
     <header
@@ -877,25 +875,16 @@ function WorkspaceSwarmTabPill() {
 export function RightSidebarTopBar() {
   const rightMode = useAppStore((s) => s.rightMode)
   const activeRightTab = useAppStore((s) => s.activeRightTab)
-  const activeDocPill = useAppStore((s) => s.activeDocPill)
-  const openDocTabs = useAppStore((s) => s.openDocTabs)
+  const hasTabs = useAppStore((s) => tabsIn(s, "right").length > 0)
   const fullView = useAppStore((s) => s.fullView)
   const chatCollapsedByRight = useAppStore((s) => s.chatCollapsedByRight)
-  const openRightTab = useAppStore((s) => s.openRightTab)
-  const closeDocumentToContext = useAppStore((s) => s.closeDocumentToContext)
   const setFullView = useAppStore((s) => s.setFullView)
   const toggleRightSidebar = useAppStore((s) => s.toggleRightSidebar)
   const addSlide = useAppStore((s) => s.addSlide)
 
-  const currentPill =
-    activeDocPill ?? (import.meta.env.MODE === "test" ? "lookup.rs" : "Code")
-  const backgroundTabs = openDocTabs
-    .filter((t) => t.pill !== currentPill)
-    .slice(-1)
-
   return (
     <div className="rayu-panel-header flex h-[46px] shrink-0 items-center gap-1.5 border-b border-hairline bg-canvas px-3 select-none">
-      {rightMode === "context" ? (
+      {rightMode === "context" && !hasTabs ? (
         <div className="ml-auto flex items-center">
           <SixIconStrip />
         </div>
@@ -914,48 +903,7 @@ export function RightSidebarTopBar() {
             </button>
           )}
 
-          {backgroundTabs.map((bgTab, idx) => (
-            <button
-              key={`${bgTab.tab}-${bgTab.pill}`}
-              type="button"
-              onClick={() => openRightTab(bgTab.tab, bgTab.pill, bgTab.filePath)}
-              className="inline-flex h-7 max-w-[180px] cursor-pointer items-center gap-2 rounded-[7px] px-2 text-xs text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-            >
-              <span className="truncate">{bgTab.pill}</span>
-              <span className="font-mono text-[10px] opacity-70">
-                {formatShortcutLabel(`⌘${idx + 1}`)}
-              </span>
-            </button>
-          ))}
-
-          <div className="inline-flex h-7 max-w-[240px] items-center gap-1.5 rounded-[7px] bg-active pr-1.5 pl-2.5 text-[13px] font-medium text-ink">
-            <span className="truncate" data-testid="active-doc-pill">
-              {currentPill}
-            </span>
-            {backgroundTabs.length > 0 ? (
-              <span className="font-mono text-[10px] text-muted-ink">
-                {formatShortcutLabel(`⌘${backgroundTabs.length + 1}`)}
-              </span>
-            ) : null}
-            <button
-              type="button"
-              aria-label="Close document"
-              title="Back to Context"
-              onClick={closeDocumentToContext}
-              className="grid size-[18px] shrink-0 cursor-pointer place-items-center rounded-[5px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-            >
-              <svg
-                className="size-3"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.75"
-                aria-hidden="true"
-              >
-                <path d="M6 6l12 12M18 6 6 18" />
-              </svg>
-            </button>
-          </div>
+          <PanelTabs dock="right" />
 
           {activeRightTab === "slide" ? (
             <button
@@ -980,8 +928,6 @@ export function RightSidebarTopBar() {
               </svg>
             </button>
           ) : null}
-
-          <span className="flex-1" />
 
           {fullView ? (
             <div className="inline-flex items-center gap-1">

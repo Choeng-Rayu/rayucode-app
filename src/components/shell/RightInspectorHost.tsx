@@ -1,6 +1,7 @@
 import * as React from "react"
 import { PanelLeftOpen } from "lucide-react"
 
+import { PanelSlot } from "@/components/shell/panels/PanelLayer"
 import { RightSidebarTopBar } from "@/components/shell/TopBar"
 import { ContextSkeleton } from "@/components/ui/page-skeletons"
 import { SectionErrorBoundary } from "@/components/ui/section-error-boundary"
@@ -12,6 +13,7 @@ import {
 import { PreviewsHost } from "@/features/previews"
 import { useAnimatedPresence } from "@/hooks/use-animated-presence"
 import { useAppStore, type RightTabId } from "@/lib/app-store"
+import { LIVE_PANELS } from "@/lib/panel-dock"
 import { formatShortcutLabel } from "@/lib/platform-paths"
 import { cn } from "@/lib/utils"
 
@@ -24,14 +26,6 @@ export interface RightInspectorHostProps {
   swarmSlot?: React.ReactNode
 }
 
-const SELF_HEADERED_TABS = new Set<RightTabId>([
-  "terminal",
-  "diff",
-  "browser",
-  "files",
-  "swarm",
-])
-
 /** Minimum comfortable width of the chat session pane before snap-clipping (matches Codex). */
 const MIN_CHAT_WIDTH_PX = 320
 /** Dragging the right-panel divider further left than this remaining chat width snaps & clips the chat session. */
@@ -43,19 +37,19 @@ function getDefaultWidthClass(
   activeRightTab: RightTabId
 ): string {
   if (rightMode === "context") {
-    return "w-[332px] max-w-[calc(100%-320px)]"
+    return "w-[332px] max-w-[calc(100%-var(--chat-room,320px))]"
   }
   switch (activeRightTab) {
     case "diff":
-      return "w-[64%] min-w-[min(420px,calc(100%-320px))] max-w-[calc(100%-320px)]"
+      return "w-[64%] min-w-[min(420px,calc(100%-var(--chat-room,320px)))] max-w-[calc(100%-var(--chat-room,320px))]"
     case "swarm":
-      return "w-[58%] min-w-[min(440px,calc(100%-320px))] max-w-[calc(100%-320px)]"
+      return "w-[58%] min-w-[min(440px,calc(100%-var(--chat-room,320px)))] max-w-[calc(100%-var(--chat-room,320px))]"
     case "files":
-      return "w-[60%] min-w-[min(400px,calc(100%-320px))] max-w-[calc(100%-320px)]"
+      return "w-[60%] min-w-[min(400px,calc(100%-var(--chat-room,320px)))] max-w-[calc(100%-var(--chat-room,320px))]"
     case "browser":
-      return "w-[56%] min-w-[380px] max-w-[calc(100%-320px)]"
+      return "w-[56%] min-w-[min(380px,calc(100%-var(--chat-room,320px)))] max-w-[calc(100%-var(--chat-room,320px))]"
     case "terminal":
-      return "w-[46%] min-w-[340px] max-w-[calc(100%-320px)]"
+      return "w-[46%] min-w-[min(340px,calc(100%-var(--chat-room,320px)))] max-w-[calc(100%-var(--chat-room,320px))]"
     case "slide":
     case "excel":
     case "word":
@@ -68,9 +62,9 @@ function getDefaultWidthClass(
     case "data":
     case "notebook":
     case "code":
-      return "w-[54%] min-w-[380px] max-w-[calc(100%-320px)]"
+      return "w-[54%] min-w-[min(380px,calc(100%-var(--chat-room,320px)))] max-w-[calc(100%-var(--chat-room,320px))]"
     default:
-      return "w-[332px] max-w-[calc(100%-320px)]"
+      return "w-[332px] max-w-[calc(100%-var(--chat-room,320px))]"
   }
 }
 
@@ -148,10 +142,6 @@ export function RightInspectorHost({
   }
 
   const isSlidingClosed = !visible && !fullView
-  const hasCustomSelfHeader =
-    rightMode === "document" &&
-    !documentSlot &&
-    SELF_HEADERED_TABS.has(activeRightTab)
   const isSeamlessContextHeader =
     rightMode === "context" && !fullView && !chatCollapsedByRight
 
@@ -161,6 +151,9 @@ export function RightInspectorHost({
     }
     if (rightMode === "document" && documentSlot) {
       return documentSlot
+    }
+    if (rightMode === "document" && LIVE_PANELS.has(activeRightTab)) {
+      return <PanelSlot tab={activeRightTab} />
     }
     return (
       <InspectorSidebar
@@ -210,7 +203,7 @@ export function RightInspectorHost({
                   !leftCollapsed && "border-t",
                   rightWidthPx === null
                     ? getDefaultWidthClass(rightMode, activeRightTab)
-                    : "min-w-[280px] max-w-[calc(100%-320px)]"
+                    : "min-w-[280px] max-w-[calc(100%-var(--chat-room,320px))]"
                 )
       )}
     >
@@ -265,7 +258,7 @@ export function RightInspectorHost({
         </div>
       )}
 
-      {!hasCustomSelfHeader && <RightSidebarTopBar />}
+      <RightSidebarTopBar />
 
       <div
         key={`${rightMode}:${activeRightTab}`}

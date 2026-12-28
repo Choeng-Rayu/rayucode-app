@@ -22,6 +22,8 @@ describe("AppShell & IconRail", () => {
       activeCodeFile: "lookup.rs",
       activeCodeLine: 21,
       fullView: false,
+      openDocTabs: [],
+      movedPanels: {},
     })
   })
 
@@ -86,11 +88,13 @@ describe("AppShell & IconRail", () => {
 
     expect(screen.getByTestId("active-doc-pill")).toHaveTextContent("lookup.rs")
 
-    const closeDocBtn = screen.getByRole("button", { name: "Close document" })
-    await act(async () => {
-      fireEvent.click(closeDocBtn)
-    })
-
+    // Closing one tab shows the one before it, the last one leads back to Context Mode
+    for (const [name, next] of [["lookup.rs", "files"], ["Files", "diff"], ["Changes", "overview"]] as const) {
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: `Close ${name}` }))
+      })
+      expect(useAppStore.getState().activeRightTab).toBe(next)
+    }
     expect(useAppStore.getState().rightMode).toBe("context")
     expect(screen.queryByTestId("active-doc-pill")).not.toBeInTheDocument()
 
@@ -164,8 +168,7 @@ describe("AppShell & IconRail", () => {
     await act(async () => {
       useAppStore.getState().openDocPreview("browser", "localhost:3000")
     })
-    expect(screen.getByTestId("previews-host")).toHaveAttribute(
-      "data-preview-tab",
+    expect(screen.getAllByTestId("previews-host").map((host) => host.dataset.previewTab)).toContain(
       "browser"
     )
     expect(screen.getByTestId("browser-pane")).toBeInTheDocument()
@@ -176,8 +179,7 @@ describe("AppShell & IconRail", () => {
         .getState()
         .openDocPreview("excel", "Q4-Token-Cost-Model.xlsx")
     })
-    expect(screen.getByTestId("previews-host")).toHaveAttribute(
-      "data-preview-tab",
+    expect(screen.getAllByTestId("previews-host").map((host) => host.dataset.previewTab)).toContain(
       "excel"
     )
     expect(screen.getByTestId("excel-pane")).toBeInTheDocument()
@@ -186,8 +188,7 @@ describe("AppShell & IconRail", () => {
     await act(async () => {
       useAppStore.getState().openDocPreview("markdown", "MIGRATION_PLAN.md")
     })
-    expect(screen.getByTestId("previews-host")).toHaveAttribute(
-      "data-preview-tab",
+    expect(screen.getAllByTestId("previews-host").map((host) => host.dataset.previewTab)).toContain(
       "markdown"
     )
     expect(screen.getByTestId("markdown-pane")).toBeInTheDocument()

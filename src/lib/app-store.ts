@@ -10,6 +10,22 @@ import { endedAgents, type SwarmLiveModel } from "@rayu-dev/rayucode-message-ui/
 import { create } from "zustand"
 
 import { hasAgentEnded, isAgentPermission } from "../../electron/shared/agent-permissions.js"
+import {
+  bringToFront,
+  dockOf,
+  frontOf,
+  isSameTab,
+  keepPlaces,
+  MIN_DOCK_SIZE,
+  movePanelTo,
+  readPlaces,
+  showNextIn,
+  tabsIn,
+  withTab,
+  type DockId,
+  type PanelPlaces,
+  type SideDockId,
+} from "./panel-dock"
 
 import type {
   FileChangesSnapshot,
@@ -247,6 +263,8 @@ export interface AppStoreState {
   leftCollapsed: boolean
   rightCollapsed: boolean
   rightMode: RightPaneMode
+  movedPanels: PanelPlaces["movedPanels"]
+  sideDocks: PanelPlaces["sideDocks"]
   activeRightTab: RightTabId
   activeDocPill: string | null
   activeCodeFile: string | null
@@ -383,7 +401,11 @@ export interface AppStoreState {
   openInAppBrowser: (url: string) => void
   /** Remember where the in-app browser is, so it returns there after switching tabs. */
   setBrowserLocation: (url: string | null) => void
-  closeDocTab: (pill: string) => void
+  /** Closes a tab. Without `tab`, the first one with this name. */
+  closeDocTab: (pill: string, tab?: RightTabId) => void
+  movePanel: (tab: RightTabId, dock: DockId) => void
+  setSideDockSize: (dock: SideDockId, size: number) => void
+  hideSideDock: (dock: SideDockId) => void
   closeDocumentToContext: () => void
   setFullView: (fullView: boolean) => void
   setKeepAwake: (keepAwake: boolean) => void
@@ -512,6 +534,42 @@ const DEFAULT_SLIDE_DECK: SlideDeckState = {
       layout: "decisions",
     },
   ],
+}
+
+/** Tells the viewer of a kind of file which file it shows. */
+function pathPatchOf(tab: RightTabId, path: string | undefined): Partial<AppStoreState> {
+  if (!path) return {}
+  switch (tab) {
+    case "excel":
+      return { activeExcelFilePath: path }
+    case "word":
+      return { activeWordFilePath: path }
+    case "slide":
+      return { activeSlideFilePath: path }
+    case "markdown":
+      return { activeMarkdownFilePath: path }
+    case "video":
+    case "audio":
+    case "pdf":
+      return { activeMediaFilePath: path }
+    case "image":
+      return { activeMediaFilePath: path, activeImageDataUrl: null }
+    case "data":
+      return { activeDataFilePath: path }
+    case "notebook":
+      return { activeNotebookFilePath: path }
+    case "code":
+      return { activeCodeFile: path }
+    default:
+      return {}
+  }
+}
+
+/** The swarm leaves the left or the bottom, for example because it takes the whole page. */
+function withoutSwarmBeside(state: AppStoreState): Partial<AppStoreState> {
+  const dock = dockOf(state, "swarm")
+  if (dock === "right" || state.sideDocks[dock].tab !== "swarm") return {}
+  return showNextIn({ ...state, openDocTabs: state.openDocTabs.filter((t) => t.tab !== "swarm") }, dock)
 }
 
 const DEFAULT_TAB_PILLS: Record<RightTabId, string | null> = {
@@ -729,6 +787,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   leftCollapsed: false,
   rightCollapsed: true,
   rightMode: "context",
+  ...readPlaces(),
   activeRightTab: "overview",
   activeDocPill: null,
   activeCodeFile: IS_TEST_ENV ? "lookup.rs" : null,
@@ -1354,100 +1413,36 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       })
       return
     }
-    const resolvedPill =
-      pillLabel !== undefined ? pillLabel : DEFAULT_TAB_PILLS[tab]
+    const pill = pillLabel !== undefined ? pillLabel : DEFAULT_TAB_PILLS[tab]
     set((state) => {
-      const matchedTab = resolvedPill
-        ? state.openDocTabs.find(
-            (t) => t.tab === tab && t.pill === resolvedPill
-          ) ?? state.openDocTabs.find((t) => t.pill === resolvedPill)
-        : undefined
-      const effectiveFilePath = filePath ?? matchedTab?.filePath
-      const pathPatch: Partial<AppStoreState> = {}
-      if (effectiveFilePath) {
-        if (tab === "excel") pathPatch.activeExcelFilePath = effectiveFilePath
-        else if (tab === "word") pathPatch.activeWordFilePath = effectiveFilePath
-        else if (tab === "slide")
-          pathPatch.activeSlideFilePath = effectiveFilePath
-        else if (tab === "markdown")
-          pathPatch.activeMarkdownFilePath = effectiveFilePath
-        else if (
-          tab === "video" ||
-          tab === "audio" ||
-          tab === "image" ||
-          tab === "pdf"
-        ) {
-          pathPatch.activeMediaFilePath = effectiveFilePath
-          if (tab === "image") pathPatch.activeImageDataUrl = null
-        } else if (tab === "data")
-          pathPatch.activeDataFilePath = effectiveFilePath
-        else if (tab === "notebook")
-          pathPatch.activeNotebookFilePath = effectiveFilePath
-        else if (tab === "code") pathPatch.activeCodeFile = effectiveFilePath
-      }
-      const nextTabs = resolvedPill
-        ? state.openDocTabs.some((t) => t.pill === resolvedPill && t.tab === tab)
-          ? state.openDocTabs.map((t) =>
-              t.pill === resolvedPill && t.tab === tab && effectiveFilePath
-                ? { ...t, filePath: effectiveFilePath }
-                : t
-            )
-          : [
-              ...state.openDocTabs,
-              {
-                tab,
-                pill: resolvedPill,
-                ...(effectiveFilePath ? { filePath: effectiveFilePath } : {}),
-              },
-            ].slice(-5)
-        : state.openDocTabs
+      const known =
+        state.openDocTabs.find((t) => t.tab === tab && t.pill === pill) ??
+        state.openDocTabs.find((t) => t.pill === pill)
+      const path = filePath ?? known?.filePath
       return {
-        ...pathPatch,
-        rightCollapsed: false,
-        rightMode: "document",
-        activeRightTab: tab,
-        activeDocPill: resolvedPill,
-        openDocTabs: nextTabs,
+        ...pathPatchOf(tab, path),
+        ...bringToFront(state, tab, pill),
+        ...(pill ? { openDocTabs: withTab(state.openDocTabs, { tab, pill, ...(path ? { filePath: path } : {}) }) } : {}),
       }
     })
   },
 
   openCodeFile: (file, line = null) => {
     set((state) => ({
-      rightCollapsed: false,
-      rightMode: "document",
-      activeRightTab: "code",
-      activeDocPill: file,
+      ...bringToFront(state, "code", file),
       activeCodeFile: file,
       activeCodeLine: line,
-      openDocTabs: state.openDocTabs.some((t) => t.pill === file)
-        ? state.openDocTabs.map((t) =>
-            t.pill === file ? { ...t, filePath: file } : t
-          )
-        : [
-            ...state.openDocTabs,
-            { tab: "code" as RightTabId, pill: file, filePath: file },
-          ].slice(-5),
+      openDocTabs: withTab(state.openDocTabs, { tab: "code", pill: file, filePath: file }),
     }))
   },
 
   openDiffFile: (filePath, sessionId) => {
     const pill = DEFAULT_TAB_PILLS.diff ?? "Changes"
     set((state) => ({
-      rightCollapsed: false,
-      rightMode: "document",
-      activeRightTab: "diff",
-      activeDocPill: pill,
+      ...bringToFront(state, "diff", pill),
       selectedDiffFilePath: filePath,
       activeSessionId: sessionId ?? state.activeSessionId,
-      openDocTabs: state.openDocTabs.some(
-        (t) => t.tab === "diff" && t.pill === pill
-      )
-        ? state.openDocTabs
-        : [
-            ...state.openDocTabs,
-            { tab: "diff" as RightTabId, pill },
-          ].slice(-5),
+      openDocTabs: withTab(state.openDocTabs, { tab: "diff", pill }),
     }))
   },
 
@@ -1543,72 +1538,14 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ selectedDiffFilePath })
   },
 
-  openDocPreview: (kind, pillLabel, filePath) => {
-    const tabMap: Record<DocPreviewKind, RightTabId> = {
-      code: "code",
-      excel: "excel",
-      word: "word",
-      markdown: "markdown",
-      browser: "browser",
-      terminal: "terminal",
-      diff: "diff",
-      files: "files",
-      slide: "slide",
-      diagram: "diagram",
-      video: "video",
-      audio: "audio",
-      image: "image",
-      pdf: "pdf",
-      data: "data",
-      notebook: "notebook",
-    }
-    const targetTab = tabMap[kind]
+  openDocPreview: (kind, pill, filePath) => {
     set((state) => {
-      const existingTab = state.openDocTabs.find(
-        (t) => t.pill === pillLabel && t.tab === targetTab
-      )
-      const effectivePath = filePath?.trim() || existingTab?.filePath?.trim()
-      const pathPatch: Partial<AppStoreState> = {}
-      if (kind === "code") {
-        pathPatch.activeCodeFile = effectivePath || pillLabel
-      } else if (effectivePath) {
-        if (kind === "excel") pathPatch.activeExcelFilePath = effectivePath
-        else if (kind === "word") pathPatch.activeWordFilePath = effectivePath
-        else if (kind === "slide") pathPatch.activeSlideFilePath = effectivePath
-        else if (kind === "markdown")
-          pathPatch.activeMarkdownFilePath = effectivePath
-        else if (
-          kind === "video" ||
-          kind === "audio" ||
-          kind === "image" ||
-          kind === "pdf"
-        ) {
-          pathPatch.activeMediaFilePath = effectivePath
-          if (kind === "image") pathPatch.activeImageDataUrl = null
-        } else if (kind === "data") pathPatch.activeDataFilePath = effectivePath
-        else if (kind === "notebook")
-          pathPatch.activeNotebookFilePath = effectivePath
-      }
+      const known = state.openDocTabs.find((t) => t.pill === pill && t.tab === kind)
+      const path = filePath?.trim() || known?.filePath?.trim()
       return {
-        ...pathPatch,
-        rightCollapsed: false,
-        rightMode: "document",
-        activeRightTab: targetTab,
-        activeDocPill: pillLabel,
-        openDocTabs: existingTab
-          ? state.openDocTabs.map((t) =>
-              t.pill === pillLabel && t.tab === targetTab && effectivePath
-                ? { ...t, filePath: effectivePath }
-                : t
-            )
-          : [
-              ...state.openDocTabs,
-              {
-                tab: targetTab,
-                pill: pillLabel,
-                ...(effectivePath ? { filePath: effectivePath } : {}),
-              },
-            ].slice(-5),
+        ...pathPatchOf(kind, kind === "code" ? path || pill : path),
+        ...bringToFront(state, kind, pill),
+        openDocTabs: withTab(state.openDocTabs, { tab: kind, pill, ...(path ? { filePath: path } : {}) }),
       }
     })
   },
@@ -1629,66 +1566,49 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }))
   },
 
-  closeDocTab: (pill) => {
+  closeDocTab: (pill, tab) => {
     set((state) => {
-      const closedTab = state.openDocTabs.find((t) => t.pill === pill)
-      const closingSwarm = closedTab?.tab === "swarm"
-      const swarmPatch = closingSwarm
-        ? {
-            swarmTab: { ...state.swarmTab, open: false, focusAgentId: undefined },
-            swarmTabTurnActivity: null,
-            dismissedSwarmRunKey:
-              state.swarmTab.runKey ?? state.dismissedSwarmRunKey,
-          }
-        : {}
-      const remaining = state.openDocTabs.filter((t) => t.pill !== pill)
-      if (remaining.length === 0 || state.activeDocPill === pill) {
-        const fallback = remaining[remaining.length - 1]
-        if (!fallback) {
-          return {
-            ...swarmPatch,
-            openDocTabs: [],
-            rightMode: "context",
-            activeRightTab: "overview",
-            activeDocPill: null,
-            fullView: false,
-          }
-        }
-        const pathPatch: Partial<AppStoreState> = {}
-        if (fallback.filePath) {
-          if (fallback.tab === "excel")
-            pathPatch.activeExcelFilePath = fallback.filePath
-          else if (fallback.tab === "word")
-            pathPatch.activeWordFilePath = fallback.filePath
-          else if (fallback.tab === "slide")
-            pathPatch.activeSlideFilePath = fallback.filePath
-          else if (fallback.tab === "markdown")
-            pathPatch.activeMarkdownFilePath = fallback.filePath
-          else if (
-            fallback.tab === "video" ||
-            fallback.tab === "audio" ||
-            fallback.tab === "image" ||
-            fallback.tab === "pdf"
-          ) {
-            pathPatch.activeMediaFilePath = fallback.filePath
-            if (fallback.tab === "image") pathPatch.activeImageDataUrl = null
-          } else if (fallback.tab === "data")
-            pathPatch.activeDataFilePath = fallback.filePath
-          else if (fallback.tab === "notebook")
-            pathPatch.activeNotebookFilePath = fallback.filePath
-          else if (fallback.tab === "code")
-            pathPatch.activeCodeFile = fallback.filePath
-        }
-        return {
-          ...swarmPatch,
-          ...pathPatch,
-          openDocTabs: remaining,
-          activeRightTab: fallback.tab,
-          activeDocPill: fallback.pill,
-        }
+      const closed = state.openDocTabs.find((t) => (tab ? isSameTab(t, { tab, pill }) : t.pill === pill))
+      const openDocTabs = state.openDocTabs.filter((t) => t !== closed)
+      const swarmPatch =
+        closed?.tab === "swarm"
+          ? {
+              swarmTab: { ...state.swarmTab, open: false, focusAgentId: undefined },
+              swarmTabTurnActivity: null,
+              dismissedSwarmRunKey: state.swarmTab.runKey ?? state.dismissedSwarmRunKey,
+            }
+          : {}
+      const dock = closed && dockOf(state, closed.tab)
+      const front = dock && frontOf(state, dock)
+      if (!closed || !dock || !front || !isSameTab(front, closed)) {
+        return { ...swarmPatch, openDocTabs }
       }
-      return { ...swarmPatch, openDocTabs: remaining }
+      const next = { ...state, openDocTabs }
+      const shown = tabsIn(next, dock).at(-1)
+      return {
+        ...swarmPatch,
+        ...(shown ? pathPatchOf(shown.tab, shown.filePath) : {}),
+        ...showNextIn(next, dock),
+        ...(dock === "right" && !shown ? { fullView: false } : {}),
+        openDocTabs,
+      }
     })
+  },
+
+  movePanel: (tab, dock) => {
+    set((state) => ({ ...movePanelTo(state, tab, dock), ...(state.activeRightTab === tab ? { fullView: false } : {}) }))
+    keepPlaces(get())
+  },
+
+  setSideDockSize: (dock, size) => {
+    set(({ sideDocks }) => ({
+      sideDocks: { ...sideDocks, [dock]: { ...sideDocks[dock], size: Math.max(MIN_DOCK_SIZE, Math.round(size)) } },
+    }))
+    keepPlaces(get())
+  },
+
+  hideSideDock: (dock) => {
+    set(({ sideDocks }) => ({ sideDocks: { ...sideDocks, [dock]: { ...sideDocks[dock], isOpen: false } } }))
   },
 
   closeDocumentToContext: () => {
@@ -1935,20 +1855,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   openDiagramPreview: (source, title) => {
     const pill = title?.trim() || "Flowchart"
     set((state) => ({
-      rightCollapsed: false,
-      rightMode: "document",
-      activeRightTab: "diagram",
-      activeDocPill: pill,
+      ...bringToFront(state, "diagram", pill),
       activeDiagram: {
         title: pill,
         source,
       },
-      openDocTabs: state.openDocTabs.some((t) => t.pill === pill)
-        ? state.openDocTabs
-        : [
-            ...state.openDocTabs,
-            { tab: "diagram" as RightTabId, pill },
-          ].slice(-5),
+      openDocTabs: withTab(state.openDocTabs, { tab: "diagram", pill }),
     }))
   },
 
@@ -2002,6 +1914,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
           prev.activeRoute === "home" || prev.activeRoute === "workspace"
             ? prev.activeRoute
             : "workspace",
+        ...withoutSwarmBeside(prev),
         ...(prev.activeRightTab === "swarm"
           ? {
               rightCollapsed: true,
@@ -2018,18 +1931,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       swarmTab: nextSwarmTab,
       swarmTabTurnActivity: nextTurnActivity,
       activeWorkspaceTab: "chat",
-      rightCollapsed: false,
-      rightMode: "document",
-      activeRightTab: "swarm",
-      activeDocPill: pillLabel,
+      ...bringToFront(prev, "swarm", pillLabel),
       openDocTabs: prev.openDocTabs.some((t) => t.tab === "swarm")
         ? prev.openDocTabs.map((t) =>
             t.tab === "swarm" ? { ...t, pill: pillLabel } : t
           )
-        : [
-            ...prev.openDocTabs,
-            { tab: "swarm" as RightTabId, pill: pillLabel },
-          ].slice(-5),
+        : withTab(prev.openDocTabs, { tab: "swarm", pill: pillLabel }),
     }))
   },
 
@@ -2044,6 +1951,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         activeWorkspaceTab: "chat",
         dismissedSwarmRunKey: keyToDismiss ?? state.dismissedSwarmRunKey,
         openDocTabs: state.openDocTabs.filter((t) => t.tab !== "swarm"),
+        ...withoutSwarmBeside(state),
         ...(closingRightSwarm
           ? {
               rightCollapsed: true,

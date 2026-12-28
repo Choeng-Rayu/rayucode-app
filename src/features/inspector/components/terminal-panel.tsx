@@ -1,8 +1,6 @@
 import * as React from "react"
 import {
   CornerDownLeft,
-  Maximize2,
-  Minimize2,
   MoreHorizontal,
   Play,
   Plus,
@@ -12,7 +10,6 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
-import { MoreOptionsMenu } from "@/components/shell/TopBar"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -140,10 +137,7 @@ export function TerminalPanel({ className }: TerminalPanelProps) {
   const theme = useAppStore((s) => s.theme)
   const accent = useAppStore((s) => s.accent)
   const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
-  const fullView = useAppStore((s) => s.fullView)
-  const setFullView = useAppStore((s) => s.setFullView)
-  const chatCollapsedByRight = useAppStore((s) => s.chatCollapsedByRight)
-  const toggleRightSidebar = useAppStore((s) => s.toggleRightSidebar)
+  const closeDocTab = useAppStore((s) => s.closeDocTab)
 
   const resolvedProjectCwd =
     activeWorkspacePath ?? inspector?.environment.path ?? undefined
@@ -252,7 +246,7 @@ export function TerminalPanel({ className }: TerminalPanelProps) {
       void ipcClient.terminal.ptyKill(tabId)
     }
     if (tabs.length <= 1) {
-      toggleRightSidebar()
+      closeDocTab("Terminal", "terminal")
       return
     }
     setTabs((prev) => {
@@ -361,8 +355,8 @@ export function TerminalPanel({ className }: TerminalPanelProps) {
         className
       )}
     >
-      {/* Unified Claude-style Terminal Top Bar */}
-      <div className="rayu-panel-header flex h-[46px] shrink-0 items-center gap-1 border-b border-hairline bg-canvas px-3 font-sans select-none">
+      {/* The terminals of this panel */}
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-hairline-soft bg-canvas px-2.5 font-sans select-none">
         <div className="flex min-w-0 items-center gap-0.5 overflow-x-auto">
           {tabs.map((tab) => {
             const isActive = tab.id === activeTab.id
@@ -415,7 +409,6 @@ export function TerminalPanel({ className }: TerminalPanelProps) {
         <span className="flex-1" />
 
         <div className="flex items-center gap-0.5">
-          {(fullView || chatCollapsedByRight) && <MoreOptionsMenu />}
           <DropdownMenu>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -480,48 +473,6 @@ export function TerminalPanel({ className }: TerminalPanelProps) {
               </button>
             </TooltipTrigger>
             <TooltipContent side="bottom">Clear terminal</TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label={fullView ? "Exit full view" : "Full view"}
-                onClick={() => setFullView(!fullView)}
-                className="grid size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-              >
-                {fullView ? (
-                  <Minimize2
-                    className="size-3.5"
-                    strokeWidth={1.65}
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Maximize2
-                    className="size-3.5"
-                    strokeWidth={1.65}
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {fullView ? "Exit full view" : "Full view"}
-            </TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label="Close terminal"
-                onClick={toggleRightSidebar}
-                className="grid size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-              >
-                <X className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">Close</TooltipContent>
           </Tooltip>
         </div>
       </div>

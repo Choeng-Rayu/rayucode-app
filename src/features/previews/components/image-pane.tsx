@@ -25,6 +25,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
+import { pillInFront } from "@/lib/panel-dock"
 import { ipcClient, type MediaAssetDescriptor } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
@@ -40,7 +41,7 @@ const MAX_ZOOM = 400
 export function ImagePane({ className }: ImagePaneProps) {
   const activeMediaFilePath = useAppStore((s) => s.activeMediaFilePath)
   const activeImageDataUrl = useAppStore((s) => s.activeImageDataUrl)
-  const activeDocPill = useAppStore((s) => s.activeDocPill)
+  const activeDocPill = useAppStore((s) => pillInFront(s, "image"))
   const openImageFile = useAppStore((s) => s.openImageFile)
   const closeDocumentToContext = useAppStore((s) => s.closeDocumentToContext)
 

@@ -26,6 +26,7 @@ import {
   detectLineEnding,
   normalizeToLf,
 } from "@/lib/platform-paths"
+import { isPanelShown, pillInFront } from "@/lib/panel-dock"
 import { cn } from "@/lib/utils"
 
 import { openMarkdownInVSCode, previewsQueryOptions } from "../api/previews-api"
@@ -78,8 +79,8 @@ export function MarkdownPane({ className }: MarkdownPaneProps) {
   const fullView = useAppStore((s) => s.fullView)
   const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
-  const activeRightTab = useAppStore((s) => s.activeRightTab)
-  const activeDocPill = useAppStore((s) => s.activeDocPill)
+  const isInFront = useAppStore((s) => isPanelShown(s, "markdown"))
+  const activeDocPill = useAppStore((s) => pillInFront(s, "markdown"))
   const activeMarkdownFilePath = useAppStore((s) => s.activeMarkdownFilePath)
   const openMarkdownFile = useAppStore((s) => s.openMarkdownFile)
 
@@ -103,7 +104,7 @@ export function MarkdownPane({ className }: MarkdownPaneProps) {
       /[\\/]/.test(activeDocPill!.trim()))
 
   const requestedPath =
-    activeRightTab === "markdown"
+    isInFront
       ? activeMarkdownFilePath?.trim() ||
         (pillLooksLikeFile ? activeDocPill!.trim() : "")
       : ""

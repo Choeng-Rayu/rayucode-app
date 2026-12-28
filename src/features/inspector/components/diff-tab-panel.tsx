@@ -17,9 +17,7 @@ import {
   GitBranch,
   GitCommitHorizontal,
   Info,
-  Maximize2,
   MessageSquarePlus,
-  Minimize2,
   MoreHorizontal,
   Plus,
   RefreshCw,
@@ -32,7 +30,6 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
-import { MoreOptionsMenu } from "@/components/shell/TopBar"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -64,7 +61,6 @@ import {
 } from "@/lib/ipc-client"
 import {
   fileChangePathsMatch,
-  formatShortcutLabel,
   pathBasename,
 } from "@/lib/platform-paths"
 import { cn } from "@/lib/utils"
@@ -310,7 +306,6 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
 
   const decisionMutation = useDiffDecisionMutation()
   const openCodeFile = useAppStore((s) => s.openCodeFile)
-  const openRightTab = useAppStore((s) => s.openRightTab)
   const openDocPreview = useAppStore((s) => s.openDocPreview)
   const setActiveRoute = useAppStore((s) => s.setActiveRoute)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
@@ -320,10 +315,6 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
   )
   const setSessionFileChanges = useAppStore((s) => s.setSessionFileChanges)
   const setPendingStreamPrompt = useAppStore((s) => s.setPendingStreamPrompt)
-  const fullView = useAppStore((s) => s.fullView)
-  const setFullView = useAppStore((s) => s.setFullView)
-  const chatCollapsedByRight = useAppStore((s) => s.chatCollapsedByRight)
-  const toggleRightSidebar = useAppStore((s) => s.toggleRightSidebar)
   const [isInitializingRepo, setIsInitializingRepo] = React.useState(false)
 
   const [manualSelection, setManualSelection] = React.useState<{
@@ -638,47 +629,6 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
         data-testid="inspector-diff-not-git-repo"
         className={cn("flex min-h-0 flex-1 flex-col bg-canvas", className)}
       >
-        <div className="rayu-panel-header flex h-[46px] shrink-0 items-center gap-2 border-b border-hairline bg-canvas px-3 select-none">
-          <div className="inline-flex h-7 items-center gap-2 rounded-[8px] bg-active pr-1.5 pl-2.5 text-[13px] font-medium text-ink">
-            <FileDiff
-              className="size-3.5 text-muted-ink"
-              strokeWidth={1.65}
-              aria-hidden="true"
-            />
-            <span>Changes</span>
-            <button
-              type="button"
-              aria-label="Close diff panel"
-              onClick={toggleRightSidebar}
-              className="grid size-4 cursor-pointer place-items-center rounded text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-            >
-              <X className="size-3" strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          </div>
-          <span className="flex-1" />
-          <div className="flex items-center gap-0.5">
-            {(fullView || chatCollapsedByRight) && <MoreOptionsMenu />}
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  type="button"
-                  aria-label={fullView ? "Exit full view" : "Full view"}
-                  onClick={() => setFullView(!fullView)}
-                  className="grid size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-                >
-                  {fullView ? (
-                    <Minimize2 className="size-3.5" strokeWidth={1.65} />
-                  ) : (
-                    <Maximize2 className="size-3.5" strokeWidth={1.65} />
-                  )}
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="bottom">
-                {fullView ? "Exit full view" : "Full view"}
-              </TooltipContent>
-            </Tooltip>
-          </div>
-        </div>
         <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
           <div className="grid size-10 place-items-center rounded-xl border border-hairline bg-raised text-muted-ink">
             <GitBranch className="size-4" strokeWidth={1.7} aria-hidden="true" />
@@ -1289,68 +1239,6 @@ export function DiffTabPanel({ className }: DiffTabPanelProps) {
       data-testid="inspector-diff-panel"
       className={cn("flex min-h-0 flex-1 flex-col bg-canvas", className)}
     >
-      {/* Row 1: Top Tab Bar ([± Changes  ⌘1 ×]  +  ...  ⤢  ×) */}
-      <div className="rayu-panel-header flex h-[46px] shrink-0 items-center gap-1.5 border-b border-hairline bg-canvas px-3 select-none">
-        <div className="inline-flex h-7 items-center gap-2 rounded-[8px] bg-active pr-1.5 pl-2.5 text-[13px] font-medium text-ink">
-          <FileDiff
-            className="size-3.5 text-muted-ink"
-            strokeWidth={1.65}
-            aria-hidden="true"
-          />
-          <span>Changes</span>
-          <span className="font-mono text-[10.5px] text-muted-ink">
-            {formatShortcutLabel("⌘1")}
-          </span>
-          <button
-            type="button"
-            aria-label="Close diff panel"
-            onClick={toggleRightSidebar}
-            className="grid size-4 cursor-pointer place-items-center rounded text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-          >
-            <X className="size-3" strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </div>
-
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <button
-              type="button"
-              aria-label="Open files panel"
-              onClick={() => openRightTab("files", "Files")}
-              className="grid size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-            >
-              <Plus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          </TooltipTrigger>
-          <TooltipContent side="bottom">Open Files</TooltipContent>
-        </Tooltip>
-
-        <span className="flex-1" />
-
-        <div className="flex items-center gap-0.5">
-          {(fullView || chatCollapsedByRight) && <MoreOptionsMenu />}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label={fullView ? "Exit full view" : "Full view"}
-                onClick={() => setFullView(!fullView)}
-                className="grid size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-              >
-                {fullView ? (
-                  <Minimize2 className="size-3.5" strokeWidth={1.65} />
-                ) : (
-                  <Maximize2 className="size-3.5" strokeWidth={1.65} />
-                )}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {fullView ? "Exit full view" : "Full view"}
-            </TooltipContent>
-          </Tooltip>
-        </div>
-      </div>
-
       {/* Row 2: Pill Controls Toolbar (Branch scope, base branch, right action capsule, tree toggle) */}
       <div className="flex shrink-0 flex-wrap items-center gap-2 px-3 py-2.5 select-none">
         {/* Branch / Scope Pill */}

@@ -118,6 +118,7 @@ export function useBrowserBounds({
     }
 
     window.addEventListener("resize", scheduleMeasurement, { passive: true })
+    window.addEventListener("panel-moved", scheduleMeasurement)
 
     return () => {
       if (rafRef.current !== null && typeof window !== "undefined") {
@@ -126,6 +127,7 @@ export function useBrowserBounds({
       }
       observer?.disconnect()
       window.removeEventListener("resize", scheduleMeasurement)
+      window.removeEventListener("panel-moved", scheduleMeasurement)
     }
   }, [enabled, url, zoom, deviceMode, fullView, isNativeWebView, onBoundsChange])
 

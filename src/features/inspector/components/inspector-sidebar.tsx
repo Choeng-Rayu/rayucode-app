@@ -16,7 +16,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { ContextSkeleton } from "@/components/ui/page-skeletons"
 import { SectionErrorBoundary } from "@/components/ui/section-error-boundary"
-import { useAppStore, type RightPaneMode } from "@/lib/app-store"
+import { useAppStore, type RightPaneMode, type RightTabId } from "@/lib/app-store"
 import { cn } from "@/lib/utils"
 
 import type { PreviewDocumentTab } from "../types"
@@ -38,6 +38,8 @@ const TerminalPanel = React.lazy(() =>
 export interface InspectorSidebarProps {
   /** Optional explicit override; defaults to `useAppStore((s) => s.rightMode)`. */
   mode?: RightPaneMode
+  /** The panel to show; without it the one in front on the right. */
+  tab?: RightTabId
   /**
    * Optional renderer or ReactNode for document previews (`browser` | `excel` | `markdown`),
    * supplied by `features/previews`.
@@ -159,12 +161,14 @@ function DefaultPreviewPlaceholder({ tab }: { tab: PreviewDocumentTab }) {
 
 export function InspectorSidebar({
   mode,
+  tab,
   previewFallback,
   swarmSlot,
   className,
 }: InspectorSidebarProps) {
   const storeMode = useAppStore((s) => s.rightMode)
-  const activeRightTab = useAppStore((s) => s.activeRightTab)
+  const frontTab = useAppStore((s) => s.activeRightTab)
+  const activeRightTab = tab ?? frontTab
   const resolvedMode = mode ?? storeMode
 
   const renderContent = () => {

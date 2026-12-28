@@ -26,6 +26,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
+import { pillInFront } from "@/lib/panel-dock"
 import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
@@ -254,7 +255,7 @@ export function DataTreePane({ className }: DataTreePaneProps) {
   const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
   const activeDataFilePath = useAppStore((s) => s.activeDataFilePath)
-  const activeDocPill = useAppStore((s) => s.activeDocPill)
+  const activeDocPill = useAppStore((s) => pillInFront(s, "data"))
   const openCodeFile = useAppStore((s) => s.openCodeFile)
   const closeDocumentToContext = useAppStore((s) => s.closeDocumentToContext)
 

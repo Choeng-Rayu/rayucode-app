@@ -10,6 +10,9 @@ import {
   RightInspectorHost,
   type RightInspectorHostProps,
 } from "@/components/shell/RightInspectorHost"
+import { DropZones } from "@/components/shell/panels/DropZones"
+import { PanelLayer } from "@/components/shell/panels/PanelLayer"
+import { SideDock } from "@/components/shell/panels/SideDock"
 import { SideChatDrawer } from "@/components/shell/SideChatDrawer"
 import { TopBar } from "@/components/shell/TopBar"
 import { WindowControls } from "@/components/shell/WindowControls"
@@ -19,6 +22,7 @@ import { previewsKeys, type PreviewsViewModel } from "@/features/previews"
 import { useAppStore, type SlideItem } from "@/lib/app-store"
 import { ipcClient, type DesktopArtifactEvent } from "@/lib/ipc-client"
 import { officeWorkbookToPreviewState } from "@/lib/office-workbook"
+import { dockOf, frontOf, isPanelShown, type SideDockId } from "@/lib/panel-dock"
 import { cn } from "@/lib/utils"
 
 export interface AppShellProps extends RightInspectorHostProps {
@@ -177,6 +181,8 @@ export function AppShell({
           state.activeRightTab === "terminal"
         ) {
           state.toggleRightSidebar()
+        } else if (isPanelShown(state, "terminal")) {
+          state.hideSideDock(dockOf(state, "terminal") as SideDockId)
         } else {
           state.openRightTab("terminal", "Terminal")
         }
@@ -202,16 +208,17 @@ export function AppShell({
   const fullView = useAppStore((s) => s.fullView)
   const routeMeta = ROUTES[activeRoute] ?? ROUTES.home
   const isFullPageSettings = activeRoute === "settings"
+  const hasLeftDock =
+    useAppStore((s) => frontOf(s, "left") !== null) && routeMeta.hasRightInspector
   React.useEffect(() => {
     if (
       routeMeta.hasRightInspector &&
-      !rightCollapsed &&
-      rightMode === "document" &&
+      (hasLeftDock || (!rightCollapsed && rightMode === "document")) &&
       window.innerWidth < 1280
     ) {
       setLeftCollapsed(true)
     }
-  }, [activeRightTab, rightCollapsed, rightMode, routeMeta.hasRightInspector, setLeftCollapsed])
+  }, [activeRightTab, hasLeftDock, rightCollapsed, rightMode, routeMeta.hasRightInspector, setLeftCollapsed])
 
   const isChatClipped =
     routeMeta.hasRightInspector &&
@@ -227,6 +234,7 @@ export function AppShell({
         !isFullPageSettings && leftCollapsed ? "bg-canvas" : "bg-chrome"
       )}
     >
+      <PanelLayer>
       {isFullPageSettings ? (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -239,10 +247,13 @@ export function AppShell({
         <>
           <LeftSidebar />
 
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div
             data-slot="workspace-split-stage"
+            style={hasLeftDock ? ({ "--chat-room": "560px" } as React.CSSProperties) : undefined}
             className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
           >
+            {hasLeftDock && <SideDock dock="left" swarmSlot={swarmSlot} />}
             {!isChatClipped && (
               <div className="flex min-h-0 min-w-[320px] flex-1 flex-col overflow-hidden">
                 <main
@@ -282,11 +293,19 @@ export function AppShell({
               />
             )}
           </div>
+          {routeMeta.hasRightInspector && (
+            <>
+              <SideDock dock="bottom" swarmSlot={swarmSlot} />
+              <DropZones />
+            </>
+          )}
+          </div>
           {/* Last on purpose: macOS applies drag areas in document order, so a
               title row after these buttons would swallow their clicks. */}
           <WindowControls />
         </>
       )}
+      </PanelLayer>
       <QuitDialog />
       <WindowSync />
     </div>
