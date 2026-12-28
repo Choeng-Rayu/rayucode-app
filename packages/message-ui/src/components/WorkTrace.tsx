@@ -50,6 +50,7 @@ import { ShellCard } from "./ShellCard";
 import { ToolDuration } from "./ToolDuration";
 import { ToolStepCard } from "./ToolStepCard";
 import { ToolVisualIcon } from "./ToolVisualIcon";
+import { describeConnectionPhase } from "../lib/connection-phase";
 
 export interface WorkTraceSummaryMetrics {
   fileCount: number;
@@ -1127,6 +1128,7 @@ export const WorkTrace = React.memo(function WorkTrace({
     [coalescedGroups, workedDuration],
   );
 
+  const connectionPhase = describeConnectionPhase(connectionPhaseLabel);
   const liveHeaderContent = React.useMemo(
     () => (
       <>
@@ -1136,10 +1138,10 @@ export const WorkTrace = React.memo(function WorkTrace({
           isLive={isLive}
           fallback={workedDuration || "1s"}
         />
-        {connectionPhaseLabel ? ` · ${connectionPhaseLabel}` : null}
+        {connectionPhase ? ` · ${connectionPhase}` : null}
       </>
     ),
-    [connectionPhaseLabel, isLive, startedAtMs, workedDuration],
+    [connectionPhase, isLive, startedAtMs, workedDuration],
   );
 
   const completedHeaderLabel = React.useMemo(() => {
