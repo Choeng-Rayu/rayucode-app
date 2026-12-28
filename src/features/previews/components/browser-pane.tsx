@@ -7,14 +7,11 @@ import {
   Check,
   ExternalLink,
   Globe,
-  Maximize2,
   MessageSquare,
-  Minimize2,
   Minus,
   Monitor,
   MoreHorizontal,
   MousePointerClick,
-  PanelRight,
   Plus,
   Puzzle,
   RotateCw,
@@ -25,7 +22,6 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
-import { MoreOptionsMenu } from "@/components/shell/TopBar"
 import { formatShortcutLabel } from "@/lib/platform-paths"
 import {
   DropdownMenu,
@@ -153,8 +149,7 @@ export function BrowserPane({ className }: BrowserPaneProps) {
   const queryClient = useQueryClient()
   const fullView = useAppStore((s) => s.fullView)
   const setFullView = useAppStore((s) => s.setFullView)
-  const chatCollapsedByRight = useAppStore((s) => s.chatCollapsedByRight)
-  const toggleRightSidebar = useAppStore((s) => s.toggleRightSidebar)
+  const closeDocTab = useAppStore((s) => s.closeDocTab)
 
   const { data } = useQuery(previewsQueryOptions())
   const browserData = data?.browser
@@ -430,7 +425,7 @@ export function BrowserPane({ className }: BrowserPaneProps) {
   const handleCloseTab = (tabId: string) => {
     if (tabs.length <= 1) {
       setBrowserLocation(null)
-      toggleRightSidebar()
+      closeDocTab("Browser", "browser")
       return
     }
     const nextTabs = tabs.filter((t) => t.id !== tabId)
@@ -625,8 +620,8 @@ export function BrowserPane({ className }: BrowserPaneProps) {
         className
       )}
     >
-      {/* Row 1: Codex-Style Browser Tab Strip (46px with crisp bottom hairline) */}
-      <div className="rayu-panel-header flex h-[46px] shrink-0 items-center gap-1.5 border-b border-hairline bg-canvas px-2.5 select-none">
+      {/* The pages of this browser */}
+      <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-hairline-soft bg-canvas px-2.5 select-none">
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           {tabs.map((tab, idx) => {
             const isActive = tab.id === activeTab.id
@@ -691,56 +686,6 @@ export function BrowserPane({ className }: BrowserPaneProps) {
               </button>
             </TooltipTrigger>
             <TooltipContent side="bottom">New tab</TooltipContent>
-          </Tooltip>
-        </div>
-
-        {/* Right Header Controls: More Options (when full/clipped), Full View + Sidebar Toggle */}
-        <div className="flex shrink-0 items-center gap-1">
-          {(fullView || chatCollapsedByRight) && <MoreOptionsMenu />}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label={fullView ? "Exit full view" : "Full view"}
-                onClick={() => setFullView(!fullView)}
-                className="grid size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-              >
-                {fullView ? (
-                  <Minimize2
-                    className="size-3.5"
-                    strokeWidth={1.65}
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Maximize2
-                    className="size-3.5"
-                    strokeWidth={1.65}
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {fullView ? "Exit full view" : "Full view"}
-            </TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label="Close preview"
-                onClick={toggleRightSidebar}
-                className="grid size-7 cursor-pointer place-items-center rounded-full border border-hairline bg-raised text-body transition-colors hover:bg-hover hover:text-ink"
-              >
-                <PanelRight
-                  className="size-3.5"
-                  strokeWidth={1.65}
-                  aria-hidden="true"
-                />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">Close browser panel</TooltipContent>
           </Tooltip>
         </div>
       </div>

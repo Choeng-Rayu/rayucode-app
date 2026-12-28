@@ -6,9 +6,7 @@ import {
   Folder,
   ListCollapse,
   ListTree,
-  Maximize2,
   MessageSquarePlus,
-  Minimize2,
   MoreHorizontal,
   Plus,
   Search,
@@ -17,7 +15,6 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 
-import { MoreOptionsMenu } from "@/components/shell/TopBar"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -341,10 +338,6 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
   const openFilesActiveFile = useAppStore((s) => s.openFilesActiveFile)
   const setOpenFilesActiveFile = useAppStore((s) => s.setOpenFilesActiveFile)
   const openDocPreview = useAppStore((s) => s.openDocPreview)
-  const fullView = useAppStore((s) => s.fullView)
-  const setFullView = useAppStore((s) => s.setFullView)
-  const chatCollapsedByRight = useAppStore((s) => s.chatCollapsedByRight)
-  const toggleRightSidebar = useAppStore((s) => s.toggleRightSidebar)
 
   const [fileFilter, setFileFilter] = React.useState("")
   const [showTree, setShowTree] = React.useState(true)
@@ -553,12 +546,10 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
   return (
     <div
       data-testid="inspector-files-panel"
-      className={cn("flex min-h-0 flex-1 flex-col bg-canvas", className)}
+      className={cn("@container/files flex min-h-0 flex-1 flex-col bg-canvas", className)}
     >
-      {/* Unified Claude-style Files Header */}
-      <div className="rayu-panel-header flex h-[46px] shrink-0 items-center gap-2 border-b border-hairline bg-canvas px-4 select-none">
-        <span className="text-[13.5px] font-medium text-ink">Files</span>
-
+      {/* The open file, and what can be done with the tree */}
+      <div className="flex h-9 shrink-0 items-center gap-0.5 border-b border-hairline-soft bg-canvas px-3 select-none">
         {openFilesActiveFile && (
           <div className="inline-flex h-6 max-w-[240px] items-center gap-1.5 rounded-md bg-active pr-1 pl-2 font-mono text-[11.5px] text-ink">
             <TechFileBadge path={openFilesActiveFile} className="size-3.5" />
@@ -586,55 +577,6 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
         )}
 
         <span className="flex-1" />
-
-        <div className="flex items-center gap-0.5">
-          {(fullView || chatCollapsedByRight) && <MoreOptionsMenu />}
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label={fullView ? "Exit full view" : "Full view"}
-                onClick={() => setFullView(!fullView)}
-                className="grid size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-              >
-                {fullView ? (
-                  <Minimize2
-                    className="size-3.5"
-                    strokeWidth={1.65}
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Maximize2
-                    className="size-3.5"
-                    strokeWidth={1.65}
-                    aria-hidden="true"
-                  />
-                )}
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">
-              {fullView ? "Exit full view" : "Full view"}
-            </TooltipContent>
-          </Tooltip>
-
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <button
-                type="button"
-                aria-label="Close files"
-                onClick={toggleRightSidebar}
-                className="grid size-7 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink"
-              >
-                <X className="size-3.5" strokeWidth={1.65} aria-hidden="true" />
-              </button>
-            </TooltipTrigger>
-            <TooltipContent side="bottom">Close</TooltipContent>
-          </Tooltip>
-        </div>
-      </div>
-
-      {/* Sub-bar (collapse-all, tree toggle, ...) */}
-      <div className="flex h-9 shrink-0 items-center justify-end gap-0.5 border-b border-hairline-soft bg-canvas px-3 select-none">
         <Tooltip>
           <TooltipTrigger asChild>
             <button
@@ -712,7 +654,7 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
       </div>
 
       {/* Two-Column Split: Left Open File Stage + Right Collapsible File Tree */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div className="flex min-h-0 flex-1 overflow-hidden @max-[520px]/files:flex-col-reverse">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
           {openFilesActiveFile ? (
             <InlineFilePreview
@@ -738,7 +680,7 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
         </div>
 
         {showTree && (
-          <div className="flex w-[258px] shrink-0 flex-col border-l border-hairline bg-canvas">
+          <div className="flex w-[258px] shrink-0 flex-col border-l border-hairline bg-canvas @max-[520px]/files:h-1/2 @max-[520px]/files:w-full @max-[520px]/files:border-b @max-[520px]/files:border-l-0">
             <div className="shrink-0 p-2.5">
               <div className="relative flex items-center">
                 <Search

@@ -34,6 +34,7 @@ import {
 import { useHighlightedCodeLines } from "@/features/inspector"
 import { useAppStore, type ThemeMode } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
+import { pillInFront } from "@/lib/panel-dock"
 import { cn } from "@/lib/utils"
 
 import { formatByteSize } from "../utils/media-format"
@@ -402,7 +403,7 @@ function NotebookMarkdownCellCard({ cell }: { cell: ParsedNotebookCell }) {
 export function NotebookPane({ className }: NotebookPaneProps) {
   const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
   const activeNotebookFilePath = useAppStore((s) => s.activeNotebookFilePath)
-  const activeDocPill = useAppStore((s) => s.activeDocPill)
+  const activeDocPill = useAppStore((s) => pillInFront(s, "notebook"))
   const theme = useAppStore((s) => s.theme)
   const openCodeFile = useAppStore((s) => s.openCodeFile)
   const closeDocumentToContext = useAppStore((s) => s.closeDocumentToContext)

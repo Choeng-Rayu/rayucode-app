@@ -739,6 +739,11 @@
   padding-left: calc(56px + var(--window-buttons-w));
 }
 
+/* Panels on the left stand under those buttons, so the chat needs no room for them. */
+[data-dock="left"] ~ * .rayu-titlebar.rayu-titlebar-clear {
+  padding-left: 8px;
+}
+
 .rayu-window-buttons-clear {
   padding-left: calc(12px + var(--window-buttons-w));
 }
