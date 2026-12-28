@@ -5300,6 +5300,10 @@ const DEFAULT_SIGNED_OUT_AUTH_STATE: RayuAuthState = {
   error: null,
 }
 
+/** The engine keeps an unused connection for five minutes. */
+const PREPARE_AGAIN_AFTER_MS = 60_000
+let lastPreparedAtMs = -Infinity
+
 async function isHarnessLive(): Promise<boolean> {
   const bridge = getBridge()
   if (!bridge?.harness || !bridge?.daemon?.getStatus) return false
@@ -9718,6 +9722,22 @@ export const ipcClient = {
     clearSyncedEffort(sessionId: string): void {
       if (!sessionId) return
       lastSyncedEffortBySession.delete(sessionId)
+    },
+    /**
+     * A message will come soon: a new chat is open, or the user has begun to write. The
+     * engine opens its connection to the AI meanwhile, so the message does not wait for
+     * that. Older engines do not know this, which is fine.
+     */
+    prepare(): void {
+      const run = getBridge()?.harness?.globalRuntimeCommand
+      if (!run || Date.now() - lastPreparedAtMs < PREPARE_AGAIN_AFTER_MS) return
+      void isHarnessLive()
+        .then((isLive) => {
+          if (!isLive || Date.now() - lastPreparedAtMs < PREPARE_AGAIN_AFTER_MS) return
+          lastPreparedAtMs = Date.now()
+          return run("prepare")
+        })
+        .catch(() => {})
     },
     stagePromptEffort(sessionId: string, effort?: string): void {
       if (!sessionId) return
