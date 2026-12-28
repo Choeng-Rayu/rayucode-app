@@ -11,13 +11,13 @@ const MAX_TASKS = 300;
 
 const TABS: readonly SharedSwarmTab[] = ["board", "agents", "graph"];
 
-/** The tab that was open last. */
+/** The tab that was open last. The first time it is the graph: it shows the whole team at once. */
 export function readTab(): SharedSwarmTab {
   try {
     const saved = window.localStorage.getItem(TAB_KEY);
-    return TABS.find((tab) => tab === saved) ?? "board";
+    return TABS.find((tab) => tab === saved) ?? "graph";
   } catch {
-    return "board";
+    return "graph";
   }
 }
 

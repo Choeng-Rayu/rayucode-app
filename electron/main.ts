@@ -48,6 +48,7 @@ import type { PopMessagesSnapshot } from "./shared/rayu-pop-messages.js"
 import { appMenuTemplate } from "./app-menu.js"
 import { BrowserCdpController } from "./browser-cdp.js"
 import { QuitFlow } from "./quit-flow.js"
+import { quitWords } from "./shared/quit-words.js"
 import type {
   TabChat,
   WindowCommand,
@@ -552,6 +553,7 @@ const REPEATABLE_REQUESTS = new Set([
 
 const quitFlow = new QuitFlow({
   runningSessionIds: () => attentionTracker.runningSessionIds,
+  runningCommands: () => terminalPty.runningCommands(),
   stopsWork: () =>
     daemonClient.stopsEngineOnQuit({
       updating: desktopUpdater.willApplyUpdateOnQuit(),
@@ -565,15 +567,13 @@ const quitFlow = new QuitFlow({
     quitPromptWindow.send("rayu:desktop:confirm-quit", prompt)
     return true
   },
-  askNative: async ({ sessionIds, stopsWork, restarts }) => {
-    const count = sessionIds.length
+  askNative: async (prompt) => {
+    const { title, detail, go } = quitWords(prompt)
     const options = {
       type: "warning" as const,
-      message: `Rayu is still working in ${count === 1 ? "1 chat" : `${count} chats`}`,
-      detail: stopsWork
-        ? `${restarts ? "Restarting" : "Quitting"} stops this work. Your chats are saved.`
-        : "It keeps going after you quit. Open RayuCode again to see the result.",
-      buttons: ["Stay", restarts ? "Restart" : "Quit"],
+      message: title,
+      detail,
+      buttons: ["Cancel", go],
       defaultId: 0,
       cancelId: 0,
       noLink: true,
@@ -2337,10 +2337,7 @@ function registerIpcHandlers(): void {
     }
   })
 
-  const harnessEventCoalescer = new HostDeltaCoalescer<ServerFrame>(
-    sendEngineFrame,
-    { windowMs: 16 }
-  )
+  const harnessEventCoalescer = new HostDeltaCoalescer<ServerFrame>(sendEngineFrame)
 
   daemonClient.on("harness-event", (frame: ServerFrame) => {
     harnessEventCoalescer.push(frame)

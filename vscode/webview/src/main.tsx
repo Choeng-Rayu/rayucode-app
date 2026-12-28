@@ -2,6 +2,7 @@ import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { toast, Toaster } from "sonner";
+import { moveInStep } from "@rayu-dev/rayucode-message-ui/helpers";
 import type { SurfaceKind } from "@shared/vscodeProtocol";
 import { installPlainToasts } from "../../../electron/shared/plain-error.js";
 
@@ -28,6 +29,7 @@ declare global {
   }
 }
 
+moveInStep();
 installPlainToasts(toast);
 
 function resolveInitialSurface(): SurfaceKind {

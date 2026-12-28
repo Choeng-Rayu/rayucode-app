@@ -35,6 +35,7 @@ import { cn } from "@/lib/utils";
 
 import { SHELL_ROUTES } from "../hooks/useShellNavigation";
 import { NotificationsBell } from "./NotificationsBell";
+import { RestartToUpdate } from "./RestartToUpdate";
 import { StatusBarPill } from "./StatusBarPill";
 
 export interface CompactTopBarProps {
@@ -119,6 +120,7 @@ export function CompactTopBar({
 
       {/* Compact icon cluster */}
       <div className="flex shrink-0 items-center gap-0.5">
+        <RestartToUpdate isSmall />
         <StatusBarPill compact />
 
         {/* [+] New Session */}

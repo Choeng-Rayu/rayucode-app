@@ -2735,6 +2735,8 @@ export interface FeatureRouterDeps {
     autoStart?: boolean;
   }) => Promise<void>;
   openKeybindings: () => Promise<void>;
+  /** Starts the extensions of this window again. The engine and its chats go on. */
+  restartExtensions: () => Promise<void>;
 }
 
 /** The page that calls. The extension itself calls without one. */
@@ -3654,6 +3656,10 @@ export function createFeatureRouter(deps: FeatureRouterDeps): FeatureRouter {
     "daemon.ping": async () => deps.bridgeManager.ping(),
     "daemon.reconnect": async () => deps.bridgeManager.reconnect(),
     "daemon.restart": async () => deps.bridgeManager.restart(),
+    "extension.restart": async () => {
+      await deps.restartExtensions();
+      return { ok: true };
+    },
     "daemon.updateEngine": async () =>
       deps.bridgeManager.updateEngine
         ? deps.bridgeManager.updateEngine()

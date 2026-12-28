@@ -1,10 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { QuitFlow, type QuitFlowOptions } from "../quit-flow"
+import type { TerminalCommand } from "../terminal-commands"
+
+/** The app first looks what runs in its terminals. */
+const looked = () => vi.advanceTimersByTimeAsync(0)
 
 function setup(overrides: Partial<QuitFlowOptions> = {}) {
   const options = {
     runningSessionIds: () => ["a", "b"],
+    runningCommands: async (): Promise<TerminalCommand[]> => [],
     stopsWork: () => true,
     restarts: () => false,
     showInApp: vi.fn(() => true),
@@ -31,10 +36,9 @@ describe("QuitFlow", () => {
       quit: vi.fn(() => void order.push("quit")),
     })
     expect(flow.request()).toBe(false)
-    expect(flow.isClosing).toBe(true)
-    // A second Cmd+Q while closing changes nothing.
+    // A second Cmd+Q meanwhile changes nothing.
     expect(flow.request()).toBe(false)
-    await vi.advanceTimersByTimeAsync(0)
+    await looked()
     expect(order).toEqual(["windows", "cleanup", "quit"])
     expect(flow.request()).toBe(true)
     expect(options.showInApp).not.toHaveBeenCalled()
@@ -43,11 +47,13 @@ describe("QuitFlow", () => {
   it("asks once while work is running, and staying keeps the app open", async () => {
     const { flow, options } = setup()
     flow.request()
+    await looked()
     flow.request()
     expect(options.showInApp).toHaveBeenCalledTimes(1)
     expect(options.showInApp).toHaveBeenCalledWith({
       id: 1,
       sessionIds: ["a", "b"],
+      commands: [],
       stopsWork: true,
       restarts: false,
     })
@@ -60,16 +66,18 @@ describe("QuitFlow", () => {
 
     // Asks again next time, and an old answer does not count.
     flow.request()
+    await looked()
     flow.reply(1, "quit")
     expect(flow.isClosing).toBe(false)
     flow.reply(2, "quit")
     expect(flow.isClosing).toBe(true)
   })
 
-  it("asks before a restart that stops work, and tells when the user stays", () => {
+  it("asks before a restart that stops work, and tells when the user stays", async () => {
     const onStay = vi.fn()
     const { flow, options } = setup({ restarts: () => true, onStay })
     flow.request()
+    await looked()
     expect(options.showInApp).toHaveBeenCalledWith(
       expect.objectContaining({ restarts: true })
     )
@@ -77,19 +85,44 @@ describe("QuitFlow", () => {
     expect(onStay).toHaveBeenCalledTimes(1)
   })
 
-  it("restarts at once when the shared engine works on meanwhile", () => {
+  it("restarts at once when the shared engine works on meanwhile", async () => {
     const { flow, options } = setup({
       restarts: () => true,
       stopsWork: () => false,
     })
     flow.request()
+    await looked()
     expect(options.showInApp).not.toHaveBeenCalled()
+    expect(flow.isClosing).toBe(true)
+  })
+
+  it("asks about a command in a terminal, which ends in any case, and only about that", async () => {
+    const commands = [{ command: "npm run dev", folder: "shop" }]
+    const { flow, options } = setup({
+      restarts: () => true,
+      stopsWork: () => false,
+      runningCommands: async () => commands,
+    })
+    flow.request()
+    await looked()
+    expect(options.showInApp).toHaveBeenCalledWith(expect.objectContaining({ sessionIds: [], commands }))
+    expect(flow.isClosing).toBe(false)
+  })
+
+  it("does not keep the user when it cannot see what runs in the terminals", async () => {
+    const { flow } = setup({
+      runningSessionIds: () => [],
+      runningCommands: () => Promise.reject(new Error("no ps")),
+    })
+    flow.request()
+    await looked()
     expect(flow.isClosing).toBe(true)
   })
 
   it("falls back to a system dialog when the window cannot answer", async () => {
     const { flow, options } = setup()
     flow.request()
+    await looked()
     await vi.advanceTimersByTimeAsync(1500)
     expect(options.askNative).toHaveBeenCalledTimes(1)
     expect(flow.isClosing).toBe(true)

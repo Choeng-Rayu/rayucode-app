@@ -46,6 +46,7 @@ import {
 import { BridgeManager } from "./runtime/bridgeManager.js";
 import { resolveSharedEngineStoreDir } from "./runtime/binaryInstaller.js";
 import { createFeatureRouter } from "./runtime/featureRouters.js";
+import { findNewerExtension, watchNewerExtension } from "./runtime/newerExtension.js";
 import { SessionHub } from "./runtime/sessionHub.js";
 
 const PERMISSION_MODE_CHOICES: ReadonlyArray<{
@@ -151,6 +152,17 @@ export function activate(context: vscode.ExtensionContext): void {
     // An update restarts the engine, which all chats use.
     isTurnActive: () => sessionHub?.isAnyChatWorking() ?? false,
   });
+  const { extensionPath, id, packageJSON } = context.extension;
+  const newerExtension = watchNewerExtension(
+    () => findNewerExtension(extensionPath, id, String(packageJSON.version)),
+    (version) => bridgeManager.setNewerExtension(version),
+  );
+  context.subscriptions.push(
+    newerExtension,
+    vscode.window.onDidChangeWindowState(({ focused }) => {
+      if (focused) newerExtension.lookNow();
+    }),
+  );
   const gitBridge = new GitChangesBridge(
     () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
   );
@@ -252,6 +264,9 @@ export function activate(context: vscode.ExtensionContext): void {
           vscode.ConfigurationTarget.Global,
         );
       }
+    },
+    restartExtensions: async () => {
+      await vscode.commands.executeCommand("workbench.action.restartExtensionHost");
     },
     openKeybindings: async () => {
       await vscode.commands.executeCommand(

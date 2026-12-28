@@ -47,11 +47,11 @@ function getDefaultWidthClass(
   }
   switch (activeRightTab) {
     case "diff":
-      return "w-[64%] min-w-[420px] max-w-[calc(100%-320px)]"
+      return "w-[64%] min-w-[min(420px,calc(100%-320px))] max-w-[calc(100%-320px)]"
     case "swarm":
-      return "w-[58%] min-w-[440px] max-w-[calc(100%-320px)]"
+      return "w-[58%] min-w-[min(440px,calc(100%-320px))] max-w-[calc(100%-320px)]"
     case "files":
-      return "w-[60%] min-w-[400px] max-w-[calc(100%-320px)]"
+      return "w-[60%] min-w-[min(400px,calc(100%-320px))] max-w-[calc(100%-320px)]"
     case "browser":
       return "w-[56%] min-w-[380px] max-w-[calc(100%-320px)]"
     case "terminal":

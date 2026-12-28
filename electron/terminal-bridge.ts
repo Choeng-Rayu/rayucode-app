@@ -4,6 +4,7 @@ import path from "node:path"
 import { StringDecoder } from "node:string_decoder"
 
 import { expandHomePath } from "./shared/path-and-git-guards.js"
+import { commandsInTerminals, type TerminalCommand } from "./terminal-commands.js"
 
 function killProcessTreeBestEffort(child: ChildProcess): void {
   if (process.platform === "win32" && child.pid) {
@@ -574,6 +575,15 @@ export class TerminalPtyManager {
       // ignore
     }
     return { ok: true }
+  }
+
+  /** What still runs in the terminals. It ends together with them. */
+  async runningCommands(): Promise<TerminalCommand[]> {
+    const open = [...this.sessions.values()].filter(({ child }) => child.pid)
+    const commands = await commandsInTerminals(open.map(({ child }) => child.pid!))
+    return open.flatMap(({ cwd }, index) =>
+      commands[index] ? [{ command: commands[index], folder: path.basename(cwd) }] : []
+    )
   }
 
   /** Ends all terminals, or only those whose id starts with `prefix`. */

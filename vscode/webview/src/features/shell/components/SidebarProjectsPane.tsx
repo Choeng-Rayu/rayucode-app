@@ -94,6 +94,7 @@ import {
   toProjectIconView,
   type ProjectIconSpec,
 } from "./ProjectIconPicker";
+import { RestartToUpdate } from "./RestartToUpdate";
 import {
   emptyProjectsLabel,
   isChatOfAnotherTool,
@@ -1910,6 +1911,8 @@ export function SidebarProjectsPane({
           </div>
         )}
       </ScrollArea>
+
+      <RestartToUpdate className="mx-2.5 mb-2.5" />
 
       {/* Import Sessions & Projects Dialog */}
       <ImportSessionsDialog

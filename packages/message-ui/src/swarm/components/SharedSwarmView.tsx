@@ -30,13 +30,13 @@ import type {
   SharedSwarmTab,
   SharedSwarmWorktree,
 } from "../types";
-import type { NeedActions } from "./NeedsYou";
+import { NeedsYou, type NeedActions } from "./NeedsYou";
 import { PostFeed } from "./PostFeed";
 import { SharedAgentInspector } from "./SharedAgentInspector";
 import { SharedAgentRoster, type AgentActions } from "./SharedAgentRoster";
 import { SharedSpawnWorkerBar } from "./SharedSpawnWorkerBar";
 import { SharedSwarmLaunchpad } from "./SharedSwarmLaunchpad";
-import { BoardTools, SwarmBoard, type BoardLookup } from "./SwarmBoard";
+import { BoardTools, isLookingUp, SwarmBoard, type BoardLookup } from "./SwarmBoard";
 import { SwarmGraph } from "./SwarmGraph";
 import { SwarmHeader } from "./SwarmHeader";
 
@@ -102,9 +102,9 @@ export interface SharedSwarmViewProps {
 type Page = { kind: "agent"; id: string } | { kind: "pair"; one: string; other: string };
 
 const TABS: ReadonlyArray<{ id: SharedSwarmTab; word: string }> = [
-  { id: "board", word: "Board" },
-  { id: "agents", word: "Agents" },
   { id: "graph", word: "Graph" },
+  { id: "agents", word: "Agents" },
+  { id: "board", word: "Board" },
 ];
 
 const NO_PERMISSIONS: readonly SharedSwarmPermission[] = [];
@@ -486,9 +486,7 @@ function Team({
         <div role="tablist" aria-label="Swarm" onKeyDown={onTabKey} className="flex min-w-0 flex-1 items-center gap-0.5">
           {TABS.map((item) => {
             const isSelected = item.id === tab;
-            const count =
-              item.id === "board" ? needsCount || posts.length : item.id === "agents" ? agents.length : 0;
-            const isUrgent = item.id === "board" && needsCount > 0;
+            const count = item.id === "board" ? posts.length : item.id === "agents" ? agents.length : 0;
             return (
               <button
                 key={item.id}
@@ -510,15 +508,9 @@ function Team({
                 {count > 0 && (
                   <span
                     data-testid={`swarm-tab-count-${item.id}`}
-                    className={cn(
-                      "text-[11px] tabular-nums",
-                      isUrgent
-                        ? "grid h-4 min-w-4 place-items-center rounded-full bg-warn px-1 text-[10.5px] font-semibold text-canvas"
-                        : "text-muted-ink",
-                    )}
+                    className="text-[11px] text-muted-ink tabular-nums"
                   >
                     {count}
-                    {isUrgent && <span className="sr-only"> need you</span>}
                   </span>
                 )}
               </button>
@@ -541,6 +533,23 @@ function Team({
         }}
         className="flex min-h-0 flex-1 flex-col"
       >
+        {!page && needs.length > 0 && !(tab === "board" && isLookingUp(lookup)) && (
+          <div
+            className={cn(
+              "shrink-0 overflow-y-auto border-b border-hairline-soft",
+              tab === "graph" ? "max-h-1/2" : "max-h-3/5",
+            )}
+          >
+            <NeedsYou
+              needs={needs}
+              directory={directory}
+              capabilities={capabilities}
+              actions={needActions}
+              onPutAside={(id) => setAsideIds((prev) => new Set(prev).add(id))}
+              className="mx-auto w-full max-w-[760px] px-3 py-3"
+            />
+          </div>
+        )}
         {openAgent ? (
           <SharedAgentInspector
             key={openAgent.id}
@@ -589,13 +598,10 @@ function Team({
         ) : tab === "board" ? (
           <SwarmBoard
             posts={posts}
-            needs={needs}
             directory={directory}
             lookup={lookup}
-            capabilities={capabilities}
-            actions={needActions}
+            onLook={look}
             onChangeLookup={setLookup}
-            onPutAside={(id) => setAsideIds((prev) => new Set(prev).add(id))}
             onSendToAll={sendToAll}
             onSendToOne={sendToOne}
           />

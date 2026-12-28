@@ -180,10 +180,11 @@ export const TerminalPtyWritePayloadSchema = z.object({
   data: z.string().max(65_536),
 })
 
+/** While its panel opens, a terminal is smaller than it can be. TerminalPtyManager puts that right. */
 export const TerminalPtyResizePayloadSchema = z.object({
   sessionId: z.string().min(1).max(120),
-  cols: z.number().int().min(20).max(400),
-  rows: z.number().int().min(5).max(200),
+  cols: z.number().int().min(1).max(400),
+  rows: z.number().int().min(1).max(200),
 })
 
 export const TerminalPtyKillPayloadSchema = z.object({

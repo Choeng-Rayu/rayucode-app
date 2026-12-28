@@ -4,11 +4,14 @@
 
 ### Added
 
-- **Swarm Board:** The Swarm view is new. The Board shows first what needs you, with the answer right there: questions of agents, changes to the plan, and agents that are silent or have failed. Below that you read what the agents tell each other, and you write to all of them or, with @, to one. Agents says what each one does right now, and Graph shows who waits for whom. It looks the same in the side bar and in a tab of its own. An answer on the board also closes the question in the chat, and the other way round.
+- **Swarm Board:** The Swarm view is new. It opens with the Graph, which shows the whole team and who waits for whom. Above it stands what needs you, with the answer right there: questions of agents, changes to the plan, and agents that are silent or have failed. Agents says what each one does right now. On the Board you read what the agents tell each other, and you write to all of them or, with @, to one. It looks the same in the side bar and in a tab of its own. An answer on the board also closes the question in the chat, and the other way round.
 - **Chats and Agents in Tabs and Windows:** Open any chat or agent in an editor tab of its own, or in a window of its own, and look at it next to your main chat. Use the menu of a chat in the list, click it with Cmd or Ctrl, or run "RayuCode: New Chat in New Tab". Each tab keeps its own model and permission mode. Its icon shows when the chat needs you or has finished. The tabs come back after a reload.
+
+- **Restart to Update:** When VS Code has installed a new version of RayuCode, the list of chats offers the restart. Your chats go on meanwhile.
 
 ### Changed
 
+- **Lighter While the AI Works:** Loading circles and pulsing dots no longer redraw the page 60 times a second.
 - **Your Chat Stays in View:** The Swarm tab no longer opens by itself when agents start. Open it from the chat when you want to see them. If you liked it the old way, switch on "Open by itself when agents start" in the menu of the Swarm view.
 - **Tidy Project List:** Projects with chats come first. Folders without a chat share one line at the end, and a click on one starts a chat there. Projects with the same name show their folder, and long names have more room.
 - **One Button for the Engine:** "Reconnect", "Restart bridge", "Install / Update Engine" and "Retry" are one button now. It starts or installs the engine when it is off, and looks for a new version when it runs.

@@ -5,17 +5,19 @@ export interface RayuProcessingMarkProps {
   className?: string;
 }
 
-const ORBIT_DOTS: ReadonlyArray<{ cx: number; cy: number; delayMs: number }> = [
-  { cx: 12.0, cy: 4.2, delayMs: -840 },
-  { cx: 17.52, cy: 6.48, delayMs: -720 },
-  { cx: 19.8, cy: 12.0, delayMs: -600 },
-  { cx: 17.52, cy: 17.52, delayMs: -480 },
-  { cx: 12.0, cy: 19.8, delayMs: -360 },
-  { cx: 6.48, cy: 17.52, delayMs: -240 },
-  { cx: 4.2, cy: 12.0, delayMs: -120 },
-  { cx: 6.48, cy: 6.48, delayMs: 0 },
+/** Clockwise from the top. The last one leads, the others fade behind it. */
+const DOTS: ReadonlyArray<{ cx: number; cy: number; r: number; opacity: number }> = [
+  { cx: 12, cy: 4.2, r: 1.56, opacity: 0.16 },
+  { cx: 17.52, cy: 6.48, r: 1.56, opacity: 0.16 },
+  { cx: 19.8, cy: 12, r: 1.57, opacity: 0.17 },
+  { cx: 17.52, cy: 17.52, r: 1.67, opacity: 0.27 },
+  { cx: 12, cy: 19.8, r: 1.88, opacity: 0.48 },
+  { cx: 6.48, cy: 17.52, r: 1.92, opacity: 0.51 },
+  { cx: 4.2, cy: 12, r: 2.14, opacity: 0.73 },
+  { cx: 6.48, cy: 6.48, r: 2.42, opacity: 1 },
 ];
 
+/** Only the whole picture turns. Dots that move on their own cost many times as much. */
 export function RayuProcessingMark({
   animated = true,
   className,
@@ -27,25 +29,16 @@ export function RayuProcessingMark({
       aria-hidden="true"
       data-slot="rayu-processing-mark"
       data-animated={animated ? "true" : "false"}
-      className={cn("size-4 shrink-0 text-brand", className)}
+      className={cn("size-4 shrink-0 text-brand", animated && "rayu-dot-orbit", className)}
     >
-      {ORBIT_DOTS.map((dot, idx) => (
+      {DOTS.map(({ cx, cy, r, opacity }) => (
         <circle
-          key={idx}
-          cx={dot.cx}
-          cy={dot.cy}
-          r={2.05}
+          key={`${cx} ${cy}`}
+          cx={cx}
+          cy={cy}
+          r={animated ? r : 2.05}
           fill="currentColor"
-          className={animated ? "rayu-dot-orbit" : undefined}
-          style={
-            animated
-              ? {
-                  animationDelay: `${dot.delayMs}ms`,
-                  transformBox: "fill-box",
-                  transformOrigin: "center",
-                }
-              : undefined
-          }
+          opacity={animated ? opacity : undefined}
         />
       ))}
     </svg>

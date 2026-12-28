@@ -547,7 +547,7 @@ export class SessionHubCore extends EventEmitter {
     this.frameCoalescer = new HostDeltaCoalescer<Record<string, unknown>>(
       (coalescedFrame) => {
         this.runningTurns.note(coalescedFrame);
-        // Never flood dedicated Swarm tabs with 60Hz chat text/tool delta frames;
+        // Never flood dedicated Swarm tabs with chat text/tool delta frames;
         // swarmTab receives typed `rayucode.swarm.snapshot` and `rayucode.swarm.message`.
         this.broadcastToSurfaces(
           {
@@ -557,7 +557,6 @@ export class SessionHubCore extends EventEmitter {
           (surface) => surface.surface !== "swarmTab",
         );
       },
-      { windowMs: 16 },
     );
 
     this.socketPool = new SessionSocketPool<RayucodeClient>({

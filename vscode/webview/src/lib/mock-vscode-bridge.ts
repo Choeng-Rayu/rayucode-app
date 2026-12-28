@@ -1614,6 +1614,7 @@ export async function handleMockRpcCall<M extends RpcMethod>(
       return { ...mockState.daemon } as RpcResult<M>;
     case "daemon.ping":
       return { ok: true, latencyMs: 4, version: mockState.daemon.version } as RpcResult<M>;
+    case "extension.restart":
     case "daemon.reload":
     case "daemon.openOutputLog":
       return { ok: true } as RpcResult<M>;

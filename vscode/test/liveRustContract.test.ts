@@ -339,6 +339,7 @@ test(
         }),
         updateRuntimeSettings: async () => {},
         openKeybindings: async () => {},
+        restartExtensions: async () => {},
       };
       const router = createFeatureRouter(deps);
 

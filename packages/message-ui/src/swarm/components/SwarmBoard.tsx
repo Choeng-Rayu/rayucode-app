@@ -4,12 +4,10 @@ import { ListFilter, Search, X } from "lucide-react";
 import { cn } from "../../helpers/cn";
 import { UiDropdownMenu } from "../../primitives";
 import { agentMark, type AgentDirectory } from "../agents";
-import type { SwarmNeed } from "../attention";
 import { isCoordinatorAgent } from "../helpers";
 import { isPostOf, searchPosts, type SwarmPost } from "../posts";
-import type { SharedSwarmActionResult, SharedSwarmAgent, SharedSwarmCapabilities } from "../types";
+import type { SharedSwarmActionResult, SharedSwarmAgent } from "../types";
 import { AgentMark, IconButton } from "./AgentParts";
-import { NeedsYou, type NeedActions } from "./NeedsYou";
 import { PostFeed } from "./PostFeed";
 import { WriteBox } from "./WriteBox";
 
@@ -18,6 +16,8 @@ export interface BoardLookup {
   query?: string;
   agentId?: string;
 }
+
+export const isLookingUp = ({ query, agentId }: BoardLookup) => Boolean(query?.trim() || agentId);
 
 /** Search and filter. They sit next to the tabs, so that the board starts right below. */
 export function BoardTools({
@@ -90,27 +90,21 @@ export function BoardTools({
 
 export interface SwarmBoardProps {
   posts: readonly SwarmPost[];
-  needs: readonly SwarmNeed[];
   directory: AgentDirectory;
   lookup: BoardLookup;
-  capabilities?: SharedSwarmCapabilities;
-  actions: NeedActions;
+  onLook: (agentId: string) => void;
   onChangeLookup: (lookup: BoardLookup) => void;
-  onPutAside: (needId: string) => void;
   onSendToAll?: (text: string) => Promise<SharedSwarmActionResult>;
   onSendToOne?: (agentId: string, text: string) => Promise<SharedSwarmActionResult>;
 }
 
-/** What waits for you, then what the agents tell each other, then a line to them. */
+/** What the agents tell each other, then a line to them. */
 export function SwarmBoard({
   posts,
-  needs,
   directory,
   lookup,
-  capabilities,
-  actions,
+  onLook,
   onChangeLookup,
-  onPutAside,
   onSendToAll,
   onSendToOne,
 }: SwarmBoardProps) {
@@ -120,7 +114,6 @@ export function SwarmBoard({
     const ofAgent = filterAgent ? posts.filter((post) => isPostOf(post, filterAgent.id)) : posts;
     return searchPosts(ofAgent, query);
   }, [filterAgent, posts, query]);
-  const isLooking = Boolean(query || filterAgent);
 
   const send = (text: string, to: SharedSwarmAgent | null) =>
     to ? onSendToOne!(to.id, text) : onSendToAll!(text);
@@ -162,25 +155,13 @@ export function SwarmBoard({
           )}
         </div>
       )}
-      {!isLooking && needs.length > 0 && (
-        <div className="max-h-[60%] shrink-0 overflow-y-auto border-b border-hairline-soft">
-          <NeedsYou
-            needs={needs}
-            directory={directory}
-            capabilities={capabilities}
-            actions={actions}
-            onPutAside={onPutAside}
-            className="mx-auto w-full max-w-[760px] px-3 py-3"
-          />
-        </div>
-      )}
       <PostFeed
         key={filterAgent?.id ?? "all"}
         posts={shown}
         follows={!query}
-        onLook={actions.onLook}
+        onLook={onLook}
         emptyText={
-          isLooking
+          isLookingUp(lookup)
             ? "No post fits. Try other words or show all agents."
             : "No posts yet. What the agents tell each other comes here: tasks, questions and reports."
         }

@@ -11,7 +11,7 @@ export interface CoalesceableFrame {
 }
 
 export interface HostDeltaCoalescerOptions {
-  /** Coalescing window in milliseconds (default: 16 ms / ~60 fps). */
+  /** Coalescing window in milliseconds. Text that grows 25 times a second looks smooth. */
   windowMs?: number
 }
 
@@ -68,9 +68,9 @@ function deltaMergeInfo(frame: CoalesceableFrame): {
  * boundary (Electron Main and VS Code Extension Host).
  *
  * - Leading edge: the first delta in an idle window is emitted immediately (0 ms
- *   first-token latency) and opens a `windowMs` (16 ms) coalescing window.
+ *   first-token latency) and opens a `windowMs` (40 ms) coalescing window.
  * - Trailing edge: subsequent same-key deltas arriving inside the window are
- *   merged and flushed once when the window elapses (capping IPC at <= 60 Hz).
+ *   merged and flushed once when the window elapses (capping IPC at 25 Hz).
  * - Ordering barrier: any non-delta event or key change for the same session
  *   synchronously flushes its pending delta before emitting the new frame.
  */
@@ -89,7 +89,7 @@ export class HostDeltaCoalescer<
     options: HostDeltaCoalescerOptions = {}
   ) {
     this.emit = emit
-    this.windowMs = Math.max(0, options.windowMs ?? 16)
+    this.windowMs = Math.max(0, options.windowMs ?? 40)
   }
 
   push(frame: TFrame): void {

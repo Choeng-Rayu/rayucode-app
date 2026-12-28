@@ -225,6 +225,8 @@ export const DaemonStatusViewSchema = z.object({
   error: z.string().optional(),
   /** Windows refuses to start the engine, and why. */
   blockedBy: z.enum(["smart-app-control", "other", "restart"]).optional(),
+  /** A newer version of this extension that is installed and waits for a restart. */
+  newerExtension: z.string().optional(),
   isRayuRepo: z.boolean().optional(),
   downloadProgress: z.number().min(0).max(100).optional(),
   downloadPhase: z
@@ -1653,6 +1655,10 @@ export const RpcContractSchemas = {
   "daemon.updateEngine": {
     params: EmptyParamsSchema,
     result: DaemonStatusViewSchema,
+  },
+  "extension.restart": {
+    params: EmptyParamsSchema,
+    result: OkResultSchema,
   },
   "daemon.reload": {
     params: EmptyParamsSchema,

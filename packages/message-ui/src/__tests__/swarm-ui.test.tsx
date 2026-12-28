@@ -200,10 +200,11 @@ describe("swarm view: header and tabs", () => {
     expect(screen.queryByTestId("swarm-rename-input")).toBeNull();
   });
 
-  it("has three tabs with counts, works with the arrow keys and remembers the last one", () => {
+  it("starts with the graph, works with the arrow keys and remembers the last tab", () => {
     const { unmount } = show();
     const tabs = screen.getAllByRole("tab");
-    expect(tabs.map((tab) => tab.textContent)).toEqual(["Board3", "Agents3", "Graph"]);
+    expect(tabs.map((tab) => tab.textContent)).toEqual(["Graph", "Agents3", "Board3"]);
+    expect(screen.getByTestId("graph-agent-fox")).toBeInTheDocument();
     expect(tabs[0]).toHaveAttribute("aria-selected", "true");
     tabs[0]!.focus();
     fireEvent.keyDown(tabs[0]!, { key: "ArrowRight" });
@@ -227,7 +228,21 @@ describe("swarm view: header and tabs", () => {
   });
 });
 
-describe("swarm view: board", () => {
+describe("swarm view: what needs you", () => {
+  it("stands above each tab, but not above an open agent or a search", () => {
+    show({ permissions: [ask("1", "fox")], onDecidePermission: ok() });
+    for (const tab of ["graph", "agents", "board"] as const) {
+      openTab(tab);
+      expect(screen.getByTestId("need-permission")).toHaveTextContent("Login page wants to run a command");
+    }
+    fireEvent.click(screen.getByTestId("board-search-toggle"));
+    fireEvent.change(screen.getByTestId("board-search"), { target: { value: "cart" } });
+    expect(screen.queryByTestId("needs-you")).toBeNull();
+    openTab("agents");
+    fireEvent.click(screen.getByTestId("select-agent-owl"));
+    expect(screen.queryByTestId("needs-you")).toBeNull();
+  });
+
   it("answers the questions of agents, the same one of several agents together", async () => {
     const onDecidePermission = vi.fn().mockResolvedValue({ ok: true });
     const permissions = [ask("1", "fox"), ask("2", "owl"), ask("3", "fox", "Run `rm -r dist`")];
@@ -242,7 +257,6 @@ describe("swarm view: board", () => {
       "Allow for session",
       "Deny",
     ]);
-    expect(screen.getByTestId("swarm-tab-count-board")).toHaveTextContent("3 need you");
 
     fireEvent.click(screen.getByTestId("need-allow-session-1"));
     await waitFor(() => expect(onDecidePermission).toHaveBeenCalledTimes(2));
@@ -258,7 +272,6 @@ describe("swarm view: board", () => {
     // Answered in the chat: the question goes away here too.
     update({ permissions: [] });
     expect(screen.queryByTestId("needs-you")).toBeNull();
-    expect(screen.getByTestId("swarm-tab-count-board")).toHaveTextContent(/^3$/);
   });
 
   it("shows plans, silent and failed agents and conflicts with what can be done", async () => {
@@ -300,6 +313,10 @@ describe("swarm view: board", () => {
     fireEvent.click(within(screen.getByTestId("need-stuck")).getByText("Look"));
     expect(screen.getByTestId("agent-inspector")).toHaveAttribute("data-agent-id", "bat");
   });
+});
+
+describe("swarm view: board", () => {
+  beforeEach(() => window.localStorage.setItem("rayu-swarm-tab", "board"));
 
   it("shows who wrote to whom, and the whole text as Markdown on a click", () => {
     show();
@@ -539,6 +556,7 @@ describe("swarm view: agents", () => {
       onResumeAgent: ok(),
     });
     expect(screen.queryByTestId("needs-you")).toBeNull();
+    openTab("board");
     fireEvent.change(screen.getByTestId("write-box-input"), { target: { value: "@" } });
     expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([expect.stringContaining("Main agent"), expect.stringContaining("Login page")]);
     openTab("agents");

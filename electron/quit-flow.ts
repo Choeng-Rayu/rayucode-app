@@ -1,7 +1,11 @@
+import type { TerminalCommand } from "./terminal-commands.js"
+
 export interface QuitPrompt {
   id: number
   /** Sessions with a turn in progress. */
   sessionIds: string[]
+  /** What runs in the terminals of the app. It always ends with the app. */
+  commands: TerminalCommand[]
   /** False when the engine is shared and finishes the work after the app closes. */
   stopsWork: boolean
   /** The app opens again by itself, to finish an update. */
@@ -10,6 +14,7 @@ export interface QuitPrompt {
 
 export interface QuitFlowOptions {
   runningSessionIds: () => string[]
+  runningCommands: () => Promise<TerminalCommand[]>
   stopsWork: () => boolean
   /** The user asked for a restart to finish an update. */
   restarts: () => boolean
@@ -51,19 +56,27 @@ export class QuitFlow {
     if (this.state === "ready") return true
     if (this.state !== "open") return false
 
-    const sessionIds = this.options.runningSessionIds()
+    this.state = "asking"
+    void this.options
+      .runningCommands()
+      .catch(() => [])
+      .then((commands) => this.ask(commands))
+    return false
+  }
+
+  /** Asks only if something is lost. */
+  private ask(commands: TerminalCommand[]): void {
+    if (this.state !== "asking") return
     const stopsWork = this.options.stopsWork()
     const restarts = this.options.restarts()
-    // Nothing is lost when the shared engine works on during a restart.
-    if (sessionIds.length === 0 || (restarts && !stopsWork)) {
-      this.close()
-      return false
-    }
+    // The shared engine works on during a restart.
+    const sessionIds = restarts && !stopsWork ? [] : this.options.runningSessionIds()
+    if (sessionIds.length === 0 && commands.length === 0) return this.close()
 
-    this.state = "asking"
     const prompt: QuitPrompt = {
       id: ++this.promptId,
       sessionIds,
+      commands,
       stopsWork,
       restarts,
     }
@@ -76,7 +89,6 @@ export class QuitFlow {
     } else {
       this.askNative(prompt)
     }
-    return false
   }
 
   /** The app window is showing the prompt, or the user answered it. */

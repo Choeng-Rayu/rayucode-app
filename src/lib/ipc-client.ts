@@ -90,6 +90,8 @@ export type CommandDispatch =
 export interface DesktopQuitPrompt {
   id: number
   sessionIds: string[]
+  /** What runs in the terminals of the app. It always ends with the app. */
+  commands: Array<{ command: string; folder: string }>
   /** False when the shared engine finishes the work after the app closes. */
   stopsWork: boolean
   /** The app opens again by itself, to finish an update. */

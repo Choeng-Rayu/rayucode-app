@@ -552,6 +552,12 @@
 
 /* ============ Tailwind v4 @theme inline Utility Map ============ */
 @theme inline {
+  /* Endless motion goes in steps, all on the same 24 per second. Without steps the
+     page is drawn 60 to 120 times a second for as long as one dot pulses. */
+  --animate-spin: spin 1s steps(24) infinite;
+  --animate-pulse: pulse 2s steps(8) infinite;
+  --animate-ping: ping 1s steps(6) infinite;
+
   /* Fonts */
   --font-sans: var(--font-ui);
   --font-prose: var(--font-ui-prose);
@@ -889,23 +895,13 @@
 }
 
 @keyframes rayuDotOrbit {
-  0% {
-    opacity: 1;
-    transform: scale(1.18);
-  }
-  35% {
-    opacity: 0.48;
-    transform: scale(0.92);
-  }
-  70%,
-  100% {
-    opacity: 0.16;
-    transform: scale(0.76);
+  to {
+    transform: rotate(1turn);
   }
 }
 
 .rayu-dot-orbit {
-  animation: rayuDotOrbit 960ms cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: rayuDotOrbit 1s steps(8) infinite;
 }
 
 /* A new post on its way along a line of the swarm graph. The graph takes it away after 1.4 s. */
