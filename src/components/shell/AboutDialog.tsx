@@ -28,6 +28,14 @@ export interface AboutDialogProps {
   updaterState?: DesktopUpdateState | null
 }
 
+/** The percent stands next to the text, so the text does not repeat it. */
+function shortProgress(message: string): string {
+  return message
+    .replace(/\s*—\s*please wait\.*$/, "")
+    .replace(/\(\d+%, /, "(")
+    .replace(" engine delta ", " engine ")
+}
+
 export function AboutDialog({
   open,
   onOpenChange,
@@ -251,11 +259,12 @@ export function AboutDialog({
             className="space-y-1.5 rounded-xl border border-hairline bg-pane px-3.5 py-2.5 text-xs"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate font-medium text-ink">
-                {engineUpdate?.message ??
-                  `Updating Rust engine ${engineUpdate?.latestVersion ?? ""}...`}
+              <span className="min-w-0 truncate font-medium text-ink">
+                {engineUpdate?.message
+                  ? shortProgress(engineUpdate.message)
+                  : `Updating Rust engine ${engineUpdate?.latestVersion ?? ""}...`}
               </span>
-              <span className="font-mono text-[11px] text-muted-ink tabular-nums">
+              <span className="shrink-0 font-mono text-[11px] text-muted-ink tabular-nums">
                 {engineUpdatePct}%
               </span>
             </div>
@@ -271,7 +280,7 @@ export function AboutDialog({
             {engineUpdate.message}
           </div>
         ) : engineUpdate?.state === "error" && engineUpdate.error ? (
-          <div className="rounded-xl border border-danger/30 bg-danger-soft px-3.5 py-2 font-mono text-[11px] text-danger">
+          <div className="rounded-xl border border-danger/30 bg-danger-soft px-3.5 py-2 font-mono text-[11px] wrap-anywhere text-danger">
             {engineUpdate.error}
           </div>
         ) : null}
@@ -282,12 +291,12 @@ export function AboutDialog({
             className="space-y-1.5 rounded-xl border border-hairline bg-pane px-3.5 py-2.5 text-xs"
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate font-medium text-ink">
+              <span className="min-w-0 truncate font-medium text-ink">
                 {updaterState?.status === "verifying"
                   ? `Verifying ${updaterState.latestVersion ?? "update"} SHA-256...`
                   : `Downloading ${updaterState?.latestVersion ?? "update"}...`}
               </span>
-              <span className="font-mono text-[11px] text-muted-ink tabular-nums">
+              <span className="shrink-0 font-mono text-[11px] text-muted-ink tabular-nums">
                 {updatePct}%
               </span>
             </div>
@@ -313,7 +322,7 @@ export function AboutDialog({
             ) : null}
           </div>
         ) : updaterState?.status === "error" && updaterState.error ? (
-          <div className="rounded-xl border border-danger/30 bg-danger-soft px-3.5 py-2 font-mono text-[11px] text-danger">
+          <div className="rounded-xl border border-danger/30 bg-danger-soft px-3.5 py-2 font-mono text-[11px] wrap-anywhere text-danger">
             {updaterState.error}
           </div>
         ) : null}

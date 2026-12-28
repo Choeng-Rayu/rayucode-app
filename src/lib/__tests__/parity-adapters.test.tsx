@@ -133,6 +133,31 @@ describe("Desktop <-> Rust parity utilities & AboutDialog", () => {
     })
   })
 
+  it("shows a short text next to the percent while the engine downloads", () => {
+    render(
+      <AboutDialog
+        open
+        onOpenChange={vi.fn()}
+        daemonStatus={{
+          connected: true,
+          reconnecting: false,
+          socketPath: "/run/user/1000/rayu-api.sock",
+          version: "3.0.140",
+          latencyMs: 1,
+          engineUpdate: {
+            state: "downloading",
+            percent: 61,
+            message: "Downloading Rayu engine delta v3.0.141 (61%, 20.3 MB / 28.3 MB) — please wait...",
+          },
+        }}
+      />
+    )
+
+    expect(screen.getByTestId("about-engine-update-progress")).toHaveTextContent(
+      /^Downloading Rayu engine v3\.0\.141 \(20\.3 MB \/ 28\.3 MB\)61%$/
+    )
+  })
+
   it("shows the engine channel, and looks for updates of the app and the engine with one button", async () => {
     vi.spyOn(ipcClient.app, "getVersionInfo").mockResolvedValue({
       appVersion: "0.1.11",
