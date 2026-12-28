@@ -42,6 +42,7 @@ import { TurnActions } from "./TurnActions";
 import { TurnFileSummaryCard } from "./TurnFileSummaryCard";
 import { TurnNoticeCard } from "./TurnNoticeCard";
 import { WorkTrace } from "./WorkTrace";
+import { describeConnectionPhase } from "../lib/connection-phase";
 
 export function formatTurnResponseMarkdown(turn: MessageTurn): string {
   const parts: string[] = [];
@@ -135,9 +136,10 @@ export const TurnView = React.memo(function TurnView({
       ? turn.timeline[turn.timeline.length - 1]
       : null;
 
+  const connectionPhase = describeConnectionPhase(turn.connectionPhaseLabel);
   const liveProgressStatus = React.useMemo(() => {
     if (turn.activeToolStatus) return turn.activeToolStatus;
-    if (turn.connectionPhaseLabel) return null;
+    if (connectionPhase) return null;
     if (hasAnswer) return "Writing response...";
     if (lastTimelineEntry?.type === "reasoning") return "Thinking...";
     // The clock beside this already says "Working".
@@ -147,7 +149,7 @@ export const TurnView = React.memo(function TurnView({
     hasAnswer,
     lastTimelineEntry?.type,
     turn.activeToolStatus,
-    turn.connectionPhaseLabel,
+    connectionPhase,
     turn.groups.length,
     turn.notes.length,
   ]);
@@ -645,9 +647,7 @@ export const TurnView = React.memo(function TurnView({
                     isLive={turn.isLive}
                     fallback={turn.workedDuration || "1s"}
                   />
-                  {turn.connectionPhaseLabel
-                    ? ` · ${turn.connectionPhaseLabel}`
-                    : null}
+                  {connectionPhase ? ` · ${connectionPhase}` : null}
                 </span>
               </span>
 

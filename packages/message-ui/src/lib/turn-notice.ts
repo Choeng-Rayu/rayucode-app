@@ -191,6 +191,54 @@ function coerceNoticeFrameInput(input: unknown): Record<string, unknown> {
 }
 
 /**
+ * Why Rayu got no answer at all, from the text of the engine's error (lower case). Each
+ * case needs something else from the user, so they do not share one message.
+ */
+function describeConnectionProblem(
+  lower: string,
+): Pick<MessageTurnNotice, "reason" | "title" | "message"> | null {
+  const safe = "Your prompt and conversation history are safe.";
+  if (
+    lower.includes("initial response timeout") ||
+    lower.includes("stream idle timeout")
+  ) {
+    return {
+      reason: "model_timeout",
+      title: "The model took too long",
+      message: `The model sent nothing for a long time, so Rayu stopped waiting. Retry, or choose a lower effort or another model. ${safe}`,
+    };
+  }
+  const connecting =
+    lower.includes("client error (connect)") ||
+    lower.includes("error trying to connect") ||
+    lower.includes("tcp connect error");
+  if (!connecting) return null;
+  if (
+    lower.includes("dns error") ||
+    lower.includes("failed to lookup address") ||
+    lower.includes("network is unreachable")
+  ) {
+    return {
+      reason: "offline",
+      title: "No internet connection",
+      message: `Rayu could not find its server. Check your internet connection, then retry. ${safe}`,
+    };
+  }
+  if (lower.includes("certificate")) {
+    return {
+      reason: "untrusted_certificate",
+      title: "This network blocks Rayu",
+      message: `Something between you and Rayu changes the secure connection. A VPN, an antivirus or a company network can do this. Turn it off or try another network, then retry. ${safe}`,
+    };
+  }
+  return {
+    reason: lower.includes("timed out") ? "gateway_timeout" : "gateway_unreachable",
+    title: "Can't reach Rayu",
+    message: `Rayu kept trying but could not connect to its server. If other websites open, turn off your VPN or try another network, then retry. ${safe}`,
+  };
+}
+
+/**
  * Normalize either a structured `TurnNotice` frame from `rayucode-v2` OR a legacy
  * error / `turn_stopped` / rejected Promise error / HTTP payload into one canonical
  * `MessageTurnNotice` used by both Desktop and VS Code.
@@ -747,6 +795,20 @@ export function normalizeTurnNotice(
     };
   }
 
+  const connectionProblem = describeConnectionProblem(lower);
+  if (connectionProblem) {
+    return {
+      severity: "error",
+      category: "network",
+      ...connectionProblem,
+      transient: true,
+      httpStatus,
+      code,
+      requestId,
+      rawMessage: rawText,
+    };
+  }
+
   if (
     lower.includes("timed out") ||
     lower.includes("network") ||
@@ -755,19 +817,13 @@ export function normalizeTurnNotice(
     lower.includes("stream stalled") ||
     lower.includes("failed to send rayu gateway request")
   ) {
-    const isGatewayTimeout =
-      lower.includes("timed out") &&
-      (lower.includes("gateway") || lower.includes("connect"));
     return {
       severity: "error",
       category: "network",
-      reason: isGatewayTimeout ? "gateway_timeout" : "connection_interrupted",
-      title: isGatewayTimeout
-        ? "Gateway connection timed out"
-        : "Connection interrupted",
-      message: isGatewayTimeout
-        ? "Could not reach the Rayu gateway before the request timed out. Check your internet connection — your prompt and conversation history are safe."
-        : "Lost connection before the response completed. Your prompt and conversation history are safe.",
+      reason: "connection_interrupted",
+      title: "Connection interrupted",
+      message:
+        "Lost connection before the response completed. Your prompt and conversation history are safe.",
       transient: true,
       httpStatus,
       code,

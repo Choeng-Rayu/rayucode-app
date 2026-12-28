@@ -203,8 +203,32 @@ describe("turn-notice Rayu-only classification and TurnNoticeCard UX", () => {
     expect(gatewayTimeout.severity).toBe("error");
     expect(gatewayTimeout.category).toBe("network");
     expect(gatewayTimeout.reason).toBe("gateway_timeout");
-    expect(gatewayTimeout.title).toBe("Gateway connection timed out");
+    expect(gatewayTimeout.title).toBe("Can't reach Rayu");
     expect(gatewayTimeout.requestId).toBe("rv2_4e104ba8a451402e8d30f81e8b00e7ab");
+  });
+
+  it("says what happened and what to do for each way of getting no answer", () => {
+    const send =
+      "Failed to send Rayu gateway request\n  endpoint: https://gateway.rayucode.com/anthropic/v1/messages\n  request_id: rv2_1";
+    const url =
+      "error sending request for url (https://gateway.rayucode.com/anthropic/v1/messages)";
+    for (const [text, reason, title] of [
+      [`${send}: ${url}: client error (Connect): operation timed out`, "gateway_timeout", "Can't reach Rayu"],
+      [`${send}: ${url}: client error (Connect): tcp connect error: Connection refused (os error 61)`, "gateway_unreachable", "Can't reach Rayu"],
+      [`${send}: ${url}: client error (Connect): tcp connect error: No route to host (os error 65)`, "gateway_unreachable", "Can't reach Rayu"],
+      [`${send}: ${url}: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known`, "offline", "No internet connection"],
+      [`${send}: ${url}: client error (Connect): invalid peer certificate: UnknownIssuer`, "untrusted_certificate", "This network blocks Rayu"],
+      [`${send}: Initial response timeout: no response headers received within 720s`, "model_timeout", "The model took too long"],
+      ["Rayu gateway stream idle timeout after 180s (request_id=rv2_1)", "model_timeout", "The model took too long"],
+      ["Rayu gateway stream failed: error decoding response body: request or response body error: operation timed out", "connection_interrupted", "Connection interrupted"],
+    ] as const) {
+      const notice = normalizeTurnNotice(text);
+      expect([notice.reason, notice.title], text).toEqual([reason, title]);
+      expect(notice.category).toBe("network"); // this category has the Retry button
+      expect(notice.transient).toBe(true);
+      expect(notice.message).toContain("Your prompt and conversation history are safe.");
+      expect(notice.message).not.toMatch(/gateway|header|http|\d+s/i);
+    }
   });
 });
 
