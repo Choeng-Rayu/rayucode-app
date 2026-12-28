@@ -6,12 +6,12 @@ import {
   Copy,
   FolderOpen,
   RefreshCw,
-  RotateCw,
   X,
 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { ipcClient, type DesktopUpdateState } from "@/lib/ipc-client"
+import { useUpdaterState } from "@/hooks/use-updater-state"
+import { ipcClient } from "@/lib/ipc-client"
 import { cn } from "@/lib/utils"
 
 const RELEASES_URL =
@@ -23,25 +23,9 @@ function formatMegabytes(bytes?: number): string {
 }
 
 export function UpdateBanner() {
-  const [state, setState] = React.useState<DesktopUpdateState | null>(null)
+  const state = useUpdaterState()
   const [copiedCommand, setCopiedCommand] = React.useState(false)
   const [showDetails, setShowDetails] = React.useState(false)
-  // Only hides the bar. The update stays ready and is installed on quit.
-  const [laterVersion, setLaterVersion] = React.useState<string | null>(null)
-
-  React.useEffect(() => {
-    let active = true
-    void ipcClient.updater.getState().then((next) => {
-      if (active) setState(next)
-    })
-    const unsubscribe = ipcClient.updater.onStateChange((next) => {
-      if (active) setState(next)
-    })
-    return () => {
-      active = false
-      unsubscribe()
-    }
-  }, [])
 
   if (!state) {
     return null
@@ -64,8 +48,14 @@ export function UpdateBanner() {
     return null
   }
 
-  const isReadyToRestart = state.status === "ready" && state.canSelfInstall
-  if (isReadyToRestart && laterVersion === (state.latestVersion ?? "")) {
+  // The side bar offers the restart when an update is ready. Until then an update that
+  // comes by itself needs nobody.
+  const comesByItself =
+    state.autoUpdateEnabled &&
+    (state.status === "available" ||
+      state.status === "downloading" ||
+      state.status === "verifying")
+  if (state.canSelfInstall && (state.status === "ready" || comesByItself)) {
     return null
   }
 
@@ -124,22 +114,13 @@ export function UpdateBanner() {
             : state.status === "verifying"
               ? `Checking RayuCode ${versionLabel}...`
               : state.status === "ready"
-                ? isReadyToRestart
-                  ? `RayuCode ${versionLabel} is ready`
-                  : `RayuCode ${versionLabel} is ready to install`
+                ? `RayuCode ${versionLabel} is ready to install`
                 : state.status === "installing"
                   ? `Installing RayuCode ${versionLabel} and restarting...`
                   : state.status === "available"
                     ? `RayuCode ${versionLabel} is available`
                     : "Couldn't update RayuCode"}
         </span>
-        {isReadyToRestart ? (
-          <span className="truncate text-muted-ink">
-            {state.autoUpdateEnabled
-              ? "Restart now, or it installs when you quit."
-              : "Restart to install it."}
-          </span>
-        ) : null}
         {isError ? (
           <span className="truncate text-muted-ink">
             You can keep working. Try again, or download it yourself.
@@ -178,32 +159,7 @@ export function UpdateBanner() {
           </Button>
         ) : null}
 
-        {isReadyToRestart ? (
-          <>
-            <Button
-              type="button"
-              size="xs"
-              variant="ghost"
-              data-testid="update-banner-later-btn"
-              onClick={() => setLaterVersion(state.latestVersion ?? "")}
-            >
-              Later
-            </Button>
-            <Button
-              type="button"
-              size="xs"
-              data-testid="update-banner-install-btn"
-              onClick={() => {
-                void ipcClient.updater.installUpdate({ relaunch: true })
-              }}
-            >
-              <RotateCw className="size-3" />
-              Restart now
-            </Button>
-          </>
-        ) : null}
-
-        {state.status === "ready" && !state.canSelfInstall ? (
+        {state.status === "ready" ? (
           <>
             {state.manualCommand ? (
               <Button
@@ -274,7 +230,7 @@ export function UpdateBanner() {
           </>
         ) : null}
 
-        {state.status !== "installing" && !isReadyToRestart ? (
+        {state.status !== "installing" ? (
           <button
             type="button"
             data-testid="update-banner-dismiss-btn"

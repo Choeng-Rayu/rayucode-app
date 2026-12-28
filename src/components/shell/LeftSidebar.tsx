@@ -56,6 +56,7 @@ import { settingsQueryOptions } from "@/features/settings"
 import { swarmStateQueryOptions } from "@/features/swarm"
 import { telegramQueryOptions } from "@/features/telegram"
 import { useAnimatedPresence } from "@/hooks/use-animated-presence"
+import { useUpdaterState } from "@/hooks/use-updater-state"
 import { useAppStore, type AppRoute } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
 import { planUsageWindows } from "@/lib/plan-usage"
@@ -63,6 +64,7 @@ import { cn } from "@/lib/utils"
 
 import { AboutDialog } from "./AboutDialog"
 import { GettingStartedCard } from "./GettingStartedCard"
+import { RestartToUpdate } from "./RestartToUpdate"
 import { SidebarProjectsPane } from "./sidebar-projects-pane"
 
 function NavGlyph({ icon }: { icon: PrimaryNavItem["icon"] }) {
@@ -374,6 +376,8 @@ export function IconRail() {
       })}
 
       <div className="flex-1" />
+
+      {(leftCollapsed || !routeHasSessionPane(activeRoute)) && <RestartToUpdate isSmall />}
 
       {/* Bottom Icon 1: Plan & Usage Popover (two-arc ring + diamond #i-ring) */}
       <Popover
@@ -769,10 +773,7 @@ export function SessionPane() {
   const [searchOpen, setSearchOpen] = React.useState(false)
   const [sidebarSearchQuery, setSidebarSearchQuery] = React.useState("")
   const [aboutOpen, setAboutOpen] = React.useState(false)
-  const [updaterState, setUpdaterState] =
-    React.useState<Awaited<ReturnType<typeof ipcClient.updater.getState>> | null>(
-      null
-    )
+  const updaterState = useUpdaterState()
 
   const queryClient = useQueryClient()
   const versionInfoQuery = useQuery({
@@ -788,12 +789,6 @@ export function SessionPane() {
 
   React.useEffect(() => {
     let active = true
-    void ipcClient.updater.getState().then((next) => {
-      if (active) setUpdaterState(next)
-    })
-    const unsubscribeUpdater = ipcClient.updater.onStateChange((next) => {
-      if (active) setUpdaterState(next)
-    })
     let lastManagedVersion: string | undefined
     const unsubscribeDaemon = ipcClient.daemon.onStatusChange((next) => {
       if (!active) return
@@ -808,7 +803,6 @@ export function SessionPane() {
     })
     return () => {
       active = false
-      unsubscribeUpdater()
       unsubscribeDaemon()
     }
   }, [queryClient])
@@ -835,8 +829,8 @@ export function SessionPane() {
         ? (fallbackEngineLabel ?? "connected")
         : "offline"
   const hasPendingUpdate =
-    updaterState?.status === "ready" || updaterState?.status === "available"
-
+    updaterState?.status === "available" ||
+    (updaterState?.status === "ready" && !updaterState.canSelfInstall)
 
   const swarmQuery = useQuery({
     ...swarmStateQueryOptions(),
@@ -1017,6 +1011,7 @@ export function SessionPane() {
             </>
           )}
         </div>
+        <RestartToUpdate />
       </div>
     )
   }
@@ -1128,6 +1123,8 @@ export function SessionPane() {
 
       {/* Bottom Interactive Getting Started Card (hideable + AI apps import dialog) */}
       <GettingStartedCard />
+
+      <RestartToUpdate />
 
       {/* Always-visible Desktop & Rust Engine Version Footer */}
       <div className="mt-1.5 shrink-0 border-t border-hairline-soft pt-1.5">
