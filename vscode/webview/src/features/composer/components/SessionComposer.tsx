@@ -9,6 +9,8 @@ import {
   showTurnNoticeToast,
   toModelAccessPromptPayload,
   useCompactionNotice,
+  rememberPrompt,
+  usePromptHistory,
 } from "@rayu-dev/rayucode-message-ui";
 import { chatHistoryQueryKey, discardCompletedTurns } from "@/features/chat";
 import { useAttachmentTasks } from "../../../../../../src/lib/use-attachment-tasks.js";
@@ -1511,6 +1513,7 @@ export function SessionComposer({
       const trimmed = rawText.trim();
       if (disabled || isAttaching) return;
       if (!trimmed && images.length === 0) return;
+      if (!overrides?.skipSlashCheck) rememberPrompt(trimmed, effectiveSessionId);
 
       const resolvedPermissionMode =
         overrides?.permissionMode ?? activePermissionMode;
@@ -1788,6 +1791,21 @@ export function SessionComposer({
     textValue,
   ]);
 
+  const recallPrompt = usePromptHistory({
+    chat: effectiveSessionId,
+    getSavedPrompts: () =>
+      (effectiveSessionId
+        ? queryClient.getQueryData<{ userPrompt: string }[]>(chatHistoryQueryKey(effectiveSessionId))
+        : undefined
+      )?.map((turn) => turn.userPrompt) ?? [],
+    onRecall: (text) => {
+      setTextValue(text);
+      // A command from before must not open its menu, which needs the arrows too.
+      setPopupDismissedForText(text);
+      setPendingCaret((prev) => ({ pos: text.length, seq: (prev?.seq ?? 0) + 1 }));
+    },
+  });
+
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;
     if (mentionTrigger && mentionEntries.length > 0) {
@@ -1851,6 +1869,8 @@ export function SessionComposer({
         return;
       }
     }
+
+    if (recallPrompt(event)) return;
 
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault();

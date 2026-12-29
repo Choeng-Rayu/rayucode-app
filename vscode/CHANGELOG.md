@@ -11,6 +11,7 @@
 
 ### Changed
 
+- **Arrow Up for Earlier Prompts:** Arrow up and down in the message box go through what you have sent before, as in a terminal. What you were writing comes back at the end.
 - **A Faster First Answer:** RayuCode connects to the AI while you write, not after Enter.
 - **Lighter While the AI Works:** Loading circles and pulsing dots no longer redraw the page 60 times a second.
 - **Your Chat Stays in View:** The Swarm tab no longer opens by itself when agents start. Open it from the chat when you want to see them. If you liked it the old way, switch on "Open by itself when agents start" in the menu of the Swarm view.
@@ -19,6 +20,8 @@
 
 ### Fixed
 
+- **Panels You Can Read in Every Theme:** With Dark+, Light+ and some other themes, the list of background processes had no background, and the chat showed through it.
+- **Your Message Stays in the Chat:** When you sent a message while the AI worked, the answer before it disappeared and your message became a small line, until the AI was done. Both now stay where they belong.
 - **Clear Words When Rayu Waits or Cannot Connect:** The line below a chat said "Thinking..." also when Rayu could not even connect. It now says what Rayu waits for. No internet, a blocked network and a model that takes too long each have a message of their own, with what to do.
 - **When Windows Blocks the Engine:** On a PC with Smart App Control, RayuCode only said "Engine offline" and "spawn UNKNOWN". It now says what is wrong and what to do, and starts by itself as soon as Windows allows it. An update that Windows blocks no longer takes the place of an engine that works.
 - **Questions From Agents:** When agents asked for a permission and the main agent finished, their questions disappeared and the agents waited forever. The questions now stay until you answer them, and say which agent asks.

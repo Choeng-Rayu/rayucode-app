@@ -26,9 +26,11 @@ import {
   dismissCompactionNotice,
   readContextUsage,
   refreshContextUsage,
+  rememberPrompt,
   requestCompaction,
   showContextUsage,
   useCompactionNotice,
+  usePromptHistory,
 } from "@rayu-dev/rayucode-message-ui"
 import {
   formatEffortLabel,
@@ -1860,6 +1862,7 @@ export function SessionComposer({
       )
       return
     }
+    if (overridePrompt === undefined) rememberPrompt(trimmed, activeSessionId)
 
     if (
       !options?.skipSlashCheck &&
@@ -2161,6 +2164,19 @@ export function SessionComposer({
     }
   }
 
+  const recallPrompt = usePromptHistory({
+    chat: activeSessionId,
+    getSavedPrompts: () =>
+      (activeSessionId
+        ? queryClient.getQueryData<{ userPrompt: string }[]>(traceKeys.turns(activeSessionId))
+        : undefined
+      )?.map((turn) => turn.userPrompt) ?? [],
+    onRecall: (text) => {
+      setTextValue(text)
+      restoreCaret(text.length)
+    },
+  })
+
   const handleInputKeyDown = (
     event: React.KeyboardEvent<HTMLTextAreaElement>
   ) => {
@@ -2227,6 +2243,7 @@ export function SessionComposer({
       if (last) removeSkillToken(last.id)
       return
     }
+    if (recallPrompt(event)) return
     if (event.key === "Enter" && !event.shiftKey) {
       event.preventDefault()
       if (

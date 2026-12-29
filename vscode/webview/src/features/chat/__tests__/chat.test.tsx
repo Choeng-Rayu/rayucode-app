@@ -518,14 +518,14 @@ describe("RayuCode VS Code Active Chat & Quiet 3-Depth Trace (Wave 3B, Spec 02)"
     expect(articles).toHaveLength(1);
   });
 
-  it("clears matching steer on soft_interrupt_injected by client_id and records a live trace note", async () => {
+  it("puts a message that the agent receives while it works under what it did before", async () => {
     useAppStore.setState({
       activeSessionId: "ses_steer_live",
       pendingUserTurn: {
         id: "opt_steer_1",
         sessionId: "ses_steer_live",
         prompt: "Refactor auth handler",
-        createdAtMs: Date.now(),
+        createdAtMs: Date.now() - 65_000,
       },
       midTurnMessagesBySession: {
         ses_steer_live: [
@@ -553,14 +553,17 @@ describe("RayuCode VS Code Active Chat & Quiet 3-Depth Trace (Wave 3B, Spec 02)"
     expect(screen.getByTestId("midturn-item-si_other_2")).toBeTruthy();
 
     act(() => {
-      __dispatchHostMessageForTest({
-        type: "rayucode.harness.frame",
-        frame: {
-          ev: "soft_interrupt_injected",
-          session_id: "ses_steer_live",
-          client_ids: ["si_match_1"],
-        },
-      });
+      for (const frame of [
+        { ev: "text_delta", text: "I look at the handler first." },
+        { ev: "text_done" },
+        { ev: "soft_interrupt_injected", client_ids: ["si_match_1"], point: "D" },
+        { ev: "text_delta", text: "The refresh is idempotent now." },
+      ]) {
+        __dispatchHostMessageForTest({
+          type: "rayucode.harness.frame",
+          frame: { ...frame, session_id: "ses_steer_live" },
+        });
+      }
     });
 
     await waitFor(() => {
@@ -568,13 +571,21 @@ describe("RayuCode VS Code Active Chat & Quiet 3-Depth Trace (Wave 3B, Spec 02)"
       expect(screen.getByTestId("midturn-item-si_other_2")).toBeTruthy();
     });
 
-    // Live WorkTrace auto-expands; expand if collapsed before verifying recorded steer note
-    if (screen.getByTestId("work-trace").getAttribute("data-depth") === "0") {
-      fireEvent.click(screen.getByTestId("work-trace-toggle"));
-    }
-    expect(
-      screen.getByText("Steered: Keep token refresh idempotent"),
-    ).toBeTruthy();
+    const inOrder = [
+      "Refactor auth handler",
+      "I look at the handler first.",
+      "Keep token refresh idempotent",
+      "The refresh is idempotent now.",
+    ];
+    await waitFor(() => {
+      const chat = document.body.textContent ?? "";
+      const places = inOrder.map((text) => chat.indexOf(text));
+      expect(places.every((place) => place >= 0)).toBe(true);
+      expect(places).toEqual([...places].sort((a, b) => a - b));
+    });
+    expect(document.querySelectorAll('[data-slot="execution-turn"]')).toHaveLength(2);
+    expect(document.querySelectorAll('[data-slot="turn-live-footer"]')).toHaveLength(1);
+    expect(screen.getByText(/Worked for 1m 5s/)).toBeTruthy();
   });
 
   it("keeps a pending user steer when the engine injects a background result", async () => {
