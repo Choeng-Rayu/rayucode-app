@@ -21,8 +21,8 @@ import {
 } from "@rayu-dev/rayucode-sdk/browser"
 import { isHostedModelRoute, presentModelRoute } from "../../electron/shared/model-presentation.js"
 import {
-  filterVisibleHistory,
   formatDaemonVersionLabel,
+  isVisibleHistoryMessage,
   isSwarmOrSubagentToolName,
   normalizeActiveProducts,
   settleHarnessErrorFrame,
@@ -1137,15 +1137,9 @@ export function mapHistoryMessagesToTurns(
     toolSteps.push(step)
     const last = timeline[timeline.length - 1]
     if (last && last.type === "group") {
-      const nextSteps = [...last.group.steps, step]
-      timeline[timeline.length - 1] = {
-        type: "group",
-        group: {
-          ...last.group,
-          title: `Ran ${nextSteps.length} tool${nextSteps.length === 1 ? "" : "s"}`,
-          steps: nextSteps,
-        },
-      }
+      last.group.steps.push(step)
+      const count = last.group.steps.length
+      last.group.title = `Ran ${count} tool${count === 1 ? "" : "s"}`
       return
     }
     timeline.push({
@@ -1200,12 +1194,15 @@ export function mapHistoryMessagesToTurns(
           : finalAttempt.status
       : undefined
 
-    const swarmActivity = extractSwarmActivityForTurn({
-      toolCalls: turnSwarmToolCalls,
-      syntheticNotices: turnSwarmNotices,
-      rootSessionId: sessionId,
-      isTurnLive: false,
-    })
+    const swarmActivity =
+      turnSwarmToolCalls.length > 0 || turnSwarmNotices.length > 0
+        ? extractSwarmActivityForTurn({
+            toolCalls: turnSwarmToolCalls,
+            syntheticNotices: turnSwarmNotices,
+            rootSessionId: sessionId,
+            isTurnLive: false,
+          })
+        : null
 
     turns.push({
       id: `hist_${sessionId}_${turns.length + 1}`,
@@ -1272,11 +1269,9 @@ export function mapHistoryMessagesToTurns(
     currentTurnEndMessageId = undefined
   }
 
-  const visibleMessages = new Set(filterVisibleHistory(messages))
-
   for (let msgIdx = 0; msgIdx < messages.length; msgIdx += 1) {
     const msg = messages[msgIdx]
-    if (!visibleMessages.has(msg)) {
+    if (!isVisibleHistoryMessage(msg)) {
       if (msg.role === "user") {
         hiddenInternalMessages.push({
           origin: msg.origin ?? "engine_internal",
@@ -1344,15 +1339,9 @@ export function mapHistoryMessagesToTurns(
           if (prevTurn.timeline && prevTurn.timeline.length > 0) {
             const lastEntry = prevTurn.timeline[prevTurn.timeline.length - 1]
             if (lastEntry && lastEntry.type === "group") {
-              const nextSteps = [...lastEntry.group.steps, step]
-              prevTurn.timeline[prevTurn.timeline.length - 1] = {
-                type: "group",
-                group: {
-                  ...lastEntry.group,
-                  title: `Ran ${nextSteps.length} tool${nextSteps.length === 1 ? "" : "s"}`,
-                  steps: nextSteps,
-                },
-              }
+              lastEntry.group.steps.push(step)
+              const count = lastEntry.group.steps.length
+              lastEntry.group.title = `Ran ${count} tool${count === 1 ? "" : "s"}`
             } else {
               prevTurn.timeline.push({
                 type: "group",
@@ -1391,7 +1380,6 @@ export function mapHistoryMessagesToTurns(
         attempts = []
         attemptIndexById = new Map()
       }
-      const summary = summarizeHistoryToolCall(msg.tool)
       const toolNameLower = (msg.tool?.name ?? "").toLowerCase()
       const toolInput =
         msg.tool?.input &&
@@ -1409,6 +1397,7 @@ export function mapHistoryMessagesToTurns(
         })
         continue
       }
+      const summary = summarizeHistoryToolCall(msg.tool)
       if (toolNameLower === "write_word" && toolInput) {
         const docTitle =
           typeof toolInput.title === "string" && toolInput.title.trim()
