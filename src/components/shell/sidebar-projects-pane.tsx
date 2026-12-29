@@ -56,6 +56,8 @@ import {
   X,
 } from "lucide-react"
 import { toast } from "sonner"
+import { useStore } from "zustand"
+import { createStore } from "zustand/vanilla"
 
 import {
   DropdownMenu,
@@ -171,15 +173,195 @@ interface MergedProject extends SidebarProjectMeta {
   sessions: ChatListItem[]
 }
 
-type ActiveHoverCard =
-  | { kind: "project"; project: MergedProject; top: number; left: number }
-  | {
-      kind: "chat"
-      chat: ChatListItem
-      project: MergedProject | null
-      top: number
-      left: number
-    }
+type HoverCardTarget =
+  | { kind: "project"; project: MergedProject }
+  | { kind: "chat"; chat: ChatListItem; project: MergedProject | null }
+
+type ActiveHoverCard = HoverCardTarget & { top: number; left: number }
+
+// Transient hover previews live outside the pane's state so opening and closing
+// a card never re-renders the project/chat list.
+type SidebarHoverStore = ReturnType<typeof createSidebarHoverStore>
+const createSidebarHoverStore = () =>
+  createStore<{ card: ActiveHoverCard | null }>(() => ({ card: null }))
+
+interface SidebarHoverPreviewProps {
+  store: SidebarHoverStore
+  onCancelHide: () => void
+  onMouseLeave: () => void
+  onToggleProjectPin: (project: MergedProject) => void
+  onEditProject: (project: MergedProject) => void
+  dismissHoverCard: () => void
+}
+
+/** Only the floating preview follows hover state; the list itself stays untouched. */
+function SidebarHoverPreview({
+  store,
+  onCancelHide,
+  onMouseLeave,
+  onToggleProjectPin,
+  onEditProject,
+  dismissHoverCard,
+}: SidebarHoverPreviewProps) {
+  const card = useStore(store, (s) => s.card)
+  if (!card) return null
+
+  return (
+    <div
+      data-testid={
+        card.kind === "project" ? "project-hover-card" : "chat-hover-card"
+      }
+      onMouseEnter={onCancelHide}
+      onMouseLeave={onMouseLeave}
+      style={{ top: `${card.top}px`, left: `${card.left}px` }}
+      className="fixed z-50 w-[268px] rounded-2xl border border-premium-hi bg-popover p-1.5 text-ink shadow-bevel-card shadow-rayu-2"
+    >
+      {card.kind === "project" ? (
+        <div className="flex flex-col">
+          <div className="flex items-center justify-between gap-2 px-2.5 py-2">
+            <div className="flex min-w-0 items-center gap-2 text-[14px] font-medium text-ink">
+              <ProjectIconGlyph
+                iconKind={card.project.iconKind}
+                iconValue={card.project.iconValue}
+                iconColor={card.project.iconColor}
+                expanded={card.project.expanded}
+              />
+              <span className="truncate">{card.project.name}</span>
+            </div>
+            <button
+              type="button"
+              aria-label={
+                card.project.pinned ? "Unpin project" : "Pin project"
+              }
+              data-testid="hover-card-pin-project"
+              onClick={() => onToggleProjectPin(card.project)}
+              className={cn(
+                "grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink",
+                card.project.pinned && "text-brand-text"
+              )}
+            >
+              <Pin className="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 px-2.5 pb-2 text-xs text-muted-ink">
+            <MessageCircle className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              {card.project.sessions.length} chat
+              {card.project.sessions.length === 1 ? "" : "s"}
+            </span>
+          </div>
+
+          <div className="mx-1.5 h-px bg-hairline-soft" />
+
+          <div className="flex flex-col gap-1.5 px-2.5 py-2 text-xs text-body">
+            {card.project.gitRemote ? (
+              <div className="flex items-center gap-2 truncate">
+                <GitBranch
+                  className="size-3.5 shrink-0 text-muted-ink"
+                  aria-hidden="true"
+                />
+                <span className="truncate font-mono text-[12px]">
+                  {card.project.gitRemote}
+                </span>
+              </div>
+            ) : null}
+            <div className="flex items-center gap-2 truncate">
+              <Folder
+                className="size-3.5 shrink-0 text-muted-ink"
+                aria-hidden="true"
+              />
+              <span className="truncate font-mono text-[12px]">
+                {shortenDisplayPath(card.project.folders[0] ?? "~/workspace")}
+              </span>
+            </div>
+          </div>
+
+          <div className="mx-1.5 h-px bg-hairline-soft" />
+
+          <button
+            type="button"
+            data-testid="hover-card-edit-project"
+            onClick={() => {
+              onEditProject(card.project)
+              dismissHoverCard()
+            }}
+            className="mt-1 flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13.5px] text-body transition-colors hover:bg-hover hover:text-ink"
+          >
+            <Settings
+              className="size-3.5 shrink-0 text-muted-ink"
+              aria-hidden="true"
+            />
+            <span>Edit project</span>
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-1.5 px-2.5 py-2">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex min-w-0 items-center gap-1.5 text-[13.5px] font-medium text-ink">
+              <span className="line-clamp-2">{card.chat.title}</span>
+              <span
+                data-connection={card.chat.connection}
+                className="inline-flex shrink-0 items-center"
+              >
+                {card.chat.connection === "local" ? (
+                  <Laptop
+                    className="size-3.5 text-muted-ink"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Cloud
+                    className="size-3.5 text-muted-ink"
+                    aria-hidden="true"
+                  />
+                )}
+              </span>
+            </div>
+            <span className="shrink-0 font-mono text-[11.5px] text-muted-ink">
+              {card.chat.relativeTime}
+            </span>
+          </div>
+          {card.project ? (
+            <div className="flex items-center gap-1.5 text-xs text-muted-ink">
+              <ProjectIconGlyph
+                iconKind={card.project.iconKind}
+                iconValue={card.project.iconValue}
+                iconColor={card.project.iconColor}
+                className="size-3.5 text-[12px]"
+              />
+              <span className="truncate">{card.project.name}</span>
+            </div>
+          ) : null}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function useHoverTimer() {
+  const timer = React.useRef<number | undefined>(undefined)
+  const cancel = React.useCallback(() => {
+    if (timer.current === undefined) return
+    window.clearTimeout(timer.current)
+    timer.current = undefined
+  }, [])
+  React.useEffect(() => cancel, [cancel])
+  const schedule = (delay: number, run?: () => void) => {
+    cancel()
+    timer.current = window.setTimeout(() => {
+      timer.current = undefined
+      run?.()
+    }, delay)
+  }
+  return { schedule, cancel, pending: () => timer.current !== undefined }
+}
+
+// Wait for the pointer to rest so sweeping rows opens nothing, reads no layout, prefetches nothing.
+const HOVER_INTENT_MS = 220
+// Time the card stays up while the pointer crosses between a row and its card.
+const HOVER_HIDE_MS = 140
+// Rows passing under the cursor while the list scrolls must not open previews.
+const SCROLL_IDLE_MS = 140
 
 const FLAT_CHATS_SHOWN = 30
 
@@ -288,10 +470,14 @@ export function SidebarProjectsPane({
   const [renamingInRecents, setRenamingInRecents] = React.useState(false)
   /** The row whose menu is open. Recents and projects can both list the same chat. */
   const [rowMenu, setRowMenu] = React.useState<string | null>(null)
-  const [hoverCard, setHoverCard] = React.useState<ActiveHoverCard | null>(null)
-  const [menuOpenCount, setMenuOpenCount] = React.useState(0)
+  const [hoverStore] = React.useState(createSidebarHoverStore)
+  const menuOpenCount = React.useRef(0)
 
-  const hoverTimerRef = React.useRef<number | null>(null)
+  const hoverIntent = useHoverTimer()
+  const hideCard = useHoverTimer()
+  const titleIntent = useHoverTimer()
+  const titleTarget = React.useRef<HTMLElement | null>(null)
+  const scrollIdle = useHoverTimer()
 
   React.useEffect(() => {
     let cancelled = false
@@ -320,14 +506,6 @@ export function SidebarProjectsPane({
     }
   }, [daemonMode, queryClient])
 
-  React.useEffect(() => {
-    return () => {
-      if (hoverTimerRef.current !== null) {
-        window.clearTimeout(hoverTimerRef.current)
-      }
-    }
-  }, [])
-
   const persistSidebarState = React.useCallback(
     (updater: (prev: SidebarState) => SidebarState) => {
       setSidebarState((prev) => {
@@ -339,32 +517,68 @@ export function SidebarProjectsPane({
     []
   )
 
-  const clearHoverTimer = () => {
-    if (hoverTimerRef.current !== null) {
-      window.clearTimeout(hoverTimerRef.current)
-      hoverTimerRef.current = null
-    }
+  const clearTitleReveal = () => {
+    titleIntent.cancel()
+    titleTarget.current?.removeAttribute("title")
+    titleTarget.current = null
+  }
+
+  const dismissHoverCard = () => {
+    hoverIntent.cancel()
+    hideCard.cancel()
+    clearTitleReveal()
+    hoverStore.setState({ card: null })
+  }
+
+  const scheduleHoverIntent = (anchor: HTMLElement, run: () => void) => {
+    if (menuOpenCount.current > 0 || scrollIdle.pending()) return
+    hoverIntent.schedule(HOVER_INTENT_MS, () => {
+      if (anchor.isConnected) run()
+    })
   }
 
   const scheduleHideHoverCard = () => {
-    clearHoverTimer()
-    hoverTimerRef.current = window.setTimeout(() => {
-      setHoverCard(null)
-    }, 140)
+    hoverIntent.cancel()
+    if (hoverStore.getState().card) {
+      hideCard.schedule(HOVER_HIDE_MS, () =>
+        hoverStore.setState({ card: null })
+      )
+    }
   }
 
-  const showHoverCard = (card: ActiveHoverCard) => {
-    if (menuOpenCount > 0) return
-    clearHoverTimer()
-    setHoverCard(card)
+  const showHoverCard = (target: HoverCardTarget, anchor: HTMLElement) => {
+    hideCard.cancel()
+    const rect = anchor.getBoundingClientRect()
+    const height = target.kind === "project" ? 210 : 110
+    hoverStore.setState({
+      card: {
+        ...target,
+        top: Math.max(12, Math.min(rect.top - 4, window.innerHeight - height)),
+        left: rect.right + 10,
+      },
+    })
+  }
+
+  const scheduleTitleReveal = (el: HTMLElement, title: string) => {
+    if (menuOpenCount.current > 0 || scrollIdle.pending()) return
+    titleIntent.schedule(HOVER_INTENT_MS, () => {
+      if (!el.isConnected) return
+      titleTarget.current = el
+      el.title = el.scrollWidth > el.clientWidth ? title : ""
+    })
+  }
+
+  const handleSidebarScroll = () => {
+    if (!scrollIdle.pending()) dismissHoverCard()
+    scrollIdle.schedule(SCROLL_IDLE_MS)
   }
 
   const handleMenuOpenChange = (open: boolean) => {
-    if (open) {
-      clearHoverTimer()
-      setHoverCard(null)
-    }
-    setMenuOpenCount((c) => Math.max(0, c + (open ? 1 : -1)))
+    if (open) dismissHoverCard()
+    menuOpenCount.current = Math.max(
+      0,
+      menuOpenCount.current + (open ? 1 : -1)
+    )
   }
 
   const baseProjects: ProjectGroup[] = React.useMemo(
@@ -1028,7 +1242,7 @@ export function SidebarProjectsPane({
         new Set([...(prev.hiddenProjectPaths ?? []), ...removedFolders])
       ),
     }))
-    setHoverCard(null)
+    dismissHoverCard()
     toast(`Removed ${target?.name ?? "project"} from sidebar`)
   }
 
@@ -1254,7 +1468,7 @@ export function SidebarProjectsPane({
       ...prev,
       archivedChatIds: Array.from(new Set([...prev.archivedChatIds, chat.id])),
     }))
-    setHoverCard(null)
+    dismissHoverCard()
     void ipcClient.sessions
       .archive(chat.id)
       .then(() => {
@@ -1447,24 +1661,21 @@ export function SidebarProjectsPane({
         data-testid="sidebar-chat-row"
         data-chat-id={chat.id}
         onMouseEnter={(e) => {
-          if (
-            !isUnimportedExternal &&
-            !useAppStore.getState().isStreamActive &&
-            !liveSessionIds[chat.id] &&
-            chat.id !== activeSessionId &&
-            !chat.id.startsWith("ses_") &&
-            !queryClient.getQueryData(traceKeys.turns(chat.id))
-          ) {
-            void prefetchTraceTurns(queryClient, chat.id)
-          }
-          if (inRecents) return
-          const rect = e.currentTarget.getBoundingClientRect()
-          showHoverCard({
-            kind: "chat",
-            chat,
-            project: parentProj,
-            top: Math.max(12, Math.min(rect.top - 4, window.innerHeight - 110)),
-            left: rect.right + 10,
+          const row = e.currentTarget
+          scheduleHoverIntent(row, () => {
+            const current = useAppStore.getState()
+            if (
+              !isUnimportedExternal &&
+              !current.isStreamActive &&
+              !useLiveTraceStore.getState().liveSessionIds[chat.id] &&
+              chat.id !== current.activeSessionId &&
+              !chat.id.startsWith("ses_") &&
+              !queryClient.getQueryData(traceKeys.turns(chat.id))
+            ) {
+              void prefetchTraceTurns(queryClient, chat.id)
+            }
+            if (inRecents) return
+            showHoverCard({ kind: "chat", chat, project: parentProj }, row)
           })
         }}
         onMouseLeave={scheduleHideHoverCard}
@@ -1485,8 +1696,7 @@ export function SidebarProjectsPane({
           disabled={isOpening}
           aria-busy={isOpening || undefined}
           onClick={(e) => {
-            clearHoverTimer()
-            setHoverCard(null)
+            dismissHoverCard()
             void handleOpenChat(
               chat,
               parentProj,
@@ -1515,14 +1725,10 @@ export function SidebarProjectsPane({
           )}
           <span
             className="min-w-0 flex-1 truncate"
-            onPointerEnter={inRecents ? ({ currentTarget }) => {
-              currentTarget.title = currentTarget.scrollWidth > currentTarget.clientWidth
-                ? chat.title
-                : ""
-            } : undefined}
-            onPointerLeave={inRecents ? ({ currentTarget }) => {
-              currentTarget.removeAttribute("title")
-            } : undefined}
+            onPointerEnter={inRecents
+              ? ({ currentTarget }) => scheduleTitleReveal(currentTarget, chat.title)
+              : undefined}
+            onPointerLeave={inRecents ? clearTitleReveal : undefined}
           >
             {agentTitle ? agentTitle.task : chat.title}
           </span>
@@ -1604,7 +1810,7 @@ export function SidebarProjectsPane({
               data-testid={`chat-rename-btn-${chat.id}`}
               onClick={(e) => {
                 e.stopPropagation()
-                setHoverCard(null)
+                dismissHoverCard()
                 setRenamingChatId(chat.id)
                 setRenamingInRecents(inRecents)
                 setRenamingTitle(chat.title)
@@ -1773,12 +1979,9 @@ export function SidebarProjectsPane({
           data-testid="sidebar-project-row"
           data-project-id={proj.id}
           onMouseEnter={(e) => {
-            const rect = e.currentTarget.getBoundingClientRect()
-            showHoverCard({
-              kind: "project",
-              project: proj,
-              top: Math.max(12, Math.min(rect.top - 4, window.innerHeight - 210)),
-              left: rect.right + 10,
+            const row = e.currentTarget
+            scheduleHoverIntent(row, () => {
+              showHoverCard({ kind: "project", project: proj }, row)
             })
           }}
           onMouseLeave={scheduleHideHoverCard}
@@ -2331,7 +2534,11 @@ export function SidebarProjectsPane({
 
   return (
     <>
-      <div className="min-h-0 flex-1 overflow-y-auto pb-2">
+      <div
+        data-testid="sidebar-scroll-container"
+        onScroll={handleSidebarScroll}
+        className="min-h-0 flex-1 overflow-y-auto pb-2"
+      >
         {/* Coding Agent Source Filter Bar (shown when external synced chats exist or filter active) */}
         {(sourceCounts.all > sourceCounts.rayu || sourceFilter !== "all") && (
           <div
@@ -2545,140 +2752,14 @@ export function SidebarProjectsPane({
       </div>
 
       {/* Floating Mini Hover Card (Project or Chat) */}
-      {hoverCard && menuOpenCount === 0 ? (
-        <div
-          data-testid={
-            hoverCard.kind === "project"
-              ? "project-hover-card"
-              : "chat-hover-card"
-          }
-          onMouseEnter={clearHoverTimer}
-          onMouseLeave={scheduleHideHoverCard}
-          style={{ top: `${hoverCard.top}px`, left: `${hoverCard.left}px` }}
-          className="fixed z-50 w-[268px] rounded-2xl border border-premium-hi bg-popover p-1.5 text-ink shadow-bevel-card shadow-rayu-2"
-        >
-          {hoverCard.kind === "project" ? (
-            <div className="flex flex-col">
-              <div className="flex items-center justify-between gap-2 px-2.5 py-2">
-                <div className="flex min-w-0 items-center gap-2 text-[14px] font-medium text-ink">
-                  <ProjectIconGlyph
-                    iconKind={hoverCard.project.iconKind}
-                    iconValue={hoverCard.project.iconValue}
-                    iconColor={hoverCard.project.iconColor}
-                    expanded={hoverCard.project.expanded}
-                  />
-                  <span className="truncate">{hoverCard.project.name}</span>
-                </div>
-                <button
-                  type="button"
-                  aria-label={
-                    hoverCard.project.pinned ? "Unpin project" : "Pin project"
-                  }
-                  data-testid="hover-card-pin-project"
-                  onClick={() => handleToggleProjectPin(hoverCard.project)}
-                  className={cn(
-                    "grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-muted-ink transition-colors hover:bg-hover hover:text-ink",
-                    hoverCard.project.pinned && "text-brand-text"
-                  )}
-                >
-                  <Pin className="size-3.5" aria-hidden="true" />
-                </button>
-              </div>
-
-              <div className="flex items-center gap-2 px-2.5 pb-2 text-xs text-muted-ink">
-                <MessageCircle className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>
-                  {hoverCard.project.sessions.length} chat
-                  {hoverCard.project.sessions.length === 1 ? "" : "s"}
-                </span>
-              </div>
-
-              <div className="mx-1.5 h-px bg-hairline-soft" />
-
-              <div className="flex flex-col gap-1.5 px-2.5 py-2 text-xs text-body">
-                {hoverCard.project.gitRemote ? (
-                  <div className="flex items-center gap-2 truncate">
-                    <GitBranch
-                      className="size-3.5 shrink-0 text-muted-ink"
-                      aria-hidden="true"
-                    />
-                    <span className="truncate font-mono text-[12px]">
-                      {hoverCard.project.gitRemote}
-                    </span>
-                  </div>
-                ) : null}
-                <div className="flex items-center gap-2 truncate">
-                  <Folder
-                    className="size-3.5 shrink-0 text-muted-ink"
-                    aria-hidden="true"
-                  />
-                  <span className="truncate font-mono text-[12px]">
-                    {shortenDisplayPath(
-                      hoverCard.project.folders[0] ?? "~/workspace"
-                    )}
-                  </span>
-                </div>
-              </div>
-
-              <div className="mx-1.5 h-px bg-hairline-soft" />
-
-              <button
-                type="button"
-                data-testid="hover-card-edit-project"
-                onClick={() => {
-                  setEditingProject(hoverCard.project)
-                  setHoverCard(null)
-                }}
-                className="mt-1 flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13.5px] text-body transition-colors hover:bg-hover hover:text-ink"
-              >
-                <Settings
-                  className="size-3.5 shrink-0 text-muted-ink"
-                  aria-hidden="true"
-                />
-                <span>Edit project</span>
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-1.5 px-2.5 py-2">
-              <div className="flex items-start justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-1.5 text-[13.5px] font-medium text-ink">
-                  <span className="line-clamp-2">{hoverCard.chat.title}</span>
-                  <span
-                    data-connection={hoverCard.chat.connection}
-                    className="inline-flex shrink-0 items-center"
-                  >
-                    {hoverCard.chat.connection === "local" ? (
-                      <Laptop
-                        className="size-3.5 text-muted-ink"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Cloud
-                        className="size-3.5 text-muted-ink"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </span>
-                </div>
-                <span className="shrink-0 font-mono text-[11.5px] text-muted-ink">
-                  {hoverCard.chat.relativeTime}
-                </span>
-              </div>
-              {hoverCard.project ? (
-                <div className="flex items-center gap-1.5 text-xs text-muted-ink">
-                  <ProjectIconGlyph
-                    iconKind={hoverCard.project.iconKind}
-                    iconValue={hoverCard.project.iconValue}
-                    iconColor={hoverCard.project.iconColor}
-                    className="size-3.5 text-[12px]"
-                  />
-                  <span className="truncate">{hoverCard.project.name}</span>
-                </div>
-              ) : null}
-            </div>
-          )}
-        </div>
-      ) : null}
+      <SidebarHoverPreview
+        store={hoverStore}
+        onCancelHide={hideCard.cancel}
+        onMouseLeave={scheduleHideHoverCard}
+        onToggleProjectPin={handleToggleProjectPin}
+        onEditProject={setEditingProject}
+        dismissHoverCard={dismissHoverCard}
+      />
 
       {/* Import Sessions & Projects Dialog */}
       <ImportSessionsDialog

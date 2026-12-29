@@ -1,14 +1,44 @@
 import "@testing-library/jest-dom/vitest"
+import type { ComponentProps } from "react"
+import type * as AgentSourceBadgeModule from "../agent-source-badge"
+import type * as ProjectIconPickerModule from "../project-icon-picker"
 import { QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useAppStore } from "@/lib/app-store"
+import { mapSessionInfoToSummary } from "@/lib/harness-adapter"
 import { ipcClient } from "@/lib/ipc-client"
 import { createQueryClient } from "@/lib/query-client"
 
 import { SidebarProjectsPane } from "../sidebar-projects-pane"
+
+const rowRenderCounts = vi.hoisted(() => ({ projectIcons: 0, chatBadges: 0 }))
+
+vi.mock("../project-icon-picker", async (importOriginal) => {
+  const actual = await importOriginal<typeof ProjectIconPickerModule>()
+  const Actual = actual.ProjectIconGlyph
+  return {
+    ...actual,
+    ProjectIconGlyph: (props: ComponentProps<typeof Actual>) => {
+      rowRenderCounts.projectIcons += 1
+      return <Actual {...props} />
+    },
+  }
+})
+
+vi.mock("../agent-source-badge", async (importOriginal) => {
+  const actual = await importOriginal<typeof AgentSourceBadgeModule>()
+  const Actual = actual.AgentSourceBadge
+  return {
+    ...actual,
+    AgentSourceBadge: (props: ComponentProps<typeof Actual>) => {
+      rowRenderCounts.chatBadges += 1
+      return <Actual {...props} />
+    },
+  }
+})
 
 function renderPane(onOpenSession = vi.fn()) {
   const client = createQueryClient()
@@ -21,6 +51,8 @@ function renderPane(onOpenSession = vi.fn()) {
   )
 }
 
+const settleHover = () => act(() => { vi.advanceTimersByTime(300) })
+
 /** Rows of open projects, which are the ones that show their chats. Opens one if all are closed. */
 async function findOpenProjectRows() {
   const rows = await screen.findAllByTestId("sidebar-project-row")
@@ -32,6 +64,8 @@ async function findOpenProjectRows() {
 }
 
 describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & organize menu)", () => {
+  afterEach(() => { vi.useRealTimers() })
+
   beforeEach(() => {
     vi.restoreAllMocks()
     useAppStore.setState({
@@ -112,17 +146,26 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
       clientWidth: { configurable: true, value: 200 },
       scrollWidth: { configurable: true, value: 200 },
     })
+    vi.useFakeTimers()
     fireEvent.pointerEnter(title)
+    fireEvent.pointerLeave(title)
+    settleHover()
+    expect(title).not.toHaveAttribute("title")
+
+    fireEvent.pointerEnter(title)
+    settleHover()
     expect(title).toHaveAttribute("title", "")
     expect(screen.queryByTestId("chat-hover-card")).not.toBeInTheDocument()
 
     Object.defineProperty(title, "scrollWidth", { value: 250 })
     fireEvent.pointerLeave(title)
     fireEvent.pointerEnter(title)
+    settleHover()
     expect(title).toHaveAttribute("title", title.textContent)
     fireEvent.pointerLeave(title)
     expect(title).not.toHaveAttribute("title")
 
+    vi.useRealTimers()
     // Pin & archive controls exist and work
     const pinBtn = screen.getAllByTestId(`chat-pin-btn-${firstChatId}`)[0]
     fireEvent.click(pinBtn)
@@ -135,6 +178,195 @@ describe("SidebarProjectsPane (Codex-style projects, hover cards, edit dialog & 
         screen.queryAllByTestId(`chat-archive-btn-${firstChatId}`).length
       ).toBe(0)
     })
+  })
+
+  it("waits for hover intent, cancels swept hovers, and dismisses cards while the sidebar scrolls", async () => {
+    renderPane()
+    const projectRows = await findOpenProjectRows()
+    const row = projectRows[0]!
+    const measure = vi.spyOn(row, "getBoundingClientRect")
+    vi.useFakeTimers()
+
+    // Sweeping past a row cancels the pending card.
+    fireEvent.mouseEnter(row)
+    fireEvent.mouseLeave(row)
+    settleHover()
+    expect(screen.queryByTestId("project-hover-card")).not.toBeInTheDocument()
+
+    expect(measure).not.toHaveBeenCalled()
+
+    fireEvent.mouseEnter(row)
+    settleHover()
+    expect(screen.getByTestId("project-hover-card")).toBeInTheDocument()
+
+    // Scrolling hides the card and keeps rows passing under the cursor quiet.
+    const scrollContainer = screen.getByTestId("sidebar-scroll-container")
+    fireEvent.scroll(scrollContainer)
+    expect(screen.queryByTestId("project-hover-card")).not.toBeInTheDocument()
+    fireEvent.mouseEnter(row)
+    settleHover()
+    expect(screen.queryByTestId("project-hover-card")).not.toBeInTheDocument()
+
+    // Once scrolling settles, resting on the row opens it again.
+    fireEvent.mouseLeave(row)
+    fireEvent.mouseEnter(row)
+    settleHover()
+    expect(screen.getByTestId("project-hover-card")).toBeInTheDocument()
+  })
+
+  it("shows and hides hover previews without re-rendering the project or chat rows", async () => {
+    const now = Date.now()
+    vi.spyOn(ipcClient.trace, "listTurns").mockResolvedValue([])
+    vi.spyOn(ipcClient.sidebar, "getState").mockResolvedValue({
+      projects: [
+        {
+          id: "proj_alpha",
+          name: "alpha",
+          folders: ["/Users/dev/workspace/alpha"],
+          iconKind: "icon",
+          iconValue: "folder",
+          iconColor: "folder",
+          updatedAt: now,
+        },
+        {
+          id: "proj_beta",
+          name: "beta",
+          folders: ["/Users/dev/workspace/beta"],
+          iconKind: "icon",
+          iconValue: "folder",
+          iconColor: "folder",
+          updatedAt: now - 1000,
+        },
+      ],
+      sections: [],
+      pinnedChatIds: [],
+      archivedChatIds: [],
+      organizeBy: "project",
+      sortBy: "updated",
+      showProjectChatsInRecents: false,
+      manualProjectOrder: [],
+      collapsedProjectIds: [],
+      hiddenProjectPaths: [],
+    })
+    vi.spyOn(ipcClient.sessions, "list").mockResolvedValue([
+      mapSessionInfoToSummary({
+        session_id: "ses_alpha_1",
+        title: "Alpha chat",
+        working_dir: "/Users/dev/workspace/alpha",
+        updated_at_ms: now,
+      }),
+      mapSessionInfoToSummary({
+        session_id: "ses_beta_1",
+        title: "Beta chat",
+        working_dir: "/Users/dev/workspace/beta",
+        updated_at_ms: now - 5 * 60_000,
+      }),
+    ])
+    vi.spyOn(ipcClient.sessions, "listProjects").mockResolvedValue([])
+    vi.spyOn(ipcClient.sessions, "listRecents").mockResolvedValue([])
+
+    renderPane()
+    const alphaChat = (await screen.findByText("Alpha chat")).closest(
+      '[data-testid="sidebar-chat-row"]'
+    )!
+    const projectRows = await findOpenProjectRows()
+    expect(projectRows).toHaveLength(2)
+    expect(rowRenderCounts.projectIcons).toBeGreaterThan(0)
+    expect(rowRenderCounts.chatBadges).toBeGreaterThan(0)
+
+    rowRenderCounts.projectIcons = 0
+    rowRenderCounts.chatBadges = 0
+    vi.useFakeTimers()
+
+    // A settled project preview renders only the card, not the list rows.
+    fireEvent.mouseEnter(projectRows[0]!)
+    settleHover()
+    expect(screen.getByTestId("project-hover-card")).toBeInTheDocument()
+    expect(rowRenderCounts.projectIcons).toBe(1)
+    expect(rowRenderCounts.chatBadges).toBe(0)
+
+    // Closing it is just as local to the preview.
+    rowRenderCounts.projectIcons = 0
+    rowRenderCounts.chatBadges = 0
+    fireEvent.mouseLeave(projectRows[0]!)
+    settleHover()
+    expect(screen.queryByTestId("project-hover-card")).not.toBeInTheDocument()
+    expect(rowRenderCounts.projectIcons).toBe(0)
+    expect(rowRenderCounts.chatBadges).toBe(0)
+
+    // The chat preview stays local too: only the card's project glyph renders.
+    rowRenderCounts.projectIcons = 0
+    rowRenderCounts.chatBadges = 0
+    fireEvent.mouseEnter(alphaChat)
+    settleHover()
+    expect(screen.getByTestId("chat-hover-card")).toBeInTheDocument()
+    expect(rowRenderCounts.projectIcons).toBe(1)
+    expect(rowRenderCounts.chatBadges).toBe(0)
+
+    rowRenderCounts.projectIcons = 0
+    rowRenderCounts.chatBadges = 0
+    fireEvent.mouseLeave(alphaChat)
+    settleHover()
+    expect(screen.queryByTestId("chat-hover-card")).not.toBeInTheDocument()
+    expect(rowRenderCounts.projectIcons).toBe(0)
+    expect(rowRenderCounts.chatBadges).toBe(0)
+  })
+
+  it("prefetches trace turns only after the pointer rests on a chat, not during a sweep", async () => {
+    useAppStore.setState({ isStreamActive: false })
+    const now = Date.now()
+    vi.spyOn(ipcClient.sidebar, "getState").mockResolvedValue({
+      projects: [
+        {
+          id: "proj_otter",
+          name: "otter",
+          folders: ["/Users/dev/workspace/otter"],
+          iconKind: "icon",
+          iconValue: "folder",
+          iconColor: "folder",
+          updatedAt: now,
+        },
+      ],
+      sections: [],
+      pinnedChatIds: [],
+      archivedChatIds: [],
+      organizeBy: "project",
+      sortBy: "updated",
+      showProjectChatsInRecents: false,
+      manualProjectOrder: [],
+    })
+    vi.spyOn(ipcClient.sessions, "listProjects").mockResolvedValue([])
+    vi.spyOn(ipcClient.sessions, "listRecents").mockResolvedValue([])
+    vi.spyOn(ipcClient.sessions, "list").mockResolvedValue([
+      mapSessionInfoToSummary({
+        session_id: "session_otter_1",
+        title: "Otter chat",
+        working_dir: "/Users/dev/workspace/otter",
+        updated_at_ms: now,
+      }),
+    ])
+    const listTurns = vi.spyOn(ipcClient.trace, "listTurns").mockResolvedValue([])
+
+    renderPane()
+    const row = (await screen.findByText("Otter chat")).closest(
+      '[data-testid="sidebar-chat-row"]'
+    )!
+    vi.useFakeTimers()
+
+    fireEvent.mouseEnter(row)
+    fireEvent.mouseLeave(row)
+    settleHover()
+    expect(listTurns).not.toHaveBeenCalled()
+
+    fireEvent.mouseEnter(row)
+    fireEvent.scroll(screen.getByTestId("sidebar-scroll-container"))
+    settleHover()
+    expect(listTurns).not.toHaveBeenCalled()
+
+    fireEvent.mouseEnter(row)
+    settleHover()
+    expect(listTurns).toHaveBeenCalledWith("session_otter_1")
+    expect(listTurns).toHaveBeenCalledTimes(1)
   })
 
   it("creates a project from the Projects header + button with name and source folder", async () => {
