@@ -75,6 +75,7 @@ import {
   callRpc,
   cn,
   onHostMessage,
+  prepareForMessage,
   useAppStore,
   type MidTurnSendMode,
 } from "@/lib";
@@ -662,6 +663,7 @@ export function SessionComposer({
 
   const setTextValue = React.useCallback(
     (next: string) => {
+      if (next.trim()) prepareForMessage();
       setPopupDismissedForText(null);
       setCommandBanner((prev) => (prev?.tone === "success" ? null : prev));
       if (onValueChange) {
