@@ -2886,13 +2886,13 @@ export class RayuDaemonClient extends EventEmitter {
           let recoveredWithBundled = false
           if (initialSpawnErr instanceof EngineBlockedError) {
             const bundledFallback = this.resolveBundledBinaryFallback()
-            if (
-              this.shuttingDown ||
-              !bundledFallback ||
-              (await hasSameContent(bundledFallback.path, resolved.path))
-            ) {
+            if (this.shuttingDown || !bundledFallback) throw initialSpawnErr
+            // A blocked file may already be inaccessible. Don't lose the policy
+            // error or retry a binary we couldn't distinguish from the first.
+            const sameBinary = await hasSameContent(bundledFallback.path, resolved.path).catch(() => {
               throw initialSpawnErr
-            }
+            })
+            if (sameBinary) throw initialSpawnErr
             this.preferManagedBinary = false
             resolved = bundledFallback
             downloadedDuringLaunch = undefined

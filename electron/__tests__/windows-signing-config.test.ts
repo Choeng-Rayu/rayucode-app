@@ -197,9 +197,15 @@ describe("Windows signing & Microsoft Store packaging configuration", () => {
       vi.spyOn(RayucodeClient, "connect").mockRejectedValue(new Error("ENOENT: not running"))
       const download = vi.fn()
       const start = vi.fn().mockRejectedValue(new EngineBlockedError("smart-app-control"))
+      // The blocked engine may disappear before it can be compared with the bundle.
+      const binName = process.platform === "win32" ? "rayu.exe" : "rayu"
+      const resourcesPath = path.join(engineStorageDir, "resources")
+      fs.mkdirSync(path.join(resourcesPath, "bin"), { recursive: true })
+      fs.writeFileSync(path.join(resourcesPath, "bin", binName), "bundled")
       const daemon = new RayuDaemonClient("/tmp/rayu-blocked-test.sock", {
         engineStorageDir,
-        resolveBinary: () => "/tmp/rayu-that-windows-blocks",
+        resourcesPath,
+        resolveBinary: () => path.join(engineStorageDir, "missing", binName),
         autoUpdateEngine: true,
         spawnSharedBridgeImpl: start,
         ensureManagedBinaryImpl: download,
