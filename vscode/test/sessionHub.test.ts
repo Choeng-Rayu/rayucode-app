@@ -3740,6 +3740,29 @@ test("the command phone belongs to no chat: it uses none that is open, and makes
   assert.equal(bridge.dialedClients.length, 0);
 });
 
+test("connects to the AI before the first message, once for all pages, and needs no chat for it", async (t) => {
+  const phases = [["global_runtime_commands"], []];
+  for (const capabilities of [["global_runtime_commands"], []]) {
+    const bridge = new FakeBridgeManager({ capabilities });
+    const calls: string[] = [];
+    Object.assign(bridge.controlClient, {
+      globalRuntimeCommand: async (command: string) => {
+        calls.push(command);
+        throw new HarnessError("invalid_request", "unknown command");
+      },
+    });
+    const { adapter } = createHostAdapter({ folders: [] });
+    const hub = new SessionHubCore(adapter, bridge, {});
+    t.after(() => hub.dispose());
+    (hub as unknown as { activeSessionId: string }).activeSessionId = "chat-a";
+    // An older engine does not know the command. Nobody has to hear of that.
+    await Promise.all([hub.runtimeCommand("prepare"), hub.runtimeCommand("prepare")]);
+    await hub.runtimeCommand("prepare");
+    assert.deepEqual(calls, capabilities.length ? ["prepare"] : []);
+    assert.equal(bridge.dialedClients.length, 0);
+  }
+});
+
 test("subagent_model session writes reject missing/malformed targets before dispatch and never fall back to global, active, or listed chats", async (t) => {
   for (const mode of ["global-supported", "legacy-with-active", "legacy-listed-only"] as const) {
     const capabilities = mode === "global-supported" ? ["global_runtime_commands"] : [];

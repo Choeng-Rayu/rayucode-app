@@ -31,6 +31,7 @@ import {
 import {
   isGlobalRuntimeCommand,
   shouldUseGlobalRuntimeCommand,
+  supportsGlobalRuntimeCommands,
 } from "../../../electron/shared/runtime-commands.js";
 import {
   evictIdlePooledSessions,
@@ -116,6 +117,8 @@ import { RunningTurns } from "./runningTurns.js";
 
 /** A snapshot of the agents can be older than a question that has just arrived. */
 const AGENT_SNAPSHOT_LAG_MS = 3_000;
+/** The engine keeps an unused connection for five minutes. */
+const PREPARE_AGAIN_AFTER_MS = 60_000;
 
 export const PINNED_SESSIONS_KEY = "rayucode.sessions.pinned";
 export const ARCHIVED_SESSIONS_KEY = "rayucode.sessions.archived";
@@ -445,6 +448,7 @@ export class SessionHubCore extends EventEmitter {
   private readonly todosBySession = new Map<string, TodoItemView[]>();
   private readonly todoRefreshSeqBySession = new Map<string, number>();
   private readonly lastUserMsgCountBySession = new Map<string, number>();
+  private lastPreparedAtMs = -Infinity;
   private readonly lastUserPromptBySession = new Map<string, string>();
   private readonly fileChangesBySession = new Map<
     string,
@@ -3511,6 +3515,24 @@ export class SessionHubCore extends EventEmitter {
     return { sessionId: resolvedId, messages: messages.slice(0, savedCount) };
   }
 
+  /**
+   * A message will come soon: a new chat is open, or the user has begun to write. The
+   * engine opens its connection to the AI meanwhile, so the message does not wait for
+   * that. Older engines do not know this, which is fine.
+   */
+  private async prepare(): Promise<void> {
+    if (Date.now() - this.lastPreparedAtMs < PREPARE_AGAIN_AFTER_MS) return;
+    this.lastPreparedAtMs = Date.now();
+    try {
+      const control = await this.bridgeManager.ensureConnected();
+      if (supportsGlobalRuntimeCommands(control.capabilities)) {
+        await control.globalRuntimeCommand("prepare", []);
+      }
+    } catch {
+      // The message itself says what is wrong, if it still is.
+    }
+  }
+
   async runtimeCommand(
     command: RuntimeCommand,
     args: string[] = [],
@@ -3521,6 +3543,10 @@ export class SessionHubCore extends EventEmitter {
     data: unknown;
     message: string;
   }> {
+    if (command === "prepare") {
+      await this.prepare();
+      return { session_id: "", command, data: null, message: "" };
+    }
     let dispatchSessionId = sessionId;
     if (command === "subagent_model") {
       const firstArg = args[0]?.trim().toLowerCase();

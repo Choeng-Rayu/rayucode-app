@@ -19,6 +19,7 @@ import {
   cn,
   formatRelativeTime,
   mediaUrl,
+  prepareForMessage,
   resolveSessionForOpen,
   useAppStore,
 } from "@/lib";
@@ -107,6 +108,8 @@ export function HomePage({
   );
   const submitAttemptRef = React.useRef(0);
   const textareaRef = React.useRef<HTMLTextAreaElement>(null);
+
+  React.useEffect(prepareForMessage, []);
 
   const submitComposer = useSubmitComposer();
   const sessionsQuery = useQuery(recentSessionsQueryOptions());
@@ -239,7 +242,7 @@ export function HomePage({
             aria-hidden="true"
             className="h-[1.5px] shrink-0 animate-pulse bg-brand"
           />
-          <div className="mx-auto flex w-full max-w-[732px] min-w-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pt-5 pb-4 @min-[420px]/home:px-4 @min-[640px]/home:px-6 @min-[640px]/home:pt-8">
+          <div className="mx-auto flex w-full max-w-[732px] min-w-0 flex-1 flex-col gap-5 overflow-y-auto px-3 pt-4 pb-4 @min-[420px]/home:px-4 @min-[420px]/home:pt-5 @min-[640px]/home:px-6">
             <div className="flex max-w-[92%] min-w-0 flex-col items-end gap-1.5 self-end @min-[420px]/home:max-w-[85%]">
               {pendingSubmit.images && pendingSubmit.images.length > 0 ? (
                 <div className="flex flex-wrap justify-end gap-2">
@@ -265,14 +268,18 @@ export function HomePage({
 
             <div
               data-testid="home-starting-indicator"
-              className="flex flex-col gap-1.5"
+              className="flex flex-wrap items-center gap-2 text-[13px] text-muted-ink"
             >
-              <div className="inline-flex items-center gap-1.5 text-[13.5px] font-medium text-ink">
-                <RayuProcessingMark animated className="size-[17px]" />
+              <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+                <RayuProcessingMark animated className="size-4 shrink-0" />
                 <span className="tabular-nums">
                   {`Working · ${Math.max(1, pendingElapsedSec)}s`}
                 </span>
-              </div>
+              </span>
+              <span className="text-faint" aria-hidden="true">
+                ·
+              </span>
+              <span className="animate-pulse text-[12.5px]">Thinking...</span>
             </div>
           </div>
         </>
@@ -402,24 +409,33 @@ export function HomePage({
       )}
 
       {/* Embedded Floating SessionComposer */}
-      <SessionComposer
-        mode="home"
-        value={composerValue}
-        onValueChange={setComposerValue}
-        images={composerImages}
-        onImagesChange={setComposerImages}
-        inputRef={textareaRef}
-        modelId={activeDraft?.model}
-        effort={activeDraft?.reasoningEffort}
-        permissionMode={
-          activeDraft?.permissionMode as
-            | ComposerSubmitPayload["permissionMode"]
-            | undefined
-        }
-        onSubmit={handleSubmit}
-        onStop={handleStopPending}
-        isSubmitting={Boolean(pendingSubmit)}
-      />
+      <div
+        className={cn(
+          // The message is on its way: the input stands where the chat will have it.
+          pendingSubmit &&
+            "mx-auto w-full max-w-[732px] shrink-0 px-3 pb-3 @min-[420px]/home:px-4 @min-[640px]/home:px-6",
+        )}
+      >
+        <SessionComposer
+          mode="home"
+          className={pendingSubmit ? "px-0" : undefined}
+          value={composerValue}
+          onValueChange={setComposerValue}
+          images={composerImages}
+          onImagesChange={setComposerImages}
+          inputRef={textareaRef}
+          modelId={activeDraft?.model}
+          effort={activeDraft?.reasoningEffort}
+          permissionMode={
+            activeDraft?.permissionMode as
+              | ComposerSubmitPayload["permissionMode"]
+              | undefined
+          }
+          onSubmit={handleSubmit}
+          onStop={handleStopPending}
+          isSubmitting={Boolean(pendingSubmit)}
+        />
+      </div>
     </div>
   );
 }

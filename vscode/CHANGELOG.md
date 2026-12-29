@@ -11,6 +11,7 @@
 
 ### Changed
 
+- **A Faster First Answer:** RayuCode connects to the AI while you write, not after Enter.
 - **Lighter While the AI Works:** Loading circles and pulsing dots no longer redraw the page 60 times a second.
 - **Your Chat Stays in View:** The Swarm tab no longer opens by itself when agents start. Open it from the chat when you want to see them. If you liked it the old way, switch on "Open by itself when agents start" in the menu of the Swarm view.
 - **Tidy Project List:** Projects with chats come first. Folders without a chat share one line at the end, and a click on one starts a chat there. Projects with the same name show their folder, and long names have more room.

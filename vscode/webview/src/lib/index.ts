@@ -13,5 +13,6 @@ export * from "./swarm-owner";
 export * from "./external-session";
 export * from "./mock-vscode-bridge";
 export * from "./phone-control";
+export * from "./prepare";
 
 export * from "./operation-result";
