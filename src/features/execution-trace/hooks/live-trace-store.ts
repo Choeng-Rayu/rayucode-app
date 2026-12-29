@@ -215,6 +215,7 @@ const lastStandaloneNoticeToastBySession = new Map<
 >()
 const pendingSoftInterruptsAtDoneBySession = new Map<string, number>()
 const awaitingAcceptance = new Map<string, string>()
+const pendingLastEventAtMsBySession = new Map<string, number>()
 const baseHistoryCountByTurnId = new Map<string, number>()
 const sentSteersById = new Map<
   string,
@@ -295,6 +296,21 @@ function computeNextBaseHistoryTurnCount(
   return nextHistorySlot(nonLiveCount, settled.map(toReconcilableTurn))
 }
 
+function flushPendingLastEventAt(sessionId: string): void {
+  const pending = pendingLastEventAtMsBySession.get(sessionId)
+  if (pending === undefined) return
+  pendingLastEventAtMsBySession.delete(sessionId)
+  useLiveTraceStore.setState((state) => {
+    if (state.lastEventAtMsBySession[sessionId] === pending) return state
+    return {
+      lastEventAtMsBySession: {
+        ...state.lastEventAtMsBySession,
+        [sessionId]: pending,
+      },
+    }
+  })
+}
+
 function resolveDaemonLiveTurnBase(
   queryClient: QueryClient,
   sessionId: string
@@ -332,7 +348,7 @@ function resolveDaemonLiveTurnBase(
   }
 }
 
-export function startSessionLiveTurn(input: StartLiveTurnInput): ExecutionTurn {
+export function startSessionLiveTurn(input: StartLiveTurnInput & { turnId?: string }): ExecutionTurn {
   const startedAt =
     typeof input.startedAtMs === "number" && input.startedAtMs > 0
       ? input.startedAtMs
@@ -357,7 +373,7 @@ export function startSessionLiveTurn(input: StartLiveTurnInput): ExecutionTurn {
         : undefined
   const elapsedSec = Math.max(1, Math.floor((Date.now() - startedAt) / 1000))
   const turn: ExecutionTurn = {
-    id: `live_turn_${Date.now()}_${turnSequence++}`,
+    id: input.turnId ?? `live_turn_${Date.now()}_${turnSequence++}`,
     sessionId: input.sessionId,
     userRefFiles: input.userRefFiles,
     userPrompt: redactRayuSecretsForDisplay(input.userPrompt),
@@ -385,6 +401,7 @@ export function startSessionLiveTurn(input: StartLiveTurnInput): ExecutionTurn {
   if (resolvedBaseHistoryTurnCount !== undefined) {
     baseHistoryCountByTurnId.set(turn.id, resolvedBaseHistoryTurnCount)
   }
+  pendingLastEventAtMsBySession.delete(input.sessionId)
   useLiveTraceStore.setState((state) => {
     const nextBaseCounts = { ...state.baseHistoryTurnCountBySession }
     if (resolvedBaseHistoryTurnCount !== undefined) {
@@ -420,6 +437,7 @@ export function startSessionLiveTurn(input: StartLiveTurnInput): ExecutionTurn {
 export function clearSessionLiveTurn(sessionId: string): void {
   if (!sessionId) return
   awaitingAcceptance.delete(sessionId)
+  pendingLastEventAtMsBySession.delete(sessionId)
   const batcher = batchersBySession.get(sessionId)
   if (batcher) {
     batcher.dispose()
@@ -465,6 +483,7 @@ export function resetAllLiveTraces(): void {
   lastStandaloneNoticeToastBySession.clear()
   pendingSoftInterruptsAtDoneBySession.clear()
   awaitingAcceptance.clear()
+  pendingLastEventAtMsBySession.clear()
   baseHistoryCountByTurnId.clear()
   sentSteersById.clear()
   completedTurnIds.clear()
@@ -1044,7 +1063,10 @@ function getOrCreateBatcher(
     const storeState = useLiveTraceStore.getState()
     const current = storeState.liveTurnsBySession[sessionId] ?? null
     const updated = applyTraceEvents(current, events)
-    if (!updated) return
+    if (!updated) {
+      flushPendingLastEventAt(sessionId)
+      return
+    }
 
     const hasComplete = events.some((ev) => ev.type === "complete")
     if (hasComplete) {
@@ -1131,11 +1153,23 @@ function getOrCreateBatcher(
       return
     }
 
+    const pendingLastEventAtMs = pendingLastEventAtMsBySession.get(sessionId)
+    if (pendingLastEventAtMs !== undefined) {
+      pendingLastEventAtMsBySession.delete(sessionId)
+    }
     useLiveTraceStore.setState((state) => ({
       liveTurnsBySession: {
         ...state.liveTurnsBySession,
         [sessionId]: updated,
       },
+      ...(pendingLastEventAtMs !== undefined
+        ? {
+            lastEventAtMsBySession: {
+              ...state.lastEventAtMsBySession,
+              [sessionId]: pendingLastEventAtMs,
+            },
+          }
+        : {}),
     }))
   }, FRAME_BATCH_WINDOW_MS)
 
@@ -1366,6 +1400,7 @@ export function processHarnessFrame(
       : "Thinking..."
     abnormalStopBySession.delete(targetSessionId)
     awaitingAcceptance.delete(targetSessionId)
+    pendingLastEventAtMsBySession.delete(targetSessionId)
     useLiveTraceStore.setState((state) => ({
       lastEventAtMsBySession: {
         ...state.lastEventAtMsBySession,
@@ -1437,6 +1472,7 @@ export function processHarnessFrame(
     ) {
       const existing =
         useLiveTraceStore.getState().liveTurnsBySession[targetSessionId]
+      pendingLastEventAtMsBySession.delete(targetSessionId)
       useLiveTraceStore.setState((state) => ({
         lastEventAtMsBySession: {
           ...state.lastEventAtMsBySession,
@@ -1522,20 +1558,31 @@ export function processHarnessFrame(
     abnormalStopBySession.delete(targetSessionId)
   }
 
-  useLiveTraceStore.setState((state) => ({
-    lastEventAtMsBySession: {
-      ...state.lastEventAtMsBySession,
-      [targetSessionId]: nowMs,
-    },
-    ...(evName === "turn_start" || evName === "message_accepted"
-      ? {
-          daemonSessionStatusBySession: {
-            ...state.daemonSessionStatusBySession,
-            [targetSessionId]: { status: "running", updatedAtMs: nowMs },
-          },
-        }
-      : {}),
-  }))
+  if (
+    evName === "text_delta" ||
+    evName === "reasoning_delta" ||
+    evName === "thinking_delta"
+  ) {
+    // Coalesce per-token freshness timestamps with the existing batched turn
+    // publication instead of notifying the whole store for every delta frame.
+    pendingLastEventAtMsBySession.set(targetSessionId, nowMs)
+  } else {
+    pendingLastEventAtMsBySession.delete(targetSessionId)
+    useLiveTraceStore.setState((state) => ({
+      lastEventAtMsBySession: {
+        ...state.lastEventAtMsBySession,
+        [targetSessionId]: nowMs,
+      },
+      ...(evName === "turn_start" || evName === "message_accepted"
+        ? {
+            daemonSessionStatusBySession: {
+              ...state.daemonSessionStatusBySession,
+              [targetSessionId]: { status: "running", updatedAtMs: nowMs },
+            },
+          }
+        : {}),
+    }))
+  }
 
   if (
     evName === "turn_start" || evName === "message_accepted" ||
@@ -1678,6 +1725,7 @@ export function processHarnessFrame(
 
   const mapped = mapHarnessFrameToLiveEvents(frame, tracker)
   if (mapped.length === 0) {
+    flushPendingLastEventAt(targetSessionId)
     if (isTerminalFrame) {
       pendingSoftInterruptsAtDoneBySession.delete(targetSessionId)
       useLiveTraceStore.setState((state) => ({
@@ -1766,6 +1814,7 @@ export function processHarnessFrame(
   }
 
   if (traceEvents.length === 0) {
+    flushPendingLastEventAt(targetSessionId)
     if (isTerminalFrame) {
       void queryClient.invalidateQueries({ queryKey: ["sessions"] })
       void queryClient.invalidateQueries({
@@ -1840,6 +1889,7 @@ export function dispatchPendingStreamPrompt(
     const startedAtMs = promptToSend.startedAtMs ?? Date.now()
     prepareTrackerForPrompt(sessionId, startedAtMs)
     const submittedTurn = startSessionLiveTurn({
+      turnId: promptToSend.turnId,
       sessionId,
       userPrompt: promptToSend.prompt,
       userImages: promptToSend.images,
@@ -1930,7 +1980,6 @@ export function dispatchPendingStreamPrompt(
 export function LiveTraceController() {
   const queryClient = useQueryClient()
   const activeSessionId = useAppStore((s) => s.activeSessionId)
-  const pendingStreamPrompt = useAppStore((s) => s.pendingStreamPrompt)
   const isCurrentSessionStreaming = useLiveTraceStore((s) =>
     Boolean(activeSessionId && s.liveTurnsBySession[activeSessionId]?.isLive)
   )
@@ -1956,10 +2005,20 @@ export function LiveTraceController() {
   }, [queryClient])
 
   React.useEffect(() => {
-    if (!pendingStreamPrompt) return
-    useAppStore.getState().setPendingStreamPrompt(null)
-    dispatchPendingStreamPrompt(pendingStreamPrompt, queryClient)
-  }, [pendingStreamPrompt, queryClient])
+    // Two tabs can finish permission sync in the same React batch. Consume
+    // each store transition before a later prompt can replace it.
+    const consume = () => {
+      const { pendingStreamPrompt, setPendingStreamPrompt } = useAppStore.getState()
+      if (!pendingStreamPrompt) return
+      setPendingStreamPrompt(null)
+      dispatchPendingStreamPrompt(pendingStreamPrompt, queryClient)
+    }
+    const unsubscribe = useAppStore.subscribe((state, before) => {
+      if (state.pendingStreamPrompt !== before.pendingStreamPrompt) consume()
+    })
+    consume()
+    return unsubscribe
+  }, [queryClient])
 
   React.useEffect(() => {
     useAppStore.getState().setIsStreamActive(isCurrentSessionStreaming)

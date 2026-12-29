@@ -60,6 +60,7 @@ import {
   sendAllQueuedMessagesNow,
   sendQueuedMessageNow,
   toReconcilableTurn,
+  type ReconcilableExecutionTurn,
   useLiveTraceStore,
 } from "../hooks/live-trace-store"
 import type { ExecutionTurn, SessionSummary } from "../types"
@@ -67,6 +68,7 @@ import type { ExecutionTurn, SessionSummary } from "../types"
 const EMPTY_SESSION_TODOS: SessionTodoItem[] = []
 const EMPTY_MID_TURN_MESSAGES: MidTurnMessageItem[] = []
 const EMPTY_SWARM_PUSH_MESSAGES: SwarmDialogueMessage[] = []
+const EMPTY_EXECUTION_TURNS: ExecutionTurn[] = []
 
 export interface ChatStreamProps {
   sessionId?: string | null
@@ -78,7 +80,7 @@ export interface ChatStreamProps {
   ref?: React.Ref<HTMLDivElement>
 }
 
-export function ChatStream({
+export const ChatStream = React.memo(function ChatStream({
   sessionId: sessionIdProp,
   turns: controlledTurns,
   composerSlot,
@@ -148,7 +150,12 @@ export function ChatStream({
   )
   const activeSessionStatus = activeSession?.status ?? null
   const chatTitle = activeSession?.title
-  const isStreaming = Boolean(liveTurn?.isLive)
+  const pendingStreamPrompt = useAppStore((s) => s.pendingStreamPrompt)
+  const isStreaming = Boolean(
+    liveTurn?.isLive ||
+      controlledTurns?.at(-1)?.isLive ||
+      pendingStreamPrompt?.sessionId === effectiveSessionId
+  )
 
   const pendingPermission = useAppStore((s) =>
     effectiveSessionId
@@ -174,7 +181,6 @@ export function ChatStream({
   const isQueuePaused = useAppStore((s) =>
     effectiveSessionId ? Boolean(s.pausedQueueSessions[effectiveSessionId]) : false
   )
-  const pendingStreamPrompt = useAppStore((s) => s.pendingStreamPrompt)
   const setPendingStreamPrompt = useAppStore((s) => s.setPendingStreamPrompt)
   const setIsStreamActive = useAppStore((s) => s.setIsStreamActive)
   const sessionFileChanges = useAppStore((s) =>
@@ -456,23 +462,29 @@ export function ChatStream({
     sessionsQuery.dataUpdatedAt,
   ])
 
+  const baseTurns =
+    controlledTurns ?? fetchedTurns ?? EMPTY_EXECUTION_TURNS
+  const sessionCompletedTurns =
+    controlledTurns === undefined
+      ? (completedLiveTurns ?? EMPTY_EXECUTION_TURNS)
+      : EMPTY_EXECUTION_TURNS
+  const reconcilableBaseTurns = React.useMemo(
+    () => baseTurns.map(toReconcilableTurn),
+    [baseTurns]
+  )
+  const reconcilableCompletedTurns = React.useMemo(
+    () => sessionCompletedTurns.map(toReconcilableTurn),
+    [sessionCompletedTurns]
+  )
+
   const allTurns = React.useMemo(() => {
-    const baseTurns = controlledTurns ?? fetchedTurns ?? []
     const activeLiveTurn: ExecutionTurn | null =
       liveTurn && liveTurn.sessionId === effectiveSessionId
         ? liveTurn
         : pendingStreamPrompt &&
             pendingStreamPrompt.sessionId === effectiveSessionId
-          ? makeStartingTurn({
-              sessionId: effectiveSessionId,
-              prompt: pendingStreamPrompt.prompt,
-              images: pendingStreamPrompt.images,
-              startedAtMs: pendingStreamPrompt.startedAtMs,
-            })
+          ? makeStartingTurn(pendingStreamPrompt)
           : null
-
-    const sessionCompletedTurns =
-      controlledTurns === undefined ? (completedLiveTurns ?? []) : []
 
     let effectiveLiveTurn = activeLiveTurn
     const completedNextSlot = sessionCompletedTurns.reduce((count, turn) => {
@@ -526,19 +538,22 @@ export function ChatStream({
     }
 
     return reconcileChatTurns({
-      historyTurns: baseTurns.map(toReconcilableTurn),
-      liveTurn: effectiveLiveTurn ? toReconcilableTurn(effectiveLiveTurn) : null,
-      completedLiveTurns: sessionCompletedTurns.map(toReconcilableTurn),
+      historyTurns: reconcilableBaseTurns,
+      liveTurn: effectiveLiveTurn
+        ? toReconcilableTurn(effectiveLiveTurn)
+        : null,
+      completedLiveTurns: reconcilableCompletedTurns,
       baseHistoryTurnCount: effectiveBaseCount,
     })
   }, [
     baseHistoryTurnCount,
-    completedLiveTurns,
-    controlledTurns,
-    fetchedTurns,
+    baseTurns,
     effectiveSessionId,
     liveTurn,
     pendingStreamPrompt,
+    reconcilableBaseTurns,
+    reconcilableCompletedTurns,
+    sessionCompletedTurns,
   ])
 
   const handleForked = React.useCallback(
@@ -611,22 +626,44 @@ export function ChatStream({
     swarmTabOpen,
   ])
 
+  const openSwarmTabContextRef = React.useRef({
+    chatTitle,
+    effectiveSessionId,
+    liveDockSwarmModel,
+    mergedLatestSwarmActivity,
+  })
+  React.useLayoutEffect(() => {
+    openSwarmTabContextRef.current = {
+      chatTitle,
+      effectiveSessionId,
+      liveDockSwarmModel,
+      mergedLatestSwarmActivity,
+    }
+  })
   const handleOpenSwarmTab = React.useCallback(
     (options?: SwarmTabOpenOptions) => {
       const store = useAppStore.getState()
+      const {
+        chatTitle: latestChatTitle,
+        effectiveSessionId: latestSessionId,
+        liveDockSwarmModel: latestLiveDockSwarmModel,
+        mergedLatestSwarmActivity: latestMergedSwarmActivity,
+      } = openSwarmTabContextRef.current
       const activeModel =
-        options?.activity ?? liveDockSwarmModel ?? mergedLatestSwarmActivity
-      const runKey = computeSwarmRunKey(activeModel, effectiveSessionId)
+        options?.activity ??
+        latestLiveDockSwarmModel ??
+        latestMergedSwarmActivity
+      const runKey = computeSwarmRunKey(activeModel, latestSessionId)
       store.openSwarmTab({
         swarmId: options?.swarmId ?? activeModel?.swarmId,
-        sessionId: options?.sessionId ?? effectiveSessionId,
+        sessionId: options?.sessionId ?? latestSessionId,
         focusAgentId: options?.focusAgentId,
-        label: swarmTitle(activeModel?.label, chatTitle),
+        label: swarmTitle(activeModel?.label, latestChatTitle),
         runKey,
         activity: activeModel ? compactSwarmActivityForSync(activeModel) : null,
       })
     },
-    [chatTitle, effectiveSessionId, liveDockSwarmModel, mergedLatestSwarmActivity]
+    []
   )
 
   // Auto-open, only for users who switched it on in the Swarm view: when subagents or
@@ -751,19 +788,40 @@ export function ChatStream({
     [allTurns]
   )
 
+  const retryContextRef = React.useRef<{
+    allTurns: ReconcilableExecutionTurn[]
+    effectiveSessionId: string
+    sessions: SessionSummary[] | undefined
+  }>({
+    allTurns,
+    effectiveSessionId,
+    sessions: sessionsQuery.data,
+  })
+  React.useLayoutEffect(() => {
+    retryContextRef.current = {
+      allTurns,
+      effectiveSessionId,
+      sessions: sessionsQuery.data,
+    }
+  })
   const handleRetryTurn = React.useCallback(
     (turnId: string) => {
-      if (!effectiveSessionId) return
-      const target = allTurns.find((t) => t.id === turnId)
+      const {
+        allTurns: latestTurns,
+        effectiveSessionId: latestSessionId,
+        sessions,
+      } = retryContextRef.current
+      if (!latestSessionId) return
+      const target = latestTurns.find((t) => t.id === turnId)
       if (!target) return
       const hasPrompt = Boolean(target.userPrompt?.trim())
       const hasImages = Boolean(target.userImages && target.userImages.length > 0)
       if (!hasPrompt && !hasImages) return
-      const sessionMeta = (sessionsQuery.data ?? []).find(
-        (s) => s.id === effectiveSessionId
+      const sessionMeta = (sessions ?? []).find(
+        (s) => s.id === latestSessionId
       )
       useAppStore.getState().setPendingStreamPrompt({
-        sessionId: effectiveSessionId,
+        sessionId: latestSessionId,
         prompt: target.userPrompt,
         ...(hasImages ? { images: target.userImages } : {}),
         ...(target.userRefFiles && target.userRefFiles.length > 0
@@ -775,7 +833,7 @@ export function ChatStream({
         startedAtMs: Date.now(),
       })
     },
-    [allTurns, effectiveSessionId, sessionsQuery.data]
+    []
   )
   const sharedFileChanges = React.useMemo(
     () =>
@@ -918,4 +976,4 @@ export function ChatStream({
       />
     </MessageHostProvider>
   )
-}
+})

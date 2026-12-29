@@ -4,14 +4,9 @@ import { LogIn } from "lucide-react"
 import { toast } from "sonner"
 
 import {
-  MessageHostProvider,
-  MessageStream,
-} from "@rayu-dev/rayucode-message-ui"
-import {
-  CHAT_COLUMN_CLASS,
-  createDesktopMessageHostAdapter,
+  ChatStream,
   makeStartingTurn,
-  toMessageTurn,
+  traceKeys,
 } from "@/features/execution-trace"
 import { useAppStore } from "@/lib/app-store"
 import { getAuthSession } from "@/lib/auth-placeholder"
@@ -35,9 +30,13 @@ import {
   applyStagedSubagentDraft,
   getHomeSubagentTargetKey,
 } from "../subagent-draft"
-import { SessionComposer } from "./composer"
+import { SessionComposer, type SessionComposerProps } from "./composer"
 
 export interface HomeViewProps {
+  workspace?: {
+    sessionId: string | null
+    composer: SessionComposerProps
+  }
   userName?: string
   onSelectSession?: (sessionId: string) => void
   onSessionCreated?: (session: SessionSummary) => void
@@ -62,16 +61,17 @@ function resolveDisplayName(
   return last.charAt(0).toUpperCase() + last.slice(1)
 }
 
-/** Each tab with a new chat has a view of its own, so a message on its way stays in its tab. */
+/** A draft and the chat it becomes share a tab, stream and composer. */
 export function HomeView(props: HomeViewProps) {
   const tabId = useChatTabs((s) => s.activeId)
-  return <NewChatView key={tabId} {...props} />
+  return <ChatTabView key={tabId} {...props} />
 }
 
-function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
-  const authState = useAppStore((s) => s.authState)
+function ChatTabView({ workspace, userName, onSessionCreated, className }: HomeViewProps) {
+  const isHome = !workspace
+  const authState = useAppStore((s) => isHome ? s.authState : null)
   const setAuthDialogOpen = useAppStore((s) => s.setAuthDialogOpen)
-  const displayName = resolveDisplayName(
+  const displayName = isHome && resolveDisplayName(
     userName,
     authState?.signedIn ? authState.user?.displayName : null,
     authState?.signedIn ? authState.user?.email : null
@@ -79,6 +79,7 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
   const showCloudSignIn = !authState?.signedIn && !userName
   const [composerValue, setComposerValue] = useNewChatText()
   const [pendingSubmit, setPendingSubmit] = React.useState<{
+    turnId: string
     prompt: string
     images?: PromptImageAttachment[]
     startedAtMs: number
@@ -93,27 +94,26 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
 
   const createSessionMutation = useCreateSession()
 
-  React.useEffect(() => ipcClient.harness.prepare(), [])
+  React.useEffect(() => {
+    if (isHome) ipcClient.harness.prepare()
+  }, [isHome])
 
   const handleStopPending = React.useCallback(() => {
     submitAttemptRef.current += 1
-    if (pendingSubmit) {
-      setComposerValue(pendingSubmit.prompt)
-    }
     setPendingSubmit(null)
-  }, [pendingSubmit, setComposerValue])
+  }, [])
 
   const handleSubmit = React.useCallback(
     async (payload: ComposerSubmitPayload): Promise<boolean> => {
       const attemptId = ++submitAttemptRef.current
       const submitStartedAtMs = Date.now()
+      const turnId = `live_turn_${crypto.randomUUID()}`
       setPendingSubmit({
+        turnId,
         prompt: payload.prompt,
         images: payload.images,
         startedAtMs: submitStartedAtMs,
       })
-      setComposerValue("")
-
       const sessionTitlePrompt =
         payload.prompt ||
         (payload.images?.length
@@ -133,7 +133,6 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
       const restoreDraftAfterFailure = (message: string) => {
         if (!isCurrentDraft()) return
         setPendingSubmit(null)
-        setComposerValue(payload.prompt)
         toast.error(message)
       }
 
@@ -163,6 +162,8 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
             return false
           }
           session = result.data
+          // The session was just created. Don't race an empty history read against its first send.
+          queryClient.setQueryData(traceKeys.turns(session.id), (existing) => existing ?? [])
           createdSessionForRetryRef.current = {
             key: draftTargetKey,
             session: result.data,
@@ -178,9 +179,6 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
           return false
         }
       }
-
-      void queryClient.invalidateQueries({ queryKey: ["sessions"] })
-      void queryClient.invalidateQueries({ queryKey: ["models"] })
 
       // Sync the chosen Local Permissions mode to the Rust core before the first turn runs
       try {
@@ -213,6 +211,7 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
       createdSessionForRetryRef.current = null
       ipcClient.harness.stagePromptEffort(session.id, payload.effort)
       useAppStore.getState().setPendingStreamPrompt({
+        turnId,
         sessionId: session.id,
         prompt: payload.prompt,
         images: payload.images,
@@ -225,35 +224,24 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
       onSessionCreated?.(session)
       return true
     },
-    [createSessionMutation, onSessionCreated, queryClient, setComposerValue]
+    [createSessionMutation, onSessionCreated, queryClient]
   )
 
-  // The same parts in the same place as in the chat that opens a moment later.
-  const startingTurn = React.useMemo(
-    () =>
-      pendingSubmit
-        ? toMessageTurn(makeStartingTurn({ sessionId: "starting", ...pendingSubmit }))
-        : null,
+  const startingTurns = React.useMemo(
+    () => pendingSubmit ? [makeStartingTurn({ sessionId: "", ...pendingSubmit })] : undefined,
     [pendingSubmit]
-  )
-  const hostAdapter = React.useMemo(
-    () => createDesktopMessageHostAdapter({ queryClient }),
-    [queryClient]
   )
 
   return (
     <div
-      data-testid="home-view"
+      data-testid={isHome ? "home-view" : undefined}
       className={cn("flex min-h-0 flex-1 flex-col", className)}
     >
-      {startingTurn ? (
-        <MessageHostProvider adapter={hostAdapter}>
-          <MessageStream
-            turns={[startingTurn]}
-            isStreaming
-            containerClassName={CHAT_COLUMN_CLASS}
-          />
-        </MessageHostProvider>
+      {workspace || startingTurns ? (
+        <ChatStream
+          sessionId={workspace ? workspace.sessionId : ""}
+          turns={isHome ? startingTurns : undefined}
+        />
       ) : (
         <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 pb-10 text-center">
           <img
@@ -284,19 +272,22 @@ function NewChatView({ userName, onSessionCreated, className }: HomeViewProps) {
         </div>
       )}
 
-      {/* Floating 732px Composer in Home Mode (shows Project & Checkout top tray) */}
-      <SessionComposer
-        mode="home"
-        value={composerValue}
-        onValueChange={setComposerValue}
-        inputRef={textareaRef}
-        onProjectChange={keepProjectOfNewChat}
-        onSubmit={handleSubmit}
-        onStop={handleStopPending}
-        isSubmitting={Boolean(pendingSubmit) || createSessionMutation.isPending}
-        isStarting={Boolean(pendingSubmit)}
-        placeholder={pendingSubmit ? "Add to what Rayu is doing..." : undefined}
-      />
+      {workspace ? (
+        <SessionComposer {...workspace.composer} mode="workspace" />
+      ) : (
+        <SessionComposer
+          mode="home"
+          value={composerValue}
+          onValueChange={setComposerValue}
+          inputRef={textareaRef}
+          onProjectChange={keepProjectOfNewChat}
+          onSubmit={handleSubmit}
+          onStop={handleStopPending}
+          isSubmitting={Boolean(pendingSubmit)}
+          isStarting={Boolean(pendingSubmit)}
+          placeholder={pendingSubmit ? "Add to what Rayu is doing..." : undefined}
+        />
+      )}
     </div>
   )
 }

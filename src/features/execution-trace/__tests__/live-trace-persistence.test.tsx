@@ -79,6 +79,22 @@ describe("App-lifetime live trace persistence across screens & New chat", () => 
     vi.restoreAllMocks()
   })
 
+  it("dispatches both tabs' prompts when they become ready in one React batch", async () => {
+    const send = vi.spyOn(ipcClient.trace, "sendPrompt").mockReturnValue(new Promise(() => {}))
+    vi.spyOn(ipcClient.trace, "listTurns").mockResolvedValue([])
+    await act(async () => { render(<App />) })
+    act(() => {
+      const { setPendingStreamPrompt } = useAppStore.getState()
+      setPendingStreamPrompt({ sessionId: "real_sess_1", prompt: "first tab", modelLabel: "Test" })
+      setPendingStreamPrompt({ sessionId: "real_sess_2", prompt: "second tab", modelLabel: "Test" })
+    })
+    expect(send.mock.calls.map(([p]) => [p.sessionId, p.prompt])).toEqual([
+      ["real_sess_1", "first tab"],
+      ["real_sess_2", "second tab"],
+    ])
+    expect(useAppStore.getState().pendingStreamPrompt).toBeNull()
+  })
+
   it("keeps streaming chat alive across route switches (Plugins/Settings) and back without interruption or 'Live daemon turn' loss", async () => {
     const bus = createHarnessBus()
     const sendSpy = vi.spyOn(ipcClient.trace, "sendPrompt").mockResolvedValue({

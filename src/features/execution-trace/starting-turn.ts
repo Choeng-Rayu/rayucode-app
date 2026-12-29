@@ -6,13 +6,14 @@ export const CHAT_COLUMN_CLASS =
 
 /** What the user has just sent, before the engine has answered anything. */
 export function makeStartingTurn(input: {
+  turnId?: string
   sessionId: string
   prompt: string
   images?: ExecutionTurn["userImages"]
   startedAtMs?: number
 }): ExecutionTurn {
   return {
-    id: `optimistic_turn_${input.sessionId}`,
+    id: input.turnId ?? `optimistic_turn_${input.sessionId}`,
     sessionId: input.sessionId,
     userPrompt: input.prompt,
     userImages: input.images,

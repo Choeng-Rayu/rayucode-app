@@ -689,6 +689,7 @@ export function SessionComposer({
   const draftKey = mode === "home" ? `new:${tabId}` : `chat:${activeSessionId ?? ""}`
   const [attachments, setAttachments] = useKeptState(`${draftKey}:files`, NO_ATTACHMENTS)
   const [skillTokens, setSkillTokens] = useKeptState(`${draftKey}:skills`, NO_SKILLS)
+  const restoreStartingDraft = React.useRef<(() => void) | null>(null)
   const [isDraggingOver, setIsDraggingOver] = React.useState(false)
   const dragDepthRef = React.useRef(0)
   const { isAttaching, runAttachmentTask } = useAttachmentTasks(
@@ -1019,7 +1020,7 @@ export function SessionComposer({
         onPermissionModeChange?.(previousMode)
       })
     },
-    [onPermissionModeChange, persisted]
+    [onPermissionModeChange, persisted, setSkillTokens]
   )
 
   const handleProjectSelect = (nextProject: string, nextPath?: string) => {
@@ -1359,7 +1360,7 @@ export function SessionComposer({
     setSkillTokens((prev) =>
       prev.some((t) => t.id === token.id) ? prev : [...prev, token]
     )
-  }, [])
+  }, [setSkillTokens])
 
   const removeSkillToken = React.useCallback(
     (tokenId: string) => {
@@ -1380,7 +1381,7 @@ export function SessionComposer({
         setActiveTemplateKind(null)
       }
     },
-    [activePermissionMode, activeTemplateKind, handlePermissionSelect, setActiveTemplateKind]
+    [activePermissionMode, activeTemplateKind, handlePermissionSelect, setActiveTemplateKind, setSkillTokens]
   )
 
   const toggleSkillToken = React.useCallback((token: ActiveSkillToken) => {
@@ -1389,7 +1390,7 @@ export function SessionComposer({
         ? prev.filter((t) => t.id !== token.id)
         : [...prev, token]
     )
-  }, [])
+  }, [setSkillTokens])
 
   const activateTemplateMode = (kind: "spreadsheet" | "presentation") => {
     const token: ActiveSkillToken =
@@ -1930,31 +1931,34 @@ export function SessionComposer({
       ...(effectiveMidTurnMode ? { midTurnMode: effectiveMidTurnMode } : {}),
     }
 
-    const prevText = textValue
-    const prevAttachments = attachments
-    const prevSkillTokens = skillTokens
-
+    // Stop can restore a first draft before session creation finishes. The
+    // eventual result must not restore it twice or overwrite a newer edit.
+    let restored = false
+    const restore = () => {
+      if (restored || options?.preserveDraft) return
+      restored = true
+      const newerText = mode === "home"
+        ? useChatTabs.getState().tabs.find((tab) => tab.id === tabId)?.text
+        : activeSessionId && useAppStore.getState().composerDraftBySession[activeSessionId]
+      if (newerText) return
+      setTextValue(textValue)
+      setAttachments(attachments)
+      setSkillTokens(skillTokens)
+    }
     if (!options?.preserveDraft) {
+      if (mode === "home") restoreStartingDraft.current = restore
       setTextValue("")
       setAttachments([])
       setSkillTokens([])
     }
     try {
       const outcome = await onSubmit?.(payload)
-      if (outcome === false && !options?.preserveDraft) {
-        setTextValue(prevText)
-        onValueChange?.(prevText)
-        setAttachments(prevAttachments)
-        setSkillTokens(prevSkillTokens)
-      }
+      if (outcome === false) restore()
     } catch (error) {
-      if (!options?.preserveDraft) {
-        setTextValue(prevText)
-        onValueChange?.(prevText)
-        setAttachments(prevAttachments)
-        setSkillTokens(prevSkillTokens)
-      }
+      restore()
       throw error
+    } finally {
+      if (restoreStartingDraft.current === restore) restoreStartingDraft.current = null
     }
   }
 
@@ -3730,6 +3734,7 @@ export function SessionComposer({
                       data-testid="composer-stop-btn"
                       onClick={() => {
                         onStop?.()
+                        if (isStarting) restoreStartingDraft.current?.()
                         toast("Stopped active generation")
                       }}
                       className="rayu-primary-bevel ml-0.5 grid size-8 shrink-0 cursor-pointer place-items-center rounded-full bg-brand text-brand-ink transition-all outline-none hover:scale-[1.04] hover:bg-brand-bright focus:outline-none active:scale-[0.98]"

@@ -25,7 +25,6 @@ import {
 } from "@/components/ui/page-skeletons"
 import { SectionErrorBoundary } from "@/components/ui/section-error-boundary"
 import {
-  ChatStream,
   LiveTraceController,
   sendMidTurnMessage,
   stopActiveSessionTurn,
@@ -37,7 +36,6 @@ import { TelegramLinkObserver } from "@/features/telegram"
 import {
   HomeView,
   ModelAccessModal,
-  SessionComposer,
   type ComposerSubmitPayload,
 } from "@/features/sessions"
 import {
@@ -90,9 +88,9 @@ const TelegramView = React.lazy(() =>
   }))
 )
 
-function ActiveWorkspaceStage() {
+function ActiveChatStage({ isHome }: { isHome: boolean }) {
   const queryClient = useQueryClient()
-  const activeSessionId = useAppStore((s) => s.activeSessionId)
+  const activeSessionId = useAppStore((s) => isHome ? null : s.activeSessionId)
   const pendingStreamPrompt = useAppStore((s) => s.pendingStreamPrompt)
   const isCurrentSessionStreaming = useLiveTraceStore((s) =>
     Boolean(activeSessionId && s.liveSessionIds[activeSessionId])
@@ -119,7 +117,6 @@ function ActiveWorkspaceStage() {
   const handleWorkspaceSubmit = React.useCallback(
     async (payload: ComposerSubmitPayload): Promise<boolean> => {
       if (activeSessionId && isSubmitting && payload.midTurnMode) {
-        setComposerDraft(activeSessionId, "")
         await sendMidTurnMessage(
           {
             sessionId: activeSessionId,
@@ -184,7 +181,6 @@ function ActiveWorkspaceStage() {
         )
         return false
       }
-      setComposerDraft(targetSessionId, "")
       ipcClient.harness.stagePromptEffort(targetSessionId, payload.effort)
       useAppStore.getState().setPendingStreamPrompt({
         sessionId: targetSessionId,
@@ -197,7 +193,7 @@ function ActiveWorkspaceStage() {
       })
       return true
     },
-    [activeSessionId, isSubmitting, queryClient, setComposerDraft]
+    [activeSessionId, isSubmitting, queryClient]
   )
 
   const isFullSwarmTabActive = useAppStore(
@@ -207,7 +203,7 @@ function ActiveWorkspaceStage() {
       s.activeWorkspaceTab === "swarm"
   )
 
-  if (isFullSwarmTabActive) {
+  if (!isHome && isFullSwarmTabActive) {
     return (
       <div
         data-slot="workspace-swarm-full-tab"
@@ -223,27 +219,22 @@ function ActiveWorkspaceStage() {
   }
 
   return (
-    <ChatStream
-      sessionId={activeSessionId}
-      composerSlot={
-        <SessionComposer
-          mode="workspace"
-          value={composerValue}
-          onValueChange={(next) => {
-            if (activeSessionId) {
-              setComposerDraft(activeSessionId, next)
-            }
-          }}
-          onSubmit={handleWorkspaceSubmit}
-          onStop={() => {
-            if (activeSessionId) {
-              stopActiveSessionTurn(activeSessionId)
-            }
-          }}
-          disabled={isHistoryLoading}
-          isSubmitting={isSubmitting}
-        />
-      }
+    <HomeView
+      workspace={isHome ? undefined : {
+        sessionId: activeSessionId,
+        composer: {
+          value: composerValue,
+          onValueChange: (next) => {
+            if (activeSessionId) setComposerDraft(activeSessionId, next)
+          },
+          onSubmit: handleWorkspaceSubmit,
+          onStop: () => {
+            if (activeSessionId) stopActiveSessionTurn(activeSessionId)
+          },
+          disabled: isHistoryLoading,
+          isSubmitting,
+        },
+      }}
     />
   )
 }
@@ -253,18 +244,11 @@ function ActiveRouteCanvas() {
 
   switch (activeRoute) {
     case "home":
-      return (
-        <SectionErrorBoundary title="Home session view failed to render">
-          <React.Suspense fallback={<ChatSkeleton />}>
-            <HomeView />
-          </React.Suspense>
-        </SectionErrorBoundary>
-      )
     case "workspace":
       return (
-        <SectionErrorBoundary title="Active workspace failed to render">
+        <SectionErrorBoundary title="Chat failed to render">
           <React.Suspense fallback={<ChatSkeleton />}>
-            <ActiveWorkspaceStage />
+            <ActiveChatStage isHome={activeRoute === "home"} />
           </React.Suspense>
         </SectionErrorBoundary>
       )

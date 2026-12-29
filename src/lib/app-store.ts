@@ -205,6 +205,8 @@ export interface MidTurnMessageItem {
 }
 
 export interface PendingStreamPrompt {
+  /** A first message already on screen keeps its React key when the session starts. */
+  turnId?: string
   sessionId: string
   prompt: string
   images?: PromptImageAttachment[]
@@ -2192,4 +2194,3 @@ export function applyUrlQueryParamsToStore(search?: string): void {
 if (typeof window !== "undefined" && window.location.search) {
   applyUrlQueryParamsToStore(window.location.search)
 }
-
