@@ -632,12 +632,16 @@ export const TurnView = React.memo(function TurnView({
               data-testid={`turn-live-footer-${turn.id}`}
               role="status"
               aria-live="polite"
-              className="flex flex-wrap items-center gap-2 pt-1 text-[13px] text-muted-ink"
+              // One line, so that the chat does not jump with each new step.
+              className="flex min-w-0 items-center gap-2 pt-1 text-[13px] text-muted-ink"
             >
               <span
                 data-testid={!hasTraceContent ? "work-trace" : undefined}
                 data-live={!hasTraceContent ? "true" : undefined}
-                className="inline-flex items-center gap-1.5 font-medium text-ink"
+                className={cn(
+                  "inline-flex items-center gap-1.5 font-medium text-ink",
+                  connectionPhase ? "min-w-0" : "shrink-0",
+                )}
               >
                 <RayuProcessingMark animated className="size-4 shrink-0" />
                 <span data-testid="work-trace-summary" className="tabular-nums">
@@ -690,7 +694,7 @@ export const TurnView = React.memo(function TurnView({
                   data-testid="work-trace-live-bg-btn"
                   onClick={() => void handleFooterBackgroundClick()}
                   title="Move foreground command to Background Process Viewer (Alt+B)"
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-full border border-hairline bg-pane px-2.5 py-0.5 text-[11px] font-medium text-muted-ink transition-colors hover:border-premium hover:bg-hover hover:text-ink"
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full border border-hairline bg-pane px-2.5 py-0.5 text-[11px] font-medium text-muted-ink transition-colors hover:border-premium hover:bg-hover hover:text-ink"
                 >
                   <Layers className="size-3 shrink-0" aria-hidden="true" />
                   <span>Background</span>

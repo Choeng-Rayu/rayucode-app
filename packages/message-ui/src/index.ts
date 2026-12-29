@@ -171,6 +171,12 @@ export {
   type CompactionRefusal,
 } from "./lib/compaction-notice";
 export {
+  listPrompts,
+  rememberPrompt,
+  usePromptHistory,
+  type PromptHistoryOptions,
+} from "./lib/prompt-history";
+export {
   agentFailed,
   AGENTS_SHOWN,
   groupAgentChats,

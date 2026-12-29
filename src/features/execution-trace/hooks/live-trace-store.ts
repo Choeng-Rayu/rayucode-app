@@ -954,6 +954,85 @@ export function stopActiveSessionTurn(sessionId: string): void {
     })
 }
 
+/** The chat shows a finished turn until the history has it. */
+function keepFinishedTurn(
+  sessionId: string,
+  finished: ExecutionTurn,
+  queryClient: QueryClient,
+  baseHistoryTurnCount: number | undefined
+): void {
+  completedTurnIds.add(finished.id)
+  const priorCompleted = (
+    useLiveTraceStore.getState().completedLiveTurnsBySession[
+      sessionId
+    ] ?? []
+  ).filter((t) => t.id !== finished.id)
+  ipcClient.trace.recordTurn(finished)
+  useLiveTraceStore.setState((state) => {
+    const prevCompleted =
+      state.completedLiveTurnsBySession[sessionId] ?? []
+    const nextCompleted = [
+      ...prevCompleted.filter((t) => t.id !== finished.id),
+      finished,
+    ].slice(-12)
+    return {
+      completedLiveTurnsBySession: {
+        ...state.completedLiveTurnsBySession,
+        [sessionId]: nextCompleted,
+      },
+    }
+  })
+  queryClient.setQueryData<ExecutionTurn[]>(
+    traceKeys.turns(sessionId),
+    (prev) => {
+      const history = prev ?? []
+      return reconcileChatTurns({
+        historyTurns: history.map(toReconcilableTurn),
+        completedLiveTurns: priorCompleted.map(toReconcilableTurn),
+        liveTurn: toReconcilableTurn(finished),
+        baseHistoryTurnCount,
+      })
+    }
+  )
+}
+
+/**
+ * The agent has received a message while it works. In the history, a new turn starts
+ * there. So what the agent has said and done before stays above that message.
+ */
+function startTurnWithReceivedMessage(
+  sessionId: string,
+  message: Pick<StartLiveTurnInput, "userPrompt" | "userImages">,
+  queryClient: QueryClient,
+  nowMs: number
+): void {
+  batchersBySession.get(sessionId)?.flushNow()
+  const state = useLiveTraceStore.getState()
+  const before = state.liveTurnsBySession[sessionId]
+  if (before && (before.userPrompt.trim() || hasAssistantOrWorkContent(before))) {
+    const slot = state.baseHistoryTurnCountBySession[sessionId]
+    if (slot !== undefined) baseHistoryCountByTurnId.set(before.id, slot)
+    keepFinishedTurn(
+      sessionId,
+      {
+        ...before,
+        isLive: false,
+        activeToolStatus: null,
+        connectionPhaseLabel: null,
+        workedDuration: formatDurationSeconds(
+          Math.max(1, Math.floor((nowMs - (before.startedAtMs ?? nowMs)) / 1000))
+        ),
+        ...(slot !== undefined ? { baseHistoryTurnCount: slot } : {}),
+      },
+      queryClient,
+      slot
+    )
+  }
+  const baseHistoryTurnCount = computeNextBaseHistoryTurnCount(queryClient, sessionId)
+  prepareTrackerForPrompt(sessionId, nowMs)
+  startSessionLiveTurn({ sessionId, ...message, startedAtMs: nowMs, baseHistoryTurnCount })
+}
+
 function getOrCreateBatcher(
   sessionId: string,
   queryClient: QueryClient
@@ -1026,39 +1105,7 @@ function getOrCreateBatcher(
           lastAbnormalCompletedTurnBySession.delete(sessionId)
         }
         if (!completedTurnIds.has(finalTurn.id)) {
-          completedTurnIds.add(finalTurn.id)
-          const priorCompleted = (
-            useLiveTraceStore.getState().completedLiveTurnsBySession[
-              sessionId
-            ] ?? []
-          ).filter((t) => t.id !== finalTurn.id)
-          ipcClient.trace.recordTurn(finalTurn)
-          useLiveTraceStore.setState((state) => {
-            const prevCompleted =
-              state.completedLiveTurnsBySession[sessionId] ?? []
-            const nextCompleted = [
-              ...prevCompleted.filter((t) => t.id !== finalTurn.id),
-              finalTurn,
-            ].slice(-12)
-            return {
-              completedLiveTurnsBySession: {
-                ...state.completedLiveTurnsBySession,
-                [sessionId]: nextCompleted,
-              },
-            }
-          })
-          queryClient.setQueryData<ExecutionTurn[]>(
-            traceKeys.turns(sessionId),
-            (prev) => {
-              const history = prev ?? []
-              return reconcileChatTurns({
-                historyTurns: history.map(toReconcilableTurn),
-                completedLiveTurns: priorCompleted.map(toReconcilableTurn),
-                liveTurn: toReconcilableTurn(finalTurn),
-                baseHistoryTurnCount: baseHistoryCount,
-              })
-            }
-          )
+          keepFinishedTurn(sessionId, finalTurn, queryClient, baseHistoryCount)
         }
       }
       void queryClient.invalidateQueries({ queryKey: ["sessions"] })
@@ -1229,7 +1276,6 @@ export function processHarnessFrame(
     if (displayRole === "system" || displayRole === "background_task") {
       return
     }
-    const point = typeof frame.point === "string" ? frame.point.trim() : ""
     const clientIds = Array.isArray(frame.client_ids)
       ? frame.client_ids.filter(
           (id): id is string => typeof id === "string" && id.length > 0
@@ -1279,45 +1325,16 @@ export function processHarnessFrame(
         .map((item) => item.text.trim())
         .filter(Boolean)
       const mergedImages = fallbackSteers.flatMap((item) => item.images ?? [])
-      if (point === "turn_start") {
-        if (texts.length > 0 || mergedImages.length > 0) {
-          const baseHistoryTurnCount = computeNextBaseHistoryTurnCount(
-            queryClient,
-            targetSessionId
-          )
-          prepareTrackerForPrompt(targetSessionId, nowMs)
-          startSessionLiveTurn({
-            sessionId: targetSessionId,
+      if (texts.length > 0 || mergedImages.length > 0) {
+        startTurnWithReceivedMessage(
+          targetSessionId,
+          {
             userPrompt: texts.join("\n\n"),
             ...(mergedImages.length > 0 ? { userImages: mergedImages } : {}),
-            startedAtMs: nowMs,
-            baseHistoryTurnCount,
-          })
-        }
-        return
-      }
-      if (texts.length > 0) {
-        if (!useLiveTraceStore.getState().liveTurnsBySession[targetSessionId]) {
-          const base = resolveDaemonLiveTurnBase(queryClient, targetSessionId)
-          startSessionLiveTurn({
-            sessionId: targetSessionId,
-            userPrompt: base.userPrompt,
-            ...(base.userImages ? { userImages: base.userImages } : {}),
-            ...(base.userRefFiles ? { userRefFiles: base.userRefFiles } : {}),
-            baseHistoryTurnCount: base.baseHistoryTurnCount,
-          })
-        }
-        const toolsSkipped =
-          typeof frame.tools_skipped === "number" && frame.tools_skipped > 0
-            ? Math.floor(frame.tools_skipped)
-            : 0
-        const noteText =
-          toolsSkipped > 0
-            ? `Steered: ${texts.join(" · ")} (skipped ${toolsSkipped} pending ${toolsSkipped === 1 ? "tool" : "tools"})`
-            : `Steered: ${texts.join(" · ")}`
-        const batcher = getOrCreateBatcher(targetSessionId, queryClient)
-        batcher.push({ type: "note", text: noteText })
-        batcher.flushNow()
+          },
+          queryClient,
+          nowMs
+        )
       }
     }
     return

@@ -736,6 +736,115 @@ export function resetAllLiveTraces(): void {
   });
 }
 
+/** The page shows a finished turn until the history has it. */
+function keepFinishedTurn(
+  sessionId: string,
+  finished: ChatTurnView,
+  queryClient: QueryClient,
+): ChatTurnView {
+  completedTurnIds.add(finished.id);
+  let finalTurn = finished;
+  let baseCount =
+    typeof finalTurn.baseHistoryTurnCount === "number" &&
+    finalTurn.baseHistoryTurnCount >= 0
+      ? finalTurn.baseHistoryTurnCount
+      : useLiveTraceStore.getState().baseHistoryTurnCountBySession[
+          sessionId
+        ];
+  if (!finalTurn.userPrompt.trim()) {
+    const resolvedBase = resolveDaemonLiveTurnBase(
+      queryClient,
+      sessionId,
+    );
+    if (
+      resolvedBase.userPrompt.trim().length > 0 ||
+      (resolvedBase.userImages?.length ?? 0) > 0
+    ) {
+      finalTurn = {
+        ...finalTurn,
+        userPrompt: resolvedBase.userPrompt,
+        ...(finalTurn.userImages && finalTurn.userImages.length > 0
+          ? {}
+          : resolvedBase.userImages
+            ? { userImages: resolvedBase.userImages }
+            : {}),
+        userRefFiles:
+          finalTurn.userRefFiles ?? resolvedBase.userRefFiles,
+      };
+      baseCount = resolvedBase.baseHistoryTurnCount;
+    }
+  }
+  if (typeof baseCount === "number" && baseCount >= 0) {
+    finalTurn = {
+      ...finalTurn,
+      baseHistoryTurnCount: baseCount,
+    };
+  }
+  if (finalTurn.workedDuration) {
+    const appStore = useAppStore.getState();
+    if (typeof baseCount === "number") {
+      appStore.recordTurnDuration(
+        sessionId,
+        makeTurnDurationKey(baseCount, finalTurn.userPrompt),
+        finalTurn.workedDuration,
+      );
+    } else if (finalTurn.userPrompt.trim()) {
+      appStore.recordTurnDuration(
+        sessionId,
+        makeTurnDurationKey(-1, finalTurn.userPrompt),
+        finalTurn.workedDuration,
+      );
+    }
+  }
+  useLiveTraceStore.setState((state) => {
+    const prevCompleted = state.completedTurnsBySession[sessionId] ?? [];
+    const nextCompleted = prevCompleted.some((t) => t.id === finalTurn.id)
+      ? prevCompleted.map((t) => (t.id === finalTurn.id ? finalTurn : t))
+      : [...prevCompleted, finalTurn].slice(-12);
+    return {
+      completedTurnsBySession: {
+        ...state.completedTurnsBySession,
+        [sessionId]: nextCompleted,
+      },
+    };
+  });
+  return finalTurn;
+}
+
+/**
+ * The agent has received a message while it works. In the history, a new turn starts
+ * there. So what the agent has said and done before stays above that message.
+ */
+function startTurnWithReceivedMessage(
+  sessionId: string,
+  message: Pick<StartSessionLiveTurnInput, "userPrompt" | "userImages">,
+  queryClient: QueryClient,
+): void {
+  batchersBySession.get(sessionId)?.flushNow();
+  const before = useLiveTraceStore.getState().liveTurnsBySession[sessionId];
+  if (before && (before.userPrompt.trim() || hasAssistantOrWorkContent(before))) {
+    keepFinishedTurn(
+      sessionId,
+      {
+        ...before,
+        isLive: false,
+        activeToolStatus: null,
+        connectionPhaseLabel: null,
+        showLiveBackgroundPill: false,
+        workedDuration: formatDurationSeconds(
+          Math.max(1, Math.floor((Date.now() - (before.startedAtMs ?? Date.now())) / 1000)),
+        ),
+      },
+      queryClient,
+    );
+  }
+  startSessionLiveTurn({
+    sessionId,
+    ...message,
+    baseHistoryTurnCount: computeNextBaseHistoryTurnCount(queryClient, sessionId),
+  });
+}
+
 function getOrCreateBatcher(
   sessionId: string,
   queryClient: QueryClient,
@@ -766,72 +875,7 @@ function getOrCreateBatcher(
         lastAbnormalCompletedTurnBySession.delete(sessionId);
       }
       if (!completedTurnIds.has(updated.id)) {
-        completedTurnIds.add(updated.id);
-        let finalTurn = updated;
-        let baseCount =
-          typeof finalTurn.baseHistoryTurnCount === "number" &&
-          finalTurn.baseHistoryTurnCount >= 0
-            ? finalTurn.baseHistoryTurnCount
-            : useLiveTraceStore.getState().baseHistoryTurnCountBySession[
-                sessionId
-              ];
-        if (!finalTurn.userPrompt.trim()) {
-          const resolvedBase = resolveDaemonLiveTurnBase(
-            queryClient,
-            sessionId,
-          );
-          if (
-            resolvedBase.userPrompt.trim().length > 0 ||
-            (resolvedBase.userImages?.length ?? 0) > 0
-          ) {
-            finalTurn = {
-              ...finalTurn,
-              userPrompt: resolvedBase.userPrompt,
-              ...(finalTurn.userImages && finalTurn.userImages.length > 0
-                ? {}
-                : resolvedBase.userImages
-                  ? { userImages: resolvedBase.userImages }
-                  : {}),
-              userRefFiles:
-                finalTurn.userRefFiles ?? resolvedBase.userRefFiles,
-            };
-            baseCount = resolvedBase.baseHistoryTurnCount;
-          }
-        }
-        if (typeof baseCount === "number" && baseCount >= 0) {
-          finalTurn = {
-            ...finalTurn,
-            baseHistoryTurnCount: baseCount,
-          };
-        }
-        if (finalTurn.workedDuration) {
-          const appStore = useAppStore.getState();
-          if (typeof baseCount === "number") {
-            appStore.recordTurnDuration(
-              sessionId,
-              makeTurnDurationKey(baseCount, finalTurn.userPrompt),
-              finalTurn.workedDuration,
-            );
-          } else if (finalTurn.userPrompt.trim()) {
-            appStore.recordTurnDuration(
-              sessionId,
-              makeTurnDurationKey(-1, finalTurn.userPrompt),
-              finalTurn.workedDuration,
-            );
-          }
-        }
-        useLiveTraceStore.setState((state) => {
-          const prevCompleted = state.completedTurnsBySession[sessionId] ?? [];
-          const nextCompleted = prevCompleted.some((t) => t.id === finalTurn.id)
-            ? prevCompleted.map((t) => (t.id === finalTurn.id ? finalTurn : t))
-            : [...prevCompleted, finalTurn].slice(-12);
-          return {
-            completedTurnsBySession: {
-              ...state.completedTurnsBySession,
-              [sessionId]: nextCompleted,
-            },
-          };
-        });
+        const finalTurn = keepFinishedTurn(sessionId, updated, queryClient);
         if (
           finalTurn.swarmActivity &&
           useAppStore.getState().surface !== "swarmTab"
@@ -973,16 +1017,18 @@ export function processHarnessFrame(
       const texts = matchedSteers
         .map((item) => item.text.trim())
         .filter(Boolean);
+      const images = matchedSteers
+        .flatMap((item) => item.images ?? [])
+        .map((image) => ({ name: image.name ?? "Attachment", dataUrl: image.data }));
       if (texts.length > 0) {
-        if (!useLiveTraceStore.getState().liveTurnsBySession[targetSessionId]) {
-          startSessionLiveTurn({
-            sessionId: targetSessionId,
-            userPrompt: "",
-          });
-        }
-        const batcher = getOrCreateBatcher(targetSessionId, queryClient);
-        batcher.push({ type: "note", text: `Steered: ${texts.join(" · ")}` });
-        batcher.flushNow();
+        startTurnWithReceivedMessage(
+          targetSessionId,
+          {
+            userPrompt: texts.join("\n\n"),
+            ...(images.length > 0 ? { userImages: images } : {}),
+          },
+          queryClient,
+        );
       }
     }
     return;

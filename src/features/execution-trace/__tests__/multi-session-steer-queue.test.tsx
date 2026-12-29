@@ -377,19 +377,31 @@ describe("Multi-session background persistence, mid-turn Steer/Queue, and phanto
       "Focus on unit tests first"
     )
 
-    // Daemon confirms soft_interrupt_injected -> clears steer item and records Steered note
+    // Daemon confirms soft_interrupt_injected -> clears the steer item, and the chat goes on under it
     const steerClientId = softInterruptSpy.mock.calls[0]![0].clientId!
     act(() => {
+      bus.emit({ ev: "text_delta", session_id: "real_sess_a", text: "I read the code." })
       bus.emit({
         ev: "soft_interrupt_injected",
         session_id: "real_sess_a",
         client_ids: [steerClientId],
+        point: "D",
       })
+      bus.emit({ ev: "text_delta", session_id: "real_sess_a", text: "Tests first." })
     })
     await waitFor(() => {
       expect(
         screen.queryByTestId(`midturn-item-${steerClientId}`)
       ).not.toBeInTheDocument()
+      const chat = screen.getByTestId("chat-stream").textContent ?? ""
+      const places = [
+        "Initial prompt",
+        "I read the code.",
+        "Focus on unit tests first",
+        "Tests first.",
+      ].map((text) => chat.indexOf(text))
+      expect(places.every((place) => place >= 0)).toBe(true)
+      expect(places).toEqual([...places].sort((a, b) => a - b))
     })
 
     // 2. Submit Queued message via Alt+Enter while in Steer mode

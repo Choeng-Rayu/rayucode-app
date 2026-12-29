@@ -408,10 +408,9 @@
 [data-theme="vscode"] {
   --bg-chrome: var(--vscode-sideBar-background, #11110e);
   --bg-canvas: var(--vscode-editor-background, #0c0c0a);
-  --bg-pane: var(
-    --vscode-sideBarSectionHeader-background,
-    var(--vscode-sideBar-background, #161613)
-  );
+  /* Not sideBarSectionHeader: Dark+, Light+ and others make it transparent, and panels
+     stand in front of the chat. */
+  --bg-pane: var(--vscode-sideBar-background, #161613);
   --bg-shell: var(--vscode-sideBar-background, #141411);
   --bg-raised: var(--vscode-input-background, #1b1b17);
   --bg-popover-solid: var(--vscode-editorWidget-background, #1d1d1a);
