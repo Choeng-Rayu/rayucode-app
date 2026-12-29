@@ -234,6 +234,24 @@ function useOverflow(
 const iconButton =
   "grid size-7 shrink-0 cursor-pointer place-items-center rounded-[7px] text-muted-ink transition-colors hover:bg-hover hover:text-ink data-[state=open]:bg-active data-[state=open]:text-ink"
 
+export function NewChatTabButton() {
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <button type="button" aria-label="New tab" onClick={openNewTab} className={iconButton}>
+          <Plus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom">
+        <span>New tab</span>
+        <kbd className="font-mono text-[10.5px] text-muted-ink">
+          {formatShortcutLabel("⌘T")}
+        </kbd>
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
 /**
  * The tabs of this window, from two on. The agents of a chat stand right behind
  * it in one block, and the main chat of the block stays in view while they scroll.
@@ -281,19 +299,7 @@ export function ChatTabStrip({ isShown }: { isShown: boolean }) {
         ))}
       </div>
 
-      <Tooltip>
-        <TooltipTrigger asChild>
-          <button type="button" aria-label="New tab" onClick={openNewTab} className={iconButton}>
-            <Plus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-          </button>
-        </TooltipTrigger>
-        <TooltipContent side="bottom">
-          <span>New tab</span>
-          <kbd className="font-mono text-[10.5px] text-muted-ink">
-            {formatShortcutLabel("⌘T")}
-          </kbd>
-        </TooltipContent>
-      </Tooltip>
+      <NewChatTabButton />
 
       {overflows ? (
         <DropdownMenu>

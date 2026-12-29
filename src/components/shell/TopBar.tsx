@@ -22,7 +22,7 @@ import {
 import { toast } from "sonner"
 import { useShallow } from "zustand/react/shallow"
 
-import { ChatTabStrip } from "@/components/shell/ChatTabStrip"
+import { ChatTabStrip, NewChatTabButton } from "@/components/shell/ChatTabStrip"
 import { NotificationsBell } from "@/components/shell/NotificationsBell"
 import { PanelTabs } from "@/components/shell/panels/PanelTabs"
 import { TitleMenuContent } from "@/components/shell/TitleMenu"
@@ -758,6 +758,7 @@ export function TopBar() {
               <TitleMenuContent tab={activeTab} />
             </DropdownMenu>
           )}
+          {!hasTabs && <NewChatTabButton />}
 
           <WorkspaceSwarmTabPill />
         </div>

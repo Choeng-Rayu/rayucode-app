@@ -78,6 +78,17 @@ describe("tabs in the title row", () => {
     expect(app().activeRoute).toBe("home")
   })
 
+  it("opens a new chat directly beside a single title and keeps one new-tab button", () => {
+    const newTab = () => screen.getByRole("button", { name: "New tab" })
+    fireEvent.click(newTab())
+    expect(strip()).toEqual(["single:Build the shop", "single:New chat"])
+    expect(app().activeRoute).toBe("home")
+    expect(tab("New chat")).toHaveAttribute("aria-selected", "true")
+    expect(newTab()).toBeVisible()
+    fireEvent.click(tab("Build the shop"))
+    expect(app().activeSessionId).toBe("shop")
+  })
+
   it("keep agents in one block behind their main chat", () => {
     open("font", "tests", "cart")
     expect(strip()).toEqual([
