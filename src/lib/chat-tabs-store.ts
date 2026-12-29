@@ -242,12 +242,11 @@ export function setChatList(sessions: readonly SessionSummary[]): void {
 
 /**
  * The first message of a new chat is on its way, and the user has gone to another
- * tab or closed this one. The chat starts all the same.
+ * tab, closed this one, or reused it for a sidebar chat. The chat starts all the same.
  */
 export function goesOnInBackground(tabId: string): boolean {
   const { tabs, activeId } = useChatTabs.getState()
-  const tab = tabs.find(({ id }) => id === tabId)
-  return tab ? tab.chat === null && tabId !== activeId : true
+  return tabId !== activeId || tabs.find(({ id }) => id === tabId)?.chat !== null
 }
 
 /** The new chat of this tab has started. It comes on screen only if its tab is. */

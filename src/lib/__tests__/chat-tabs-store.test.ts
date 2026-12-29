@@ -202,6 +202,15 @@ describe("the tabs of a window", () => {
     expect(app().activeSessionId).toBe("post")
   })
 
+  it("does not replace a sidebar selection when the old draft finishes starting", () => {
+    const startingTab = tabId(0)
+    click("shop")
+    expect(tabId(0)).toBe(startingTab)
+    showStartedChat(startingTab, { sessionId: "font", title: "Fix the font" })
+    expect(strip()).toBe("shop*")
+    expect(app().activeSessionId).toBe("shop")
+  })
+
   it("come back after a restart, and are saved from then on", () => {
     const saved = [describeChat("shop")!, describeChat("cart")!, describeChat("font")!]
     vi.spyOn(ipcClient.window, "getStart").mockReturnValue({
