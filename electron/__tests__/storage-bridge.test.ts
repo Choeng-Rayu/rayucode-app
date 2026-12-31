@@ -10,6 +10,7 @@ import {
   ensureRegisteredWorkspace,
   listLocalExtensions,
   listWorkspaceFiles,
+  listWorkspacePaths,
   MalformedJsonConfigError,
   migrateLegacyEngineSettingsOnce,
   readCustomTemplates,
@@ -106,6 +107,8 @@ describe("storage-bridge persistence & local workspace scanning", () => {
     const loaded = readDesktopSessionStore()
     expect(loaded.sessions).toHaveLength(50)
     expect(loaded.turns).toHaveLength(500)
+    const file = path.join(process.env.RAYU_HOME!, "desktop-sessions.json")
+    expect(fs.readFileSync(file, "utf8").trim()).toBe(JSON.stringify(loaded))
   })
 
   it("records and deduplicates recent workspaces", () => {
@@ -124,7 +127,7 @@ describe("storage-bridge persistence & local workspace scanning", () => {
     expect(recent[1]?.name).toBe("repo-b")
   })
 
-  it("lists workspace source files while skipping ignored directories", () => {
+  it("lists workspace source files while skipping ignored directories", async () => {
     const ws = path.join(tmpRoot, "sample-project")
     fs.mkdirSync(path.join(ws, "src"), { recursive: true })
     fs.mkdirSync(path.join(ws, "node_modules", "pkg"), { recursive: true })
@@ -138,12 +141,53 @@ describe("storage-bridge persistence & local workspace scanning", () => {
     )
     fs.writeFileSync(path.join(ws, ".git", "HEAD"), "ref: refs/heads/main\n")
 
-    const files = listWorkspaceFiles(ws)
+    const files = await listWorkspaceFiles(ws)
     const paths = files.map((f) => f.path)
+    expect(files[0]).toMatchObject({ path: "README.md", sizeBytes: 8, language: "md" })
     expect(paths).toContain("README.md")
     expect(paths).toContain("src/main.ts")
     expect(paths.some((p) => p.includes("node_modules"))).toBe(false)
     expect(paths.some((p) => p.includes(".git"))).toBe(false)
+  })
+
+  it("keeps breadth-first order and depth limits across directory batches", async () => {
+    const ws = path.join(tmpRoot, "batches")
+    const dirs = Array.from({ length: 12 }, (_, i) => String(i).padStart(2, "0"))
+    for (const dir of dirs) {
+      fs.mkdirSync(path.join(ws, dir, "deep"), { recursive: true })
+      fs.writeFileSync(path.join(ws, dir, "deep", "nested.ts"), "")
+      fs.writeFileSync(path.join(ws, dir, "file.ts"), "")
+    }
+    const shallow = dirs.map(dir => dir + "/file.ts")
+    expect((await listWorkspacePaths(ws, 100, 1)).map(f => f.path)).toEqual(shallow)
+    expect((await listWorkspacePaths(ws, 13)).map(f => f.path)).toEqual([
+      ...shallow, "00/deep/nested.ts",
+    ])
+  })
+
+  it("shares concurrent path scans without blocking or reading file sizes", async () => {
+    const ws = path.join(tmpRoot, "paths")
+    fs.mkdirSync(ws)
+    fs.writeFileSync(path.join(ws, "one.ts"), "test")
+    const syncRead = vi.spyOn(fs, "readdirSync")
+    const syncStat = vi.spyOn(fs, "statSync")
+    const asyncStat = vi.spyOn(fs.promises, "stat")
+    const read = vi.spyOn(fs.promises, "readdir")
+    try {
+      const scan = () => listWorkspacePaths(ws)
+      const [a, b] = await Promise.all([scan(), scan()])
+      expect(a).toEqual(b)
+      expect(a[0]).toMatchObject({ name: "one.ts", path: "one.ts" })
+      expect(syncRead).not.toHaveBeenCalled()
+      expect(syncStat).not.toHaveBeenCalled()
+      expect(asyncStat).not.toHaveBeenCalled()
+      expect(read).toHaveBeenCalledTimes(1)
+      fs.writeFileSync(path.join(ws, "two.ts"), "second")
+      expect(await scan()).toHaveLength(2)
+      expect(await listWorkspaceFiles(ws, 1)).toHaveLength(1)
+    } finally {
+      vi.restoreAllMocks()
+    }
   })
 
   it("scans real local MCP config, SKILL.md frontmatter, and memory files", () => {

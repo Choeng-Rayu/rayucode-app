@@ -42,7 +42,6 @@ import {
   type MessageMidTurnItem,
   type MessageShellCommandStep,
   type MessageToolStepData,
-  type MessageTraceGroup,
   type MessageTurn,
   type RustToolName,
   type ShellCardProps as SharedShellCardProps,
@@ -151,16 +150,6 @@ export function toSharedInlineDiffCard(
   };
 }
 
-function toSharedWorkGroup(group: ExtendedWorkStepGroup): MessageTraceGroup {
-  return {
-    id: group.id,
-    title: group.title,
-    steps: group.steps,
-    toolSteps: group.toolSteps,
-    diffCards: group.diffCards?.map(toSharedInlineDiffCard),
-  };
-}
-
 const sharedTurnCache = new WeakMap<ChatTurnView, MessageTurn>();
 
 export function toSharedTurn(turn: ChatTurnView): MessageTurn {
@@ -186,12 +175,10 @@ export function toSharedTurn(turn: ChatTurnView): MessageTurn {
     activeToolStatus: turn.activeToolStatus,
     showLiveBackgroundPill: turn.showLiveBackgroundPill,
     notes: turn.notes,
-    groups: turn.groups.map(toSharedWorkGroup),
-    timeline: turn.timeline?.map((item) =>
-      item.type === "group"
-        ? { type: "group" as const, group: toSharedWorkGroup(item.group) }
-        : item,
-    ),
+    // These slices already implement the shared types. Keep their identities
+    // across text deltas so completed tool rows can skip rendering.
+    groups: turn.groups,
+    timeline: turn.timeline,
     swarmActivity: turn.swarmActivity,
     answerIntro: turn.answerIntro,
     answerSummaryTitle: turn.answerSummaryTitle,
@@ -836,13 +823,9 @@ export interface WorkTraceProps
 
 export function WorkTrace({ groups, ...rest }: WorkTraceProps) {
   const adapter = useVsCodeMessageHostAdapter();
-  const sharedGroups = React.useMemo(
-    () => groups.map(toSharedWorkGroup),
-    [groups],
-  );
   return (
     <MessageHostProvider adapter={adapter}>
-      <SharedWorkTrace {...rest} groups={sharedGroups} />
+      <SharedWorkTrace {...rest} groups={groups} />
     </MessageHostProvider>
   );
 }

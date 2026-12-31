@@ -2,8 +2,13 @@ import "@testing-library/jest-dom/vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { readSimpleCodeFence } from "../helpers/markdown-blocks";
+import * as syntax from "../helpers/file-icon-theme";
 import {
+  coalesceTraceGroups,
   EditorialMarkdown,
+  ToolOutputView,
+  WorkTrace,
   LiveElapsedClock,
   MessageHostProvider,
   MessageStream,
@@ -84,6 +89,21 @@ describe("Phase 3 streaming & rendering performance", () => {
         "```ts\nconst a = 1;\n\nconst b = 2;\n```",
         "Final paragraph.",
       ]);
+    });
+
+    it("reads standalone code fences without consuming prose or ambiguous Markdown", () => {
+      expect(readSimpleCodeFence("```ts\nconst a = 1;\n\n")).toEqual({
+        lang: "ts", value: "const a = 1;\n",
+      });
+      expect(readSimpleCodeFence("```\n\n\tx\n```\n")).toEqual({
+        lang: null, value: "\n\tx",
+      });
+      for (const md of [
+        "  ```ts\n  indented", "```js extra\nbody", "```ts\na\n```\nmore",
+        "```ts\na\n  ```", "````ts\na\n```", "```ts\na\r\nb", "```ts\na\0b",
+      ]) {
+        expect(readSimpleCodeFence(md)).toBeNull();
+      }
     });
 
     it("keeps unclosed streaming code fences intact as one tail block", () => {
@@ -220,6 +240,103 @@ describe("Phase 3 streaming & rendering performance", () => {
       // Historical TurnView wrapped in React.memo must bail out with ZERO extra reads!
       expect(historicalRenderReads).toBe(initialReads);
       expect(screen.getByText("Paragraph chunk 20")).toBeInTheDocument();
+    });
+
+    it("only tokenizes changed lines as a code fence grows or gets corrected", () => {
+      const tokenize = vi.spyOn(syntax, "tokenizeCodeLine");
+      const host = createMockHost();
+      const view = (source: string) => (
+        <MessageHostProvider adapter={host}>
+          <EditorialMarkdown content={"```ts\n" + source} isStreaming />
+        </MessageHostProvider>
+      );
+      const { rerender, container } = render(view("const first = 1;\nconst next"));
+      expect(tokenize).toHaveBeenCalledTimes(2);
+      tokenize.mockClear();
+      rerender(view("const first = 1;\nconst next = 2;"));
+      expect(tokenize.mock.calls).toEqual([["const next = 2;"]]);
+      rerender(view("const first = 0;\nconst next = 2;"));
+      expect(container.querySelector("code")?.textContent).toContain("first = 0;");
+    });
+
+    it("limits long lines, total size and line count independently, counting CRLF once", () => {
+      expect(syntax.exceedsHighlightBudget("x".repeat(2_000))).toBe(false);
+      expect(syntax.exceedsHighlightBudget("x".repeat(2_001))).toBe(true);
+      expect(syntax.exceedsHighlightBudget("a\r\n".repeat(999))).toBe(false);
+      expect(syntax.exceedsHighlightBudget("a\r\n".repeat(1_000))).toBe(true);
+      const line = "x".repeat(999) + "\n";
+      expect(syntax.exceedsHighlightBudget(line.repeat(50))).toBe(false);
+      expect(syntax.exceedsHighlightBudget(line.repeat(50) + "x")).toBe(true);
+    });
+
+    it("keeps oversized code and tool output complete without building token trees", async () => {
+      const source = "const item = 42;\n".repeat(1500) + "return item;";
+      const highlightCodeLines = vi.fn().mockResolvedValue([]);
+      const host = createMockHost({ highlightCodeLines });
+      const { container } = render(
+        <MessageHostProvider adapter={host}>
+          <EditorialMarkdown content={"```ts\n" + source + "\n```"} />
+          <ToolOutputView output={source} toolName="read_file" />
+        </MessageHostProvider>,
+      );
+      const panels = container.querySelectorAll("pre");
+      expect(panels).toHaveLength(2);
+      for (const panel of panels) {
+        expect(panel.querySelectorAll("*").length).toBeLessThan(5);
+        expect(panel.textContent).toBe(source);
+      }
+      expect(highlightCodeLines).not.toHaveBeenCalled();
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("code-block-copy"));
+      });
+      expect(host.onCopyText).toHaveBeenCalledWith(source, "Copied code block");
+    });
+
+    it("keeps finished tool groups stable while the following reasoning streams", () => {
+      let reads = 0;
+      const group = {
+        id: "read",
+        title: "Read files",
+        steps: [{
+          id: "step", kind: "read" as const, label: "Read",
+          files: [{
+            file: "a.ts", path: "a.ts", line: 1,
+            get rangeLabel() { reads++; return "a.ts:1"; },
+          }],
+        }],
+      };
+      const host = createMockHost();
+      const view = (text: string) => (
+        <MessageHostProvider adapter={host}>
+          <WorkTrace isLive workedDuration="1s" notes={[]} groups={[group]}
+            timeline={[{ type: "group", group }, { type: "reasoning", id: "r", text }]} />
+        </MessageHostProvider>
+      );
+      const { rerender } = render(view("Start"));
+      expect(reads).toBeGreaterThan(0);
+      reads = 0;
+      rerender(view("Start reasoning"));
+      expect(screen.getByText("Start reasoning")).toBeInTheDocument();
+      expect(reads).toBe(0);
+    });
+
+    it("merges long read runs with linear file visits, without mutating the original steps", () => {
+      let pathsRead = 0;
+      const groups = Array.from({ length: 100 }, (_, index) => ({
+        id: String(index), title: "Read files",
+        steps: [{
+          kind: "read" as const, id: String(index), label: "Read",
+          files: [{
+            file: "file.ts", line: 1, rangeLabel: "file.ts:1",
+            get path() { pathsRead++; return (index % 90) + "/file.ts"; },
+          }],
+        }],
+      }));
+      const merged = coalesceTraceGroups(groups);
+      expect(merged).toHaveLength(1);
+      expect(merged[0]?.title).toBe("Explored 90 files");
+      expect(groups[0]?.steps[0]?.files).toHaveLength(1);
+      expect(pathsRead).toBeLessThanOrEqual(groups.length * 2);
     });
 
     it("debounces async Shiki code highlighting while streaming and runs immediately once settled", async () => {

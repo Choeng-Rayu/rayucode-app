@@ -221,7 +221,7 @@ export const inspectorKeys = {
 }
 
 export async function fetchWorkspaceFiles() {
-  return ipcClient.workspace.listFiles()
+  return ipcClient.workspace.listPaths()
 }
 
 export async function fetchInspectorState(): Promise<InspectorViewModel> {

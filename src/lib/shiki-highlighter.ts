@@ -9,7 +9,13 @@ export interface HighlightedToken {
 }
 
 const MAX_CACHE_ENTRIES = 200
-const tokenCache = new Map<string, HighlightedToken[][]>()
+// Token objects dominate dense source; source length dominates minified text.
+const MAX_CACHE_TOKENS = 100_000
+const MAX_CACHE_CHARS = 2_000_000
+let cachedTokens = 0
+let cachedChars = 0
+const tokenCache = new Map<string, { lines: HighlightedToken[][]; count: number }>()
+const pending = new Map<string, Promise<HighlightedToken[][]>>()
 
 const LANG_LOADERS = {
   typescript: () => import("shiki/langs/typescript.mjs"),
@@ -139,11 +145,22 @@ export function detectLanguageFromPath(filePath: string): string {
 }
 
 function setCached(key: string, value: HighlightedToken[][]): void {
-  if (tokenCache.size >= MAX_CACHE_ENTRIES) {
-    const oldest = tokenCache.keys().next().value
-    if (oldest !== undefined) tokenCache.delete(oldest)
+  const count = value.reduce((total, line) => total + line.length, 0)
+  if (count > MAX_CACHE_TOKENS || key.length > MAX_CACHE_CHARS) return
+  while (
+    tokenCache.size >= MAX_CACHE_ENTRIES ||
+    cachedTokens + count > MAX_CACHE_TOKENS ||
+    cachedChars + key.length > MAX_CACHE_CHARS
+  ) {
+    const oldest = tokenCache.entries().next().value
+    if (!oldest) break
+    tokenCache.delete(oldest[0])
+    cachedTokens -= oldest[1].count
+    cachedChars -= oldest[0].length
   }
-  tokenCache.set(key, value)
+  cachedTokens += count
+  cachedChars += key.length
+  tokenCache.set(key, { lines: value, count })
 }
 
 export async function highlightCodeLines(
@@ -168,9 +185,22 @@ export async function highlightCodeLines(
     // Refresh LRU order
     tokenCache.delete(cacheKey)
     tokenCache.set(cacheKey, cached)
-    return cached
+    return cached.lines
   }
+  const existing = pending.get(cacheKey)
+  if (existing) return existing
+  const task = tokenize(source, normalizedLang, shikiTheme)
+  pending.set(cacheKey, task)
+  try {
+    const mapped = await task
+    setCached(cacheKey, mapped)
+    return mapped
+  } finally {
+    pending.delete(cacheKey)
+  }
+}
 
+async function tokenize(source: string, normalizedLang: SupportedLang, shikiTheme: string) {
   const highlighter = await getHighlighter()
   if (!loadedLangs.has(normalizedLang)) {
     const langMod = await LANG_LOADERS[normalizedLang]()
@@ -192,6 +222,5 @@ export async function highlightCodeLines(
       : [{ content: " ", tokenClass: "text-[var(--code-plain)]" }]
   )
 
-  setCached(cacheKey, mapped)
   return mapped
 }

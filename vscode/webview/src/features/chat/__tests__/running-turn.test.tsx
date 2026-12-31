@@ -4,10 +4,12 @@ import type { SwarmStatusView } from "@shared/vscodeProtocol";
 import { createQueryClient, isSwarmOf, useAppStore } from "@/lib";
 
 import {
+  applyTraceEvents,
   clearSessionLiveTurn,
   replayRunningTurn,
   useLiveTraceStore,
 } from "../hooks/liveTraceStore";
+import { toSharedTurn } from "../adapter/vscodeMessageAdapter";
 import { joinRunningTurn, type ChatTurnView } from "../hooks/useChatStream";
 
 const turn = (more: Partial<ChatTurnView>): ChatTurnView => ({
@@ -45,6 +47,15 @@ const live = turn({
 });
 
 describe("a turn that was running before the page was there", () => {
+  it("preserves finished tools through reasoning and answer updates", () => {
+    const before = turn({ groups: [read], timeline: [{ type: "group", group: read }] });
+    const reasoning = applyTraceEvents(before, [{ type: "reasoning-delta", delta: "More" }])!;
+    const answer = applyTraceEvents(reasoning, [{ type: "answer-delta", delta: "Done" }])!;
+    expect(reasoning.timeline?.[0]).toBe(before.timeline?.[0]);
+    expect(toSharedTurn(answer).groups).toBe(toSharedTurn(reasoning).groups);
+    expect(toSharedTurn(answer).timeline).toBe(toSharedTurn(reasoning).timeline);
+  });
+
   it("is one turn: the saved steps, then the live ones", () => {
     const [joined, ...others] = joinRunningTurn([saved, live]);
     expect(others).toEqual([]);

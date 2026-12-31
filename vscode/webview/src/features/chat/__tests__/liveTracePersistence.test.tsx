@@ -1,6 +1,6 @@
 import * as React from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -12,8 +12,13 @@ import {
 import {
   ChatWorkspaceView,
   LiveTraceController,
+  chatHistoryQueryKey,
+  processHarnessFrame,
+  reconcileStaleLiveTurnForSession,
   resetAllLiveTraces,
   startSessionLiveTurn,
+  useLiveTraceStore,
+  type ChatTurnView,
 } from "../index";
 
 describe("VS Code live trace persistence and shared 1s timer", () => {
@@ -32,6 +37,126 @@ describe("VS Code live trace persistence and shared 1s timer", () => {
   afterEach(() => {
     resetAllLiveTraces();
     vi.useRealTimers();
+  });
+
+  it("publishes a burst once even when animation frames are suspended", () => {
+    const client = createQueryClient();
+    const sessionId = "ses_live_1";
+    startSessionLiveTurn({ sessionId, userPrompt: "Continue" });
+    vi.advanceTimersByTime(3_000);
+    const published = vi.fn();
+    const unsubscribe = useLiveTraceStore.subscribe(published);
+    const frame = vi.spyOn(window, "requestAnimationFrame").mockReturnValue(42);
+    try {
+      for (const text of ["one", " two", " three"]) {
+        processHarnessFrame({ ev: "text_delta", session_id: sessionId, text }, client);
+      }
+      const receivedAt = Date.now();
+      expect(reconcileStaleLiveTurnForSession(sessionId, "idle")).toBe(false);
+      expect(published).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(500);
+      expect(published).toHaveBeenCalledTimes(1);
+      const state = useLiveTraceStore.getState();
+      expect(state.liveTurnsBySession[sessionId]?.answerIntro).toBe("one two three");
+      expect(state.lastEventAtMsBySession[sessionId]).toBe(receivedAt);
+    } finally {
+      frame.mockRestore();
+      unsubscribe();
+    }
+  });
+
+  it("leaves saved turns untouched while new text streams through the chat workspace", async () => {
+    const client = createQueryClient();
+    const sessionId = "ses_live_1";
+    let historyReads = 0;
+    let attachmentRenders = 0;
+    const history = Array.from({ length: 100 }, (_, index): ChatTurnView => ({
+      id: `saved_${index}`,
+      sessionId,
+      userPrompt: `Saved prompt ${index}`,
+      get answerIntro() {
+        historyReads++;
+        return `Saved answer ${index}`;
+      },
+      // The adapter passes attachments through. Only the rendered turn needs the URL.
+      userImages: [
+        {
+          name: "example.png",
+          get dataUrl() {
+            attachmentRenders++;
+            return "data:image/png;base64,AA==";
+          },
+        },
+      ],
+      workedDuration: "",
+      notes: [],
+      groups: [],
+      answerBullets: [],
+      diffCard: {
+        id: "d",
+        file: "",
+        additions: 0,
+        deletions: 0,
+        hint: "",
+        lines: [],
+      },
+      timestamp: "History",
+      credits: "",
+      kvCachePct: 0,
+      pinned: false,
+    }));
+    client.setQueryData(chatHistoryQueryKey(sessionId), history);
+    useLiveTraceStore.setState({
+      completedTurnsBySession: {
+        [sessionId]: [{ ...history[99]!, workedDuration: "12s" }],
+      },
+    });
+    startSessionLiveTurn({
+      sessionId,
+      userPrompt: "Continue",
+      baseHistoryTurnCount: history.length,
+    });
+    const { unmount } = render(
+      <QueryClientProvider client={client}>
+        <LiveTraceController />
+        <ChatWorkspaceView sessionId={sessionId} />
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("turn-pin-saved_98"));
+    });
+    expect(screen.getByTestId("turn-duration-saved_99").textContent).toContain(
+      "12s",
+    );
+    expect(attachmentRenders).toBeGreaterThan(0);
+    historyReads = 0;
+    attachmentRenders = 0;
+
+    for (let i = 0; i < 8; i++) {
+      act(() => {
+        __dispatchHostMessageForTest({
+          type: "rayucode.harness.frame",
+          frame: {
+            ev: "text_delta",
+            session_id: sessionId,
+            text: `chunk${i} `,
+          },
+        });
+        vi.advanceTimersByTime(50);
+      });
+    }
+    expect(screen.getByText(/chunk0 .*chunk7/)).toBeTruthy();
+    expect(
+      screen.getByTestId("turn-pin-saved_98").getAttribute("aria-pressed"),
+    ).toBe("true");
+    expect(screen.getByTestId("turn-duration-saved_99").textContent).toContain(
+      "12s",
+    );
+    unmount();
+    expect({ historyReads, attachmentRenders }).toEqual({
+      historyReads: 0,
+      attachmentRenders: 0,
+    });
   });
 
   it("ticks Working duration every 1s, survives route/view unmount, and commits on turn_done", () => {

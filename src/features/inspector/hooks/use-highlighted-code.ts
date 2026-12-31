@@ -23,6 +23,8 @@ export interface UseHighlightedCodeOptions {
   debounceMs?: number
   /** Disable Shiki pass (e.g., for binary placeholders). */
   disabled?: boolean
+  /** Caller renders raw source directly when token spans are unnecessary. */
+  rawFallback?: boolean
 }
 
 /**
@@ -41,37 +43,35 @@ export function useHighlightedCodeLines(
   theme: ThemeMode,
   options: UseHighlightedCodeOptions = {}
 ): HighlightedToken[][] {
-  const { debounceMs = 0, disabled = false } = options
+  const { debounceMs = 0, disabled = false, rawFallback = false } = options
   const isPlainText = PLAIN_TEXT_LANGS.has(language.toLowerCase().trim())
 
-  const source = React.useMemo(() => lines.join("\n"), [lines])
   const isTooLargeToHighlight = React.useMemo(() => {
-    if (lines.length > MAX_HIGHLIGHT_LINES || source.length > MAX_HIGHLIGHT_CHARS) {
-      return true
-    }
-    for (let i = 0; i < lines.length; i += 1) {
-      if ((lines[i]?.length ?? 0) > MAX_HIGHLIGHT_LINE_LENGTH) {
-        return true
-      }
+    if (lines.length > (rawFallback ? 1_000 : MAX_HIGHLIGHT_LINES)) return true
+    let chars = lines.length - 1
+    for (const line of lines) {
+      chars += line.length
+      if (line.length > MAX_HIGHLIGHT_LINE_LENGTH || chars > (rawFallback ? 64_000 : MAX_HIGHLIGHT_CHARS)) return true
     }
     return false
-  }, [lines, source.length])
+  }, [lines, rawFallback])
 
   const skipHighlighting = disabled || isPlainText || isTooLargeToHighlight
-  const highlightKey = `${language}::${theme}::${isTooLargeToHighlight ? "plain" : source}`
+  const highlightKey = React.useMemo(() => ({ lines, language, theme }), [lines, language, theme])
 
   const fallbackTokens = React.useMemo<HighlightedToken[][]>(
-    () =>
-      isPlainText || isTooLargeToHighlight
-        ? lines.map((line) => [
-            { content: line || " ", tokenClass: "text-[var(--code-plain)]" },
-          ])
-        : lines.map(tokenizeLineFallback),
-    [isPlainText, isTooLargeToHighlight, lines]
+    () => {
+      if (rawFallback && skipHighlighting) return []
+      if (!isPlainText && !isTooLargeToHighlight) return lines.map(tokenizeLineFallback)
+      return lines.map((line) => [
+        { content: line || " ", tokenClass: "text-[var(--code-plain)]" },
+      ])
+    },
+    [isPlainText, isTooLargeToHighlight, lines, rawFallback, skipHighlighting]
   )
 
   const [shikiResult, setShikiResult] = React.useState<{
-    key: string
+    key: typeof highlightKey
     tokens: HighlightedToken[][]
   } | null>(null)
 

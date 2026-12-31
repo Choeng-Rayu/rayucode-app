@@ -501,6 +501,33 @@ function dedupeCompletedTurns<TTurn extends ReconcilableTurnLike>(
 }
 
 /**
+ * Prepare an immutable history snapshot once per history/completed-turn change.
+ * A new turn submitted after this snapshot can only match an existing turn by
+ * id. Replays and overlapping history still need the full chronological merge.
+ */
+export function createChatTurnReconciler<TTurn extends ReconcilableTurnLike>(
+  historyTurns: readonly TTurn[],
+  completedLiveTurns?: readonly TTurn[],
+) {
+  const settled = reconcileChatTurns({ historyTurns, completedLiveTurns, liveTurn: null });
+  const knownIds = new Set(historyTurns.map((turn) => turn.id));
+  for (const turn of completedLiveTurns ?? []) knownIds.add(turn.id);
+
+  return (liveTurn: TTurn | null, baseHistoryTurnCount?: number): TTurn[] => {
+    if (!liveTurn) return settled;
+    if (
+      liveTurn.isLive &&
+      baseHistoryTurnCount !== undefined &&
+      baseHistoryTurnCount >= historyTurns.length &&
+      !knownIds.has(liveTurn.id)
+    ) {
+      return [...settled, liveTurn];
+    }
+    return reconcileChatTurns({ historyTurns, completedLiveTurns, liveTurn, baseHistoryTurnCount });
+  };
+}
+
+/**
  * Reconciles durable `sessions.history` turns with local optimistic/streaming turns
  * while preserving the Rust engine's authoritative chronological order.
  */

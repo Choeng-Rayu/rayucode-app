@@ -8,6 +8,9 @@ import {
   useLiveTraceStore,
 } from "../hooks/live-trace-store"
 
+import { applyTraceEvents } from "../hooks/use-live-trace"
+import { makeStartingTurn } from "../starting-turn"
+
 const SESSION_A = "sess_stream_perf_a"
 const SESSION_B = "sess_stream_perf_b"
 
@@ -136,6 +139,23 @@ describe("live-trace-store hot streaming publications", () => {
     ])
     expect(finalState.lastEventAtMsBySession[SESSION_A]).toBe(lastAAtMs)
     expect(finalState.lastEventAtMsBySession[SESSION_B]).toBe(lastBAtMs)
+  })
+
+  it("copies only the group that receives a new step during a stream", () => {
+    const initial = makeStartingTurn({ sessionId: SESSION_A, prompt: "Read files" })
+    const step = { id: "r", kind: "read" as const, label: "Read", files: [] }
+    const first = applyTraceEvents(initial, [
+      { type: "step", groupId: "a", step },
+      { type: "step", groupId: "b", step },
+    ])!
+    const next = applyTraceEvents(first, [
+      { type: "reasoning-delta", delta: "Read one more" },
+      { type: "step", groupId: "b", step: { ...step, id: "r2" } },
+    ])!
+    expect(next.timeline?.[0]).toBe(first.timeline?.[0])
+    expect(next.groups[0]).toBe(first.groups[0])
+    expect(next.groups[1]?.steps).toHaveLength(2)
+    expect(first.groups[1]?.steps).toHaveLength(1)
   })
 
   it("keeps freshness ordering and terminal completion after pending deltas", () => {

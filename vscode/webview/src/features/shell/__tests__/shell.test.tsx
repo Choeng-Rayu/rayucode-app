@@ -229,6 +229,19 @@ describe("RayuCode VS Code UI Shell & Design System (Wave 2B)", () => {
     expect(created.session.sessionId).toMatch(/^ses_/);
   });
 
+  it("bounds queued stream items and keeps their order when frames and timers stall", () => {
+    const batches: number[][] = [];
+    const batcher = createStreamBatcher<number>((items) => batches.push(items));
+    const burst = Array.from({ length: 600 }, (_, i) => i);
+    burst.forEach(batcher.push);
+    expect(batches.map((items) => items.length)).toEqual([256, 256]);
+    batcher.flushNow();
+    batcher.push(600);
+    batcher.dispose();
+    batcher.flushNow();
+    expect(batches.flat()).toEqual(burst);
+  });
+
   it("batches rapid stream items in createStreamBatcher and resolves mediaUrl paths", () => {
     const flushed: string[][] = [];
     const batcher = createStreamBatcher<string>((items) => {

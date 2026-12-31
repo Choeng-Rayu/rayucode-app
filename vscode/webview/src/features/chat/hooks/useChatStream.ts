@@ -7,7 +7,7 @@ import {
   toModelAccessPromptPayload,
   type MessageTurnNotice,
 } from "@rayu-dev/rayucode-message-ui";
-import { nextHistorySlot, reconcileChatTurns } from "@rayu-dev/rayucode-message-ui/helpers";
+import { createChatTurnReconciler, nextHistorySlot } from "@rayu-dev/rayucode-message-ui/helpers";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
@@ -264,6 +264,15 @@ function toChatTurnViews(
     groups: turn.groups,
     answerBullets: [],
   }));
+}
+
+function toReconcilable(turn: ChatTurnView, pinned = turn.pinned) {
+  return {
+    ...turn,
+    pinned,
+    answerMarkdown: turn.answerIntro,
+    workGroups: turn.groups,
+  };
 }
 
 function stepsOf(turn: ChatTurnView): TraceTimelineItem[] {
@@ -1214,34 +1223,32 @@ export function useChatStream(
     [sendPrompt, visibleHistoryTurns],
   );
 
-  const allTurns = React.useMemo(() => {
-    const toReconcilable = (t: ChatTurnView) => ({
-      ...t,
-      answerMarkdown: t.answerIntro,
-      workGroups: t.groups,
-    });
-    const reconciled = reconcileChatTurns({
-      historyTurns: visibleHistoryTurns.map(toReconcilable),
-      liveTurn: liveTurn ? toReconcilable(liveTurn) : null,
-      completedLiveTurns: options.initialTurns
-        ? undefined
-        : completedTurns.map(toReconcilable),
-      baseHistoryTurnCount,
-    });
-    return joinRunningTurn(reconciled).map((t) =>
-      pinnedOverrides[t.id] !== undefined
-        ? { ...t, pinned: pinnedOverrides[t.id]! }
-        : t,
-    );
-  }, [
-    baseHistoryTurnCount,
-    completedTurns,
-    isMockDemoSession,
-    liveTurn,
-    options.initialTurns,
-    pinnedOverrides,
-    visibleHistoryTurns,
-  ]);
+  const reconcilableHistory = React.useMemo(
+    () => visibleHistoryTurns.map((turn) => toReconcilable(turn)),
+    [visibleHistoryTurns],
+  );
+  const reconcileTurns = React.useMemo(
+    () =>
+      createChatTurnReconciler(
+        reconcilableHistory,
+        options.initialTurns
+          ? undefined
+          : completedTurns.map((turn) =>
+              toReconcilable(turn, pinnedOverrides[turn.id]),
+            ),
+      ),
+    [completedTurns, options.initialTurns, pinnedOverrides, reconcilableHistory],
+  );
+  const allTurns = React.useMemo(
+    () =>
+      joinRunningTurn(
+        reconcileTurns(
+          liveTurn ? toReconcilable(liveTurn, pinnedOverrides[liveTurn.id]) : null,
+          baseHistoryTurnCount,
+        ),
+      ),
+    [baseHistoryTurnCount, liveTurn, pinnedOverrides, reconcileTurns],
+  );
   turnsRef.current = allTurns;
 
   return {

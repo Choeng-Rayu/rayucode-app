@@ -132,6 +132,9 @@ useLiveTraceStore.subscribe((state) => {
 
 const trackersBySession = new Map<string, HarnessStreamTracker>();
 const batchersBySession = new Map<string, StreamBatcher<MappedLiveTraceEvent>>();
+// Keep the arrival time visible to stale-session checks without publishing a
+// second store update for each token before the batched text is ready.
+const pendingDeltaAt = new Map<string, number>();
 const startedAtBySession = new Map<string, number>();
 const abnormalStopBySession = new Map<string, boolean>();
 const lastAbnormalCompletedTurnBySession = new Map<
@@ -233,23 +236,15 @@ export function applyTraceEvents(
   };
   const ensureGroups = () => {
     if (!groupsCloned) {
-      next.groups = next.groups.map((g) => ({ ...g, steps: [...g.steps] }));
+      next.groups = [...next.groups];
       groupsCloned = true;
     }
     return next.groups;
   };
   const ensureTimeline = () => {
     if (!timelineCloned) {
-      next.timeline = next.timeline
-        ? next.timeline.map((entry) =>
-            entry.type === "group"
-              ? {
-                  type: "group" as const,
-                  group: { ...entry.group, steps: [...entry.group.steps] },
-                }
-              : { ...entry },
-          )
-        : [];
+      // Entries are replaced on write. Preserve all finished steps for memoized rows.
+      next.timeline = [...(next.timeline ?? [])];
       timelineCloned = true;
     }
     return next.timeline!;
@@ -337,7 +332,7 @@ export function applyTraceEvents(
           groups.push(created);
           timeline.push({
             type: "group",
-            group: { ...created, steps: [...created.steps] },
+            group: created,
           });
         } else {
           const existing = groups[idx]!;
@@ -353,7 +348,7 @@ export function applyTraceEvents(
           if (tlIdx !== -1) {
             timeline[tlIdx] = {
               type: "group",
-              group: { ...updated, steps: [...updated.steps] },
+              group: updated,
             };
           }
         }
@@ -474,6 +469,7 @@ export function startSessionLiveTurn(
     typeof input.startedAtMs === "number" && input.startedAtMs > 0
       ? input.startedAtMs
       : Date.now();
+  pendingDeltaAt.delete(input.sessionId);
   startedAtBySession.set(input.sessionId, startedAt);
   abnormalStopBySession.delete(input.sessionId);
   lastAbnormalCompletedTurnBySession.delete(input.sessionId);
@@ -621,6 +617,7 @@ export function discardCompletedTurns(sessionId: string): void {
 export function clearSessionLiveTurn(sessionId: string): void {
   if (!sessionId) return;
   awaitingAcceptance.delete(sessionId);
+  pendingDeltaAt.delete(sessionId);
   const batcher = batchersBySession.get(sessionId);
   if (batcher) {
     batcher.dispose();
@@ -663,10 +660,10 @@ export function reconcileStaleLiveTurnForSession(
   const state = useLiveTraceStore.getState();
   const liveTurn = state.liveTurnsBySession[sessionId];
   if (!liveTurn) return false;
-  const lastEventAtMs =
-    state.lastEventAtMsBySession[sessionId] ??
-    startedAtBySession.get(sessionId) ??
-    0;
+  const lastEventAtMs = Math.max(
+    pendingDeltaAt.get(sessionId) ?? 0,
+    state.lastEventAtMsBySession[sessionId] ?? startedAtBySession.get(sessionId) ?? 0,
+  );
   if (awaitingAcceptance.get(sessionId) === liveTurn.id) return false;
   const stale = shouldClearStaleLiveTurn({
     liveTurn: {
@@ -718,6 +715,7 @@ export function resetAllLiveTraces(): void {
   batchersBySession.clear();
   trackersBySession.clear();
   startedAtBySession.clear();
+  pendingDeltaAt.clear();
   abnormalStopBySession.clear();
   lastAbnormalCompletedTurnBySession.clear();
   lastStandaloneNoticeToastBySession.clear();
@@ -859,6 +857,8 @@ function getOrCreateBatcher(
 
     const current =
       useLiveTraceStore.getState().liveTurnsBySession[sessionId] ?? null;
+    const deltaAt = pendingDeltaAt.get(sessionId);
+    pendingDeltaAt.delete(sessionId);
     const updated = applyTraceEvents(current, events);
     if (!updated) return;
 
@@ -907,7 +907,9 @@ function getOrCreateBatcher(
       },
       lastEventAtMsBySession: {
         ...state.lastEventAtMsBySession,
-        [sessionId]: Date.now(),
+        [sessionId]: deltaAt === undefined
+          ? Date.now()
+          : Math.max(deltaAt, state.lastEventAtMsBySession[sessionId] ?? 0),
       },
     }));
   }, FRAME_BATCH_WINDOW_MS);
@@ -1281,12 +1283,20 @@ export function processHarnessFrame(
     abnormalStopBySession.delete(targetSessionId);
   }
 
-  useLiveTraceStore.setState((state) => ({
-    lastEventAtMsBySession: {
-      ...state.lastEventAtMsBySession,
-      [targetSessionId]: Date.now(),
-    },
-  }));
+  const isTextDelta =
+    frame.ev === "text_delta" ||
+    frame.ev === "reasoning_delta" ||
+    frame.ev === "thinking_delta";
+  const receivedAt = Date.now();
+  const publishArrival = () => {
+    useLiveTraceStore.setState((state) => ({
+      lastEventAtMsBySession: {
+        ...state.lastEventAtMsBySession,
+        [targetSessionId]: receivedAt,
+      },
+    }));
+  };
+  if (!isTextDelta) publishArrival();
 
   if (
     frame.ev === "turn_start" || frame.ev === "message_accepted" ||
@@ -1425,6 +1435,7 @@ export function processHarnessFrame(
   const tracker = getOrCreateTracker(targetSessionId);
   const mapped = mapHarnessFrameToLiveEvents(frame, tracker);
   if (mapped.length === 0) {
+    if (isTextDelta) publishArrival();
     if (isTerminalFrame) {
       tracker.toolInputs.clear();
       tracker.swarmToolCalls = [];
@@ -1481,6 +1492,7 @@ export function processHarnessFrame(
     });
   }
 
+  if (isTextDelta) pendingDeltaAt.set(targetSessionId, receivedAt);
   const batcher = getOrCreateBatcher(targetSessionId, queryClient);
   for (const ev of traceEvents) {
     batcher.push(ev);

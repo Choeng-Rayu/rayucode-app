@@ -3745,6 +3745,7 @@ export interface RayuBridgeApi {
     getDroppedFilePath?: (file: File) => string
     resolveDroppedReferences?: (paths: string[]) => Promise<DroppedReference[]>
     findMentions?: (query: string, sessionId?: string) => Promise<WorkspaceMention[]>
+    listPaths?: () => Promise<Array<{ path: string; name: string }>>
     listFiles?: () => Promise<
       Array<{ path: string; name: string; sizeBytes: number; language: string }>
     >
@@ -3771,7 +3772,7 @@ export interface RayuBridgeApi {
     saveSessionStore?: (store: {
       sessions: SessionSummary[]
       turns: ExecutionTurn[]
-    }) => Promise<{ sessions: SessionSummary[]; turns: ExecutionTurn[] }>
+    }) => Promise<void>
     getTemplates?: () => Promise<PersistedComposerTemplate[]>
     saveTemplate?: (input: {
       id?: string
@@ -5274,7 +5275,21 @@ async function ensureRuntimeSessionsHydrated(): Promise<void> {
   return runtimeHydrationPromise
 }
 
+// Daemon history is already durable. Batch rapid session switches, but never
+// delay local changes (pins, new turns, archived chats) behind the timer.
+let historySaveTimer: ReturnType<typeof setTimeout> | undefined
+function scheduleHistorySave(): void {
+  if (historySaveTimer !== undefined) return
+  historySaveTimer = setTimeout(persistRuntimeSessions, 250)
+  window.addEventListener("pagehide", persistRuntimeSessions, { once: true })
+}
+
 function persistRuntimeSessions(): void {
+  if (historySaveTimer !== undefined) {
+    clearTimeout(historySaveTimer)
+    historySaveTimer = undefined
+    window.removeEventListener("pagehide", persistRuntimeSessions)
+  }
   if (IS_TEST_ENV) return
   const bridge = getBridge()
   if (!bridge?.storage?.saveSessionStore) return
@@ -5344,6 +5359,18 @@ export interface ImportExternalSkipSummary {
 }
 
 let inFlightSessionsList: Promise<SessionSummary[]> | null = null
+
+// Inspector and Changes observers mount together. Share only same-tick reads:
+// a later refresh after staging must never join an older Git snapshot.
+const gitReads = new WeakMap<RayuBridgeApi, Promise<ChangesState | null>>()
+function readGitChanges(bridge: RayuBridgeApi) {
+  const pending = gitReads.get(bridge)
+  if (pending) return pending
+  const read = bridge.git?.getChanges?.() ?? Promise.resolve(null)
+  gitReads.set(bridge, read)
+  queueMicrotask(() => gitReads.delete(bridge))
+  return read
+}
 
 const SWARM_STATUS_CACHE_TTL_MS = 2_000
 let swarmStatusInFlight: Promise<unknown> | null = null
@@ -5439,9 +5466,10 @@ export const ipcClient = {
                 : {}),
             })
             lastKnownDaemonLive = true
+            const cachedById = new Map(runtimeSessions.map((session) => [session.id, session]))
             const mappedLive = liveSessions.map((info) => {
               const summary = mapSessionInfoToSummary(info)
-              const cached = runtimeSessions.find((s) => s.id === summary.id)
+              const cached = cachedById.get(summary.id)
               if (!cached) return summary
               const mergedUpdatedAtMs =
                 Math.max(summary.updatedAtMs ?? 0, cached.updatedAtMs ?? 0) ||
@@ -6131,7 +6159,7 @@ export const ipcClient = {
               ...runtimeTurns.filter((t) => t.sessionId !== sessionId),
               ...turns,
             ]
-            persistRuntimeSessions()
+            scheduleHistorySave()
             return turns
           }
           const fallbackCached = runtimeTurns.filter(
@@ -6573,6 +6601,9 @@ export const ipcClient = {
             terminalLines: [],
           }
       const bridge = getBridge()
+      const gitSnapshot = bridge?.git?.getChanges
+        ? readGitChanges(bridge).catch(() => null)
+        : null
       if (bridge?.workspace?.getInfo) {
         try {
           const info = await bridge.workspace.getInfo()
@@ -6586,19 +6617,13 @@ export const ipcClient = {
           // Keep default environment metadata
         }
       }
-      if (bridge?.git?.getChanges) {
-        try {
-          const gitChanges = await bridge.git.getChanges()
-          if (gitChanges) {
-            state.environment.branch = gitChanges.branch
-            state.changesSummary = {
-              additions: gitChanges.totalAdditions,
-              deletions: gitChanges.totalDeletions,
-              changedFilesCount: gitChanges.files.length,
-            }
-          }
-        } catch {
-          // Keep default changes summary
+      const gitChanges = await gitSnapshot
+      if (gitChanges) {
+        state.environment.branch = gitChanges.branch
+        state.changesSummary = {
+          additions: gitChanges.totalAdditions,
+          deletions: gitChanges.totalDeletions,
+          changedFilesCount: gitChanges.files.length,
         }
       }
       if (!IS_TEST_ENV && bridge?.extensions?.list) {
@@ -6726,9 +6751,9 @@ export const ipcClient = {
             pillLabel: appState.activeDocPill,
           })
         }
-        if (bridge?.workspace?.listFiles && liveOutputs.length < 6) {
+        if (liveOutputs.length < 6) {
           try {
-            const wsFiles = await bridge.workspace.listFiles()
+            const wsFiles = await ipcClient.workspace.listPaths()
             for (const f of wsFiles) {
               if (liveOutputs.length >= 6) break
               if (seenOutputPaths.has(f.path)) continue
@@ -7030,6 +7055,10 @@ export const ipcClient = {
         ...folders,
         ...files.map(({ path, name }) => ({ path, name, isDirectory: false })),
       ]
+    },
+    async listPaths(): Promise<Array<{ path: string; name: string }>> {
+      const workspace = getBridge()?.workspace
+      return workspace?.listPaths ? workspace.listPaths() : ipcClient.workspace.listFiles()
     },
     async listFiles(): Promise<
       Array<{ path: string; name: string; sizeBytes: number; language: string }>
@@ -9143,7 +9172,7 @@ export const ipcClient = {
       const bridge = getBridge()
       if (bridge?.git?.getChanges) {
         try {
-          const live = await bridge.git.getChanges()
+          const live = await readGitChanges(bridge)
           // CRITICAL FIX: return live even when files.length === 0 (clean repo!),
           // never fall back to fake prototype diffs on a clean git worktree.
           if (live) {

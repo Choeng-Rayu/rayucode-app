@@ -55,12 +55,15 @@ function computeCursorPosition(
   selectionStart: number
 ): { line: number; col: number } {
   const safeOffset = Math.max(0, Math.min(selectionStart, value.length))
-  const before = value.slice(0, safeOffset)
-  const lines = before.split("\n")
-  return {
-    line: lines.length,
-    col: (lines[lines.length - 1]?.length ?? 0) + 1,
+  let line = 1
+  let start = 0
+  while (start < safeOffset) {
+    const next = value.indexOf("\n", start)
+    if (next === -1 || next >= safeOffset) break
+    line++
+    start = next + 1
   }
+  return { line, col: safeOffset - start + 1 }
 }
 
 function applyTabEdit(
@@ -371,7 +374,8 @@ function SourceCodeEditorInner({
   }
 
   const syncCursorFromElement = (el: HTMLTextAreaElement) => {
-    setCursor(computeCursorPosition(el.value, el.selectionStart))
+    const next = computeCursorPosition(el.value, el.selectionStart)
+    setCursor(prev => prev.line === next.line && prev.col === next.col ? prev : next)
   }
 
   const syncScrollPositions = React.useCallback((el: HTMLTextAreaElement) => {
@@ -405,12 +409,15 @@ function SourceCodeEditorInner({
     setCursor(computeCursorPosition(draft, offset))
   }
 
-  const editorLines = React.useMemo(() => draft.split("\n"), [draft])
+  const editorLines = React.useMemo(
+    () => isEditing ? draft.split("\n") : [],
+    [draft, isEditing]
+  )
   const highlightedEditorLines = useHighlightedCodeLines(
     editorLines,
     file.language,
     theme,
-    { debounceMs: 40, disabled: !isEditing || Boolean(file.isBinary) }
+    { debounceMs: 40, rawFallback: true, disabled: !isEditing || Boolean(file.isBinary) }
   )
 
   React.useLayoutEffect(() => {
@@ -733,7 +740,7 @@ function SourceCodeEditorInner({
                 {editorLines.map((rawLine, idx) => {
                   const lineNum = file.startLine + idx
                   const isActiveLine = lineNum === cursor.line
-                  const tokens = highlightedEditorLines[idx] ?? []
+                  const tokens = highlightedEditorLines[idx]
                   const hasVisibleText = rawLine.length > 0
                   return (
                     <div
@@ -745,7 +752,7 @@ function SourceCodeEditorInner({
                       )}
                     >
                       {hasVisibleText ? (
-                        tokens.map((tok, tIdx) => (
+                        !tokens ? rawLine : tokens.map((tok, tIdx) => (
                           <span
                             key={tIdx}
                             className={tok.tokenClass}

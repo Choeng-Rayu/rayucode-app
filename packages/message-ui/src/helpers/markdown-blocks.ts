@@ -4,6 +4,33 @@ const LIST_MARKER_RE = /^[ ]{0,3}(?:[-+*]|\d{1,9}[.)])\s+/;
 const BLOCKQUOTE_RE = /^[ ]{0,3}>/;
 const SETEXT_UNDERLINE_RE = /^[ ]{0,3}(?:=+|-+)\s*$/;
 
+/**
+ * Read the common unindented, standalone code block in a streaming response.
+ * Its body is literal text. Leave indentation, metadata, nested delimiters and
+ * mixed blocks to remark so we never swallow Markdown after the closing fence.
+ */
+export function readSimpleCodeFence(content: string): {
+  lang: string | null;
+  value: string;
+} | null {
+  const open = /^```([a-zA-Z0-9_+.-]*)[ \t]*\n/.exec(content);
+  if (!open || content.includes("\r") || content.includes("\0")) return null;
+
+  const body = content.slice(open[0].length);
+  const close = body.indexOf("```");
+  if (close !== -1 && (
+    (close > 0 && body[close - 1] !== "\n") ||
+    !/^```[ \t]*\n*$/.test(body.slice(close))
+  )) return null;
+
+  // The final line ending is part of the fence, including at end of stream.
+  const code = close === -1 ? body : body.slice(0, close);
+  return {
+    lang: open[1] || null,
+    value: code.endsWith("\n") ? code.slice(0, -1) : code,
+  };
+}
+
 function isFenceClose(
   line: string,
   fenceChar: string,

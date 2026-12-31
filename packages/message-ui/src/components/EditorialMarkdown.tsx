@@ -34,10 +34,12 @@ import { cn } from "../helpers/cn";
 import { parseDiffLinesFromText } from "../helpers/diff-highlight";
 import {
   extractFirstMermaidSource,
+  readSimpleCodeFence,
   splitStableMarkdownBlocks,
 } from "../helpers/markdown-blocks";
 import {
   classifyInlineCode,
+  exceedsHighlightBudget,
   tokenizeCodeLine,
   type InlineCodeCategory,
 } from "../helpers/file-icon-theme";
@@ -171,6 +173,36 @@ function categoryToCitationKind(cat: FilePreviewCategory): MessageCitationKind {
 
 const STREAMING_SHIKI_DEBOUNCE_MS = 250;
 
+// During streaming only the last line typically changes. Shiki can still
+// replace any line once it has tokenized the complete block.
+const CodeLine = React.memo(function CodeLine({
+  line,
+  tokens,
+}: {
+  line: string;
+  tokens?: HighlightedCodeToken[];
+}) {
+  return (
+    <span className="block">
+      {tokens
+        ? tokens.map((token, index) => (
+            <span
+              key={index}
+              className={token.tokenClass}
+              style={token.color ? { color: token.color } : undefined}
+            >
+              {token.content}
+            </span>
+          ))
+        : tokenizeCodeLine(line).map((token, index) => (
+            <span key={index} className={token.className}>
+              {token.text}
+            </span>
+          ))}
+    </span>
+  );
+});
+
 const CodeBlockView = React.memo(function CodeBlockView({
   value,
   lang,
@@ -182,10 +214,14 @@ const CodeBlockView = React.memo(function CodeBlockView({
 }) {
   const host = useMessageHost();
   const [copied, setCopied] = React.useState(false);
-  const lines = React.useMemo(() => value.split(/\r?\n/), [value]);
+  const lines = React.useMemo(
+    () => exceedsHighlightBudget(value) ? null : value.split(/\r?\n/),
+    [value],
+  );
   const langLabel = lang?.trim() || "code";
   const lowerLang = langLabel.toLowerCase();
   const parsedDiff = React.useMemo(() => {
+    if (!lines) return null;
     if (lowerLang === "diff" || lowerLang === "patch") {
       const parsed = parseDiffLinesFromText(value);
       if (parsed) return parsed;
@@ -228,7 +264,7 @@ const CodeBlockView = React.memo(function CodeBlockView({
   } | null>(null);
 
   React.useEffect(() => {
-    if (parsedDiff) return;
+    if (!lines || parsedDiff) return;
     const highlighter = host.highlightCodeLines;
     if (!highlighter) return;
     let cancelled = false;
@@ -364,33 +400,11 @@ const CodeBlockView = React.memo(function CodeBlockView({
       ) : (
         <pre className="m-0 max-h-[320px] overflow-auto px-3.5 py-3 font-mono text-[12.2px] leading-[1.6] tabular-nums">
           <code>
-            {lines.map((line, lineIdx) => {
-              const asyncLine = highlighted?.[lineIdx];
-              if (asyncLine) {
-                return (
-                  <span key={lineIdx} className="block">
-                    {asyncLine.map((tok, tokIdx) => (
-                      <span
-                        key={tokIdx}
-                        className={tok.tokenClass}
-                        style={tok.color ? { color: tok.color } : undefined}
-                      >
-                        {tok.content}
-                      </span>
-                    ))}
-                  </span>
-                );
-              }
-              return (
-                <span key={lineIdx} className="block">
-                  {tokenizeCodeLine(line).map((tok, tokIdx) => (
-                    <span key={tokIdx} className={tok.className}>
-                      {tok.text}
-                    </span>
-                  ))}
-                </span>
-              );
-            })}
+            {lines
+              ? lines.map((line, index) => (
+                  <CodeLine key={index} line={line} tokens={highlighted?.[index]} />
+                ))
+              : value}
           </code>
         </pre>
       )}
@@ -1213,10 +1227,11 @@ const MarkdownBlock = React.memo(function MarkdownBlock({
   contextDiagramSource: string | null;
   isStreaming: boolean;
 }) {
-  const tree = React.useMemo(
-    () => markdownProcessor.parse(content) as unknown as MdastNode,
-    [content],
-  );
+  const tree = React.useMemo<MdastNode>(() => {
+    const fence = readSimpleCodeFence(content);
+    if (fence) return { type: "root", children: [{ type: "code", ...fence }] };
+    return markdownProcessor.parse(content) as unknown as MdastNode;
+  }, [content]);
   const ctx = React.useMemo<RenderCtx>(
     () => ({ host, sessionId, contextDiagramSource, isStreaming }),
     [host, sessionId, contextDiagramSource, isStreaming],

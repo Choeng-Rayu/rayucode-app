@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
+import * as fileTheme from "@/lib/file-icon-theme"
 import { useAppStore } from "@/lib/app-store"
 import { createQueryClient } from "@/lib/query-client"
 
@@ -38,6 +39,14 @@ describe("SourceCodeEditor live syntax-highlighted editing", () => {
   beforeEach(() => {
     vi.restoreAllMocks()
     useAppStore.setState({ theme: "dark" })
+  })
+
+  it("does not tokenize the hidden editor behind the read-only preview", () => {
+    const tokenize = vi.spyOn(fileTheme, "tokenizeCodeLine")
+    renderWithProviders(
+      <SourceCodeEditor fileKey="app.ts" file={SAMPLE_TS_FILE} renderReadOnlyView={() => <div />} />
+    )
+    expect(tokenize).not.toHaveBeenCalled()
   })
 
   it("renders a live syntax-highlighted code backdrop behind the transparent editable textarea", async () => {

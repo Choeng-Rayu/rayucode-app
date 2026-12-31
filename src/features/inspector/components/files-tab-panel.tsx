@@ -142,7 +142,7 @@ function buildFileTree(
   return root
 }
 
-function InlineFilePreview({
+const InlineFilePreview = React.memo(function InlineFilePreview({
   filePath,
   onDirtyChange,
 }: {
@@ -164,7 +164,7 @@ function InlineFilePreview({
     fileData?.lines ?? emptyLines,
     fileData?.language ?? "typescript",
     theme,
-    { disabled: !fileData || Boolean(fileData.isBinary) }
+    { rawFallback: true, disabled: !fileData || Boolean(fileData.isBinary) }
   )
 
   if (isLoading) {
@@ -213,7 +213,7 @@ function InlineFilePreview({
           <div className="py-2 pb-8 font-mono text-[12.5px] leading-[1.68]">
             {fileData.lines.map((line, index) => {
               const lineNum = fileData.startLine + index
-              const tokens = highlightedLines[index] ?? []
+              const tokens = highlightedLines[index]
               const isCommentOpen = commentLine?.lineNum === lineNum
               return (
                 <React.Fragment key={`${fileData.path}-${lineNum}`}>
@@ -246,7 +246,7 @@ function InlineFilePreview({
                           : "whitespace-pre"
                       )}
                     >
-                      {tokens.map((tok, tIdx) => (
+                      {!tokens ? line || " " : tokens.map((tok, tIdx) => (
                         <span
                           key={tIdx}
                           className={tok.tokenClass}
@@ -325,14 +325,14 @@ function InlineFilePreview({
       )}
     />
   )
-}
+})
 
 export interface FilesTabPanelProps {
   className?: string
 }
 
 export function FilesTabPanel({ className }: FilesTabPanelProps) {
-  const { data: inspector, isLoading } = useInspectorState()
+  const { data: inspector } = useInspectorState()
   const { data: changes } = useInspectorChanges()
   const activeWorkspacePath = useAppStore((s) => s.activeWorkspacePath)
   const openFilesActiveFile = useAppStore((s) => s.openFilesActiveFile)
@@ -394,10 +394,6 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
     () => buildFileTree(filteredPaths, statusMap),
     [filteredPaths, statusMap]
   )
-
-  if (isLoading || !inspector) {
-    return <ContextSkeleton />
-  }
 
   const toggleDir = (dirPath: string) => {
     setExpandedDirs((prev) => ({ ...prev, [dirPath]: !prev[dirPath] }))
@@ -635,7 +631,7 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-56">
             <DropdownMenuLabel>Documents &amp; Previews</DropdownMenuLabel>
-            {inspector.outputs.map((out) => (
+            {inspector?.outputs.map((out) => (
               <DropdownMenuItem
                 key={out.id}
                 onClick={() =>
@@ -658,6 +654,7 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-canvas">
           {openFilesActiveFile ? (
             <InlineFilePreview
+              key={openFilesActiveFile}
               filePath={openFilesActiveFile}
               onDirtyChange={setActiveFileDirty}
             />
@@ -701,7 +698,9 @@ export function FilesTabPanel({ className }: FilesTabPanelProps) {
 
             <ScrollArea className="min-h-0 flex-1">
               <div className="flex flex-col gap-0.5 pb-4">
-                {fileTree.length === 0 ? (
+                {workspaceFilesQuery.isLoading && !fileTree.length ? (
+                  <ContextSkeleton />
+                ) : fileTree.length === 0 ? (
                   <p className="px-3.5 py-3 text-xs text-faint">
                     {fileFilter.trim()
                       ? `No files matching "${fileFilter.trim()}".`

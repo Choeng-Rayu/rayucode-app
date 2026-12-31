@@ -5,7 +5,7 @@ import {
   classifyStructuredOutput,
   parseDiffLinesFromText,
 } from "../helpers/diff-highlight";
-import { getFileColorClass, tokenizeCodeLine } from "../helpers/file-icon-theme";
+import { exceedsHighlightBudget, getFileColorClass, tokenizeCodeLine } from "../helpers/file-icon-theme";
 import { TechFileBadge } from "../helpers/TechFileBadge";
 import type { MessageInlineDiffLine } from "../types";
 import { DiffCodeView } from "./DiffCodeView";
@@ -90,9 +90,10 @@ export const ToolOutputView = React.memo(function ToolOutputView({
   compact = false,
   className,
 }: ToolOutputViewProps) {
+  const oversized = React.useMemo(() => exceedsHighlightBudget(output), [output]);
   const parsedFromOutput = React.useMemo(
-    () => (diffLines && diffLines.length > 0 ? null : parseDiffLinesFromText(output)),
-    [diffLines, output],
+    () => (oversized || diffLines?.length ? null : parseDiffLinesFromText(output)),
+    [diffLines, output, oversized],
   );
 
   const effectiveDiffLines =
@@ -102,12 +103,14 @@ export const ToolOutputView = React.memo(function ToolOutputView({
 
   const outputKind = React.useMemo(() => {
     if (effectiveDiffLines && effectiveDiffLines.length > 0) return "diff";
-    return classifyStructuredOutput(output, toolName);
-  }, [effectiveDiffLines, output, toolName]);
+    return oversized ? "plain" : classifyStructuredOutput(output, toolName);
+  }, [effectiveDiffLines, output, oversized, toolName]);
 
   const rawLines = React.useMemo(
-    () => output.replace(/\r\n?/g, "\n").split("\n"),
-    [output],
+    () => outputKind === "plain" || outputKind === "diff"
+      ? []
+      : output.replace(/\r\n?/g, "\n").split("\n"),
+    [output, outputKind],
   );
 
   const effectiveAdditions = additions ?? parsedFromOutput?.additions;

@@ -21,6 +21,7 @@ import {
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   getFileManagerName,
+  indexWorkspaceFolders,
   normalizeWorkspacePathKey,
   pathMatchesWorkspaceFolder,
   shortenHomeDisplayPath,
@@ -648,20 +649,16 @@ export function SidebarProjectsPane({
     [sidebarState.hiddenProjectPaths]
   )
 
-  const normalizedSearch = searchQuery.trim().toLowerCase()
+  const normalizedSearch = React.useDeferredValue(searchQuery.trim().toLowerCase())
 
   // Build deduplicated project list and derive strict disjoint grouping via deriveSidebarTree
-  const {
-    agentsOf,
-    titleById,
-    mergedProjects,
-    filteredProjects,
-    filteredRecentChats,
-    allFlatChats,
-    ungroupedHasDraft,
-    sourceCounts,
-  } = React.useMemo(() => {
+  const sessionPool = React.useMemo(() => {
     const baseById = new Map(baseProjects.map((bp) => [bp.id, bp]))
+    const baseByPath = new Map<string, number>()
+    baseProjects.forEach((project, index) => {
+      const key = normalizePathForMatch(project.path)
+      if (key && !baseByPath.has(key)) baseByPath.set(key, index)
+    })
     const liveById = new Map(liveSessions.map((s) => [s.id, s]))
 
     const candidateMetas: Array<{
@@ -686,17 +683,13 @@ export function SidebarProjectsPane({
       for (const nf of savedNormFolders) {
         seenNormFolders.add(nf)
       }
+      let firstMatch = baseProjects.length
+      for (const folder of savedNormFolders) {
+        firstMatch = Math.min(firstMatch, baseByPath.get(folder) ?? firstMatch)
+      }
       candidateMetas.push({
         meta: saved,
-        baseGroup:
-          baseById.get(saved.id) ??
-          baseProjects.find((bp) =>
-            saved.folders.some(
-              (f) =>
-                normalizePathForMatch(f) !== "" &&
-                normalizePathForMatch(f) === normalizePathForMatch(bp.path)
-            )
-          ),
+        baseGroup: baseById.get(saved.id) ?? baseProjects[firstMatch],
       })
     }
 
@@ -733,23 +726,7 @@ export function SidebarProjectsPane({
     const chatMap = new Map<string, ChatListItem>()
     const explicitOwnerBySessionId = new Map<string, string>()
 
-    const matchBestProject = (workingDir?: string): SidebarProjectMeta | null => {
-      if (!workingDir) return null
-      let best: SidebarProjectMeta | null = null
-      let bestLen = 0
-      for (const { meta } of candidateMetas) {
-        for (const folder of meta.folders) {
-          if (pathMatchesFolder(workingDir, folder)) {
-            const len = normalizePathForMatch(folder).length
-            if (len > bestLen) {
-              bestLen = len
-              best = meta
-            }
-          }
-        }
-      }
-      return best
-    }
+    const matchBestProject = indexWorkspaceFolders(candidateMetas.map(({ meta }) => meta))
 
     for (const session of liveSessions) {
       if (session.archived || archivedSet.has(session.id)) continue
@@ -909,6 +886,11 @@ export function SidebarProjectsPane({
     )
 
     const allSessions = Array.from(chatMap.values())
+    return { allSessions, candidateById, workspaceInputs }
+  }, [archivedSet, baseProjects, baseRecents, hiddenPathSet, liveSessions, sidebarState.projects])
+
+  const { agentsOf, titleById, mergedProjects, sourceCounts, filterTree } = React.useMemo(() => {
+    const { allSessions, candidateById, workspaceInputs } = sessionPool
     const { chats, agentsOf } = groupAgentChats(allSessions, (session) =>
       pinnedChatSet.has(session.id)
     )
@@ -926,7 +908,7 @@ export function SidebarProjectsPane({
       activeDraft,
     })
 
-    const derivedFiltered = normalizedSearch
+    const deriveFilteredTree = (normalizedSearch: string) => normalizedSearch
       ? deriveSidebarTree({
           sessions: filterSessionsByWords(allSessions, normalizedSearch),
           workspaces: workspaceInputs,
@@ -997,9 +979,25 @@ export function SidebarProjectsPane({
     }
 
     const allMerged = toMergedProjects(derivedAll, false)
-    const filteredMerged = normalizedSearch
-      ? toMergedProjects(derivedFiltered, true)
-      : allMerged
+    return {
+      agentsOf,
+      titleById: new Map(allSessions.map((session) => [session.id, session.title])),
+      mergedProjects: allMerged,
+      sourceCounts: derivedAll.sourceCounts,
+      filterTree: (query: string) => {
+        const tree = deriveFilteredTree(query)
+        return { tree, projects: query ? toMergedProjects(tree, true) : allMerged }
+      },
+    }
+  }, [
+    activeDraft, collapsedSet, expandedOverrides, pinnedChatSet, sessionPool,
+    sidebarState.archivedChatIds, sidebarState.collapsedProjectIds,
+    sidebarState.manualProjectOrder, sidebarState.organizeBy,
+    sidebarState.pinnedChatIds, sidebarState.sortBy, sourceFilter,
+  ])
+
+  const { filteredProjects, filteredRecentChats, allFlatChats, ungroupedHasDraft } = React.useMemo(() => {
+    const { tree: derivedFiltered, projects: filteredMerged } = filterTree(normalizedSearch)
 
     const sortFlatWithPins = (list: ChatListItem[]): ChatListItem[] =>
       [...list].sort((a, b) => {
@@ -1017,36 +1015,12 @@ export function SidebarProjectsPane({
         : derivedFiltered.ungrouped
 
     return {
-      agentsOf,
-      titleById: new Map(allSessions.map((session) => [session.id, session.title])),
-      mergedProjects: allMerged,
       filteredProjects: filteredMerged,
       filteredRecentChats: recentsList,
       allFlatChats: flatList,
       ungroupedHasDraft: derivedFiltered.ungroupedHasDraft,
-      sourceCounts: derivedAll.sourceCounts,
     }
-  }, [
-    activeDraft,
-    archivedSet,
-    baseProjects,
-    baseRecents,
-    collapsedSet,
-    expandedOverrides,
-    hiddenPathSet,
-    liveSessions,
-    normalizedSearch,
-    pinnedChatSet,
-    sidebarState.archivedChatIds,
-    sidebarState.collapsedProjectIds,
-    sidebarState.manualProjectOrder,
-    sidebarState.organizeBy,
-    sidebarState.pinnedChatIds,
-    sidebarState.projects,
-    sidebarState.showProjectChatsInRecents,
-    sidebarState.sortBy,
-    sourceFilter,
-  ])
+  }, [filterTree, normalizedSearch, pinnedChatSet, sidebarState.showProjectChatsInRecents])
 
   const projectById = React.useMemo(
     () => new Map(mergedProjects.map((p) => [p.id, p])),

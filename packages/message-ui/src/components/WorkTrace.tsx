@@ -34,7 +34,6 @@ import {
 } from "../helpers/tool-visuals";
 import type {
   MessageFileReadStep,
-  MessageFileReadTarget,
   MessageListStep,
   MessagePreviewDocKind,
   MessageShellCommandStep,
@@ -82,28 +81,29 @@ export function coalesceTraceSteps(
 ): MessageTraceStepItem[] {
   const out: MessageTraceStepItem[] = [];
 
-  for (const step of steps) {
-    const prev = out[out.length - 1];
-    if (isCoalesceableReadStep(step) && isCoalesceableReadStep(prev)) {
-      const existingKeys = new Set(
-        prev.files.map((f) => `${f.path}:${f.line}`),
-      );
-      const mergedFiles: MessageFileReadTarget[] = [...prev.files];
-      for (const file of step.files) {
-        const key = `${file.path}:${file.line}`;
-        if (!existingKeys.has(key)) {
-          existingKeys.add(key);
-          mergedFiles.push(file);
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]!;
+    if (isCoalesceableReadStep(step) && isCoalesceableReadStep(steps[i + 1])) {
+      // One set per run. Rebuilding it for each read is quadratic on large searches.
+      const files = [...step.files];
+      const seen = new Set(files.map((file) => `${file.path}:${file.line}`));
+      let next = steps[i + 1];
+      while (isCoalesceableReadStep(next)) {
+        for (const file of next.files) {
+          const key = `${file.path}:${file.line}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            files.push(file);
+          }
         }
+        i++;
+        next = steps[i + 1];
       }
-      out[out.length - 1] = {
-        ...prev,
-        label:
-          mergedFiles.length > 1
-            ? `Explored ${mergedFiles.length} files`
-            : prev.label,
-        files: mergedFiles,
-      };
+      out.push({
+        ...step,
+        label: files.length > 1 ? `Explored ${files.length} files` : step.label,
+        files,
+      });
     } else if (
       step.kind === "read" &&
       !isEditStepLabel(step.label) &&
@@ -145,45 +145,31 @@ export function coalesceTraceGroups(
 ): MessageTraceGroup[] {
   const mergedGroups: MessageTraceGroup[] = [];
 
-  for (const group of groups) {
-    const coalescedSteps = coalesceTraceSteps(group.steps);
-    const prev = mergedGroups[mergedGroups.length - 1];
-    const isReadOrSearchGroup =
-      group.steps.length > 0 &&
-      group.steps.every(isReadSearchOrListStep) &&
-      (!group.toolSteps || group.toolSteps.length === 0) &&
-      (!group.diffCards || group.diffCards.length === 0);
+  const canMerge = (group: MessageTraceGroup) =>
+    group.steps.length > 0 &&
+    !group.toolSteps?.length &&
+    !group.diffCards?.length &&
+    group.steps.every(isReadSearchOrListStep);
 
-    const prevIsReadOrSearchGroup =
-      prev &&
-      prev.steps.length > 0 &&
-      prev.steps.every(isReadSearchOrListStep) &&
-      (!prev.toolSteps || prev.toolSteps.length === 0) &&
-      (!prev.diffCards || prev.diffCards.length === 0);
-
-    if (isReadOrSearchGroup && prevIsReadOrSearchGroup && prev) {
-      const combinedSteps = coalesceTraceSteps([
-        ...prev.steps,
-        ...coalescedSteps,
-      ]);
-      const readFilesCount = combinedSteps.reduce(
-        (acc, s) => (s.kind === "read" ? acc + s.files.length : acc),
-        0,
-      );
-      mergedGroups[mergedGroups.length - 1] = {
-        ...prev,
-        title:
-          readFilesCount > 1
-            ? `Explored ${readFilesCount} files`
-            : prev.title,
-        steps: combinedSteps,
-      };
-    } else {
-      mergedGroups.push({
-        ...group,
-        steps: coalescedSteps,
-      });
+  for (let start = 0; start < groups.length; ) {
+    const group = groups[start]!;
+    let end = start + 1;
+    if (canMerge(group)) {
+      while (end < groups.length && canMerge(groups[end]!)) end++;
     }
+    const combined = end > start + 1;
+    const steps = coalesceTraceSteps(
+      combined ? groups.slice(start, end).flatMap((item) => item.steps) : group.steps,
+    );
+    const readCount = combined
+      ? steps.reduce((count, step) => count + (step.kind === "read" ? step.files.length : 0), 0)
+      : 0;
+    mergedGroups.push({
+      ...group,
+      title: readCount > 1 ? `Explored ${readCount} files` : group.title,
+      steps,
+    });
+    start = end;
   }
 
   return mergedGroups;
@@ -847,6 +833,21 @@ function TraceGroupSection({
   );
 }
 
+// A reasoning delta changes the timeline array, but not earlier tool groups.
+// Keep coalescing and rendering inside the memo boundary for each group.
+const TimelineGroup = React.memo(function TimelineGroup({
+  group,
+  ...props
+}: TraceGroupSectionProps) {
+  return (
+    <TraceGroupSection
+      {...props}
+      group={{ ...group, steps: coalesceTraceSteps(group.steps) }}
+      defaultOpen={props.isLive || group.steps.some((step) => step.kind === "previews")}
+    />
+  );
+});
+
 export interface ThinkingPreviewTail {
   /** Newest 3 logical lines (capped to a bounded character window for huge unwrapped paragraphs) */
   tailText: string;
@@ -912,7 +913,7 @@ const THINKING_TOP_FADE_STYLE: React.CSSProperties = {
  * visible at the bottom while older lines roll off the top. Clicking the toggle
  * or the 3-line preview expands ONLY this thinking block to show the full text.
  */
-function ThinkingDisclosure({
+const ThinkingDisclosure = React.memo(function ThinkingDisclosure({
   id,
   text,
   isStreaming = false,
@@ -1031,7 +1032,9 @@ function ThinkingDisclosure({
       ) : null}
     </div>
   );
-}
+});
+
+const EMPTY_SHELL_IDS: string[] = [];
 
 export const WorkTrace = React.memo(function WorkTrace({
   workedDuration,
@@ -1047,7 +1050,7 @@ export const WorkTrace = React.memo(function WorkTrace({
   showLiveBackgroundPill = false,
   sessionId,
   defaultExpanded,
-  defaultOpenShellIds = [],
+  defaultOpenShellIds = EMPTY_SHELL_IDS,
   onOpenCodeFile,
   onOpenDocPreview,
   onBackgroundTool,
@@ -1272,20 +1275,12 @@ export const WorkTrace = React.memo(function WorkTrace({
                     </div>
                   );
                 }
-                const coalescedGroup = {
-                  ...entry.group,
-                  steps: coalesceTraceSteps(entry.group.steps),
-                };
-                const isImagePreviewGroup = coalescedGroup.steps.some(
-                  (s) => s.kind === "previews",
-                );
                 return (
-                  <TraceGroupSection
-                    key={coalescedGroup.id}
-                    group={coalescedGroup}
+                  <TimelineGroup
+                    key={entry.group.id}
+                    group={entry.group}
                     sessionId={resolvedSessionId}
-                    isLive={Boolean(isLive)}
-                    defaultOpen={isImagePreviewGroup || Boolean(isLive)}
+                    isLive={isLive}
                     defaultOpenShellSet={defaultOpenShellSet}
                     onOpenCodeFile={handleOpenCodeFile}
                     onOpenDocPreview={handleOpenDocPreview}

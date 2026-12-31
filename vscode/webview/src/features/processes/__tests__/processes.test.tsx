@@ -9,6 +9,7 @@ import { __dispatchHostMessageForTest, useAppStore } from "@/lib";
 import {
   BackgroundDockBar,
   BackgroundProcessDrawer,
+  DEFAULT_FOLLOW_POLL_MS,
   ProcessOutputTail,
   __resetProcessesStateForTest,
   parseAnsiSegments,
@@ -218,6 +219,69 @@ describe("RayuCode VS Code Background Process Viewer (Wave 3C, Spec 03)", () => 
       expect(screen.getByTestId("process-row-bg_failed_lint")).toBeTruthy();
       expect(screen.queryByTestId("process-row-bg_cargo_test")).toBeNull();
     });
+  });
+
+  it("applies each process snapshot once while the dock and drawer share the feed", () => {
+    const { rerender } = render(
+      <>
+        <BackgroundDockBar />
+        <BackgroundProcessDrawer key="drawer" open={false} />
+      </>,
+    );
+    const publish = () =>
+      act(() => {
+        __dispatchHostMessageForTest({
+          type: "rayucode.processes.snapshot",
+          sessionId: "ses_vscode_shell",
+          tasks: [SAMPLE_TASKS[0]!],
+        });
+      });
+    const updates = vi.fn();
+    const unsubscribe = useAppStore.subscribe((state, previous) => {
+      if (state.backgroundTasks !== previous.backgroundTasks) updates();
+    });
+    try {
+      publish();
+      expect(updates).toHaveBeenCalledTimes(1);
+      rerender(<><BackgroundProcessDrawer key="drawer" open={false} /></>);
+      publish();
+      expect(updates).toHaveBeenCalledTimes(2);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("reads output on selection, on the follow interval and once on completion", async () => {
+    vi.useFakeTimers();
+    const rpcSpy = vi.spyOn(rpcClient, "callRpc");
+    const reads = () =>
+      rpcSpy.mock.calls.filter(([name]) => name === "background.output");
+    const task = SAMPLE_TASKS[0]!;
+    useAppStore.setState({ backgroundTasks: [task], backgroundDrawerOpen: true });
+    try {
+      await act(async () => {
+        render(
+          <>
+            <BackgroundDockBar />
+            <BackgroundProcessDrawer />
+          </>,
+        );
+      });
+      expect(reads()).toHaveLength(1);
+      await act(async () => {
+        useAppStore.setState({ backgroundTasks: [{ ...task, percent: 80 }] });
+      });
+      expect(reads()).toHaveLength(1);
+      await act(() => vi.advanceTimersByTimeAsync(DEFAULT_FOLLOW_POLL_MS));
+      expect(reads()).toHaveLength(2);
+      await act(async () => {
+        useAppStore.setState({ backgroundTasks: [{ ...task, status: "completed" }] });
+      });
+      await act(() => vi.advanceTimersByTimeAsync(DEFAULT_FOLLOW_POLL_MS * 2));
+      expect(reads()).toHaveLength(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("loads live output tail on selection and dispatches rayucode.editor.openFile without rendering Open Terminal", async () => {

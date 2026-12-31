@@ -215,7 +215,7 @@ describe("ChatStream long history rendering performance", () => {
     vi.restoreAllMocks()
   })
 
-  it("keeps historical turns stable while streaming into a long history with a settled completed turn", () => {
+  it.each(["12s", ""])("keeps history stable while streaming with a settled turn and persisted duration %j", (savedDuration) => {
     const historyCount = 100
     const streamTicks = 12
     const history: ExecutionTurn[] = []
@@ -225,7 +225,7 @@ describe("ChatStream long history rendering performance", () => {
         i,
         i === historyCount - 1
           ? {
-              workedDuration: "12s",
+              workedDuration: savedDuration,
               credits: "0.42 cr",
               creditsExact: "0.42",
               kvCachePct: 77,

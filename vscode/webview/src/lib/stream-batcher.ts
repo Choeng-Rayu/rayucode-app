@@ -5,6 +5,8 @@ export interface StreamBatcher<T> {
 }
 
 const DEFAULT_BATCH_WINDOW_MS = 16;
+const FRAME_TIMEOUT_MS = 250;
+const MAX_BATCH_ITEMS = 256;
 
 export function createStreamBatcher<T>(
   onFlush: (items: T[]) => void,
@@ -40,6 +42,9 @@ export function createStreamBatcher<T>(
     timerId = setTimeout(() => {
       timerId = null;
       if (typeof requestAnimationFrame === "function") {
+        // A retained, hidden webview can stop getting animation frames entirely.
+        // Whichever callback runs first cancels the other through flushNow.
+        timerId = setTimeout(flushNow, FRAME_TIMEOUT_MS);
         rafId = requestAnimationFrame(() => {
           rafId = null;
           flushNow();
@@ -53,7 +58,9 @@ export function createStreamBatcher<T>(
   const push = (item: T) => {
     if (disposed) return;
     queue.push(item);
-    scheduleFlush();
+    // Background timers may themselves be throttled while messages keep arriving.
+    if (queue.length >= MAX_BATCH_ITEMS) flushNow();
+    else scheduleFlush();
   };
 
   const dispose = () => {

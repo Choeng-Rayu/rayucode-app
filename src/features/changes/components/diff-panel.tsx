@@ -96,7 +96,7 @@ function tokenizeLineFallback(line: string): HighlightedToken[] {
 
   const tokens: HighlightedToken[] = []
   const regex =
-    /(\/\/.*$)|("(?:\\.|[^"\\])*")|(\b[A-Za-z_][A-Za-z0-9_]*\b)|(\b\d+\b)|([^\sA-Za-z0-9_"]+)|(\s+)/g
+    /(\/\/.*$)|("(?:\\.|[^"\\])*")|(\b[A-Za-z_][A-Za-z0-9_]*\b)|(\b\d+\b)|([^\sA-Za-z0-9_"]+)|(\s+)|(.)/g
 
   for (const match of line.matchAll(regex)) {
     const [full, comment, str, ident, num] = match
@@ -285,23 +285,32 @@ export function DiffPanel({
     return match?.lineNumber ?? 1
   }, [file.lines])
 
-  const fallbackTokens = React.useMemo<HighlightedToken[][]>(
-    () => file.lines.map((line) => tokenizeLineFallback(line.content)),
-    [file.lines]
+  const highlightKey = React.useMemo(() => {
+    if (isLoadingDiff || !file.lines.length || file.lines.length > 1_000) return null
+    let chars = 0
+    for (const { content } of file.lines) {
+      chars += content.length
+      if (content.length > 8_000 || chars > 64_000) return null
+    }
+    // A new lines array invalidates the previous text even for same-size edits.
+    return { lines: file.lines, path: file.path, theme }
+  }, [file.lines, file.path, isLoadingDiff, theme])
+
+  const fallbackTokens = React.useMemo(
+    () => highlightKey ? highlightKey.lines.map(line => tokenizeLineFallback(line.content)) : [],
+    [highlightKey]
   )
 
-  const highlightKey = `${file.id}::${file.path}::${theme}::${file.lines.length}`
-
   const [shikiResult, setShikiResult] = React.useState<{
-    key: string
+    key: NonNullable<typeof highlightKey>
     tokens: HighlightedToken[][]
   } | null>(null)
 
   React.useEffect(() => {
-    if (file.lines.length === 0) return
+    if (!highlightKey) return
     let cancelled = false
 
-    void highlightDiffLinesWithShiki(file.lines, file.path, theme)
+    void highlightDiffLinesWithShiki(highlightKey.lines, highlightKey.path, highlightKey.theme)
       .then((tokens) => {
         if (!cancelled) {
           setShikiResult({ key: highlightKey, tokens })
@@ -314,7 +323,7 @@ export function DiffPanel({
     return () => {
       cancelled = true
     }
-  }, [file.lines, file.path, highlightKey, theme])
+  }, [highlightKey])
 
   const renderedTokens =
     shikiResult &&

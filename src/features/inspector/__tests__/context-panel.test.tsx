@@ -15,6 +15,7 @@ import { useAppStore } from "@/lib/app-store"
 import { ipcClient } from "@/lib/ipc-client"
 import { createQueryClient } from "@/lib/query-client"
 
+import * as highlighting from "../hooks/use-highlighted-code"
 import { CodeViewer } from "../components/code-viewer"
 import { FilesTabPanel } from "../components/files-tab-panel"
 import { TerminalPanel } from "../components/terminal-panel"
@@ -234,6 +235,31 @@ describe("Inspector feature (ContextPanel, CodeViewer, TerminalPanel, InspectorS
     await screen.findByTestId("custom-preview-excel")
   })
 
+  it("does not redraw an open source file while filtering the tree", async () => {
+    const highlights = vi.spyOn(highlighting, "useHighlightedCodeLines")
+    vi.spyOn(ipcClient.inspector, "getCodeFile").mockResolvedValue({
+      pill: "sample.txt", path: "sample.txt", language: "text", startLine: 1, lines: ["stable preview"],
+    })
+    useAppStore.setState({ openFilesActiveFile: "sample.txt" })
+    renderWithProviders(<FilesTabPanel />)
+    await screen.findByText("stable preview")
+    expect(highlights).toHaveBeenCalled()
+    highlights.mockClear()
+    const filter = screen.getByLabelText("Filter workspace files")
+    for (const value of ["s", "sa", "sam"]) fireEvent.change(filter, { target: { value } })
+    expect(highlights).not.toHaveBeenCalled()
+  })
+
+  it("opens the selected file before unrelated inspector metadata resolves", async () => {
+    vi.spyOn(ipcClient.inspector, "getState").mockImplementation(() => new Promise(() => {}))
+    vi.spyOn(ipcClient.inspector, "getCodeFile").mockResolvedValue({
+      pill: "fast.ts", path: "fast.ts", language: "text", startLine: 1, lines: ["preview ready"],
+    })
+    useAppStore.setState({ openFilesActiveFile: "fast.ts" })
+    renderWithProviders(<FilesTabPanel />)
+    expect(await screen.findByText("preview ready")).toBeInTheDocument()
+  })
+
   it("allows editing and saving source files directly in FilesTabPanel and handles conflict recovery", async () => {
     const rev1 = "rev_initial_111"
     const rev2 = "rev_saved_222"
@@ -305,6 +331,18 @@ describe("Inspector feature (ContextPanel, CodeViewer, TerminalPanel, InspectorS
       "export const greeting = 'updated'",
       { expectedRevision: undefined, force: true }
     )
+  })
+
+  it("shows large source as raw lines while retaining the active line", async () => {
+    const lines = Array.from({ length: 1200 }, (_, i) => 'const x = foo(' + i + ') + bar(42)')
+    vi.spyOn(ipcClient.inspector, "getCodeFile").mockResolvedValueOnce({
+      pill: "large.ts", path: "large.ts", language: "typescript", startLine: 1, lines,
+    })
+    useAppStore.setState({ activeCodeFile: "large.ts", activeCodeLine: 1200 })
+    renderWithProviders(<CodeViewer />)
+    const region = await screen.findByRole("region", { name: "Source code for large.ts" })
+    expect(region.querySelector('[data-highlighted="true"]')).toHaveTextContent(lines[1199])
+    expect(region.querySelectorAll("*").length).toBeLessThanOrEqual(lines.length * 3)
   })
 
   it("supports direct editing in CodeViewer and disables editing on binary or truncated files", async () => {

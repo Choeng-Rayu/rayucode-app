@@ -226,6 +226,25 @@ const CODE_KEYWORDS = new Set([
   "sequenceDiagram",
 ]);
 
+// Token spans and highlighter grammars can cost much more than the source,
+// especially for generated files, minified lines and large command outputs.
+// Keep the original text available for reading, copying and editor actions.
+export function exceedsHighlightBudget(source: string): boolean {
+  if (source.length > 50_000) return true;
+  let lines = 1;
+  let lineStart = 0;
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === "\n" || source[i] === "\r") {
+      if (++lines > 1_000) return true;
+      if (source[i] === "\r" && source[i + 1] === "\n") i++;
+      lineStart = i + 1;
+    } else if (i - lineStart >= 2_000) {
+      return true;
+    }
+  }
+  return false;
+}
+
 const TOKEN_PATTERN =
   /(\/\/.*$|#\[[^\]]+\]|#.*$|@[A-Za-z_][A-Za-z0-9_]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?\b|\b[A-Za-z_$][A-Za-z0-9_$]*\b(?=\s*\()|\b[a-z_$][A-Za-z0-9_$]*\b(?=\s*:)|\b[A-Z][A-Za-z0-9_]*\b|\b[a-z_][A-Za-z0-9_]*\b)/g;
 

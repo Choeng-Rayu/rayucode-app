@@ -204,6 +204,7 @@ const rayuApi = {
     writeFile: (input) =>
       ipcRenderer.invoke("rayu:workspace:write-file", input),
     listFiles: () => ipcRenderer.invoke("rayu:workspace:list-files"),
+    listPaths: () => ipcRenderer.invoke("rayu:workspace:list-files", "paths"),
     listRecent: () => ipcRenderer.invoke("rayu:workspace:list-recent"),
   },
   storage: {

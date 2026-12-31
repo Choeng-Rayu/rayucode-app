@@ -52,7 +52,7 @@ export function CodeViewer({ className }: CodeViewerProps) {
     codeSpec?.lines ?? emptyLines,
     codeSpec?.language ?? "typescript",
     theme,
-    { disabled: !codeSpec || Boolean(codeSpec.isBinary) }
+    { rawFallback: true, disabled: !codeSpec || Boolean(codeSpec.isBinary) }
   )
 
   React.useEffect(() => {
@@ -146,10 +146,10 @@ export function CodeViewer({ className }: CodeViewerProps) {
               aria-label={`Source code for ${codeSpec.pill}`}
               className="py-2.5 pb-4 font-mono text-xs leading-[1.62]"
             >
-              {codeSpec.lines.map((_, index) => {
+              {codeSpec.lines.map((line, index) => {
                 const lineNumber = codeSpec.startLine + index
                 const isHighlighted = activeCodeLine === lineNumber
-                const tokens = renderedLines[index] ?? []
+                const tokens = renderedLines[index]
 
                 return (
                   <div
@@ -182,7 +182,7 @@ export function CodeViewer({ className }: CodeViewerProps) {
                       {lineNumber}
                     </span>
                     <span className="overflow-x-visible text-[var(--code-plain)]">
-                      {tokens.map((tok, tokenIdx) => (
+                      {!tokens ? line || " " : tokens.map((tok, tokenIdx) => (
                         <span
                           key={tokenIdx}
                           className={tok.tokenClass}

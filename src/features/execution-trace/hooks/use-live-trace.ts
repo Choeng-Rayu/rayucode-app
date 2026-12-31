@@ -43,23 +43,15 @@ export function applyTraceEvents(
   }
   const ensureGroups = () => {
     if (!groupsCloned) {
-      next.groups = next.groups.map((g) => ({ ...g, steps: [...g.steps] }))
+      next.groups = [...next.groups]
       groupsCloned = true
     }
     return next.groups
   }
   const ensureTimeline = () => {
     if (!timelineCloned) {
-      next.timeline = next.timeline
-        ? next.timeline.map((entry) =>
-            entry.type === "group"
-              ? {
-                  type: "group" as const,
-                  group: { ...entry.group, steps: [...entry.group.steps] },
-                }
-              : { ...entry }
-          )
-        : []
+      // Entries are replaced on write. Preserve all finished steps for memoized rows.
+      next.timeline = [...(next.timeline ?? [])]
       timelineCloned = true
     }
     return next.timeline!
@@ -136,7 +128,7 @@ export function applyTraceEvents(
           groups.push(createdGroup)
           timeline.push({
             type: "group",
-            group: { ...createdGroup, steps: [...createdGroup.steps] },
+            group: createdGroup,
           })
         } else {
           const group = groups[existingIndex]
@@ -153,7 +145,7 @@ export function applyTraceEvents(
           if (tlIdx !== -1) {
             timeline[tlIdx] = {
               type: "group",
-              group: { ...updatedGroup, steps: [...updatedGroup.steps] },
+              group: updatedGroup,
             }
           }
         }

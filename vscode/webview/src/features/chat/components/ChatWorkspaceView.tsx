@@ -16,6 +16,7 @@ import {
   ChatTaskChecklist,
   HistoryLoadError,
 } from "@rayu-dev/rayucode-message-ui";
+import type { SessionSummaryView } from "@shared/vscodeProtocol";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
@@ -89,6 +90,14 @@ export function ChatWorkspaceView({
 }: ChatWorkspaceViewProps) {
   const queryClient = useQueryClient();
   const setActiveSession = useAppStore((s) => s.setActiveSession);
+  const handleForked = React.useCallback(
+    (forked: SessionSummaryView) => {
+      void callRpc("sessions.attach", { sessionId: forked.sessionId }).catch(() => {});
+      setActiveSession(forked.sessionId, forked.title);
+      void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+    },
+    [queryClient, setActiveSession],
+  );
   const stream = useChatStream({
     sessionId,
     initialTurns,
@@ -396,13 +405,7 @@ export function ChatWorkspaceView({
               void stream.respondQuestion(answers, notes, meta);
             }}
             onQuestionDismiss={stream.dismissQuestion}
-            onForked={(forked) => {
-              void callRpc("sessions.attach", {
-                sessionId: forked.sessionId,
-              }).catch(() => {});
-              setActiveSession(forked.sessionId, forked.title);
-              void queryClient.invalidateQueries({ queryKey: ["sessions"] });
-            }}
+            onForked={handleForked}
             onCancelSoftInterrupt={(id) => {
               void stream.cancelSoftInterrupt(id);
             }}
@@ -418,15 +421,9 @@ export function ChatWorkspaceView({
             onCancelMidTurnMessage={(id) => {
               void stream.cancelMidTurnMessage(id);
             }}
-            onRewindTurn={(turnId) => {
-              void stream.rewindToTurn(turnId);
-            }}
-            onUndoRewind={() => {
-              void stream.undoRewind();
-            }}
-            onBackgroundTool={() => {
-              void stream.backgroundActiveTool();
-            }}
+            onRewindTurn={stream.rewindToTurn}
+            onUndoRewind={stream.undoRewind}
+            onBackgroundTool={stream.backgroundActiveTool}
             onPinToggled={stream.togglePinTurn}
             onRetryTurn={stream.retryTurn}
           />

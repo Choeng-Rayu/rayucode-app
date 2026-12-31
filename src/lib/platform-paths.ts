@@ -130,6 +130,31 @@ export function pathMatchesWorkspaceFolder(
   return s.startsWith(prefix)
 }
 
+/** Index once per project list; nearest ancestor wins, with first project winning ties. */
+export function indexWorkspaceFolders<T extends { folders: readonly string[] }>(
+  projects: readonly T[]
+) {
+  const owners = new Map<string, T>()
+  for (const project of projects) {
+    for (const folder of project.folders) {
+      const key = normalizeWorkspacePathKey(folder).toLowerCase()
+      if (key && !owners.has(key)) owners.set(key, project)
+    }
+  }
+  return (workingDir?: string): T | undefined => {
+    const key = normalizeWorkspacePathKey(workingDir).toLowerCase()
+    const exact = owners.get(key)
+    if (exact) return exact
+    for (let i = key.length - 1; i >= 0; i--) {
+      if (key[i] !== "/") continue
+      // POSIX and drive roots retain their trailing slash.
+      const owner = owners.get(key.slice(0, i + 1)) ?? owners.get(key.slice(0, i))
+      if (owner) return owner
+    }
+    return undefined
+  }
+}
+
 /**
  * Case-aware path key for Windows/POSIX file deduplication and session
  * file-change matching.

@@ -74,6 +74,7 @@ export {
   splitStableMarkdownBlocks,
 } from "./markdown-blocks";
 export {
+  createChatTurnReconciler,
   extractActiveEditorSelectionFromPrompt,
   nextHistorySlot,
   normalizePromptForDedup,

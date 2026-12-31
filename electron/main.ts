@@ -237,6 +237,7 @@ import {
   readInstructionFile,
   writeInstructionFile,
   listWorkspaceFiles,
+  listWorkspacePaths,
   migrateLegacyEngineSettingsOnce,
   readCustomTemplates,
   readDesktopPreferences,
@@ -1219,17 +1220,19 @@ function registerIpcHandlers(): void {
   handleTrusted("rayu:workspace:list-files", async (event, payload?: unknown) => {
     const folder = folderOf(event)
     if (payload === undefined) return listWorkspaceFiles(folder)
+    if (payload === "paths") return listWorkspacePaths(folder)
     const { query, sessionId } = WorkspaceFindMentionsPayloadSchema.parse(payload)
     const root =
       (sessionId ? daemonClient.getWorkingDirForSession(sessionId) : undefined) ||
       folder
-    const [folders, directFiles] = await Promise.all([
+    const [folders, directFiles, paths] = await Promise.all([
+      listWorkspacePaths(root),
       findWorkspaceFolders(root, query, 20),
       findDirectWorkspaceFiles(root, query),
     ])
     const files = matchWorkspaceMentions(
       [
-        ...listWorkspaceFiles(root).map(({ path, name }) => ({
+        ...paths.map(({ path, name }) => ({
           path,
           name,
           isDirectory: false,
@@ -1280,7 +1283,7 @@ function registerIpcHandlers(): void {
     "rayu:storage:save-sessions",
     async (_event, rawPayload: unknown) => {
       const parsed = StorageSessionStoreSchema.parse(rawPayload)
-      return writeDesktopSessionStore(parsed)
+      writeDesktopSessionStore(parsed)
     }
   )
 

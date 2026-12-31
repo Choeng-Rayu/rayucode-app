@@ -197,6 +197,16 @@ export function __resetProcessesStateForTest(): void {
 
 let lastAltBHandledAtMs = 0;
 
+// Both the dock and drawer consume the same store in a webview. The feed
+// outlives either component as long as the other is still mounted.
+let processFeed: { consumers: number; dispose: () => void } | null = null;
+
+function releaseProcessFeed() {
+  if (!processFeed || --processFeed.consumers > 0) return;
+  processFeed.dispose();
+  processFeed = null;
+}
+
 function extractProgressPatchFromFrame(
   frame: Record<string, unknown>,
 ): Partial<BackgroundProcessView> & { taskId: string } | null {
@@ -293,6 +303,8 @@ export interface UseProcessesOptions {
   drawerOpen?: boolean;
   /** Initial selected task ID. */
   initialSelectedTaskId?: string | null;
+  /** The dock shows task summaries and leaves output reads to the drawer. */
+  loadOutput?: boolean;
   /** Polling interval in ms when drawer is open and Follow is active. */
   followPollIntervalMs?: number;
   /** Stall threshold in seconds for running tasks without output. */
@@ -305,6 +317,7 @@ export function useProcesses(options: UseProcessesOptions = {}) {
   const {
     drawerOpen: drawerOpenProp,
     initialSelectedTaskId,
+    loadOutput = true,
     followPollIntervalMs = DEFAULT_FOLLOW_POLL_MS,
     stallThresholdSecs = STALL_THRESHOLD_SECS,
     enableAltBShortcut = true,
@@ -369,6 +382,10 @@ export function useProcesses(options: UseProcessesOptions = {}) {
 
   // Subscribe to host push snapshots and 16ms batched harness BackgroundProgress frames
   React.useEffect(() => {
+    if (processFeed) {
+      processFeed.consumers++;
+      return releaseProcessFeed;
+    }
     const batcher = createStreamBatcher<
       Partial<BackgroundProcessView> & { taskId: string }
     >((patches) => {
@@ -495,11 +512,15 @@ export function useProcesses(options: UseProcessesOptions = {}) {
       }
     });
 
-    return () => {
-      unsubHost();
-      unsubHarness();
-      batcher.dispose();
+    processFeed = {
+      consumers: 1,
+      dispose() {
+        unsubHost();
+        unsubHarness();
+        batcher.dispose();
+      },
     };
+    return releaseProcessFeed;
   }, []);
 
   // Keep selectedTaskId valid when task list changes
@@ -833,39 +854,38 @@ export function useProcesses(options: UseProcessesOptions = {}) {
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [enableAltBShortcut, handoffForegroundToBackground]);
 
-  // On-demand output tail fetch when drawer is open and selectedTask changes
-  const selectedTaskIdForOutput = selectedTask?.taskId ?? null;
+  const selectedTaskIdForOutput = loadOutput && isDrawerOpen ? selectedTask?.taskId : undefined;
+  const selectedTaskSessionId = selectedTask?.sessionId;
   const selectedTaskIsActive = selectedTask
     ? isProcessActive(selectedTask.status)
     : false;
 
+  // Progress frames replace the task list, which changes fetchProcessOutput's
+  // session lookup. Keep the latest lookup without restarting the poll on every frame.
+  const readOutput = React.useEffectEvent((taskId: string) => {
+    void fetchProcessOutput(taskId);
+  });
+
+  // Load on selection and once more when the process finishes.
   React.useEffect(() => {
-    if (!isDrawerOpen || !selectedTaskIdForOutput) return undefined;
-    void fetchProcessOutput(selectedTaskIdForOutput);
-    return undefined;
-  }, [fetchProcessOutput, isDrawerOpen, selectedTaskIdForOutput]);
+    if (selectedTaskIdForOutput) readOutput(selectedTaskIdForOutput);
+  }, [selectedTaskIdForOutput, selectedTaskSessionId, selectedTaskIsActive]);
 
   // Live output tail polling ONLY when drawer is open, Follow is active, and selected task is running/stalled
   React.useEffect(() => {
-    if (
-      !isDrawerOpen ||
-      !followOutput ||
-      !selectedTaskIdForOutput ||
-      !selectedTaskIsActive
-    ) {
+    if (!followOutput || !selectedTaskIdForOutput || !selectedTaskIsActive) {
       return undefined;
     }
 
     const timer = setInterval(() => {
-      void fetchProcessOutput(selectedTaskIdForOutput);
+      readOutput(selectedTaskIdForOutput);
     }, followPollIntervalMs);
 
     return () => clearInterval(timer);
   }, [
-    fetchProcessOutput,
     followOutput,
     followPollIntervalMs,
-    isDrawerOpen,
+    selectedTaskSessionId,
     selectedTaskIdForOutput,
     selectedTaskIsActive,
   ]);

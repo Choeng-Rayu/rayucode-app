@@ -264,8 +264,8 @@ function readJsonFile<T>(filePath: string, fallback: T): T {
   }
 }
 
-function writeJsonFile(filePath: string, payload: unknown): void {
-  const content = `${JSON.stringify(payload, null, 2)}\n`
+function writeJsonFile(filePath: string, payload: unknown, indent = 2): void {
+  const content = `${JSON.stringify(payload, null, indent)}\n`
   writeFileAtomicSync(filePath, content, { mode: 0o600, hardenOwnerOnly: true })
 }
 
@@ -504,7 +504,7 @@ export function writeDesktopSessionStore(
     sessions: all.sessions.slice(0, 50),
     turns: all.turns.slice(-500),
   }
-  writeJsonFile(sessionsStorePath(), bounded)
+  writeJsonFile(sessionsStorePath(), bounded, 0)
   return bounded
 }
 
@@ -530,57 +530,69 @@ export function recordRecentWorkspace(targetPath: string): RecentWorkspaceEntry[
   return next
 }
 
-export function listWorkspaceFiles(
+type WorkspacePath = Pick<LocalWorkspaceFileEntry, "name" | "path">
+const pendingScans = new Map<string, Promise<WorkspacePath[]>>()
+
+export function listWorkspacePaths(
   rootDir: string,
   maxFiles = 2000,
   maxDepth = 6
-): LocalWorkspaceFileEntry[] {
-  const resolvedRoot = path.resolve(rootDir)
-  const results: LocalWorkspaceFileEntry[] = []
-  const queue: Array<{ dir: string; depth: number }> = [
-    { dir: resolvedRoot, depth: 0 },
-  ]
+): Promise<WorkspacePath[]> {
+  const root = path.resolve(rootDir)
+  const key = JSON.stringify([root, maxFiles, maxDepth])
+  let scan = pendingScans.get(key)
+  if (!scan) {
+    scan = scanWorkspacePaths(root, maxFiles, maxDepth).finally(() => pendingScans.delete(key))
+    pendingScans.set(key, scan)
+  }
+  return scan
+}
 
-  for (let index = 0; index < queue.length && results.length < maxFiles; index++) {
-    const { dir, depth } = queue[index]
-    if (depth > maxDepth) continue
-    let entries: fs.Dirent[]
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true })
-    } catch {
-      continue
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name))
-    for (const entry of entries) {
-      if (results.length >= maxFiles) break
-      if (entry.isSymbolicLink()) continue
-      if (entry.isDirectory()) {
-        if (
-          IGNORED_WORKSPACE_DIRS.has(entry.name) ||
-          IGNORED_VCS_DIRS.has(entry.name)
-        ) {
-          continue
+export async function listWorkspaceFiles(
+  rootDir: string,
+  maxFiles = 2000,
+  maxDepth = 6
+): Promise<LocalWorkspaceFileEntry[]> {
+  const root = path.resolve(rootDir)
+  const paths = await listWorkspacePaths(root, maxFiles, maxDepth)
+  const files: LocalWorkspaceFileEntry[] = []
+  for (let i = 0; i < paths.length; i += 16) {
+    const batch = await Promise.all(paths.slice(i, i + 16).map(async (file) => {
+      const stat = await fs.promises.stat(path.join(root, file.path)).catch(() => null)
+      const language = path.extname(file.name).slice(1).toLowerCase() || "text"
+      return { ...file, sizeBytes: stat?.size ?? 0, language }
+    }))
+    files.push(...batch)
+  }
+  return files
+}
+
+async function scanWorkspacePaths(resolvedRoot: string, maxFiles: number, maxDepth: number) {
+  const results: WorkspacePath[] = []
+  const queue = [{ prefix: "", depth: 0 }]
+  let index = 0
+  while (index < queue.length && results.length < maxFiles) {
+    // Overlap directory I/O, but consume results in breadth-first order so the
+    // file limit selects the same paths regardless of disk latency.
+    const batch = queue.slice(index, index + 8)
+    index += batch.length
+    const listings = await Promise.all(batch.map(({ prefix }) =>
+      fs.promises.readdir(path.join(resolvedRoot, prefix), { withFileTypes: true }).catch(() => [])
+    ))
+    for (const [i, entries] of listings.entries()) {
+      const { prefix, depth } = batch[i]
+      entries.sort((a, b) => a.name.localeCompare(b.name))
+      for (const entry of entries) {
+        if (entry.isSymbolicLink()) continue
+        const name = entry.name
+        if (entry.isDirectory()) {
+          if (depth >= maxDepth || IGNORED_WORKSPACE_DIRS.has(name) || IGNORED_VCS_DIRS.has(name)) continue
+          queue.push({ prefix: prefix + name + "/", depth: depth + 1 })
+        } else if (entry.isFile()) {
+          if (name.startsWith(".") && name !== ".env.example") continue
+          results.push({ path: prefix + name, name })
+          if (results.length >= maxFiles) return results
         }
-        if (depth < maxDepth) {
-          queue.push({ dir: path.join(dir, entry.name), depth: depth + 1 })
-        }
-      } else if (entry.isFile()) {
-        if (entry.name.startsWith(".") && entry.name !== ".env.example") continue
-        const abs = path.join(dir, entry.name)
-        const rel = path.relative(resolvedRoot, abs).split(path.sep).join("/")
-        let sizeBytes = 0
-        try {
-          sizeBytes = fs.statSync(abs).size
-        } catch {
-          // ignore
-        }
-        const ext = path.extname(entry.name).toLowerCase().replace(/^\./, "")
-        results.push({
-          path: rel,
-          name: entry.name,
-          sizeBytes,
-          language: ext || "text",
-        })
       }
     }
   }

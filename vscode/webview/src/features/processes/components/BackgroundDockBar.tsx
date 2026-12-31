@@ -55,7 +55,7 @@ export function BackgroundDockBar({
     toggleDrawer,
     selectTask,
     cancelProcess,
-  } = useProcesses({ stallThresholdSecs });
+  } = useProcesses({ stallThresholdSecs, loadOutput: false });
 
   // Zero noise when idle: render null (0px height) when 0 background shell tasks exist
   if (tasks.length === 0) {

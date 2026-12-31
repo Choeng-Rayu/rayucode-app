@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  createChatTurnReconciler,
   extractActiveEditorSelectionFromPrompt,
   nextHistorySlot,
   reconcileChatTurns,
@@ -16,6 +17,32 @@ interface TestTurn extends ReconcilableTurnLike {
 }
 
 describe("reconcileChatTurns (shared message-ui helper)", () => {
+  it("reuses merged metadata across tokens and still resolves overlapping or replayed turns", () => {
+    const saved: TestTurn = {
+      id: "saved", userPrompt: "first", answerMarkdown: "done", isLive: false,
+    };
+    const completed = { ...saved, id: "completed", workedDuration: "2s" };
+    const historyTurns = [saved];
+    const completedLiveTurns = [completed];
+    const reconcile = createChatTurnReconciler(historyTurns, completedLiveTurns);
+    const live = { ...saved, id: "new", isLive: true, answerMarkdown: "live" };
+    const first = reconcile(live, 1);
+    const next = reconcile({ ...live, answerMarkdown: "live text" }, 1);
+    expect(first[0]?.workedDuration).toBe("2s");
+    expect(next[0]).toBe(first[0]);
+    expect(next[1]?.answerMarkdown).toBe("live text");
+
+    for (const liveTurn of [saved, completed, live, null]) {
+      for (const baseHistoryTurnCount of [0, 1, undefined]) {
+        expect(reconcile(liveTurn, baseHistoryTurnCount)).toEqual(
+          reconcileChatTurns({ historyTurns, completedLiveTurns, liveTurn, baseHistoryTurnCount }),
+        );
+      }
+    }
+    const overlap = createChatTurnReconciler([saved], []);
+    expect(overlap({ ...saved, id: "new", isLive: true }, 0)).toHaveLength(1);
+  });
+
   it("never inverts [Turn 1, Turn 2] into [Turn 2, Turn 1] when historyTurns only holds Turn 2", () => {
     const turn1: TestTurn = {
       id: "live_turn_1",

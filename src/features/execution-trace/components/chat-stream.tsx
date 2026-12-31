@@ -8,7 +8,7 @@ import {
   type MessageClarifyingQuestionSubmitMeta,
 } from "@rayu-dev/rayucode-message-ui"
 import {
-  reconcileChatTurns,
+  createChatTurnReconciler,
   shouldClearStaleLiveTurn,
 } from "@rayu-dev/rayucode-message-ui/helpers"
 import {
@@ -472,9 +472,13 @@ export const ChatStream = React.memo(function ChatStream({
     () => baseTurns.map(toReconcilableTurn),
     [baseTurns]
   )
-  const reconcilableCompletedTurns = React.useMemo(
-    () => sessionCompletedTurns.map(toReconcilableTurn),
-    [sessionCompletedTurns]
+  const reconcileTurns = React.useMemo(
+    () =>
+      createChatTurnReconciler(
+        reconcilableBaseTurns,
+        sessionCompletedTurns.map(toReconcilableTurn)
+      ),
+    [reconcilableBaseTurns, sessionCompletedTurns]
   )
 
   const allTurns = React.useMemo(() => {
@@ -537,22 +541,17 @@ export const ChatStream = React.memo(function ChatStream({
       }
     }
 
-    return reconcileChatTurns({
-      historyTurns: reconcilableBaseTurns,
-      liveTurn: effectiveLiveTurn
-        ? toReconcilableTurn(effectiveLiveTurn)
-        : null,
-      completedLiveTurns: reconcilableCompletedTurns,
-      baseHistoryTurnCount: effectiveBaseCount,
-    })
+    return reconcileTurns(
+      effectiveLiveTurn ? toReconcilableTurn(effectiveLiveTurn) : null,
+      effectiveBaseCount
+    )
   }, [
     baseHistoryTurnCount,
     baseTurns,
     effectiveSessionId,
     liveTurn,
     pendingStreamPrompt,
-    reconcilableBaseTurns,
-    reconcilableCompletedTurns,
+    reconcileTurns,
     sessionCompletedTurns,
   ])
 
